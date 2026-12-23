@@ -43,7 +43,15 @@ export function saveBackgroundExecution(record: Record<string, any>): void {
   }
 }
 /** Removes a pruned execution snapshot; a missing file is already pruned. */
+// Separate, monotone operator veto: never race a draining owner's envelope write.
+export function vetoBackgroundRestart(id: string): void {
+  fs.mkdirSync(root(), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${target(id)}.cancel`, '', { mode: 0o600 });
+}
+export function backgroundRestartVetoed(id: string): boolean { return fs.existsSync(`${target(id)}.cancel`); }
+
 export function deleteBackgroundExecution(id: string): void {
+  fs.rmSync(`${target(id)}.cancel`, { force: true });
   try { fs.unlinkSync(target(id)); } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
 }
 
@@ -102,6 +110,12 @@ function parseExecutionEnvelope(file: string, raw: string): BackgroundExecutionE
         || !r.outstandingTools.every((v: any) => v && typeof v.id === 'string' && typeof v.name === 'string')) return null;
       return item as BackgroundExecutionEnvelope;
   } catch { return null; } /* Corrupt/unsupported state is never executable. */
+}
+
+// List without consuming the boot prefetch or parsing local workers' checkpoint histories.
+export function backgroundExecutionIds(): string[] {
+  try { return fs.readdirSync(root()).filter(name => EXECUTION_FILE.test(name)).map(name => name.slice(0, -5)); }
+  catch { return []; }
 }
 
 export function readBackgroundExecutions(): BackgroundExecutionEnvelope[] {

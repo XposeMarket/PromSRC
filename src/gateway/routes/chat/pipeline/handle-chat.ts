@@ -4959,7 +4959,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         // Results belong to the internal inbox and worker details. The synthesis
         // gate above consumes them; exhausting its guard must never concatenate
         // unreviewed worker output into the parent's user-facing answer.
-        if (joinedResults.some(Boolean)) {
+        if (joinedResults.length === spawnedBgRuns.length && joinedResults.every(r => r && ['completed', 'failed'].includes(r.state))) {
           sendSSE('info', { message: 'Background agents settled; results available in agent details.' });
         }
       }

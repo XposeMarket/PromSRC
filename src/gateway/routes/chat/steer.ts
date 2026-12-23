@@ -5,7 +5,7 @@ import { createVoiceNarrator, classifyVoiceInterruption, buildVoiceInterruptionC
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../../durable-chat-trace';
 import { assertSafeStorageId, isStorageBoundaryError } from '../../storage/storage-paths.js';
-import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
+import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, requestWorkerSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
 import { getVerificationFlowManager, getApprovalQueue } from '../../verification-flow';
 import { getPrometheusQuestionQueue } from '../../prometheus-questions';
 import { notifySecureAccessSteer } from '../../../security/secure-access-waits';
@@ -310,7 +310,7 @@ router.post('/api/chat/steer', (req, res) => {
   res.status(result.status).json(result.body);
 });
 
-router.post('/api/background-agents/steer', (req, res) => {
+router.post('/api/background-agents/steer', async (req, res) => {
   try {
     const body = req.body || {};
     const backgroundId = assertSafeStorageId(
@@ -322,7 +322,7 @@ router.post('/api/background-agents/steer', (req, res) => {
       res.status(400).json({ ok: false, success: false, error: 'Message required' });
       return;
     }
-    const result = backgroundSteer(backgroundId, message, {
+    const result = await requestWorkerSteer(backgroundId, message, {
       source: String(body.source || 'web_background_agent_chat').trim() || 'web_background_agent_chat',
       kind: String(body.kind || 'constraint').trim() as any,
     });

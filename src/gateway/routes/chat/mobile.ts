@@ -8,7 +8,7 @@ import {
 } from '../../../config/config';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { assertSafeStorageId, isStorageBoundaryError } from '../../storage/storage-paths.js';
-import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
+import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, listStoppableBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
 import {
   browserOpen,
   browserSnapshot,
@@ -309,7 +309,7 @@ router.post('/api/mobile/commands/stop-now', (req, res) => {
     // Cancel any background_spawn agents launched by this chat session too —
     // the user expects "stop" to kill everything running on their behalf.
     const abortedBackgroundIds = sessionId
-      ? listActiveBackgroundIdsForSession(sessionId).filter((id) => backgroundAbort(id).ok)
+      ? listStoppableBackgroundIdsForSession(sessionId).filter((id) => backgroundAbort(id).ok)
       : [];
 
     if (sessionId) {
