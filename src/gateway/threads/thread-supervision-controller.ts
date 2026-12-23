@@ -725,7 +725,12 @@ export class ActiveThreadSupervisionController {
       );
       const after = getThreadSupervision(record.id);
       if (!after || after.status !== 'active') return;
-      if (after.lastDecisionEventId === eventId) {
+      // A persistent loop can decide this event, then lease later ones through
+      // supervision_wait; only a lease it left open still needs requeueing.
+      const resolved = this.deps.persistentSupervisorLoop
+        ? !after.leasedEventId
+        : after.lastDecisionEventId === eventId;
+      if (resolved) {
         // The authoritative tool action already persisted progress judgment,
         // cleared the lease, and preserved any newer coalesced pending event.
       } else {
