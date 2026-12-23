@@ -447,7 +447,8 @@ try {
   addAssistant('target_parked', 'Revision landed and the focused regression passes.');
   await parkedController.tick();
   await parkedLoop;
-  assert.equal(parkedWake?.ready, true, 'a later tick must observe the target and wake the parked supervisor');
+  // The earlier null assertion narrows the type; the closure reassigns it.
+  assert.equal((parkedWake as any)?.ready, true, 'a later tick must observe the target and wake the parked supervisor');
   assert.equal(parkedTurns, 1, 'a parked supervisor must not be started twice');
   supervisionApi.updateThreadSupervision(parked.id, { status: 'cancelled', pendingReview: false, reviewInFlight: false });
 
