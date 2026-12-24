@@ -191,6 +191,7 @@ export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCateg
       'diagnostic packet', 'system diagnostics', 'runtime diagnostics',
       'gateway restart', 'restart prometheus', 'restart the gateway',
       'runtime admin', 'diagnostic_packet', 'system_diagnostics', 'gateway_restart',
+      'start prometheus when', 'open prometheus when', 'prometheus start on boot', 'startup_setting',
     ],
     allOf: [
       ['gateway', 'restart'], ['prometheus', 'restart'], ['gateway', 'diagnostics'],

@@ -61,6 +61,8 @@
     { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 10 },
     { "name": "Verify the in-app browser agent pointer survives navigating clicks and scrolls, page loads return composer focus, the skills pill matches the composer and the browser panel fills a hidden chat column (mocked, no browser)", "run": "node --test electron/browser-panel-polish.test.cjs", "seconds": 4 },
     { "name": "Verify #1116 prompt answers stay main-side: preload bridge sender/document checks, one grant, CDP attestation (mocked, no browser)", "run": "node --test electron/native-dialog-bridge-1116.test.cjs", "seconds": 10 },
+    { "name": "Verify opening at sign-in: quoted Windows entry, Task Manager off state, macOS approval, unsupported setups (mocked)", "run": "node --test electron/login-startup.test.cjs", "seconds": 3 },
+    { "name": "Verify the gateway side of opening at sign-in: headless, strict boolean, older desktop app, tool capability", "run": "npx tsx src/gateway/desktop-startup.regression.ts", "seconds": 5 },
     { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 3 },
 
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
