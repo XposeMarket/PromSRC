@@ -29,6 +29,15 @@ export function run() { missingCall(gone, x); count = 2; fixed++; ({ count } = {
     '4 write to an imported binding: count', '4 write to a constant: fixed', '4 write to an imported binding: count', '4 undefined name: absent',
   ]);
 
+  // Startup globals are available everywhere. A page loaded on demand only
+  // provides its globals to files that import it, even if a startup file has a
+  // private function of the same name.
+  const startup = write('startup.js', 'function lateHelper() {}\nwindow.earlyHelper = lateHelper;\n');
+  const late = write('late.js', 'window.lateHelper = () => {};\nexport {};\n');
+  const user = write('user.js', "earlyHelper();\nif (typeof lateHelper === 'function') lateHelper();\nlateHelper();\nexport {};\n");
+  const importer = write('importer.js', "import './late.js';\nlateHelper();\n");
+  assert.deepEqual(checkWebUiNames([startup, late, user, importer], { startup: [startup], documents: [] }).problems.map((problem) => `${path.basename(problem.file)}:${problem.line} ${problem.name}`), ['user.js:3 lateHelper']);
+
   // A split page reads as one file, with state writes in their original form.
   const page = write('pages/ChatPage.js', "import { api } from '../api.js';\nimport { begin } from './chat/stream/run.js';\nimport './chat/state.js';\n\nbegin(api);\n");
   write('pages/chat/state.js', '// State.\n\nexport let active = 0;\n\n// Imports are read-only bindings, so other modules change this state through its owner.\nexport function setActive(value) { return (active = value); }\n');

@@ -11,8 +11,8 @@ import ts from 'typescript';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = path.join(root, 'web-ui', 'src');
 
-// Globals set by classic vendor scripts. Functions that one module publishes on
-// window and another calls bare are discovered from the source below.
+// Globals set by classic vendor scripts. Functions published on window and called
+// bare elsewhere are discovered from the source, see availableGlobals().
 const VENDOR_GLOBALS = ['CodeMirror', 'marked', 'DOMPurify', 'Chart', 'mermaid', 'maplibregl', 'fabric', 'GIF', 'Iconify', 'jsQR', 'arguments', 'undefined'];
 
 // Already broken before this check existed. Fix and delete; never add to it.
@@ -27,6 +27,12 @@ const KNOWN = [
   'web-ui/src/legacy-desktop-bootstrap.js:renderJobsList',
   'web-ui/src/legacy-desktop-bootstrap.js:logLines',
   'web-ui/src/mobile/mobile-tasks-pages.js:tasks',
+  // Published only once the Proposals or Settings page has been opened.
+  'web-ui/src/pages/TeamsPage.js:loadProposals',
+  'web-ui/src/pages/TeamsPage.js:checkPendingProposalsBadge',
+  'web-ui/src/legacy-desktop-bootstrap.js:loadProposals',
+  'web-ui/src/legacy-desktop-bootstrap.js:checkPendingProposalsBadge',
+  'web-ui/src/legacy-desktop-bootstrap.js:refreshOpenAIModels',
 ];
 
 function assigned(node) {
@@ -51,23 +57,77 @@ function isReference(node) {
   return !ts.isImportSpecifier(parent) && !ts.isExportSpecifier(parent) && !ts.isImportClause(parent) && !ts.isNamespaceImport(parent) && !ts.isJSDocTag?.(parent);
 }
 
-export function checkWebUiNames(files = ts.sys.readDirectory(source, ['.js', '.mjs'])) {
+// `typeof name === 'function' && name()` and the if/ternary forms are safe.
+function isGuarded(node) {
+  const tested = new RegExp(`\\btypeof ${node.text.replace(/\$/g, '\\$')}\\b`);
+  for (let child = node, parent = node.parent; parent && !ts.isSourceFile(parent); child = parent, parent = parent.parent) {
+    if (ts.isTypeOfExpression(parent)) return true;
+    const condition = ts.isIfStatement(parent) && parent.thenStatement === child ? parent.expression
+      : ts.isConditionalExpression(parent) && parent.whenTrue === child ? parent.condition
+        : ts.isBinaryExpression(parent) && parent.right === child && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? parent.left : null;
+    if (condition && tested.test(condition.getText())) return true;
+  }
+  return false;
+}
+
+function publishedNames(text) {
+  const names = new Set();
+  for (const match of text.matchAll(/\b(?:window|globalThis|global)\.([\w$]+)\s*(?:\|\||\?\?)?=[^=]/g)) names.add(match[1]);
+  for (const match of text.matchAll(/Object\.assign\(\s*window\s*,\s*\{([^}]*)\}/g)) for (const part of match[1].split(',')) names.add(part.split(':')[0].trim());
+  return names;
+}
+
+// desktop-entry.js always loads these, so what they publish on window exists for
+// everyone. Any other page is loaded on demand: its globals only count for files
+// that import it. A bare call elsewhere throws until that page is opened.
+const STARTUP = ['desktop-entry.js', 'app.js', 'chat/external-agent-desktop.js', 'mobile/mobile-entry.js', 'pages/ChatPage.js'].map((file) => path.join(source, file));
+const DOCUMENTS = ['index.html', 'mobile.html'].map((file) => path.join(root, 'web-ui', file));
+
+function availableGlobals(own, startup, documents) {
+  const byPath = new Map(own.map((file) => [path.resolve(file.fileName), file]));
+  const published = new Map(own.map((file) => [file, publishedNames(file.text)]));
+  const reach = (start) => {
+    const seen = new Set();
+    const queue = [...start];
+    while (queue.length) {
+      const file = queue.pop();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      for (const statement of file.statements) {
+        const specifier = statement.moduleSpecifier?.text;
+        if (specifier?.startsWith('.')) queue.push(byPath.get(path.resolve(path.dirname(file.fileName), specifier)));
+      }
+    }
+    return seen;
+  };
+  const always = new Set(VENDOR_GLOBALS);
+  for (const file of reach(startup.map((name) => byPath.get(path.resolve(name))))) for (const name of published.get(file)) always.add(name);
+  for (const document of documents) if (ts.sys.fileExists(document)) for (const name of publishedNames(ts.sys.readFile(document))) always.add(name);
+  return (file) => {
+    let local;
+    return (name) => {
+      if (always.has(name)) return true;
+      local ??= [...reach([file])].map((reached) => published.get(reached));
+      return local.some((names) => names.has(name));
+    };
+  };
+}
+
+export function checkWebUiNames(files = ts.sys.readDirectory(source, ['.js', '.mjs']), { startup = STARTUP, documents = DOCUMENTS } = {}) {
   const program = ts.createProgram(files, {
     allowJs: true, checkJs: true, noEmit: true, strict: false, skipLibCheck: true, types: [],
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    moduleDetection: ts.ModuleDetectionKind.Force, // every file is loaded as a module, even without imports
     lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
   });
   const checker = program.getTypeChecker();
   const wanted = new Set(files.map((file) => path.resolve(file)));
   const own = program.getSourceFiles().filter((file) => wanted.has(path.resolve(file.fileName)) && !file.fileName.includes('/vendor/'));
-  const published = new Set(VENDOR_GLOBALS);
-  for (const file of own) {
-    for (const match of file.text.matchAll(/\b(?:window|globalThis|global)\.([\w$]+)\s*(?:\|\||\?\?)?=[^=]/g)) published.add(match[1]);
-    for (const match of file.text.matchAll(/Object\.assign\(\s*window\s*,\s*\{([^}]*)\}/g)) for (const part of match[1].split(',')) published.add(part.split(':')[0].trim());
-  }
+  const globalsFor = availableGlobals(own, startup, documents);
 
   const problems = [];
   for (const file of own) {
+    const isGlobal = globalsFor(file);
     const report = (node, kind) => problems.push({
       file: path.relative(root, file.fileName).split(path.sep).join('/'),
       line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, kind, name: node.text,
@@ -90,8 +150,7 @@ export function checkWebUiNames(files = ts.sys.readDirectory(source, ['.js', '.m
       }
       if (ts.isIdentifier(node) && isReference(node)) {
         const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
-        const guarded = ts.isTypeOfExpression(node.parent);
-        if (!symbol && !guarded && !published.has(node.text)) report(node, 'undefined name');
+        if (!symbol && !isGlobal(node.text) && !isGuarded(node)) report(node, 'undefined name');
         else if (symbol && assigned(node)) {
           const declaration = symbol.valueDeclaration;
           if (symbol.flags & ts.SymbolFlags.Alias) report(node, 'write to an imported binding');
