@@ -3758,7 +3758,7 @@ export function consolidateLegacyAutomatedSessions(): number {
     const stable = getSession(stableId);
     if (!Array.isArray(stable.history)) stable.history = [];
     const seen = new Set(
-      stable.history.map((m) => `${m.role} ${m.timestamp || ''} ${String(m.content || '').slice(0, 200)}`),
+      stable.history.map((m) => `${m.role}\0${m.timestamp || ''}\0${String(m.content || '').slice(0, 200)}`),
     );
 
     for (const run of runs) {
@@ -3771,7 +3771,7 @@ export function consolidateLegacyAutomatedSessions(): number {
         legacyHistory = [];
       }
       for (const msg of legacyHistory) {
-        const key = `${msg.role} ${msg.timestamp || ''} ${String(msg.content || '').slice(0, 200)}`;
+        const key = `${msg.role}\0${msg.timestamp || ''}\0${String(msg.content || '').slice(0, 200)}`;
         if (seen.has(key)) continue;
         seen.add(key);
         stable.history.push(msg);

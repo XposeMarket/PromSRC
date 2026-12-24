@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { buildMemoryTopicIndex, expandMemoryTopics, memoryTopicPointers } from './memory-topics.js';
+import { buildMemoryTopicIndex, expandMemoryTopics, memoryTopicPointers } from './memory-topic-index.js';
 import { sanitizeMemoryRecallText } from './memory-recall.js';
 import { boundRetrievalTrace } from '../../runtime/retrieval-provenance';
 import fs from 'fs';

@@ -763,6 +763,16 @@
       "seconds": 4
     },
     {
+      "name": "Verify tool handlers never import the executor",
+      "run": "npx tsx src/gateway/agents-runtime/executor-import-direction.regression.ts",
+      "seconds": 4
+    },
+    {
+      "name": "Verify no new runtime import cycles",
+      "run": "npx tsx src/import-cycles.regression.ts",
+      "seconds": 20
+    },
+    {
       "name": "Verify stale approvals expire",
       "run": "npm run test:approval-stale-expiry",
       "seconds": 1

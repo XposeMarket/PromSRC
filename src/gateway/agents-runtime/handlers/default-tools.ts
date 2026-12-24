@@ -27,7 +27,11 @@ import { formatDevVerificationSummary, resolveDevVerificationPlan, runDevVerific
 import { createFinalActionApprovalScope, grantFinalActionApproval } from '../../final-action-approvals.js';
 import { finalActionRequestRefusal } from '../../browser/inapp-final-action.js';
 import { claimBrainDreamProposalSlot, releaseBrainDreamProposalSlot } from '../../brain/brain-proposal-policy.js';
-import { inferAgentIdFromSession, inferApprovalOrigin, inferTeamNoteContext, appendAndBroadcastTeamChat, getTeamChatTargetMetadata, resolveTeammateReference, normalizeShareArtifactArgs, routeMemberProposalToManager, isProposalExecutionSession, resolveTaskForSession, resolveRestartOwningTask, getPromApplySurfacesForFiles, formatPromApplyDevChangesInstruction, executeTool } from '../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { inferAgentIdFromSession, inferApprovalOrigin, isProposalExecutionSession, resolveTaskForSession, resolveRestartOwningTask } from '../session-ownership';
+import { inferTeamNoteContext, resolveTeammateReference, normalizeShareArtifactArgs, routeMemberProposalToManager } from '../team-tool-support';
+import { appendAndBroadcastTeamChat, getTeamChatTargetMetadata } from '../capabilities/team-agent-helpers';
+import { getPromApplySurfacesForFiles, formatPromApplyDevChangesInstruction } from '../dev-edit-instructions';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 export interface DefaultToolContext extends ReturnType<typeof createWorkspaceHelpers> {
  name: string;

@@ -86,11 +86,14 @@ from coming back into `dist/`.
 |---|---|
 | Add a tool | `src/gateway/tools/defs/` (schema), `src/gateway/tool-builder.ts` (category), then one implementation: a capability executor or a `handlers/` family (next row) |
 | Change what a memory, skill, schedule, timer, background, watch, web, media, MCP or connector tool, or most agent and team tools, do | `src/gateway/agents-runtime/capabilities/` (`registry.ts` answers first; `npm run test:tool-single-owner` fails on a second copy) |
-| Change what a file, command, source, delivery, creative, browser, desktop or shopping tool does (also team_manage, dispatch_team_agent, talk_to_teammate, share_artifact) | `src/gateway/agents-runtime/handlers/`, reached from the switch in `src/gateway/agents-runtime/subagent-executor.ts` |
+| Change what a file, command, source, delivery, creative, browser, desktop or shopping tool does (also team_manage, dispatch_team_agent, talk_to_teammate, share_artifact) | `src/gateway/agents-runtime/handlers/`, reached from the switch in `src/gateway/agents-runtime/subagent-executor.ts`. Shared handler helpers live next to it, by job (`creative-tool-support.ts`, `agent-run-view.ts`, `team-tool-support.ts`, `session-ownership.ts`, `file-tool-limits.ts`). A handler that needs another tool uses `execute-tool-again.ts` and never imports the executor |
 | Add a provider | `src/providers/` (implement `LLMProvider`), register in `provider-registry.ts` |
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
+| Create or cancel a chat timer | `src/gateway/timers/timer-create.ts` (create, reads the chat), `timer-store.ts` (list, update, cancel; never imports sessions) |
+| Reach the running scheduler | `src/gateway/scheduling/cron-scheduler-instance.ts`, not `cron-scheduler.ts` |
+| Add an import between backend modules | `npx tsx src/import-cycles.regression.ts` fails on a new runtime import cycle and lists the four that remain |
 | Change recovery after restart | `src/gateway/runtime/execution-contract.ts`, `src/gateway/runtime-recovery.ts` |
 
 ## Known structural debt
