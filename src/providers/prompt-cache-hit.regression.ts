@@ -215,7 +215,7 @@ async function anthropicMidTurn() {
       : round % 3 === 0 ? [screenshot]
         : round % 5 === 0 ? [observation(1)] : [];
   const ROUNDS = 45;
-  const CALLS = 6;
+  const CALLS = 12; // more blocks per round than the lookback window
   const ROUND_BLOCKS = 1 + CALLS * 2 + 5; // thinking, calls, results, one observation
   const tools = [{ type: 'function', function: { name: 'browser', parameters: { type: 'object', properties: {} } } }];
   const originalFetch = globalThis.fetch;
@@ -238,6 +238,7 @@ async function anthropicMidTurn() {
       ];
       const entries = new Set<string>();
       let previous: string[] = [];
+      let previousEnd = 0;
       let rewrites = 0;
       for (round = 1; round <= ROUNDS; round += 1) {
         const result = await adapter.chat(messages, 'claude-opus-5-6', { think: 'high', max_tokens: 256, cacheWorkload, tools } as any);
@@ -252,10 +253,15 @@ async function anthropicMidTurn() {
         }
         let same = 0;
         while (same < previous.length && previous[same] === blocks[same]) same += 1;
-        if (previous.length - same > 2) rewrites += 1; // more than the per-turn context changed
-        assert.ok(same - read <= ROUND_BLOCKS, `${cacheWorkload} round ${round}: read ${read} of ${same} unchanged blocks`);
+        const label = `${cacheWorkload} round ${round}: read ${read} of ${same} unchanged blocks`;
+        if (same >= previousEnd) assert.ok(read >= previousEnd, `${label}, the previous request cached ${previousEnd}`);
+        else {
+          rewrites += 1;
+          assert.ok(same - read <= ROUND_BLOCKS, label);
+        }
         for (const mark of marks) entries.add(key(mark.index, mark.ttl));
         previous = blocks;
+        previousEnd = marks.at(-1)!.index + 1;
         messages.push(structuredClone(result.message));
         for (let i = 0; i < CALLS; i += 1) messages.push({ role: 'tool', tool_call_id: `t${round}_${i}`, content: `Result ${round}.${i}` });
         messages.push(...extras(round));
@@ -292,7 +298,9 @@ async function anthropicMainChatTtlRoute() {
     assert.ok(custom.includes('"cache_control"'), 'custom base URL still gets default breakpoints');
     assert.ok((await send('https://api.anthropic.com', 'interactive_main')).includes('"ttl":"1h"'), 'official host + interactive main: 1h');
     assert.ok((await send(undefined, 'interactive_main')).includes('"ttl":"1h"'), 'default (official) base URL + interactive main: 1h');
-    assert.ok((await send('https://proxy.example.test/anthropic', 'background_agent')).includes('"ttl":"1h"'), 'background TTL unchanged on custom base URLs');
+    const background = JSON.parse(await send('https://proxy.example.test/anthropic', 'background_agent'));
+    assert.equal(background.tools.at(-1).cache_control.ttl, '1h', 'background TTL unchanged on custom base URLs');
+    assert.deepEqual(flatten({ messages: background.messages }).marks.at(-1)?.ttl, '5m', 'custom base URLs get no new ttl on the rolling breakpoint');
   } finally {
     globalThis.fetch = originalFetch;
   }

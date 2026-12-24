@@ -168,11 +168,13 @@ export function prepareAnthropicContinuation(
       slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK_BYTES', CONTINUATION_STALE_IMAGE_SLACK_BYTES),
     );
     const cutoff = cutoffAfter(rounds.length);
+    // Mark where the previous request ended: a round with many parallel tool
+    // calls is longer than the 20 blocks the cache lookup scans back.
     // When this request swaps more screenshots for notes, the prefix changes at
-    // the first one. Mark the end of the round before it, so everything earlier
-    // is still read from cache, and the same spot for the next rewrite.
+    // the first one instead. Mark the end of the round before it, so everything
+    // earlier is still read from cache, and the same spot for the next rewrite.
     const previousCutoff = cutoffAfter(rounds.length - 1);
-    const marked = new Set<number>();
+    const marked = new Set<number>(cutoff > previousCutoff ? [] : [rounds.length - 1]);
     if (cutoff > previousCutoff) {
       for (const first of [previousCutoff, cutoff]) {
         let seen = 0;
@@ -222,7 +224,7 @@ export function prepareAnthropicContinuation(
     body.messages = prefix.concat(suffix);
     body.system = root.system;
     // Four breakpoints at most: the system one already covers the tools.
-    body.tools = marked.size ? root.tools?.map(withoutCacheControl) : root.tools;
+    body.tools = root.tools?.map(withoutCacheControl);
     start = prefix.length;
   }
   const stableTools = body.tools;

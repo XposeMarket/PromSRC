@@ -365,13 +365,14 @@ export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'):
   return true;
 }
 
-export function applyAnthropicStableCacheTtl(body: any, workload?: string): void {
+export function applyAnthropicStableCacheTtl(body: any, workload?: string, officialRoute = true): void {
   if (anthropicStableCacheTtl(workload) !== '1h') return;
   // Every breakpoint shares one TTL. A 1h breakpoint does not read what a 5m one
   // wrote, so mixing them re-wrote the whole turn whenever the 1h anchor moved
   // (2026-12-24: 605 of 617 mid-turn cache losses), and waits over 5 minutes
-  // (tests, workers) would drop a 5m rolling entry anyway.
-  const content = (body.messages || []).flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
+  // (tests, workers) would drop a 5m rolling entry anyway. Custom endpoints keep
+  // the default on messages, since some reject `ttl`.
+  const content = (officialRoute && body.messages || []).flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
   for (const block of [...(body.tools || []), ...(body.system || []), ...content]) {
     if (block.cache_control) block.cache_control = { type: 'ephemeral', ttl: '1h' };
   }
@@ -1088,7 +1089,8 @@ export class AnthropicAdapter implements LLMProvider {
     // which account or usage pool Anthropic applied.
     const isOAuth = !this.directConfig && !!headers['Authorization'];
     const claudeCodePreamble = { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." };
-    const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, isOAuth || isOfficialAnthropicRoute(this.directConfig));
+    const officialRoute = isOAuth || isOfficialAnthropicRoute(this.directConfig);
+    const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, officialRoute);
 
     if (system) {
       // The gateway budgets and compacts history. A character estimate cannot
@@ -1120,7 +1122,7 @@ export class AnthropicAdapter implements LLMProvider {
       throw new Error('Claude setup-token request is missing its first system block.');
     }
 
-    applyAnthropicStableCacheTtl(body, cacheWorkload);
+    applyAnthropicStableCacheTtl(body, cacheWorkload, officialRoute);
 
     // `output_config.effort` only goes to models that accept it natively
     // (nativeEffort). Manual-thinking-only models (Sonnet 4.5, Haiku 4.5,
@@ -1405,7 +1407,7 @@ export class AnthropicAdapter implements LLMProvider {
             body.messages = anthropicMessages;
             body.system = requestedSystem;
             body.tools = result.tools;
-            applyAnthropicStableCacheTtl(body, cacheWorkload);
+            applyAnthropicStableCacheTtl(body, cacheWorkload, officialRoute);
             applyAnthropicHistoryAnchor(body, anthropicStableCacheTtl(cacheWorkload));
             const notice = buildSlimRetryNotice(result);
             if (Array.isArray(body.system)) {
