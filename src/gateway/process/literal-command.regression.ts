@@ -3,8 +3,34 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 import {normalizeWorkspaceWrapperTool as normalize} from '../agents-runtime/wrapper-normalizers';
 import {classifyCommandTermination as classify} from './command-outcome';
 import {observedWindowsBatch} from './literal-command';
+import {expandSearchPaths} from './search-path-expansion';
 import {ProcessSupervisor} from './supervisor'; import {ProcessRunStore} from './store';
+// rg paths PowerShell would pass on unexpanded. Only path arguments change; patterns, globs and other commands do not.
+function checkSearchPaths(){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pm-rgpath-'));
+  try{
+    for(const f of ['src/a.ts','src/b.ts','src/b.md','src/.hidden.ts','src/my file.ts','lib/one/x.ts','lib/two/x.ts','lib/two/y.ts'])fs.mkdirSync(path.dirname(path.join(root,f)),{recursive:true}),fs.writeFileSync(path.join(root,f),'needle\n');
+    const changes:[string,string][]=[
+      ['rg -n needle src/*.ts',"rg -n needle src/a.ts src/b.ts 'src/my file.ts'"],
+      ['rg -n needle lib/{one,two}','rg -n needle lib/one lib/two'],
+      ['rg needle lib/{one,two}/x*.ts -g *.ts 2>$null | Select-Object -First 3','rg needle lib/one/x.ts lib/two/x.ts -g *.ts 2>$null | Select-Object -First 3'],
+      ['rg needle lib/*/y.ts','rg needle lib/one/y.ts lib/two/y.ts'],
+      ["cd x; $h = rg -nA 2 'a*|b{1,2}' src/a*.ts; ls src/*.ts","cd x; $h = rg -nA 2 'a*|b{1,2}' src/a.ts; ls src/*.ts"],
+      ['rg -e a* -e b src/b.*','rg -e a* -e b src/b.md src/b.ts'],
+      ['rg --files src/b.*','rg --files src/b.md src/b.ts'],
+      ['1..2 | % { rg needle src/b.* }','1..2 | % { rg needle src/b.md src/b.ts }'],
+    ];
+    for(const [typed,want] of changes)assert.equal(expandSearchPaths(typed,root),want);
+    // Patterns, option values, redirect targets, quoted or dynamic text, no match, and quoting the scanner does not model.
+    for(const same of ['rg src/*.ts','rg -n needle* src','rg -g src/*.ts needle src','rg needle src > src/*.ts','rg needle "src/*.ts"','rg needle $d/*.ts','rg needle src/*.zip','rg needle src/**/*.ts','rg needle src `\n src/*.ts',"@'\nrg needle src/*.ts\n'@",'echo rg needle src/*.ts','git add src/*.ts','rg needle src # src/*.ts','rg -r $1 needle src','rg needle \\\\host\\share\\*.ts'])assert.equal(expandSearchPaths(same,root),same);
+    if(process.platform==='win32'){
+      assert.equal(normalize('workspace_run',{action:'run',cwd:'src',command:'rg needle a*.ts'},root)!.args.command,'rg needle a.ts');
+      for(const shell of ['bash','cmd'])assert.equal(normalize('workspace_run',{action:'run',shell,command:'rg needle src/a*.ts'},root)!.args.command,'rg needle src/a*.ts');
+    }
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+}
 async function main(){
+  checkSearchPaths();
   if(process.platform!=='win32')return;
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pm-argv-')); const supervisor=new ProcessSupervisor(new ProcessRunStore(path.join(dir,'runs')));
   const args=(x:any)=>normalize('workspace_run',{action:'run',...x})!;

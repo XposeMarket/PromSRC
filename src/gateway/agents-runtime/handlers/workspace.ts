@@ -5,7 +5,7 @@ import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
-import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
+import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { runBoundedWorkspaceSearch } from './../../workspace-search';
 import { runElevatedCommand } from './../../process/elevated-command';
 import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-tracker';
@@ -787,7 +787,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const contextLines = Math.max(0, Math.min(3, Math.floor(Number(args.context ?? args.context_lines) || 0)));
         const maxResults = Math.max(1, Math.min(80, requestedMaxResults));
         const content = fs.readFileSync(filePath, 'utf-8');
-        const grep = collectGrepMatchesInText(resolvedFile.displayPath, content, matcher, {
+        const grepWith = (using: SearchMatcher) => collectGrepMatchesInText(resolvedFile.displayPath, content, using, {
           maxResults,
           contextLines,
           before: Number(args.before) || 40,
@@ -796,9 +796,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
         });
+        let grep = grepWith(matcher);
+        const alternatives = grep.totalMatches === 0 ? alternativesMatcher(matcher) : null;
+        if (alternatives) grep = grepWith(alternatives.matcher);
         const payload = {
           file: resolvedFile.displayPath,
           pattern,
+          search_note: alternatives && grep.totalMatches > 0 ? alternatives.note : undefined,
           search_mode: matcher.mode,
           match_count: grep.totalMatches,
           returned_count: grep.matches.length,
@@ -906,10 +910,11 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           }
         }
         const gitignoreRules = args.gitignore === false || args.respect_gitignore === false ? [] : readSimpleGitignore(searchDir);
-        const search = await runBoundedWorkspaceSearch({
+        const pathLookup = args.path_only === true || args.mode === 'path';
+        const searchWith = (using: SearchMatcher) => runBoundedWorkspaceSearch({
           searchDir,
           displayRoot: resolvedDir.displayPath,
-          matcher,
+          matcher: using,
           globs,
           excludes: defaultExcludes,
           gitignoreRules,
@@ -926,9 +931,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
           includeLockfiles: args.include_lockfiles === true,
-          pathOnly: args.path_only === true || args.mode === 'path',
+          pathOnly: pathLookup,
           signal: deps.abortSignal?.signal,
         });
+        let search = await searchWith(matcher);
+        const foundNothing = () => (pathLookup ? search.pathMatches.length : search.totalMatchesObserved) === 0;
+        const alternatives = foundNothing() ? alternativesMatcher(matcher) : null;
+        if (alternatives) search = await searchWith(alternatives.matcher);
         const orderedMatches = search.matches.sort(compareGrepMatches(pattern));
         const sortedMatches = orderedMatches.slice(offset, offset + maxResults);
         // Exhausted only when the walk finished with no storage/file/time cap hit.
@@ -940,6 +949,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const payload = {
           directory: resolvedDir.displayPath,
           pattern,
+          search_note: alternatives && !foundNothing() ? alternatives.note : undefined,
           search_mode: matcher.mode,
           operation: args.path_only === true || args.mode === 'path' ? 'path_lookup' : 'content_search',
           elapsed_ms: search.elapsedMs,

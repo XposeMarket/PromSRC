@@ -59,6 +59,29 @@ export function digestPollResult(resultText: unknown): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
+// Running or reading something again is progress when the answer changed: the next item of a
+// queue, a test after another fix, a file after an edit. Only these count by result. Calls that
+// create or send something return a new id every time, so a new result proves nothing there.
+export function repeatsCountByResult(toolName: string, args: unknown): boolean {
+  const name = String(toolName || '').trim();
+  if (name === 'read_file' || name === 'workspace_read') return true;
+  if (name === 'run_command') return true;
+  const a = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  return name === 'workspace_run' && String(a.action ?? 'run').trim().toLowerCase() === 'run';
+}
+
+/** Digest of a repeated call's result without run ids and timings. Counts stay: "3 failed" to "2 failed" is progress. */
+export function digestRepeatResult(resultText: unknown): string {
+  const normalized = String(resultText ?? '')
+    .replace(/\brun_[0-9a-f]+\b/gi, 'run')
+    .replace(/\belapsed(?:_ms)?=\S+/gi, '')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b/g, '#')
+    .replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b/gi, '#')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
 export function previewCanonicalToolArgs(args: unknown, maxChars = 200): string {
   return serializeCanonicalToolArgs(args).slice(0, Math.max(0, maxChars));
 }
