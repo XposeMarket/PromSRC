@@ -120,6 +120,10 @@ import { updateVoiceWorkgroupWorkerStatus } from '../voice/voice-workgroup-store
 
 // ─── Globals ──────────────────────────────────────────────────────────────────
 const pauseRequests = new Set<string>();
+
+function isWaitingForAnswer(taskId: string): boolean {
+  return loadTask(taskId)?.status === 'awaiting_user_input';
+}
 const activeRunners = new Set<string>();
 const taskAbortSignals = new Map<string, { aborted: boolean }>();  // Per-task abort signals for immediate pause
 
@@ -1720,6 +1724,9 @@ export class BackgroundTaskRunner {
       if (pauseRequests.has(task.id)) {
         return { ok: false, reason: 'Task paused by request.', detail: 'A pause request interrupted the running task.' };
       }
+      if (attempt > 0 && isWaitingForAnswer(task.id)) {
+        return { ok: false, reason: 'Task is waiting for an answer.', detail: 'The task asked a question before this attempt failed.' };
+      }
       if (abortSignal.aborted) {
         // A prior round timeout uses this flag to stop the in-flight handleChat.
         // Do not let that stale abort poison the next retry/round.
@@ -2638,6 +2645,17 @@ export class BackgroundTaskRunner {
 	        task.teamSubagent ? 'team_subagent' : task.subagentProfile ? 'background_agent' : isProposalLikeSourceSession ? 'proposal_execution' : 'background_task',
 	        liveTask.executorReasoningEffort,
       );
+
+      // A tool (talk_to_manager and friends) already paused the task on a question.
+      // That pause wins over a later error or question-shaped text in the same round,
+      // or the answer could no longer find and resume this task.
+      if (isWaitingForAnswer(taskId)) {
+        const lastText = roundOutcome.ok ? String(roundOutcome.result.text || '') : roundOutcome.detail;
+        this._persistResumeContextSnapshot(taskId, sessionId, 'aborted', lastText, 'awaiting_user_input');
+        this._broadcast('task_paused', { taskId, reason: 'awaiting_user_input' });
+        flushSession(sessionId);
+        return;
+      }
 
       if (!roundOutcome.ok) {
         if (roundOutcome.terminal && isProposalLikeSourceSessionId(sourceSessionId)) {
