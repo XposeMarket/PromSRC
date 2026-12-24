@@ -1013,6 +1013,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
             value: args.value == null ? undefined : String(args.value),
             signal: deps.abortSignal?.signal,
             sessionId,
+            guardTarget: deps.desktopSequence?.guardTarget,
           });
           return { name, args, result, error: result.startsWith('ERROR') };
         }
@@ -1023,6 +1024,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           value: args.value == null ? undefined : String(args.value),
           signal: deps.abortSignal?.signal,
           sessionId,
+          guardTarget: deps.desktopSequence?.guardTarget,
         });
         return { name, args, result, error: result.startsWith('ERROR') };
       }

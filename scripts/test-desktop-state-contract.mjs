@@ -85,11 +85,11 @@ assert.deepEqual((await runBatch(sequenceSteps, 1)).calls, ['desktop_window_type
 
 // A slow approval must not spend the 30s execution budget; slow execution must.
 const realNow = Date.now;
-for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^0\/2 steps, stopped at 1: 30s deadline reached/]]) {
+for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^1\/2 steps, stopped at 2: 30s deadline reached/]]) {
   let skew = 0;
   Date.now = () => realNow() + skew;
   try {
-    const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args, _signal, holdClock) => {
+    const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args, _signal, { holdClock }) => {
       if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
       if (approvalWait) holdClock(true);
       skew += 60_000;
@@ -97,6 +97,70 @@ for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^0\/2 
       return { result: 'Verification: confirmed' };
     });
     assert.match(outcome.result, expected);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// Approval waits: the card pauses the clock, and everything is re-checked before input.
+const desktopState = await load('dist/gateway/desktop/state.js');
+async function runWithApproval({ steps = sequenceSteps.slice(0, 2), whileOpen, parent, name = () => 'First' }) {
+  const inputs = [];
+  const rejected = [];
+  const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (_tool, args, signal, step) => {
+    if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: [{ name: name(), role: 'Edit' }] }) };
+    let settle;
+    const decided = new Promise((resolve) => { settle = resolve; });
+    const approvals = wrappers.bindSequenceApprovals(step, signal, () => {}, (id) => { rejected.push(id); settle(false); });
+    approvals.broadcastWS({ type: 'approval_created', approvalId: 'a1' });
+    approvals.broadcastWS({ type: 'approval_created', approvalId: 'a1' }); // duplicate frame
+    if (whileOpen) whileOpen(settle); else settle(true);
+    const approved = await decided;
+    approvals.broadcastWS({ type: approved ? 'approval_approved' : 'approval_denied', approvalId: 'a1' });
+    approvals.dispose();
+    const refusal = approved ? await step.beforeInput() : 'Tool approval denied';
+    if (refusal) return { result: `ERROR: ${refusal}`, error: true };
+    inputs.push(args.action);
+    return { result: 'Verification: confirmed' };
+  }, parent);
+  return { ...outcome, inputs, rejected };
+}
+assert.match((await runWithApproval({})).result, /^2\/2 steps\n/);
+const changedDuringWait = await runWithApproval({ whileOpen(settle) { desktopState.markDesktopWindowChanged(sampleWindow, 'other_chat'); settle(true); } });
+assert.match(changedDuringWait.result, /^0\/2 steps, stopped at 1: stale generation/);
+assert.deepEqual(changedDuringWait.inputs, []);
+let label = 'First';
+const expectLost = await runWithApproval({
+  steps: [{ ...sequenceSteps[0], expect: { element_name: 'First' } }, sequenceSteps[1]],
+  name: () => label,
+  whileOpen(settle) { label = 'Something else'; settle(true); },
+});
+assert.match(expectLost.result, /^0\/2 steps, stopped at 1: expect mismatch/);
+assert.deepEqual(expectLost.inputs, []);
+for (const native of [false, true]) {
+  const controller = new AbortController();
+  const parent = native ? { aborted: false, signal: controller.signal } : { aborted: false };
+  const cancelled = await runWithApproval({ parent, whileOpen() { if (native) controller.abort(); else parent.aborted = true; } });
+  assert.match(cancelled.result, /^0\/2 steps, stopped at 1: cancelled/);
+  assert.deepEqual([cancelled.inputs, cancelled.rejected], [[], ['a1']], 'cancelling closes the card and sends no input');
+}
+
+// A deadline never returns while a step can still send input.
+{
+  let skew = 0;
+  let landed = false;
+  Date.now = () => realNow() + skew;
+  try {
+    const slow = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args) => {
+      if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+      skew += 60_000;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      landed = true;
+      return { result: 'Verification: confirmed' };
+    });
+    assert.equal(landed, true);
+    assert.match(slow.result, /^1\/2 steps, stopped at 2: 30s deadline reached/, 'input that landed is counted, not reported as unsent');
   } finally {
     Date.now = realNow;
   }

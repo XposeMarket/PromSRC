@@ -638,6 +638,8 @@ export async function desktopWindowClick(
   const dispatch = await resolveDesktopDispatch(options.dispatch);
   if (dispatch.mode === 'foreground') {
     const target = await prepareWindowForBackground(selector, options.signal);
+    // A failed strong-token check is final: a recent screenshot must not vouch for a closed or replaced window.
+    if (!target.ok && selector.window_token) return desktopFailure(target.code, target.message, { selector });
     const run = () => desktopWindowClickForeground(selector, point, options, sessionId);
     const result = target.ok ? await withForegroundArbitration(target.window.handle, options.signal, run) : await run();
     return dispatch.note && !result.startsWith('ERROR') ? `${result}\nNote: ${dispatch.note}` : result;
@@ -755,7 +757,7 @@ export async function desktopWindowClickForeground(
     undefined,
     options.modifier,
     `${resolvedPoint.point.sourceNote} [${shortWindowLabel(prep.window)}]`,
-    { mode: options.verify, coordinateSpace: resolvedPoint.point.coordinateSpace, windowHandle: prep.window.handle },
+    { mode: options.verify, coordinateSpace: resolvedPoint.point.coordinateSpace, windowHandle: prep.window.handle, signal: options.signal },
   );
   const clickedAt = performance.now();
   if (!result.startsWith('ERROR')) markDesktopWindowChanged(prep.window, 'window_click');

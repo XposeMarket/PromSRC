@@ -470,9 +470,38 @@ function validateSequence({ window_token, steps }: Fields): string | undefined {
   }
 }
 
+/** Checks a sequence attaches to one dispatched call. Input steps carry all three. */
+export interface DesktopSequenceStep {
+  /** Stop the 30s clock while a person decides on an approval card. */
+  holdClock(held: boolean): void;
+  /** Runs after any approval and before input. Returns a reason to refuse. */
+  beforeInput?(): Promise<string | undefined>;
+  /** Classifies the control actually resolved, not the selector the model wrote. */
+  guardTarget?(intent: string): string | undefined;
+}
+type SequenceCancellation = { aborted: boolean; signal?: AbortSignal };
+
+/** Tie one step's approval cards to the sequence: they pause its clock and are rejected if it is cancelled. */
+export function bindSequenceApprovals(step: DesktopSequenceStep, signal: AbortSignal, forward: (event: any) => void, reject: (approvalId: string) => void) {
+  const open = new Set<string>();
+  const rejectOpen = () => { for (const id of [...open]) reject(id); };
+  signal.addEventListener('abort', rejectOpen);
+  return {
+    broadcastWS(event: any) {
+      const id = String(event?.approvalId || '');
+      if (event?.type === 'approval_created' && id) open.add(id);
+      else if (event?.type === 'approval_approved' || event?.type === 'approval_denied') open.delete(id);
+      step.holdClock(open.size > 0);
+      forward(event);
+      if (signal.aborted) rejectOpen();
+    },
+    dispose: () => signal.removeEventListener('abort', rejectOpen),
+  };
+}
+
 /** Dispatch ordinary wrapper calls, never input primitives or approval grants. */
 export async function runDesktopWindowSequence(args: Fields,
-  dispatch: (tool: string, input: Fields, signal: AbortSignal, holdClock: (held: boolean) => void) => Promise<{ result: string; error?: boolean }>, parent?: AbortSignal) {
+  dispatch: (tool: string, input: Fields, signal: AbortSignal, step: DesktopSequenceStep) => Promise<{ result: string; error?: boolean }>, parent?: SequenceCancellation) {
   const invalid = validateSequence(args);
   if (invalid) return { error: true, result: invalid };
   let deadline = Date.now() + 30_000;
@@ -480,41 +509,39 @@ export async function runDesktopWindowSequence(args: Fields,
   const cancel = () => controller.abort();
   let timer = setTimeout(cancel, 30_000);
   let heldAt = 0;
-  // Time a person spends on a step's approval card is not execution time.
+  let waited = false;
+  let finished = false;
   const holdClock = (held: boolean) => {
-    if (held === !!heldAt) return;
+    if (finished || held === !!heldAt) return;
     clearTimeout(timer);
-    if (held) { heldAt = Date.now(); return; }
+    if (held) { heldAt = Date.now(); waited = true; return; }
     deadline += Date.now() - heldAt;
     heldAt = 0;
     timer = setTimeout(cancel, Math.max(0, deadline - Date.now()));
   };
-  parent?.addEventListener('abort', cancel, { once: true });
+  // Most callers cancel through a plain `aborted` flag, not a native signal.
+  const watch = setInterval(() => { if (parent?.aborted || parent?.signal?.aborted) cancel(); }, 100);
   const token = args.window_token;
   const statuses: Fields[] = [];
   let state: Fields | undefined;
   let stopped = '';
   let completed = 0;
   function checkTime() {
-    if (parent?.aborted) throw new Error('cancelled');
+    if (parent?.aborted || parent?.signal?.aborted) throw new Error('cancelled');
     if (controller.signal.aborted || Date.now() >= deadline) throw new Error('30s deadline reached');
   }
-  async function call(input: Fields) {
+  async function call(input: Fields, checks: Omit<DesktopSequenceStep, 'holdClock'> = {}) {
     checkTime();
     const wait = input.action === 'wait_for_change';
-    const pending = dispatch(wait ? 'desktop_screen' : 'desktop_window', wait
+    // Always wait for the handler to settle: returning early could let input land after the result.
+    const response = await dispatch(wait ? 'desktop_screen' : 'desktop_window', wait
       ? { action: input.action, timeout_ms: Math.min(input.timeout_ms ?? 3000, deadline - Date.now()) }
-      : { ...input, window_token: token }, controller.signal, holdClock);
-    checkTime();
-    let abort!: () => void;
-    const interrupted = new Promise<never>((_, reject) => {
-      abort = () => reject(new Error(parent?.aborted ? 'cancelled' : '30s deadline reached'));
-      controller.signal.addEventListener('abort', abort, { once: true });
-    });
-    const response = await Promise.race([pending, interrupted]).finally(() => controller.signal.removeEventListener('abort', abort));
-    checkTime();
+      : { ...input, window_token: token }, controller.signal, { holdClock, ...checks });
     const text = response.result.trim();
-    if (response.error || !text || /^ERROR/i.test(text)) throw new Error(text.split('\n')[0].slice(0, 180) || 'handler failed');
+    if (response.error || !text || /^ERROR/i.test(text)) {
+      checkTime(); // An interrupted handler reports its own error; name the real cause.
+      throw new Error(text.split('\n')[0].replace(/^ERROR:\s*/i, '').slice(0, 180) || 'handler failed');
+    }
     if (/^Verification:\s*(failed|likely_noop|uncertain|no_visible_change|not_checked)|"(?:verified|text_landed|input_reached_editable_control)":\s*false/im.test(text)) throw new Error('verification failed');
     if (wait && !text.startsWith('Screen changed')) throw new Error('change wait timed out');
     const body = text.replace(/^Note:.*\r?\n/, '');
@@ -542,6 +569,9 @@ export async function runDesktopWindowSequence(args: Fields,
       const normalized = normalizeDesktopWrapperTool('desktop_window', input);
       const semantic = normalized?.name === 'desktop_accessibility_action';
       let target: Fields | undefined;
+      const meetsExpectation = (nodes: Fields[]) => !expect || nodes.some((n: Fields) =>
+        (!expect.element_name || n.name === expect.element_name) && (!expect.role || n.role === expect.role) &&
+        (!expect.text || [n.name, n.value].some(v => typeof v === 'string' && v.includes(expect.text))));
       if (expect || input.state_id) {
         const tree = await call({ action: 'accessibility_state', state_id: input.state_id, compact: false });
         if (tree?.window_token !== token || !Array.isArray(tree.nodes)) throw new Error('stale accessibility state');
@@ -549,19 +579,36 @@ export async function runDesktopWindowSequence(args: Fields,
           target = tree.nodes.find((n: Fields) => n.element_id === input.element_id);
           if (!target) throw new Error('stale element');
         }
-        if (expect && !(target ? [target] : tree.nodes).some((n: Fields) =>
-          (!expect.element_name || n.name === expect.element_name) && (!expect.role || n.role === expect.role) &&
-          (!expect.text || [n.name, n.value].some(v => typeof v === 'string' && v.includes(expect.text))))) throw new Error('expect mismatch');
+        if (!meetsExpectation(target ? [target] : tree.nodes)) throw new Error('expect mismatch');
       }
-      const intent = buildUiActionIntent([target?.name, target?.automation_id, input.element_name, input.automation_id, expect?.element_name, expect?.text]);
-      // The risk taxonomy recognizes window clicks, not the semantic handler alias.
-      const risk = classifyFinalActionTarget({ surface: 'desktop', toolName: semantic ? 'desktop_window_click' : normalized?.name || 'desktop_wait_for_change', intent });
-      if (risk.level === 'handoff') throw new Error('manual handoff required');
-      if (finalActionApprovalId(args) || finalActionApprovalId(input) || risk.level !== 'ordinary') throw new Error(`step ${completed + 1} needs approval, call it on its own`);
+      const needsApproval = `step ${completed + 1} needs approval, call it on its own`;
+      const guardTarget = (intent: string) => {
+        // The risk taxonomy recognizes window clicks, not the semantic handler alias.
+        const risk = classifyFinalActionTarget({ surface: 'desktop', toolName: semantic ? 'desktop_window_click' : normalized?.name || 'desktop_wait_for_change', intent });
+        return risk.level === 'handoff' ? 'manual handoff required' : risk.level === 'ordinary' ? undefined : needsApproval;
+      };
+      const refusal = finalActionApprovalId(args) || finalActionApprovalId(input) ? needsApproval
+        : guardTarget(buildUiActionIntent([target?.name, target?.automation_id, input.element_name, input.automation_id, expect?.element_name, expect?.text]));
+      if (refusal) throw new Error(refusal);
       if (semantic && !target && !input.element_name && !input.automation_id) throw new Error('missing semantic target');
       checkGeneration();
       state = undefined;
-      await call({ ...input, verify: 'strict' });
+      waited = false;
+      const beforeInput = async () => {
+        try {
+          checkTime();
+          checkGeneration();
+          if (waited && expect) {
+            // The screen may have moved on while the approval card was open.
+            const live = await call({ action: 'accessibility_state', compact: false });
+            const nodes: Fields[] = live?.window_token === token && Array.isArray(live.nodes) ? live.nodes : [];
+            if (!meetsExpectation(target ? nodes.filter(n => n.role === target!.role && n.automation_id === target!.automation_id) : nodes)) return 'expect mismatch';
+            checkGeneration();
+          }
+        } catch (error) { return error instanceof Error ? error.message : 'check failed'; }
+        return undefined;
+      };
+      await call({ ...input, verify: 'strict' }, { beforeInput, guardTarget });
       if (input.action === 'wait_for_change') checkGeneration();
       baseline = generation(); // A successful input invalidates its own prior snapshot.
       statuses.push({ action: input.action, status: 'ok' });
@@ -575,8 +622,9 @@ export async function runDesktopWindowSequence(args: Fields,
     if (completed < args.steps.length) statuses.push({ action: args.steps[completed].action, status: 'stopped' });
     if (!state && !parent?.aborted && !controller.signal.aborted) state = await readState().catch(() => undefined);
   } finally {
+    finished = true;
     clearTimeout(timer);
-    parent?.removeEventListener('abort', cancel);
+    clearInterval(watch);
   }
   const summary = `${completed}/${args.steps.length} steps${stopped ? `, stopped at ${Math.min(completed + 1, args.steps.length)}: ${stopped}` : ''}`;
   return { error: !!stopped, result: `${summary}\n${JSON.stringify({ steps: statuses, state })}` };
