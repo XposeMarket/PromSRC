@@ -47,9 +47,18 @@ async function main(): Promise<void> {
   const realFetch = globalThis.fetch;
   const realTimeout = AbortSignal.timeout;
   const waits: number[] = [];
-  globalThis.fetch = (async () => { throw new Error('offline fixture'); }) as typeof fetch;
-  AbortSignal.timeout = (ms: number) => { waits.push(ms); return new AbortController().signal; };
+  const waitOf = new WeakMap<AbortSignal, number>();
   try {
+    AbortSignal.timeout = (ms: number) => {
+      const { signal } = new AbortController();
+      waitOf.set(signal, ms);
+      return signal;
+    };
+    // Only DuckDuckGo counts: a multi search also calls any engine this machine has keys for.
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      if (String(url).includes('duckduckgo.com')) waits.push(waitOf.get(init?.signal as AbortSignal) ?? 0);
+      throw new Error('offline fixture');
+    }) as typeof fetch;
     for (const name of ['web_search', 'web_search_single', 'web_search_multi']) {
       waits.length = 0;
       await webMediaCapabilityExecutor.execute({
