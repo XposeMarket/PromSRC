@@ -24,5 +24,30 @@ if (process.argv[2] !== '--fixture') {
     const result = applyChatSteer({sessionId, message:'isolated steer',source},()=>null,{notifyWaiters:false});
     assert.equal(result.status,200); assert.equal(getSession(sessionId).history.find(row=>row.role==='user').channel,expected,source);
   }
-  console.log('PASS durable steer channels: phone voice, desktop voice, phone queue and unknown source'); process.exit(0);
+  console.log('PASS durable steer channels: phone voice, desktop voice, phone queue and unknown source');
+  (async () => {
+    // A steer sent from another chat is saved and labelled in the target chat.
+    const { touchSession } = require('../src/gateway/session');
+    const { listLiveRuntimes, consumePendingRuntimeSteersForSession } = require('../src/gateway/live-runtime-registry');
+    const ops = require('../src/gateway/threads/thread-ops');
+    ops.setThreadSteerDelivery((body, internal) => applyChatSteer(body, () => null, internal));
+    touchSession('fixture_sender', { channel:'web', title:'Sender chat' });
+    touchSession('fixture_target', { channel:'web', title:'Target chat' });
+    for (const id of ['fixture_sender', 'fixture_target']) require('../src/gateway/session').flushSession(id);
+    registerLiveRuntime({ kind:'main_chat', sessionId:'fixture_target', label:'fixture' });
+    const args = { action:'steer', session_id:'fixture_target', message:'peer says hi' };
+    const out = await ops.executePrometheusThreadOps('fixture_sender', args, {});
+    assert.equal(out.ok, true);
+    const rows = getSession('fixture_target').history.filter(row => row.role === 'user');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].content, 'peer says hi');
+    assert.equal(rows[0].channelLabel, 'peer_thread');
+    assert.equal(rows[0].workflowLabel, 'Message from Sender chat');
+    const runtime = listLiveRuntimes().find(item => item.sessionId === 'fixture_target');
+    const steers = consumePendingRuntimeSteersForSession('fixture_target', 16, runtime.id);
+    assert.equal(steers.length, 1, 'the model still receives it exactly once');
+    assert.equal(steers[0].requiresWorkerResponse, true);
+    assert.equal(ops.buildPrometheusThreadLinksArtifact(args, out).items[0].message, 'peer says hi');
+    console.log('PASS peer thread steer is visible in both chats'); process.exit(0);
+  })().catch(error => { console.error(error); process.exit(1); });
 }

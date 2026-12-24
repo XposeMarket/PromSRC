@@ -8193,6 +8193,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       const incomingUserTurn = {
         role: 'user',
         channelLabel: payload.channelLabel,
+        workflowLabel: payload.workflowLabel,
         timestamp: ts,
         body: { text, attachments },
         content: text,

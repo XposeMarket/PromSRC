@@ -1555,7 +1555,7 @@ import {
   formatScheduleMemoryForPrompt,
 } from '../scheduling/schedule-memory';
 import { BackgroundTaskRunner } from '../tasks/background-task-runner';
-import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../threads/thread-ops';
+import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps, setThreadSteerDelivery } from '../threads/thread-ops';
 import {
   addVoiceWorkgroupWorker,
   createVoiceWorkgroup,
@@ -2128,6 +2128,7 @@ registerDispatchVoiceRoutes(router, requireSafeSessionParam);
 registerEmailComposerRoutes(router);
 
 registerSteerRoutes(router, { getMainChatStream });
+setThreadSteerDelivery((body, internal) => applyChatSteer(body, getMainChatStream, internal));
 export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   isBusy: (sid) => reconcileMainChatTurn(sid).active || mainChatTurnCoordinator.isActive(sid),
   steer: (body) => applyChatSteer(body, getMainChatStream),

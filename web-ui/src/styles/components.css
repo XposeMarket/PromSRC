@@ -7311,6 +7311,7 @@ body.creative-editor-on #canvas-creative-shell.creative-studio-shell,
 .thread-link-label { font-size: 11px; font-weight: 750; opacity: .58; }
 .thread-link-copy strong { font-size: 13px; line-height: 1.35; }
 .thread-link-copy small { font-size: 11px; opacity: .55; }
+.thread-link-card.has-message small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.4; opacity: .8; }
 .thread-link-open { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-size: 12px; font-weight: 650; opacity: .62; }
 .thread-link-open span { font-size: 19px; line-height: 1; }
 [data-theme="dark"] .thread-link-card { background: #181818; border-color: #2e2e2e; }
