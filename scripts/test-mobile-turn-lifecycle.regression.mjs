@@ -352,7 +352,7 @@ async function runLoop(reader, timers, { idleMs = MOBILE_STREAM_IDLE_TIMEOUT_MS,
 
 // drawer wiring (source contract)
 {
-  const en = pages.slice(pages.indexOf('async function enrichMobileSessionGroupsForDrawer('), pages.indexOf('function _startMobileNewChat('));
+  const en = pages.slice(pages.indexOf('async function enrichMobileSessionGroupsForDrawer(')).split('\n}\n')[0];
   assert.match(en, /_applyMobileStaleRunReconcile\(status\.activeSessionIds\)/, 'enrich reconciles instead of re-seeding all local busy runs');
   assert.doesNotMatch(en, /Object\.entries\(__pmChat\.activeRuns \|\| \{\}\)\.filter\(\(\[, run\]\) => run\?\.busy\)/);
   assert.match(pages, /_clearMobileLiveRunForSession\(sid\)/);

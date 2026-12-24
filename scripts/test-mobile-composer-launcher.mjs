@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveMobileKeyboardComposerTop } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { resolveMobileKeyboardComposerTop } from '../web-ui/src/mobile/chat/composer/placement.js';
 import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

@@ -3,7 +3,6 @@
   "capturedFrom": "7e1a22dc4",
   "maxNewModuleBytes": 472009,
   "maxChatFeatureModuleBytes": 150000,
-  "maxMobileRendererContextDependencies": 124,
   "legacySurfaces": {
     "web-ui/src/pages/ChatPage.js": 60000,
     "web-ui/src/mobile/mobile-pages.js": 60000,

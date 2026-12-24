@@ -3,7 +3,7 @@ import { readPageSource } from './lib/page-source.cjs';
 
 const read = (file) => readPageSource(file).replace(/\r\n/g, '\n');
 const pages = read('web-ui/src/mobile/mobile-pages.js');
-const renderer = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
+const renderer = read('web-ui/src/mobile/chat/messages/image-generation.js').replace(/^export /gm, '') + '\n\n// Chat rich-message\n' + read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const desktop = read('web-ui/src/pages/ChatPage.js');
 const voice = read('web-ui/src/mobile/mobile-voice-page.js');
 const css = read('web-ui/src/styles/mobile.css');

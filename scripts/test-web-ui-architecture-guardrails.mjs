@@ -25,7 +25,6 @@ const CODE_OWNED_LEGACY_CEILINGS = Object.freeze({
 // Keep an explicit code-owned cap so subsequent unreviewed growth still fails.
 const CODE_OWNED_NEW_MODULE_CEILING = 472009;
 const CODE_OWNED_CHAT_FEATURE_MODULE_CEILING = 150000; // features/chat/, pages/chat/ and mobile/chat/
-const CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING = 124;
 
 if (baseline.version !== 3) failures.push(`architecture baseline version must be 3 (received ${baseline.version})`);
 for (const [relativePath, ceiling] of Object.entries(CODE_OWNED_LEGACY_CEILINGS)) {
@@ -41,9 +40,6 @@ if (Number(baseline.maxNewModuleBytes) > CODE_OWNED_NEW_MODULE_CEILING) {
 }
 if (Number(baseline.maxChatFeatureModuleBytes) > CODE_OWNED_CHAT_FEATURE_MODULE_CEILING) {
   failures.push(`chat feature module JSON ceiling ${baseline.maxChatFeatureModuleBytes} exceeds code-owned ceiling ${CODE_OWNED_CHAT_FEATURE_MODULE_CEILING}`);
-}
-if (Number(baseline.maxMobileRendererContextDependencies) > CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING) {
-  failures.push(`mobile renderer context JSON ceiling ${baseline.maxMobileRendererContextDependencies} exceeds code-owned ceiling ${CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING}`);
 }
 
 function bytes(relativePath) {
@@ -127,18 +123,8 @@ walk(path.join(root, 'web-ui', 'src'));
 
 const mobileRendererPath = path.join(root, 'web-ui', 'src', 'mobile', 'mobile-chat-renderer-runtime.js');
 const mobileRendererSource = fs.readFileSync(mobileRendererPath, 'utf8');
-const contextMatch = mobileRendererSource.match(/const\s*\{([\s\S]*?)\}\s*=\s*context\s*\|\|\s*\{\}/);
-if (!contextMatch) {
-  failures.push('web-ui/src/mobile/mobile-chat-renderer-runtime.js: runtime context boundary was not found');
-} else {
-  const dependencyCount = contextMatch[1].split(',').map((value) => value.trim()).filter(Boolean).length;
-  const configured = Math.min(
-    Number(baseline.maxMobileRendererContextDependencies || CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING),
-    CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING,
-  );
-  if (dependencyCount > configured) {
-    failures.push(`web-ui/src/mobile/mobile-chat-renderer-runtime.js: context grew to ${dependencyCount} dependencies (ratchet ${configured})`);
-  }
+if (/\bcontext\b\s*(?:\|\||\?\.|\.)/.test(mobileRendererSource.replace(/\/\/[^\n]*/g, ''))) {
+  failures.push('web-ui/src/mobile/mobile-chat-renderer-runtime.js: import what it needs from mobile/chat/ instead of taking a context object');
 }
 
 for (const required of [
@@ -162,4 +148,3 @@ for (const [relativePath, maxBytes] of Object.entries(baseline.legacySurfaces ||
 }
 console.log(`- new JS/CSS module ceiling: ${maxNewModuleBytes} bytes`);
 console.log(`- chat feature JS/CSS module ceiling: ${maxChatFeatureModuleBytes} bytes`);
-console.log(`- mobile renderer context ceiling: ${baseline.maxMobileRendererContextDependencies} dependencies`);

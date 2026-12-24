@@ -55,6 +55,10 @@ function _makeProcessEntry(type, text, extra = null) {
   };
 }
 
+export function mobileCompactionEventAction(evt) {
+  return String(evt?.action || evt?.name || evt?.toolName || evt?.extra?.action || evt?.extra?.toolName || '').trim().toLowerCase();
+}
+
 export function _mobileCompactionStatusFromText(value) {
   const text = String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (/^(?:context|thread) compacted\b/.test(text)) return 'compacted';
