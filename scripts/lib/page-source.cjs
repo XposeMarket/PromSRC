@@ -4,11 +4,12 @@
 // setters read as plain assignments and outside imports are merged. Any other
 // file is returned as is.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { fileURLToPath } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 
 // page file -> folder that holds its feature modules
-const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat', 'pages/SettingsPage.js': 'settings' };
+const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat', 'pages/SettingsPage.js': 'settings', 'mobile/mobile-pages.js': 'chat' };
 
 const IMPORT = /^import\s+(?:([\w$]+)\s+from\s+|\*\s+as\s+([\w$]+)\s+from\s+|\{([^}]*)\}\s+from\s+)?'([^']+)';[^\S\n]*\n?/gm;
 const SETTER = /^export function (\w+)\(value\) \{ return \(([\w$]+) = value\); \}\n/gm;
@@ -88,4 +89,33 @@ function readPageModuleWithHooks(input, hooks) {
   return extra ? `${text}\n${extra}` : text;
 }
 
-module.exports = { readPageModuleWithHooks, readPageSource };
+// Load one web UI module in Node with stand-ins for the parts of the page it uses.
+// Names found in `stubs`, and everything imported from `stubbedPaths` (files or folders), come from
+// `stubs` (undefined when absent); other imports load the real module.
+async function importWithStubs(input, stubs, stubbedPaths) {
+  const file = path.resolve(input instanceof URL || String(input).startsWith('file:') ? fileURLToPath(input) : String(input));
+  const absolute = (spec) => (spec.startsWith('.') ? pathToFileURL(path.resolve(path.dirname(file), spec)).href : spec);
+  const paths = stubbedPaths.map((spec) => path.resolve(path.dirname(file), spec));
+  const key = `__stubs_${process.pid}_${stubCount += 1}`;
+  globalThis[key] = stubs;
+  const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+    .replace(/^import\s+\{([^}]*)\}\s+from\s+'([^']+)';/gm, (_, list, spec) => {
+      const entries = list.split(',').map((part) => part.trim()).filter(Boolean).map((part) => part.split(/\s+as\s+/));
+      const stubbed = ([name, local = name]) => local in stubs || paths.some((stubbed) => path.resolve(path.dirname(file), spec).startsWith(stubbed));
+      const real = entries.filter((entry) => !stubbed(entry)).map((entry) => entry.join(' as '));
+      const fake = entries.filter(stubbed).map(([name, local = name]) => local);
+      return [real.length ? `import { ${real.join(', ')} } from '${absolute(spec)}';` : '', fake.length ? `const { ${fake.join(', ')} } = globalThis.${key};` : ''].filter(Boolean).join('\n');
+    })
+    .replace(/\bimport\('(\.[^']+)'\)/g, (_, spec) => `import('${absolute(spec)}')`);
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'web-ui-stubs-'));
+  const copy = path.join(folderPath, `${path.basename(file, '.js')}.mjs`);
+  try {
+    fs.writeFileSync(copy, text);
+    return await import(pathToFileURL(copy).href);
+  } finally {
+    fs.rmSync(folderPath, { recursive: true, force: true });
+  }
+}
+let stubCount = 0;
+
+module.exports = { importWithStubs, readPageModuleWithHooks, readPageSource };

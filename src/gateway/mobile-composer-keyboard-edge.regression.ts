@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const file = path.resolve(__dirname, '../../web-ui/src/mobile/mobile-chat-page-runtime.js');
+const file = path.resolve(__dirname, '../../web-ui/src/mobile/chat/composer/placement.js');
 const src = readFileSync(file, 'utf-8').replace(/\r\n/g, '\n');
 const start = src.indexOf('export function resolveMobileKeyboardComposerTop(');
 const end = src.indexOf('\n}\n', start);

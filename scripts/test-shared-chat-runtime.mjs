@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {
   acquireChatRuntime,
@@ -241,7 +240,7 @@ console.log('Shared chat runtime behavioral tests passed.');
 // Exercise the UI routing without posting approval decisions.
 {
   const desktop = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
-  const mobile = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+  const mobile = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
   const extract = (source, name) => {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));
     assert.ok(start >= 0, name);

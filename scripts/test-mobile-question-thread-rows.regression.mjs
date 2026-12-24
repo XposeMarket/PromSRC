@@ -4,9 +4,9 @@
 // the whole row). After connection trouble, result-only tool frames rendered
 // "Tool completed" (Raul, 2026-11-05).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 globalThis.window = globalThis.window || {};
 
@@ -206,7 +206,7 @@ assert.match(render({ ...questionOnly(), questionRequest: { id: 'q1', status: 'a
 }
 
 // Source contracts for DOM-bound modules.
-const src = (rel) => fs.readFileSync(path.resolve(rel), 'utf8');
+const src = (rel) => readPageSource(path.resolve(rel));
 const pages = src('web-ui/src/mobile/mobile-pages.js');
 const runtime = src('web-ui/src/mobile/mobile-chat-page-runtime.js');
 const rendererRuntime = src('web-ui/src/mobile/mobile-chat-renderer-runtime.js');

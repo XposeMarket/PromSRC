@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const css = read('web-ui/src/styles/mobile-composer-stack.css');
 const generatedCss = read('generated/public-web-ui/static/styles/mobile-composer-stack.css');
 const mobileCss = read('web-ui/src/styles/mobile.css');
@@ -26,9 +26,8 @@ assert.equal(generatedRenderer, renderer, 'generated mobile chat renderer must m
 assert.doesNotMatch(dataBase, /stylesheet|mobile-composer-stack|mobile-liquid-glass/, 'data base must stay free of route stylesheet installation');
 assert.match(owners, /chat:\s*Object\.freeze\(\[[\s\S]*?mobile-composer-stack\.css/, 'chat must own the composer-stack stylesheet');
 assert.match(owners, /ensureMobileChatStyles\(\)/, 'chat route must expose an explicit stylesheet owner entry point');
-assert.match(pages, /import \{ ensureMobileChatStyles \} from '\.\/mobile-style-owners\.js';/, 'chat renderer must import its stylesheet owner');
-// ensureMobileChatStyles() activation moved from mobile-pages.js into the chat page runtime.
 const chatPageRuntime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
+assert.match(chatPageRuntime, /import \{ ensureMobileChatStyles \} from '\.\/mobile-style-owners\.js';/, 'chat page must import its stylesheet owner');
 assert.match(chatPageRuntime, /ensureMobileChatStyles\(\);/, 'chat renderer must activate its stylesheet owner');
 
 for (const token of [

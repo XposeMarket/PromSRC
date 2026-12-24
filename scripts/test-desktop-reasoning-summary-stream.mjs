@@ -11,8 +11,8 @@ const desktopGenerated = [
 ].join('\n');
 const desktopCss = fs.readFileSync(new URL('../web-ui/src/styles/components.css', import.meta.url), 'utf8');
 const desktopGeneratedCss = fs.readFileSync(new URL('../generated/public-web-ui/static/styles/components.css', import.meta.url), 'utf8');
-const mobile = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
-const mobileGenerated = fs.readFileSync(new URL('../generated/public-web-ui/static/mobile/mobile-pages.js', import.meta.url), 'utf8');
+const mobile = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
+const mobileGenerated = readPageSource(new URL('../generated/public-web-ui/static/mobile/mobile-pages.js', import.meta.url));
 const legacySplit = /if \(isDesktopProgressNarration\(chunk\)\) setDesktopLiveProgressNarration\(streamState, chunk, (appendLiveTrace|appendTrace)\);\s*else appendDesktopReasoningSummary\(streamState, chunk, \1\);/g;
 assert.equal([...desktop.matchAll(legacySplit)].length, 0);
 assert.equal([...desktopGenerated.matchAll(legacySplit)].length, 0);

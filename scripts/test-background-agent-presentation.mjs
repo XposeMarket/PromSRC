@@ -6,12 +6,12 @@ import { mergeBackgroundReasoningSummary } from '../web-ui/src/background-stream
 import { foldMobileReasoningSummaryGroups, mobileReasoningSummaryTitle } from '../web-ui/src/mobile/mobile-reasoning-summary-fold.js';
 import { applyToolActivityEvent, coalesceToolActivityEntries, renderToolActivityEntry, toolActivitySummary } from '../web-ui/src/tool-activity.js';
 import { normalizeBackgroundAgentWork, resolveBackgroundAgentIdentity } from '../web-ui/src/features/chat/core/background-agent-work.js';
-import { readPageSource } from './lib/page-source.cjs';
+import { _hasPendingImageGeneration } from '../web-ui/src/mobile/chat/messages/image-generation.js';
+import { importWithStubs, readPageSource } from './lib/page-source.cjs';
 
 const testStorage = new Map();
 globalThis.localStorage = { getItem: key => testStorage.get(key) ?? null, setItem: (key, value) => testStorage.set(key, String(value)), removeItem: key => testStorage.delete(key) };
 globalThis.window = { addEventListener() {}, localStorage: globalThis.localStorage };
-const { createMobileChatRendererRuntime } = await import('../web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const { loadToolActivityFeature } = await import('../web-ui/src/features/chat/optional/tool-activity-runtime.js');
 await loadToolActivityFeature();
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -23,8 +23,8 @@ const appendTrace = (message, type, text, options = {}) => {
 const mobileSummary = { _nowTime: () => '12:00', _appendMobileStreamingText: (a, b) => a + b };
 vm.createContext(mobileSummary);
 vm.runInContext(extract('web-ui/src/mobile/mobile-pages.js', ['_setMobileLiveProgressNarration', '_handleMobileReasoningSummaryDelta']), mobileSummary);
-const runtime = createMobileChatRendererRuntime({
-  ICONS: {}, _formatTimeAgo: () => '', _formatMobileWorkDuration: value => `${value}ms`,
+const runtime = (await importWithStubs(new URL('../web-ui/src/mobile/mobile-chat-renderer-runtime.js', import.meta.url), {
+  _hasPendingImageGeneration, ICONS: {}, _formatTimeAgo: () => '', _formatMobileWorkDuration: value => `${value}ms`,
   _isMobileVoiceTraceTurn: () => false, _mobileWorkflowTransitionLabel: () => '',
   _renderMobileVoiceWorkgroup: () => '', _renderMobileChatErrorPresentation: () => '',
   _mobileWorkflowTraceEntriesForMessage: message => message.liveTraceEntries || [],
@@ -63,7 +63,7 @@ const runtime = createMobileChatRendererRuntime({
   appendFinalResponseDelta: (text, chunk) => text + chunk,
   reconcileFinalResponse: (_, text) => text,
   _nowTime: () => '12:00', escapeHtml,
-});
+}, ['./chat/', './mobile-shell.js', './mobile-model-badge.js', './mobile-feedback.js'])).createMobileChatRendererRuntime();
 
 // Full assignments must survive every partial status/replay update, including
 // cold hydration from durable work and more than one spawn in a recovery batch.

@@ -49,7 +49,7 @@ assert.match(mobileChatRuntime, /_reconcileMobileBackgroundAgentSideThread\(side
 assert.match(mobileChatRuntime, /_mobileChatRendererInvoke\('backgroundDetailRecord'/, 'cold background detail records must use the chat renderer runtime');
 assert.match(mobileChatRenderer, /function _mobileBackgroundAgentDetailRecord[\s\S]{0,1400}buildMessage\(storedRecord\)/, 'cold background detail records must become renderable agent messages');
 assert.match(mobileChatRenderer, /_mergeMobileProcessEntries,/, 'the extracted renderer must receive the shared mobile process-entry merger');
-assert.match(mobile, /"_mergeMobileProcessEntries": \{ enumerable: true, get: \(\) => _mergeMobileProcessEntries \}/, 'mobile runtime context must wire the shared process-entry merger into the chat renderer');
+assert.match(mobileChatRenderer, /import \{[^}]*\b_mergeMobileProcessEntries\b[^}]*\} from '\.\/chat\/trace\/process-entries\.js';/, 'the chat renderer must import the shared process-entry merger from its owner');
 assert.match(mobileChatRuntime, /if \(!lane\) \{[\s\S]{0,600}_hydrateMobileBackgroundSpawnLane\(/, 'background detail refresh must rebuild a missing in-memory lane');
 assert.match(mobileChatRuntime, /if \(!session && refreshedLane\?\.bgSessionId\)/, 'background detail refresh must hydrate the durable session after status recovery');
 assert.match(mobileSubagent, /if \(!localSseActive\) liveMsg = null;/, 'WS history notifications must not erase an SSE-owned live subagent bubble');

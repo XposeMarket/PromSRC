@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const js = fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-pages.js'), 'utf8');
+const js = readPageSource(path.join(root, 'web-ui/src/mobile/mobile-pages.js'));
 const css = fs.readFileSync(path.join(root, 'web-ui/src/styles/mobile.css'), 'utf8') + fs.readFileSync(path.join(root, 'web-ui/src/styles/mobile-message-edit.css'), 'utf8');
 
 assert.ok(!js.includes('function _renderMobileUserEditComposer('), 'unused inline editor removed; composer-edit browser test covers active editor');

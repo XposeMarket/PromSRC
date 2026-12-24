@@ -6,7 +6,7 @@ import { readPageSource } from './lib/page-source.cjs';
 const router = readChatRouterSource();
 const desktop = readPageSource('web-ui/src/pages/ChatPage.js');
 const mobile = [
-  fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'),
+  readPageSource('web-ui/src/mobile/mobile-pages.js'),
   fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8'),
 ].join('\n');
 
