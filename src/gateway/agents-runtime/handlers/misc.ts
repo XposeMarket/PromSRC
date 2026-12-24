@@ -2,7 +2,6 @@ import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
 import { execFile } from 'child_process';
-import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -22,7 +21,6 @@ import { type ToolResult } from './../../tool-builder';
 import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../../session';
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
-import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
 import { appendEntityEvent, listEntities, readEntity, writeEntity } from './../../business/entity-store';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, devServerProcesses, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, executeTool } from './../subagent-executor';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
@@ -1504,14 +1502,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
       case 'start_process': {
         const rawCmd = String(args.command || '').trim();
         if (!rawCmd) return { name, args, result: 'command is required', error: true };
-        if (!isTerminalFirstWorkspaceMode(getConfig().getConfig()) && looksLikeNativeFileToolBypass(rawCmd)) {
-          return {
-            name,
-            args,
-            result: 'Blocked: this looks like an ad hoc shell/Python/Node/PowerShell file edit. Use native file tools instead. Use start_process for dev servers, watchers, long builds, and interactive CLIs.',
-            error: true,
-          };
-        }
         const normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         let commandCwd: { cwd: string; displayCwd: string };
         try {

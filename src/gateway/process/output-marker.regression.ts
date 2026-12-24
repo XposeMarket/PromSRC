@@ -36,6 +36,11 @@ async function main(): Promise<void> {
     assert.equal(failed.error, true, failed.result);
     assert.match(failed.result, /exit 3/);
     assert.ok(!failed.extra?.outputMatched);
+
+    // Shell commands may write workspace files; native edit tools are preferred, not required.
+    const wrote = await run({ action: 'run', command: 'echo done > written.txt', timeout_ms: 20000 });
+    assert.ok(!wrote.error, wrote.result);
+    assert.ok(fs.existsSync(path.join(workspace, 'written.txt')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }

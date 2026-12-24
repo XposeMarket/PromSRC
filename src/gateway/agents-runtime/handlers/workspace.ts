@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
 import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { getConfig } from './../../../config/config';
@@ -11,7 +10,6 @@ import { runElevatedCommand } from './../../process/elevated-command';
 import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-tracker';
 import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe } from './../../dev-source-patchset';
 import { classifyCommandTermination } from './../../process/command-outcome';
-import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, FILE_TOOL_TREE_INLINE_LIMIT_CHARS, trimReturnedFileLine, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, coerceBatchFileList, executeTool } from './../subagent-executor';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 import { processWaitBudget } from '../../process/bounded-wait';
@@ -1778,14 +1776,6 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         if (deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) return { name, args, result: 'Cancelled before command launch.', error: true };
         const rawCmd = (args.command || '').trim();
         if (!rawCmd) return { name, args, result: 'command is required', error: true };
-        if (!isTerminalFirstWorkspaceMode(getConfig().getConfig()) && looksLikeNativeFileToolBypass(rawCmd)) {
-          return {
-            name,
-            args,
-            result: 'Blocked: this looks like an ad hoc shell/Python/Node/PowerShell file edit. Use native workspace wrappers instead: workspace_read(action:"stats"/"read"/"grep") first, then workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines"/"write"/"create"/"append") or workspace_edit(action:"patchset"). Use workspace_run for tests, builds, git/status, package installs, diagnostics, or transformations the file tools cannot perform.',
-            error: true,
-          };
-        }
         const cmd = rawCmd.toLowerCase();
         if (/\b(playwright|npx\s+playwright|npm\s+exec\s+playwright|pnpm\s+exec\s+playwright|yarn\s+playwright)\b[\s\S]*\binstall\b/.test(cmd)) {
           return {
