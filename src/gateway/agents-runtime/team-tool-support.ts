@@ -1,8 +1,7 @@
 /** Team context and argument handling for the team tools the executor answers itself. */
 import path from 'path';
 import { getAgentById } from '../../config/config';
-import { listManagedTeams, getManagedTeam, appendTeamChat } from '../teams/managed-teams';
-import { parseTeamMemberRoomSessionId, parseTeamMemberDirectSessionId } from '../teams/team-member-room';
+import { appendTeamChat } from '../teams/managed-teams';
 
 const getTeamDispatchRuntime = () => require('../teams/team-dispatch-runtime') as typeof import('../teams/team-dispatch-runtime');
 export const getBgAgentResults = () => getTeamDispatchRuntime()._bgAgentResults;
@@ -11,67 +10,7 @@ export const buildTeamDispatchTaskLazy: typeof import('../teams/team-dispatch-ru
   return buildTeamDispatchTask(...args);
 };
 
-export function inferTeamNoteContext(sessionId: string): {
-  teamId: string;
-  authorType: 'manager' | 'subagent';
-  authorId: string;
-  conversationMode: 'manager' | 'member_room' | 'member_direct' | 'dispatch';
-} | null {
-  const sid = String(sessionId || '');
-  if (sid.startsWith('team_coord_')) {
-    const teamId = sid.replace(/^team_coord_/, '').trim();
-    return teamId ? { teamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' } : null;
-  }
-  if (sid.startsWith('team_dm_manager_')) {
-    const match = sid.match(/^team_dm_manager_(.+?)___THREAD___(.+)$/);
-    const teamId = String(match?.[1] || '').trim();
-    return teamId ? { teamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' } : null;
-  }
-  const roomSession = parseTeamMemberRoomSessionId(sid);
-  if (roomSession) {
-    return {
-      teamId: roomSession.teamId,
-      authorType: 'subagent',
-      authorId: roomSession.agentId,
-      conversationMode: 'member_room',
-    };
-  }
-  const directSession = parseTeamMemberDirectSessionId(sid);
-  if (directSession) {
-    return {
-      teamId: directSession.teamId,
-      authorType: 'subagent',
-      authorId: directSession.agentId,
-      conversationMode: 'member_direct',
-    };
-  }
-  if (sid.startsWith('team_dispatch_')) {
-    const stripped = sid.replace(/^team_dispatch_/, '');
-    const idx = stripped.lastIndexOf('_');
-    const agentId = idx > 0 ? stripped.slice(0, idx) : stripped;
-    const team = listManagedTeams().find((t: any) => Array.isArray(t.subagentIds) && t.subagentIds.includes(agentId));
-    if (team) return { teamId: team.id, authorType: 'subagent', authorId: agentId, conversationMode: 'dispatch' };
-  }
-  // Fallback: dispatched members can run under task/background session ids that
-  // do not carry the team_dispatch_ prefix. The dispatch runtime always binds a
-  // runtime actor with teamId + agentId, so use it. Without this, talk_to_manager,
-  // talk_to_teammate and share_artifact failed with "only works inside a team
-  // subagent session" for dispatched members (Teams Gauntlet 2026-10-06).
-  try {
-    const { getRuntimeActorContext } = require('../runtime-actor');
-    const actor = getRuntimeActorContext(sid);
-    const actorTeamId = String(actor?.teamId || '').trim();
-    const actorAgentId = String(actor?.agentId || '').trim();
-    if (actorTeamId && actorAgentId) {
-      if (actor?.kind === 'manager') return { teamId: actorTeamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' };
-      const team = getManagedTeam(actorTeamId) as any;
-      if (team && Array.isArray(team.subagentIds) && team.subagentIds.includes(actorAgentId)) {
-        return { teamId: actorTeamId, authorType: 'subagent', authorId: actorAgentId, conversationMode: 'dispatch' };
-      }
-    }
-  } catch { /* runtime actor lookup is best-effort */ }
-  return null;
-}
+export { inferTeamNoteContext } from './capabilities/team-agent-helpers';
 
 /**
  * Resolve a teammate reference (id, display name, or a sloppy variant such as
