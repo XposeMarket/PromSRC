@@ -17,6 +17,7 @@ import {
   startGatewayRestartQueueRunner,
   toQueuedRestartContext,
   readPendingWakeups,
+  maxQuietWaitMs,
 } from './gateway-restart-queue';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-queue-'));
@@ -65,6 +66,14 @@ const startQuiet = evaluateQueuedRestart({ runtimes: [{ ...running('x'), status:
 assert.deepEqual([startQuiet.fire, startQuiet.quietSince], [false, 100]);
 assert.equal(evaluateQueuedRestart({ runtimes: [], quietSince: 100, now: 110, quietMs: 10 }).fire, true);
 assert.equal(evaluateQueuedRestart({ runtimes: [{ ...running('x'), abortRequestedAt: 1 }], quietSince: 100, now: 111, quietMs: 10 }).fire, true);
+
+// 4b. Wait limit: running turns are carried from carryAt on, and only when all of them can be.
+const busyGateway = { runtimes: [running('x')], quietSince: null, quietMs: 10, carryAt: 100 };
+assert.equal(evaluateQueuedRestart({ ...busyGateway, now: 99, canCarry: () => true }).fire, false);
+assert.equal(evaluateQueuedRestart({ ...busyGateway, now: 100, canCarry: () => true }).fire, true);
+assert.equal(evaluateQueuedRestart({ ...busyGateway, now: 100, canCarry: () => false }).fire, false);
+assert.equal(evaluateQueuedRestart({ ...busyGateway, now: 100, carryAt: undefined, canCarry: () => true }).fire, false);
+assert.deepEqual(['', 'x', '-1', '0', '5000'].map((v) => maxQuietWaitMs({ PROMETHEUS_RESTART_QUIET_WAIT_MS: v } as any)), [900_000, 900_000, 900_000, 0, 5000]);
 
 // 5. A record from a previous process is stale (not draining) and wakes its requesters once on boot.
 const stale = { ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1 };
@@ -194,8 +203,21 @@ async function runnerScenario(): Promise<void> {
   assert.equal(calls[0].queuedRestart.requesters[0].sessionId, 'chat_r');
   if (count() === 1) await sleep(1200);
   assert.equal(count(), 2, 'failed attempt stays queued and retries');
-  assert.equal(readPendingGatewayRestart(), null, 'successful fire removes the record');
+  assert.equal(readPendingGatewayRestart()?.ranAsQueued, true, 'the record survives until the restart is accepted');
+  assert.match(describePendingGatewayRestart([]), /is running now/);
   runner.stop();
+  // The next process finds the record: one follow-up, whether or not the restart context was written.
+  const left = readPendingGatewayRestart()!;
+  for (const restartCtx of [null, calls[1]]) {
+    timers.length = 0;
+    fs.writeFileSync(file, JSON.stringify({ ...left, gatewayPid: process.pid + 1 }));
+    setGatewayRestartQueueStateDir(() => dir);
+    const neverAgain = { ...timerDeps, restartStillNeeded: () => true };
+    assert.equal(scheduleQueuedRestartContinuations(restartCtx, neverAgain), 1);
+    assert.equal(scheduleQueuedRestartContinuations(restartCtx, neverAgain), 0, 'no duplicate follow-up');
+    assert.match(timers[0].instruction, /queued has now run/);
+    assert.equal(readPendingGatewayRestart(), null, 'a restart that ran is not adopted and run again');
+  }
 
   // Restart that resolves without the process exiting (spawn/handoff failure) is restored.
   queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_s', reason: 's', requestedAt: 6 } });
@@ -214,6 +236,45 @@ async function runnerScenario(): Promise<void> {
   assert.match(String(restored?.lastError), /still running/);
   runner2.stop();
   clearPendingGatewayRestart();
+
+  // Continuous work never leaves a quiet moment (2026-12-24: 94 and 145+ min).
+  // After the wait limit the restart carries the running turns, or keeps waiting.
+  queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_w', reason: 'w', requestedAt: 1 } });
+  let carryable = false;
+  const firedAt: number[] = [];
+  const queuedAt = Date.now();
+  const busyRunner = startGatewayRestartQueueRunner({
+    listRuntimes: () => [running('chat_long', 'Main chat')],
+    restart: async () => { firedAt.push(Date.now()); return 'handoff_aborted'; },
+    canCarryRunningTurns: (ctx) => { assert.equal(ctx.queuedRestart?.firedByQueue, true); return carryable; },
+    maxQuietWaitMs: 2000,
+    tickMs: 500,
+    quietMs: 0,
+    acceptanceMs: 700,
+  });
+  const until = async (test: () => boolean, what: string): Promise<void> => {
+    const deadline = Date.now() + 8000;
+    while (!test()) { assert.ok(Date.now() < deadline, `timed out: ${what}`); await sleep(20); }
+  };
+  await sleep(3000);
+  assert.equal(firedAt.length, 0, 'a turn that cannot be carried is never interrupted');
+  carryable = true;
+  await until(() => firedAt.length === 1, 'restart carries the running turn');
+  assert.ok(firedAt[0] - queuedAt >= 2000, 'not before the wait limit');
+  assert.equal(isGatewayRestartDrainActive(), true, 'scheduled runs stay held during the attempt');
+  // A chat that queues during the attempt joins the restored request; nobody is dropped.
+  queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_late', reason: 'l', requestedAt: 2 } });
+  await until(() => !!readPendingGatewayRestart()?.lastError, 'failed attempt restored');
+  assert.deepEqual(readPendingGatewayRestart()?.requesters.map((r) => r.sessionId), ['chat_w', 'chat_late']);
+  assert.equal(readPendingGatewayRestart()?.ranAsQueued, undefined);
+  await until(() => firedAt.length === 2, 'retried');
+  assert.ok(firedAt[1] - firedAt[0] >= 2000, 'a failed attempt waits a full limit before carrying turns again');
+  // Cancelled during the attempt: the failed attempt must not bring it back.
+  assert.ok(clearPendingGatewayRestart());
+  await sleep(1300);
+  assert.equal(readPendingGatewayRestart(), null, 'cancelled restart stays cancelled');
+  assert.equal(firedAt.length, 2);
+  busyRunner.stop();
 
   // A gateway draining after a warm handoff leaves the replacement's queue alone:
   // it neither fires it nor wakes its requesters and deletes it as stale.

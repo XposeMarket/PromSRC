@@ -693,6 +693,14 @@ export function startHandoffSyntheticRuntimeFixture(): void {
   const { registerLiveRuntime, updateLiveRuntimeCheckpoint, finishLiveRuntime } = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
   const count = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_SEVEN === '1' ? 7 : 1;
   for (let index = 0; index < count; index++) startOne(index ? `-${index}` : '');
+  // Queued-restart e2e: the runtime above keeps this gateway busy the whole time.
+  if (process.env.PROMETHEUS_HANDOFF_SYNTHETIC_QUEUE_RESTART === '1' && process.env.PROMETHEUS_HOT_RESTART !== '1') {
+    const { queueGatewayRestart } = require('./gateway-restart-queue') as typeof import('./gateway-restart-queue');
+    queueGatewayRestart({
+      ctx: { reason: 'manual', timestamp: Date.now(), summary: 'queued handoff e2e' },
+      requester: { sessionId: 'default', reason: 'queued handoff e2e', requestedAt: Date.now() },
+    });
+  }
   function startOne(suffix: string): void {
   const abortSignal = { aborted: false as boolean, reason: undefined as string | undefined };
   const startedAt = Date.now();

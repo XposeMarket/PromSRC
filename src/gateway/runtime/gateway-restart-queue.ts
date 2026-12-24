@@ -5,7 +5,9 @@
  * active, leaving the caller to poll with timers. Instead the request is now
  * persisted here, the gateway enters drain mode (scheduled/heartbeat/brain/timer
  * runs are held so the gateway can actually go quiet), and a small runner fires
- * the restart once no runtime has been active for a short stable window. After
+ * the restart once no runtime has been active for a short stable window. Under
+ * continuous work that moment may never come, so after a bounded wait it fires
+ * through a warm handoff instead, provided every running turn can be carried. After
  * boot, each requesting chat receives one automatic follow-up turn via the
  * existing main-chat timer runner, so the caller never has to poll.
  */
@@ -27,7 +29,11 @@ export interface PendingGatewayRestart {
   ctx: RestartContext;
   requesters: QueuedRestartRequester[];
   lastError?: string;
-  /** Set on a record kept only to retry post-boot wake-ups for a restart that already ran. */
+  /**
+   * Set while the restart runs. The record outlives the attempt, so a crash
+   * before the restart context is written still wakes the requesters, and a
+   * cancel or a new requester during the attempt is not lost.
+   */
   ranAsQueued?: boolean;
   /**
    * Set when a later gateway process took over a stale record because the
@@ -165,6 +171,8 @@ export function toQueuedRestartContext(ctx: RestartContext): RestartContext {
     taskOriginatingSessionId: _taskOrigin,
     taskInitiatedTool: _taskTool,
     forwardedToPid: _forwarded,
+    forwardedFromHandoff: _fromHandoff,
+    queueRequester: _requester,
     ...rest
   } = ctx as RestartContext & Record<string, any>;
   return { ...rest, suppressStandaloneRestartMessage: true };
@@ -185,7 +193,8 @@ export function queueGatewayRestart(input: {
     const requesters = existing.requesters.filter((entry) => entry.sessionId !== input.requester.sessionId);
     // A re-request without a continuation keeps the earlier one instead of wiping it.
     requesters.push({ ...input.requester, continuation: input.requester.continuation || previous?.continuation });
-    const pending: PendingGatewayRestart = { ...existing, ctx: mergeContexts(existing.ctx, ctx), requesters, lastError: undefined };
+    // ranAsQueued is dropped: a restart already under way does not cover this request.
+    const pending: PendingGatewayRestart = { ...existing, ctx: mergeContexts(existing.ctx, ctx), requesters, lastError: undefined, ranAsQueued: undefined };
     persist(pending);
     return { pending, merged: true };
   }
@@ -261,15 +270,34 @@ export function activeRestartBlockers(
 const describeRuntime = (runtime: RestartRuntime): string =>
   `${String(runtime.label || runtime.kind || 'running').slice(0, 80)} [${runtime.sessionId || 'unknown session'}]`;
 
-/** Pure decision step: fire only after the gateway has been quiet for `quietMs`. */
+const DEFAULT_MAX_QUIET_WAIT_MS = 15 * 60_000;
+
+/** How long a queued restart waits for quiet before it may carry running turns. 0 = wait for quiet forever. */
+export function maxQuietWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = String(env.PROMETHEUS_RESTART_QUIET_WAIT_MS ?? '').trim();
+  const value = Number(raw);
+  return raw && Number.isFinite(value) && value >= 0 ? value : DEFAULT_MAX_QUIET_WAIT_MS;
+}
+
+/**
+ * Pure decision step: fire once the gateway has been quiet for `quietMs`, or
+ * from `carryAt` on when every running turn can be carried through a warm
+ * handoff. (2026-12-24: one turn after another held two restarts for 94 and
+ * 145+ minutes without a single quiet moment.)
+ */
 export function evaluateQueuedRestart(input: {
   runtimes: RestartRuntime[];
   quietSince: number | null;
   now: number;
   quietMs: number;
+  carryAt?: number;
+  canCarry?: () => boolean;
 }): { blockers: RestartRuntime[]; quietSince: number | null; fire: boolean } {
   const blockers = activeRestartBlockers(input.runtimes);
-  if (blockers.length) return { blockers, quietSince: null, fire: false };
+  if (blockers.length) {
+    const fire = input.carryAt !== undefined && input.now >= input.carryAt && input.canCarry?.() === true;
+    return { blockers, quietSince: null, fire };
+  }
   const quietSince = input.quietSince ?? input.now;
   return { blockers, quietSince, fire: input.now - quietSince >= input.quietMs };
 }
@@ -278,7 +306,7 @@ export function queuedRestartMessage(pending: PendingGatewayRestart, blockers: R
   return [
     `Restart queued (${pending.id}${merged ? ', merged into the already-queued restart' : ''}).`,
     `${blockers.length} other active turn(s) are running: ${blockers.map(describeRuntime).join(', ')}.`,
-    'The gateway restarts automatically as soon as it is quiet. Until then new scheduled, heartbeat, brain and timer runs are held so it can drain; in-flight work finishes normally.',
+    'The gateway restarts automatically as soon as it is quiet. If it stays busy, it restarts after a bounded wait once every running turn can finish on the old gateway process. Until then new scheduled, heartbeat, brain and timer runs are held; in-flight work finishes normally either way.',
     'After the restart, this chat gets one automatic follow-up turn (with your continuation, if you passed one).',
     'Do NOT set timers or poll for this. End your turn now. Use gateway_restart action:"status" to check it or action:"cancel" to cancel it.',
   ].join(' ');
@@ -290,6 +318,7 @@ export function describePendingGatewayRestart(runtimes: RestartRuntime[], now: n
   if (!isPendingRestartOwnedByThisProcess(pending)) {
     return `A queued restart (${pending.id}) belongs to a previous gateway process; it is resolved on the next boot pass.`;
   }
+  if (pending.ranAsQueued) return `Gateway restart ${pending.id} is running now.`;
   const blockers = activeRestartBlockers(runtimes);
   const waitedMin = Math.round((now - pending.createdAt) / 60_000);
   return [
@@ -335,7 +364,7 @@ export function buildQueuedRestartContinuation(input: {
       sessionId,
       instruction: [
         input.ranAsQueued
-          ? `The gateway restart you queued has now run (reason: ${input.reason}). It waited about ${waitedMin} min for the gateway to go quiet, and the new gateway process has booted.`
+          ? `The gateway restart you queued has now run (reason: ${input.reason}). It waited about ${waitedMin} min, and the new gateway process has booted.`
           : `The gateway restarted before your queued restart fired (reason queued: ${input.reason}), so a new gateway process is already running; the queued restart was dropped as no longer needed.`,
         continuations.length
           ? `Continue with: ${continuations.join(' Then: ')}`
@@ -462,6 +491,10 @@ export function startGatewayRestartQueueRunner(deps: {
   /** Resolves with lifecycle's RestartOutcome (unknown here to keep the queue decoupled). */
   restart: (ctx: RestartContext) => Promise<unknown>;
   isHandoffDraining?: () => boolean;
+  /** True when restarting with this context keeps every running turn alive. */
+  canCarryRunningTurns?: (ctx: RestartContext) => boolean;
+  /** Wait for quiet this long before carrying running turns. 0 = never carry. */
+  maxQuietWaitMs?: number;
   /** Retries wake-up delivery for a stale/undelivered record (throttled to every 30s). */
   deliverContinuations?: () => void;
   tickMs?: number;
@@ -472,17 +505,22 @@ export function startGatewayRestartQueueRunner(deps: {
   const tickMs = Math.max(500, deps.tickMs ?? 3_000);
   const quietMs = Math.max(0, deps.quietMs ?? 10_000);
   const acceptanceMs = Math.max(100, deps.acceptanceMs ?? 120_000);
+  const quietWaitMs = Math.max(0, deps.maxQuietWaitMs ?? maxQuietWaitMs());
   let quietSince: number | null = null;
+  /** After a failed attempt, do not carry running turns again before this. */
+  let carryNotBefore = 0;
   let firing = false;
   let lastDeliveryAttempt = 0;
   const restoreFailed = (pending: PendingGatewayRestart, message: string): void => {
     const lastError = message.slice(0, 400);
-    console.warn(`[restart-queue] Queued restart ${pending.id} failed; keeping it queued: ${lastError}`);
-    // Never clobber a newer request queued meanwhile; just annotate it.
-    const current = readPendingGatewayRestart();
-    persist(current && current.id !== pending.id ? { ...current, lastError } : { ...pending, lastError });
     quietSince = null;
+    carryNotBefore = Date.now() + quietWaitMs;
     firing = false;
+    // Cancelled during the attempt (and perhaps queued anew): leave it that way.
+    const current = readPendingGatewayRestart();
+    if (current?.id !== pending.id) return;
+    console.warn(`[restart-queue] Queued restart ${pending.id} failed; keeping it queued: ${lastError}`);
+    persist({ ...current, ranAsQueued: undefined, lastError });
   };
   const tick = async (): Promise<void> => {
     if (firing) return;
@@ -497,21 +535,27 @@ export function startGatewayRestartQueueRunner(deps: {
       lastDeliveryAttempt = Date.now();
       try { deps.deliverContinuations(); } catch (error: any) { console.warn(`[restart-queue] Wake-up retry failed: ${error?.message || error}`); }
     }
-    if (!owned) { quietSince = null; return; }
+    if (!owned || !pending) { quietSince = null; return; }
     const now = Date.now();
-    const decision = evaluateQueuedRestart({ runtimes: deps.listRuntimes(), quietSince, now, quietMs });
-    quietSince = decision.quietSince;
-    lastBlockers = decision.blockers.map(describeRuntime);
-    if (!decision.fire || !pending) return;
-    firing = true;
-    persist(null);
     const ctx: RestartContext = {
       ...pending.ctx,
       timestamp: now,
       previousSessionId: pending.ctx.previousSessionId || pending.requesters[0]?.sessionId,
-      queuedRestart: { id: pending.id, requestedAt: pending.createdAt, requesters: pending.requesters },
+      queuedRestart: { id: pending.id, requestedAt: pending.createdAt, requesters: pending.requesters, firedByQueue: true },
     };
-    console.log(`[restart-queue] Gateway quiet for ${Math.round(quietMs / 1000)}s; running queued restart ${pending.id}.`);
+    const decision = evaluateQueuedRestart({
+      runtimes: deps.listRuntimes(), quietSince, now, quietMs,
+      carryAt: quietWaitMs > 0 ? Math.max((pending.adoptedAt || pending.createdAt) + quietWaitMs, carryNotBefore) : undefined,
+      canCarry: () => deps.canCarryRunningTurns?.(ctx) === true,
+    });
+    quietSince = decision.quietSince;
+    lastBlockers = decision.blockers.map(describeRuntime);
+    if (!decision.fire) return;
+    firing = true;
+    persist({ ...pending, ranAsQueued: true });
+    console.log(decision.blockers.length
+      ? `[restart-queue] Gateway still busy after ${Math.round((now - pending.createdAt) / 60_000)} min; running queued restart ${pending.id} while ${decision.blockers.length} turn(s) finish on the old process.`
+      : `[restart-queue] Gateway quiet for ${Math.round(quietMs / 1000)}s; running queued restart ${pending.id}.`);
     try {
       const outcome = await deps.restart(ctx);
       if (outcome === 'handoff_aborted' || outcome === 'spawn_failed') {

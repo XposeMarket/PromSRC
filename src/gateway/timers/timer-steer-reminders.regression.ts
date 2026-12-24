@@ -21,9 +21,13 @@ async function waitFor(test: () => boolean, what: string, timeoutMs = 3000): Pro
 }
 
 async function main(): Promise<void> {
-  const store = { ...await import('./timer-store'), ...await import('./timer-create') };
-  const { MainChatTimerRunner } = await import('./timer-runner');
-  const registry = await import('../live-runtime-registry');
+  // require(): tsx import() would give the runner and this file separate registry instances.
+  const store = {
+    ...require('./timer-store') as typeof import('./timer-store'),
+    ...require('./timer-create') as typeof import('./timer-create'),
+  };
+  const { MainChatTimerRunner } = require('./timer-runner') as typeof import('./timer-runner');
+  const registry = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
   const { buildChatSteerContextBlock } = await import('../routes/chat/voice/narrator');
 
   const past = () => new Date(Date.now() - 1000);
@@ -180,6 +184,21 @@ async function main(): Promise<void> {
     h.runner.stop();
     h.consume(['ev_1']);
     assert.equal(statusOf(t.id), 'completed', 'stop() must keep the delivery listener');
+    h.runner.dispose();
+  }
+
+  // 7c. The chat's turn still runs on the previous gateway: the timer waits, then runs once.
+  {
+    const h = harness({ steerable: false });
+    const t = store.createMainChatTimer({ sessionId: 'chat_carried', instruction: 'Verify the restart', dueAt: past() });
+    assert.ok(registry.upsertRemoteLiveRuntime(4242, { id: 'rt_carried', kind: 'main_chat', label: 'Main chat', sessionId: 'chat_carried', startedAt: 1, status: 'running' }));
+    await h.runner.tick();
+    assert.equal(h.turns.length, 0, 'no second turn beside the carried one');
+    registry.dropRemoteLiveRuntimesForHost(4242);
+    await h.runner.tick();
+    await waitFor(() => statusOf(t.id) === 'completed', 'follow-up after the carried turn');
+    await h.runner.tick();
+    assert.equal(h.turns.length, 1);
     h.runner.dispose();
   }
 
