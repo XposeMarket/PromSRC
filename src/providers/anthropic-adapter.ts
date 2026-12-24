@@ -301,18 +301,23 @@ function canCarryCacheControl(block: any): boolean {
  * timers and steers may not be stored as user messages. Every turn then
  * re-wrote the whole conversation (2026-12-09: 200-280k tokens per turn start
  * in long chats). Every request of a turn carries the anchor at the same
- * position, which keeps it fresh, and the next turn's anchor sits a few blocks
- * later, inside Anthropic's lookback window, so prior history is read back.
+ * position, which keeps it fresh (a screenshot rewrite may need that slot for
+ * one request), and the next turn's anchor sits a few blocks later, inside
+ * Anthropic's lookback window, so prior history is read back.
  *
  * Applied to the final assembled body. Never mutates stored replay blocks,
  * never exceeds 4 breakpoints, and never orders a 1h entry after a 5m one.
  */
 export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'): boolean {
   const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
-  // Injected [SYSTEM: ...] user messages only count when no earlier real input
-  // exists; otherwise browser/desktop turns moved the anchor every tool round.
+  // Stored history carries no tool calls, so the first one marks this turn.
+  // User messages after it (steers, media observations, background results)
+  // arrived mid-turn and must not move the anchor.
+  const firstToolCall = messages.findIndex(message => message?.role === 'assistant'
+    && Array.isArray(message.content) && message.content.some((block: any) => block?.type === 'tool_use'));
+  // Injected [SYSTEM: ...] user messages only count when no earlier real input exists.
   let inputIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
+  for (let i = (firstToolCall > 0 ? firstToolCall : messages.length) - 1; i >= 0; i -= 1) {
     if (!isUserInputMessage(messages[i])) continue;
     if (inputIndex < 0) inputIndex = i;
     if (!isInjectedSystemUserMessage(messages[i])) { inputIndex = i; break; }
@@ -362,9 +367,12 @@ export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'):
 
 export function applyAnthropicStableCacheTtl(body: any, workload?: string): void {
   if (anthropicStableCacheTtl(workload) !== '1h') return;
-  // Cache hierarchy is tools -> system -> messages. Longer TTLs must come first.
-  // Both stable breakpoints use 1h; per-turn context/history remains 5m.
-  for (const block of [...(body.tools || []), ...(body.system || [])]) {
+  // Every breakpoint shares one TTL. A 1h breakpoint does not read what a 5m one
+  // wrote, so mixing them re-wrote the whole turn whenever the 1h anchor moved
+  // (2026-12-24: 605 of 617 mid-turn cache losses), and waits over 5 minutes
+  // (tests, workers) would drop a 5m rolling entry anyway.
+  const content = (body.messages || []).flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
+  for (const block of [...(body.tools || []), ...(body.system || []), ...content]) {
     if (block.cache_control) block.cache_control = { type: 'ephemeral', ttl: '1h' };
   }
 }

@@ -91,7 +91,7 @@ async function main() {
         assert.equal(body.tools.at(-1).cache_control.ttl, ttl);
         assert.equal(body.system.find((block: any) => block.cache_control).cache_control.ttl, ttl);
         assert.equal(body.messages.at(-1).content.at(-1).cache_control, undefined, 'outgoing context block uncached');
-        assert.equal(body.messages.at(-1).content.at(-2).cache_control.ttl, undefined, 'rolling history stays 5m');
+        assert.equal(body.messages.at(-1).content.at(-2).cache_control.ttl, ttl, 'rolling history shares the stable TTL');
         assert.equal(JSON.stringify(body).split(VOLATILE_TURN_CONTEXT_HEADER).length - 1, 1);
         assert.ok(JSON.stringify(body).split('cache_control').length - 1 <= 4);
       }
