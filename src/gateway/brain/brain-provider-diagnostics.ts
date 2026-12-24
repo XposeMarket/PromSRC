@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getBrainDir } from './brain-state';
 import type { BrainJobKind, BrainJobUsageRecord } from './brain-usage';
+import { envInt } from '../../runtime/env-number';
 
 /**
  * Bounded provider diagnostics for Brain runs.
@@ -320,11 +321,6 @@ export function readBrainProviderDiagnosticRecords(): BrainProviderDiagnosticRec
     }
   }
   return records;
-}
-
-function envInt(name: string, fallback: number, minimum: number, maximum: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value))) : fallback;
 }
 
 /**
