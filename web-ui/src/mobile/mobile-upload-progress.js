@@ -1,6 +1,5 @@
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
-import { mobileGatewayFetch, pinMobileGatewayFetch } from './mobile-api.js';
 import { newUploadId, shouldChunkUpload } from '../features/chat/core/chunked-upload.js';
 
 export function buildMessageWithAttachments(text, files, uploadNote) {
@@ -27,8 +26,11 @@ export const uploadStatusText = (sessionId) => active.get(sessionId)?.text || ''
 /** True while a send is uploading, before the gateway knows about its turn. */
 export const isSendUploading = (sessionId) => !!active.get(sessionId)?.direct;
 
+// The page's paired-gateway requests, set by createMobileUploads.
+let transport = {};
+
 /** Requests for one gateway only. Switching gateways mid-upload must never redirect the file. */
-export function uploadFetchFor(gatewayId, pin = pinMobileGatewayFetch, fetch = mobileGatewayFetch) {
+export function uploadFetchFor(gatewayId, { pin, fetch } = transport) {
   try { return pin(gatewayId); } catch { /* not paired: the same check, made on every request */ }
   return (path, options) => {
     if (window.__pmMobileActiveGatewayId !== gatewayId) throw Object.assign(new Error('This chat’s gateway changed.'), { status: 400 });
@@ -254,7 +256,8 @@ export async function resumeUploadSend(gatewayId, sessionId, send, wasAccepted =
 }
 
 // Progress and Stop for attachment uploads, before a gateway turn exists.
-export function createMobileUploads({ send, isShown, setStatus }) {
+export function createMobileUploads({ send, isShown, setStatus, pin, fetch }) {
+  transport = { pin, fetch };
   async function run(sessionId, files, options = {}) {
     if (!files.length) return { results: [], stopped: false };
     if (!files.some((f) => !f.base64 && shouldChunkUpload(f.file))) options = { ...options, quiet: true };
@@ -286,7 +289,7 @@ export function createMobileUploads({ send, isShown, setStatus }) {
       if (stopped) throw new Error('Upload stopped. Your message was not queued.');
       return results;
     },
-    start: (sessionId, files, fetch) => run(sessionId, files, { fetch, controller: new AbortController(), direct: true }),
+    start: (sessionId, files, gatewayId) => run(sessionId, files, { fetch: uploadFetchFor(gatewayId), controller: new AbortController(), direct: true }),
     stop(sessionId) {
       const controller = active.get(sessionId)?.controller;
       controller?.abort();

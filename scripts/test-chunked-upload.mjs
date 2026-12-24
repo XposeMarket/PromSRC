@@ -211,22 +211,22 @@ async function recoveryChecks() {
     // Switching gateways after the first piece: the new one gets nothing.
     window.__pmMobileActiveGatewayId = 'A';
     const hits = [];
-    const bound = m.uploadFetchFor('A', () => { throw new Error('not paired'); }, async (_path, init) => { hits.push(window.__pmMobileActiveGatewayId); window.__pmMobileActiveGatewayId = 'B'; return { success: true, received: 3 << 20 }; });
+    const bound = m.uploadFetchFor('A', { pin: () => { throw new Error('not paired'); }, fetch: async (_path, init) => { hits.push(window.__pmMobileActiveGatewayId); window.__pmMobileActiveGatewayId = 'B'; return { success: true, received: 3 << 20 }; } });
     const switched = await uploadFileInChunks(file.file, { filename: 'v.mov', request: bound, retryDelayMs: 1 }).then(() => 'sent', (e) => e.message);
     const pinned = () => 'pinned';
     // Stop reaches queued uploads too, and only direct sends count as a pending turn.
-    let signal;
-    const uploads = m.createMobileUploads({ send: (_files, o) => new Promise((_, reject) => { signal = o.signal; o.signal.addEventListener('abort', () => reject(new Error('aborted'))); }), isShown: () => false, setStatus() {} });
+    let signal, pinnedTo;
+    const uploads = m.createMobileUploads({ pin: (id) => { pinnedTo = id; return pinned; }, send: (_files, o) => new Promise((_, reject) => { signal = o.signal; o.signal.addEventListener('abort', () => reject(new Error('aborted'))); }), isShown: () => false, setStatus() {} });
     const queued = uploads.queue('s', [file], pinned).then(() => 'queued', (e) => e.message);
     const queuedIsTurn = m.isSendUploading('s');
     const stoppedQueue = uploads.stop('s');
     const queueOutcome = await queued;
-    const direct = uploads.start('s', [file], pinned);
+    const direct = uploads.start('s', [file], 'A');
     const directIsTurn = m.isSendUploading('s');
     uploads.stop('s');
-    return { hits, switched, usesPin: m.uploadFetchFor('B', () => pinned, null) === pinned, queuedIsTurn, stoppedQueue, queueOutcome, directIsTurn, direct: await direct, idleStop: uploads.stop('s'),
+    return { hits, switched, usesPin: m.uploadFetchFor('B', { pin: () => pinned }) === pinned, pinnedTo, queuedIsTurn, stoppedQueue, queueOutcome, directIsTurn, direct: await direct, idleStop: uploads.stop('s'),
       merged: m.mergeUnsentDraft('old', [1, 2], 'newer', [2, 3]), same: m.mergeUnsentDraft('old', [1], 'old', [1]) };
   });
-  assert.deepEqual(result, { hits: ['A'], switched: 'This chat’s gateway changed.', usesPin: true, queuedIsTurn: false, stoppedQueue: true, queueOutcome: 'Upload stopped. Your message was not queued.',
+  assert.deepEqual(result, { hits: ['A'], switched: 'This chat’s gateway changed.', usesPin: true, pinnedTo: 'A', queuedIsTurn: false, stoppedQueue: true, queueOutcome: 'Upload stopped. Your message was not queued.',
     directIsTurn: true, direct: { results: [], stopped: true }, idleStop: false, merged: { text: 'old\n\nnewer', files: [1, 2, 3] }, same: { text: 'old', files: [1] } });
 }

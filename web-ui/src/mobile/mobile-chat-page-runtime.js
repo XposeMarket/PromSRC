@@ -11,7 +11,7 @@ import {
   isManualCompactRow,
 } from '../features/chat/core/manual-compact.js';
 import { clearMobileQueueDraftReceipt, createMobileDurableQueue } from './mobile-durable-queue.js';
-import { attachUploadRecovery, createMobileUploads, forgetUploadSend, handOverUploadSend, isSendUploading, rememberUploadSend, restoreUnsent, settleUploads, uploadFetchFor, uploadStatusText } from './mobile-upload-progress.js';
+import { attachUploadRecovery, createMobileUploads, forgetUploadSend, handOverUploadSend, isSendUploading, rememberUploadSend, restoreUnsent, settleUploads, uploadStatusText } from './mobile-upload-progress.js';
 import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
 import { noteMobilePendingEvent } from './mobile-ttft-state.js';
@@ -3551,7 +3551,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   });
   const uploads = createMobileUploads({
     send: _uploadMobileChatAttachments, isShown: (sid) => page.isConnected && requestedSession === sid,
-    setStatus: setChatConnectionStatus,
+    setStatus: setChatConnectionStatus, pin: pinMobileGatewayFetch, fetch: mobileGatewayFetch,
   });
 
   function renderThreadNow() {
@@ -7751,7 +7751,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     }
     const activeThread = __pmChat.threads[actualSessionId] || (__pmChat.threads[actualSessionId] = []);
     __pmChat.thread = activeThread;
-    // A resumed send keeps its identity, so the gateway can recognise one it already has.
+    // Same id on resume, so the gateway can recognise a send it already has.
     const clientRequestId = options.resumedUpload && options.clientRequestId || _newMobileClientRequestId(actualSessionId);
     if (!options.fromCard && !fromQueue && !options.skipUserBubble && String(input?.value || '').trim() === msg) resetComposerInput();
     const activeTurnStartedAt = Date.now();
@@ -7843,7 +7843,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     renderThreadNow();
 
     await rememberSend(actualSessionId, clientRequestId);
-    const { results: uploadResults, stopped: uploadStopped } = await uploads.start(actualSessionId, files, uploadFetchFor(sendGatewayId));
+    const { results: uploadResults, stopped: uploadStopped } = await uploads.start(actualSessionId, files, sendGatewayId);
     const { visionAttachments, messageForApi, gaveUp: uploadGaveUp } = settleUploads({
       results: uploadResults, files, message: msg, voiceSummary: stagedVoiceImageSummary, turn: optimisticUserTurn, note: _buildMobileFileContextNote(uploadResults),
       preview: _sanitizeMobileAttachmentPreviewForServer, toast: pmToast, log: (kind, text) => { _appendMobileProcess(aiTurn, kind, text); renderThreadNow(); },
@@ -8002,7 +8002,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         // A 409 is queued behind the server's already-active turn below, so
         // restoring it as a draft would offer the same message twice.
         if (!requestAccepted && err?.mobileStreamDisconnected && files.some((f) => f.uploadId)) {
-          // The gateway may have it. Keep the saved copy and ask again shortly.
+          // The gateway may have it: keep the copy and ask again.
           void handOverUploadSend(sendGatewayId, actualSessionId, 3000).then((saved) => saved || restoreRejectedMessage());
         } else if (err?.chatPresentation?.key !== 'session-turn-active') {
           restoreRejectedMessage();
