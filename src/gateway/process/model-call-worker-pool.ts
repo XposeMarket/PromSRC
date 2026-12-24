@@ -29,6 +29,7 @@ import {
   deriveRuntimeWorkerResourceStatus,
   type RuntimeWorkerResourceStatus,
 } from './runtime-worker-resources.js';
+import { envInt } from '../../runtime/env-number';
 
 export interface ModelCallCallbacks {
   onToken?: (value: string) => void;
@@ -165,11 +166,6 @@ export interface ModelCallWorkerPoolStatus {
     lastError?: string;
     lastStderrTail?: string;
   }>;
-}
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
 }
 
 function resolveWorkerEntry(): string {

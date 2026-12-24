@@ -8,7 +8,7 @@
     "src/gateway/desktop-tools.ts": 100
   },
   "largeFiles": {
-    "src/gateway/routes/canvas.router.ts": 8405,
+    "src/gateway/routes/canvas.router.ts": 5809,
     "src/gateway/comms/telegram-channel.ts": 7393,
     "src/gateway/routes/chat/pipeline/handle-chat.ts": 6462,
     "src/gateway/browser-tools.ts": 4898,

@@ -24,12 +24,13 @@ import {
   isTeamGoalCompleted,
   isTeamGoalReadyToClose,
 } from './managed-teams';
+import { captureTeamStreamEvent, persistTeamRuntimeCheckpoint, pushTeamProcessEntry, type TeamProcessEntry, type TeamTurnTracker } from './team-turn-tracker';
 import { notifyMainAgent } from './notify-bridge';
 import { sweepTeamEscalations } from './team-escalation-delivery';
 import { getAgentById, getConfig } from '../../config/config';
 import { setWorkspace } from '../session';
 import { getTeamWorkspacePath } from './team-workspace';
-import { captureRoomRuntimeProse, registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
+import { registerLiveRuntime, finishLiveRuntime } from '../live-runtime-registry';
 import { readAgentPromptFile, stripLegacyGeneratedAgentPromptLines } from '../../agents/agent-prompt-file.js';
 import { parseProviderModelRef } from '../../agents/model-routing.js';
 import { setRuntimeActorContext } from '../runtime-actor.js';
@@ -97,26 +98,6 @@ export interface CoordinatorConversationResult {
   managerMessage: string;
 }
 
-type TeamManagerProcessEntry = {
-  ts?: string;
-  type?: string;
-  content?: string;
-  actor?: string;
-  [key: string]: any;
-};
-
-interface TeamManagerTurnTracker {
-  streamId: string;
-  startedAt: number;
-  stepCount: number;
-  thinking: string;
-  replyText: string;
-  processEntries: TeamManagerProcessEntry[];
-  liveTraceEntries: Array<Record<string, any>>;
-  traceSeq: number;
-  visibleReasoningSummary: string;
-}
-
 function broadcastTeamChatMessage(
   broadcastFn: (data: object) => void,
   teamId: string,
@@ -133,17 +114,7 @@ function broadcastTeamChatMessage(
   });
 }
 
-function safeManagerPreview(value: any, max = 400): string {
-  if (value == null) return '';
-  if (typeof value === 'string') return value.slice(0, max);
-  try {
-    return JSON.stringify(value).slice(0, max);
-  } catch {
-    return String(value).slice(0, max);
-  }
-}
-
-function createTeamManagerTurnTracker(teamId: string, turn: number): TeamManagerTurnTracker {
+function createTeamManagerTurnTracker(teamId: string, turn: number): TeamTurnTracker {
   return {
     streamId: `team_manager_${teamId}_${Date.now()}_${turn}`,
     startedAt: Date.now(),
@@ -215,27 +186,8 @@ export function decideTeamGoalComplete(teamId: string, rejectionsSoFar: number):
   return { action: 'accept', note: `\n\n[Completion gate] Accepted after ${rejectionsSoFar} rejection(s) with gaps still open:\n${gate.missing.map((m) => `- ${m}`).join('\n')}` };
 }
 
-function pushTeamManagerProcessEntry(
-  tracker: TeamManagerTurnTracker,
-  type: string,
-  content: string,
-  extra: Record<string, any> = {},
-): void {
-  const text = String(content || '').trim();
-  if (!text) return;
-  tracker.processEntries.push({
-    ts: new Date().toLocaleTimeString(),
-    type,
-    content: text,
-    ...extra,
-  });
-  if (tracker.processEntries.length > 12_000) {
-    tracker.processEntries.splice(0, tracker.processEntries.length - 12_000);
-  }
-}
-
 function captureTeamManagerStreamEvent(
-  tracker: TeamManagerTurnTracker,
+  tracker: TeamTurnTracker,
   event: string,
   data: any,
 ): void {
@@ -246,93 +198,11 @@ function captureTeamManagerStreamEvent(
     streamId: tracker.streamId,
     data: data && typeof data === 'object' ? data : { message: String(data ?? '') },
   });
-  if (event === 'token') {
-    const chunk = String(data?.text || '');
-    if (chunk) tracker.replyText = `${tracker.replyText}${chunk}`;
-    return;
-  }
-  if (event === 'thinking_delta') {
-    const chunk = String(data?.thinking || data?.text || '');
-    if (chunk) tracker.thinking = `${tracker.thinking}${chunk}`;
-    return;
-  }
-  if (event === 'reasoning_summary_delta' || event === 'reasoning_summary') return;
-  if (event === 'token_narration_boundary') {
-    const thought = String(data?.text || data?.message || data?.narration || '').trim();
-    if (thought) {
-      tracker.visibleReasoningSummary = `${tracker.visibleReasoningSummary}\n${thought}`.trim().slice(-4_000);
-      pushTeamManagerProcessEntry(tracker, 'preamble', thought, { source: 'agent_thought', visibility: 'user' });
-    }
-    return;
-  }
-  if (event === 'thinking' || event === 'agent_thought') {
-    const thought = String(data?.thinking || data?.text || '').trim();
-    if (!thought) return;
-    tracker.thinking = tracker.thinking ? `${tracker.thinking}\n\n${thought}` : thought;
-    const visibility = String(data?.visibility || data?.extra?.visibility || '').trim().toLowerCase();
-    const source = String(data?.source || data?.extra?.source || '').trim().toLowerCase();
-    const isVisible = visibility === 'user' || visibility === 'summary' || visibility === 'visible'
-      || source === 'agent_thought' || source === 'agent_progress';
-    if (isVisible) {
-      tracker.visibleReasoningSummary = `${tracker.visibleReasoningSummary}\n${thought}`.trim().slice(-4_000);
-      pushTeamManagerProcessEntry(tracker, 'think', thought, {
-        source: data?.source || 'agent_thought',
-        visibility: visibility || 'user',
-        event: data?.event || event,
-        ...(data?.actor ? { actor: data.actor } : {}),
-      });
-    }
-    return;
-  }
-  if (event === 'info') {
-    const info = String(data?.message || '').trim();
-    if (!info) return;
-    pushTeamManagerProcessEntry(tracker, 'info', info, data?.actor ? { actor: data.actor } : {});
-    return;
-  }
-  if (event === 'progress_state') {
-    const items = Array.isArray(data?.items) ? data.items : [];
-    const activeIndex = Number(data?.activeIndex ?? -1);
-    const activeItem = activeIndex >= 0 ? items[activeIndex] : null;
-    const activeText = String(activeItem?.text || '').trim();
-    if (activeText) pushTeamManagerProcessEntry(tracker, 'info', activeText);
-    return;
-  }
-  if (event === 'tool_call') {
-    tracker.stepCount += 1;
-    const toolName = String(data?.action || data?.tool || data?.name || '?').trim() || '?';
-    const argsPreview = safeManagerPreview(data?.args || data?.input || {}, 220);
-    pushTeamManagerProcessEntry(
-      tracker,
-      'tool',
-      `${toolName}${argsPreview ? ` ${argsPreview}` : ''}`,
-      (data?.args && typeof data.args === 'object')
-        ? { args: data.args, ...(data?.actor ? { actor: data.actor } : {}) }
-        : (data?.actor ? { actor: data.actor } : {}),
-    );
-    return;
-  }
-  if (event === 'tool_result') {
-    const toolName = String(data?.action || data?.tool || data?.name || '?').trim() || '?';
-    const resultText = safeManagerPreview(data?.result ?? data?.output ?? data?.content ?? '', 500);
-    pushTeamManagerProcessEntry(
-      tracker,
-      data?.error === true ? 'error' : 'result',
-      `${toolName} => ${resultText || '(no output)'}`,
-      data?.actor ? { actor: data.actor } : {},
-    );
-    return;
-  }
-  if (event === 'tool_progress') {
-    const toolName = String(data?.action || data?.tool || data?.name || '?').trim() || '?';
-    const progressMsg = String(data?.message || '').trim();
-    if (!progressMsg) return;
-    pushTeamManagerProcessEntry(tracker, 'info', `${toolName}: ${progressMsg}`, data?.actor ? { actor: data.actor } : {});
-  }
+  captureTeamStreamEvent(tracker, event, data);
 }
 
 function buildTeamManagerTurnMetadata(
-  tracker: TeamManagerTurnTracker,
+  tracker: TeamTurnTracker,
   finalText: string,
   extra: {
     targetType?: 'room' | 'team' | 'manager' | 'member' | 'user';
@@ -344,7 +214,7 @@ function buildTeamManagerTurnMetadata(
   stepCount?: number;
   durationMs?: number;
   thinking?: string;
-  processEntries?: TeamManagerProcessEntry[];
+  processEntries?: TeamProcessEntry[];
   liveTraceEntries?: Array<Record<string, any>>;
   commentaryContext?: string;
   visibleReasoningSummary?: string;
@@ -380,41 +250,10 @@ function buildTeamManagerTurnMetadata(
   };
 }
 
-/**
- * Keep the manager's in-flight commentary and tool boundary durable while a
- * team turn is running. A gateway restart can then recover the same packet
- * instead of only seeing the manager's last completed room message.
- */
-function persistTeamManagerRuntimeCheckpoint(
-  runtimeId: string | undefined,
-  tracker: TeamManagerTurnTracker,
-  event: string,
-  data?: any,
-  force = false,
-): void {
-  if (!runtimeId) return;
-  captureRoomRuntimeProse(runtimeId, tracker.streamId, event, data);
-  const processEntries = tracker.processEntries.slice(-320);
-  const liveTraceEntries = tracker.liveTraceEntries.slice(-320);
-  updateLiveRuntimeCheckpoint(runtimeId, {
-    event,
-    ...(data?.action || data?.tool || data?.name ? { toolName: String(data.action || data.tool || data.name) } : {}),
-    ...(data?.result ? { result: String(data.result).slice(0, 1_200) } : {}),
-    processEntries,
-    liveTraceEntries,
-    commentaryContext: buildDurableCommentaryContext({
-      processEntries,
-      liveTraceEntries,
-      visibleReasoningSummary: tracker.visibleReasoningSummary,
-    }),
-    visibleReasoningSummary: tracker.visibleReasoningSummary.slice(-4_000),
-  }, { persist: force });
-}
-
 function broadcastTeamManagerStreamStart(
   broadcastFn: (data: object) => void,
   team: any,
-  tracker: TeamManagerTurnTracker,
+  tracker: TeamTurnTracker,
   turn: number,
   source: 'conversation' | 'review',
   autoContinue: boolean,
@@ -434,7 +273,7 @@ function broadcastTeamManagerStreamStart(
 function broadcastTeamManagerStreamEvent(
   broadcastFn: (data: object) => void,
   team: any,
-  tracker: TeamManagerTurnTracker,
+  tracker: TeamTurnTracker,
   turn: number,
   source: 'conversation' | 'review',
   autoContinue: boolean,
@@ -457,7 +296,7 @@ function broadcastTeamManagerStreamEvent(
 function broadcastTeamManagerStreamDone(
   broadcastFn: (data: object) => void,
   team: any,
-  tracker: TeamManagerTurnTracker,
+  tracker: TeamTurnTracker,
   turn: number,
   source: 'conversation' | 'review',
   autoContinue: boolean,
@@ -748,7 +587,7 @@ export async function runCoordinatorConversation(
       const originatingSession = (freshTeam as any)?.originatingSessionId || '';
 	      const trackingSse = (event: string, data: any) => {
 	        captureTeamManagerStreamEvent(streamTracker, event, data);
-	        persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, event, data);
+	        persistTeamRuntimeCheckpoint(runtimeId, streamTracker, event, data);
 	        broadcastTeamManagerStreamEvent(bfn, team, streamTracker, turn + 1, 'conversation', autoContinue, event, data);
 	        if (event === 'tool_call') {
 	          const toolName = String(data?.action || data?.tool || data?.name || '');
@@ -803,7 +642,7 @@ export async function runCoordinatorConversation(
       }
 	      if (responseText) {
 	        captureTeamManagerStreamEvent(streamTracker, 'final', { text: responseText });
-	        persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
+	        persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
 	        broadcastTeamManagerStreamEvent(bfn, team, streamTracker, turn + 1, 'conversation', autoContinue, 'final', { text: responseText });
 	      }
 	      broadcastTeamManagerStreamEvent(bfn, team, streamTracker, turn + 1, 'conversation', autoContinue, 'done', {
@@ -835,8 +674,8 @@ export async function runCoordinatorConversation(
 	        break;
 	      }
 	      console.error('[TeamCoordinator] conversation error:', err.message);
-	      pushTeamManagerProcessEntry(streamTracker, 'error', String(err.message || err));
-	      persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
+	      pushTeamProcessEntry(streamTracker, 'error', String(err.message || err));
+	      persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
 	      const chatMsg = appendTeamChat(teamId, {
 	        from: 'manager',
 	        fromName: 'Manager',
@@ -1043,7 +882,7 @@ export async function runCoordinatorConversationDetailed(
 	        const trackingSse = (event: string, data: any) => {
 	          emitSSE(event, data);
 	          captureTeamManagerStreamEvent(streamTracker, event, data);
-	          persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, event, data);
+	          persistTeamRuntimeCheckpoint(runtimeId, streamTracker, event, data);
 	          if (event === 'tool_call') {
 	            const toolName = String(data?.action || data?.tool || data?.name || '');
             hadToolCalls = true;
@@ -1096,7 +935,7 @@ export async function runCoordinatorConversationDetailed(
         }
 	        if (responseText) {
 	          captureTeamManagerStreamEvent(streamTracker, 'final', { text: responseText });
-	          persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
+	          persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
 	        }
 	        turnsCompleted = turn + 1;
 	        if (abortSignal.aborted) {
@@ -1142,8 +981,8 @@ export async function runCoordinatorConversationDetailed(
 	        console.error('[TeamCoordinator] conversation error:', err.message);
 	        finalReason = 'error';
 	        lastManagerMessage = `Error processing your request: ${err.message}`;
-	        pushTeamManagerProcessEntry(streamTracker, 'error', String(err.message || err));
-	        persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
+	        pushTeamProcessEntry(streamTracker, 'error', String(err.message || err));
+	        persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
         const chatMsg = appendTeamChat(teamId, {
 	          from: 'manager',
 	          fromName: 'Manager',
@@ -1335,7 +1174,7 @@ export async function runCoordinatorReview(
     broadcastTeamManagerStreamStart(bfn, team, streamTracker, 1, 'review', false);
     const trackingSse = (event: string, data: any) => {
       captureTeamManagerStreamEvent(streamTracker, event, data);
-      persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, event, data);
+      persistTeamRuntimeCheckpoint(runtimeId, streamTracker, event, data);
       broadcastTeamManagerStreamEvent(bfn, team, streamTracker, 1, 'review', false, event, data);
     };
     const managerRouting = prepareTeamManagerRuntime(team, sessionId);
@@ -1365,7 +1204,7 @@ export async function runCoordinatorReview(
     }
     if (responseText) {
       captureTeamManagerStreamEvent(streamTracker, 'final', { text: responseText });
-      persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
+      persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'final', { text: responseText }, true);
       broadcastTeamManagerStreamEvent(bfn, team, streamTracker, 1, 'review', false, 'final', { text: responseText });
     }
     broadcastTeamManagerStreamEvent(bfn, team, streamTracker, 1, 'review', false, 'done', {
@@ -1384,8 +1223,8 @@ export async function runCoordinatorReview(
     closeStream('turn_complete');
   } catch (err: any) {
     console.error('[TeamCoordinator] review error:', err.message);
-    pushTeamManagerProcessEntry(streamTracker, 'error', String(err.message || err));
-    persistTeamManagerRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
+    pushTeamProcessEntry(streamTracker, 'error', String(err.message || err));
+    persistTeamRuntimeCheckpoint(runtimeId, streamTracker, 'error', { result: String(err.message || err) }, true);
     const chatMsg = appendTeamChat(teamId, {
       from: 'manager',
       fromName: 'Manager',
