@@ -135,7 +135,7 @@ function openWs() {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const received = [];
     ws.on('message', (raw) => {
-      try { received.push(JSON.parse(String(raw))); } catch {}
+      try { received.push({ ...JSON.parse(String(raw)), receivedAt: Date.now() }); } catch {}
     });
     ws.once('open', () => resolve({ ws, received }));
     ws.once('error', reject);
@@ -311,8 +311,16 @@ try {
   if (QUEUED) {
     assert.ok(logLines.some((line) => /Gateway still busy after .*running queued restart/.test(line)), 'the wait limit fired the queued restart');
     assert.equal(fs.existsSync(path.join(stateDir, 'pending-gateway-restart.json')), false, 'the queue record is settled');
-    const timers = JSON.parse(fs.readFileSync(path.join(stateDir, 'timers', 'timers.json'), 'utf-8')).timers;
-    assert.equal(timers.filter((timer) => timer.origin?.restartQueueKey).length, 1, 'the requester gets exactly one follow-up');
+    const doneAt = wsB.received.find((m) => m.type === 'handoff_synthetic_done').receivedAt;
+    const followUp = await waitFor('the follow-up runs after the carried turn', () => {
+      const timers = JSON.parse(fs.readFileSync(path.join(stateDir, 'timers', 'timers.json'), 'utf-8')).timers
+        .filter((timer) => timer.origin?.restartQueueKey);
+      assert.equal(timers.length, 1, 'the requester gets exactly one follow-up');
+      return timers[0].firedAt ? timers[0] : null;
+    }, 30_000);
+    assert.ok(Date.parse(followUp.dueAt) < doneAt, 'the follow-up was due while the turn still ran');
+    assert.ok(Date.parse(followUp.firedAt) >= doneAt - 1_000, 'and waited for it');
+    log(`follow-up due ${followUp.dueAt}, turn done ${new Date(doneAt).toISOString()}, fired ${followUp.firedAt}`);
   }
 
   wsB.ws.close();

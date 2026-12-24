@@ -18,6 +18,7 @@ import {
   toQueuedRestartContext,
   readPendingWakeups,
   maxQuietWaitMs,
+  restartFollowUpCovers,
 } from './gateway-restart-queue';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-queue-'));
@@ -160,6 +161,44 @@ assert.deepEqual(readPendingGatewayRestart()?.requesters.map((r) => r.sessionId)
 assert.equal(scheduleQueuedRestartContinuations(ranCtx, flakyDeps, 900_000), 0, 'idempotent: no duplicate wake-ups');
 clearPendingGatewayRestart();
 
+// 6b2. The same chat asks again during the attempt: one follow-up with the newer request, in either boot order.
+const versioned = { createTimer: timerDeps.createTimer, hasTimer: (key: string) => timers.some((t) => restartFollowUpCovers(t.origin?.restartQueueKey, key)) };
+const asks = (requestedAt: number, continuation: string) => ({ sessionId: 'chat_v', reason: 'v', requestedAt, continuation });
+for (const order of [['runner', 'boot'], ['boot', 'runner']]) {
+  timers.length = 0;
+  queueGatewayRestart({ ctx: baseCtx as any, requester: asks(1, 'verify A') });
+  const attempt = readPendingGatewayRestart()!;
+  let bootCtx: any = { ...baseCtx, queuedRestart: { id: attempt.id, requestedAt: 0, requesters: attempt.requesters } };
+  const captured = bootCtx;
+  queueGatewayRestart({ ctx: baseCtx as any, requester: asks(2, 'verify B') });
+  fs.writeFileSync(file, JSON.stringify({ ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1 }));
+  setGatewayRestartQueueStateDir(() => dir);
+  for (const pass of order) {
+    scheduleQueuedRestartContinuations(bootCtx, versioned);
+    if (pass === 'boot') bootCtx = null;
+  }
+  scheduleQueuedRestartContinuations(captured, versioned);
+  assert.equal(timers.length, 1, `${order.join(' then ')}: one follow-up`);
+  assert.match(timers[0].instruction, /verify B/);
+  assert.equal(readPendingGatewayRestart(), null);
+}
+
+// 6b3. A request that reaches the new gateway before its boot pass keeps the previous gateway's requesters.
+for (const ranAsQueued of [undefined, true]) {
+  timers.length = 0;
+  queueGatewayRestart({ ctx: { ...baseCtx, affectedFiles: ['electron/main.js'] } as any, requester: { sessionId: 'chat_old', reason: 'o', requestedAt: 1 } });
+  fs.writeFileSync(file, JSON.stringify({ ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1, ranAsQueued }));
+  setGatewayRestartQueueStateDir(() => dir);
+  queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_relayed', reason: 'n', requestedAt: 2 } });
+  const joined = readPendingGatewayRestart()!;
+  assert.equal(isGatewayRestartDrainActive(), true, 'owned by this gateway');
+  assert.deepEqual(joined.requesters.map((r) => r.sessionId), ['chat_old', 'chat_relayed']);
+  assert.deepEqual(joined.ctx.affectedFiles, ranAsQueued ? undefined : ['electron/main.js'], 'an app relaunch that is still owed is kept');
+  scheduleQueuedRestartContinuations(null, versioned);
+  assert.ok(readPendingGatewayRestart(), 'the boot pass leaves the owned request queued');
+  clearPendingGatewayRestart();
+}
+
 // 6c. Parked supervisor does not block; executing supervisor does.
 const sup = (toolAction: string) => ({ ...running('sup', 'Prometheus active supervision'), recoveryData: { supervisionId: 's1' }, checkpoint: { event: 'tool_call', toolAction } });
 assert.equal(evaluateQueuedRestart({ runtimes: [sup('supervision_wait')], quietSince: 0, now: 20, quietMs: 10 }).fire, true);
@@ -275,6 +314,27 @@ async function runnerScenario(): Promise<void> {
   assert.equal(readPendingGatewayRestart(), null, 'cancelled restart stays cancelled');
   assert.equal(firedAt.length, 2);
   busyRunner.stop();
+
+  // A failed write of the in-flight record is a failed attempt, not a wedged queue.
+  queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_disk', reason: 'd', requestedAt: 1 } });
+  const realWrite = fs.writeFileSync;
+  let diskFull = true;
+  let restarts = 0;
+  (fs as any).writeFileSync = (target: any, ...rest: any[]) => {
+    if (diskFull && String(target).startsWith(file)) throw new Error('ENOSPC');
+    return (realWrite as any)(target, ...rest);
+  };
+  const diskRunner = startGatewayRestartQueueRunner({ listRuntimes: () => [], restart: async () => { restarts += 1; }, tickMs: 500, quietMs: 0 });
+  try {
+    await until(() => !!readPendingGatewayRestart()?.lastError, 'failed write restored');
+    assert.equal(restarts, 0, 'no restart without a durable record');
+    diskFull = false;
+    await until(() => restarts === 1, 'retries once the disk recovers');
+  } finally {
+    (fs as any).writeFileSync = realWrite;
+    diskRunner.stop();
+    clearPendingGatewayRestart();
+  }
 
   // A gateway draining after a warm handoff leaves the replacement's queue alone:
   // it neither fires it nor wakes its requesters and deletes it as stale.

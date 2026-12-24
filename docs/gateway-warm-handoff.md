@@ -66,7 +66,8 @@ host from the manifests.
 quiet. After 15 minutes without a quiet moment
 (`PROMETHEUS_RESTART_QUIET_WAIT_MS`, `0` waits for quiet forever) it runs as a
 warm handoff, but only if that carries every running turn. When it cannot (see
-below), the restart stays queued and nothing is interrupted.
+below), the restart stays queued and nothing is interrupted; scheduled,
+heartbeat, Brain and timer runs stay held until it runs or is cancelled.
 
 - A queued restart interrupts no turn, not even one that called
   `gateway_restart`. Each requesting chat gets one follow-up turn instead, held
@@ -116,8 +117,9 @@ below), the restart stays queued and nothing is interrupted.
   tool and is bounded by the drain deadline.
 - The host's turns may still call `send_telegram` etc. directly; only
   *polling* moves to the replacement.
-- A restart requested from a draining host is rejected with a clear error; the
-  replacement must issue it.
+- A restart requested from a draining host is passed to the replacement. Without
+  a launcher channel, or if the replacement does not answer within 5 seconds, it
+  fails with a clear error and must be requested from the replacement.
 
 ## Tests
 

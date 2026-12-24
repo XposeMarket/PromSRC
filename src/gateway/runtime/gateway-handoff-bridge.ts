@@ -692,20 +692,22 @@ export function startHandoffSyntheticRuntimeFixture(): void {
   if (!Number.isFinite(durationMs) || durationMs <= 0) return;
   const { registerLiveRuntime, updateLiveRuntimeCheckpoint, finishLiveRuntime } = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
   const count = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_SEVEN === '1' ? 7 : 1;
+  // Queued-restart e2e: a chat turn keeps the first gateway busy after queuing its own restart.
+  const queuesRestart = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_QUEUE_RESTART === '1';
+  if (queuesRestart && process.env.PROMETHEUS_HOT_RESTART === '1') return;
   for (let index = 0; index < count; index++) startOne(index ? `-${index}` : '');
-  // Queued-restart e2e: the runtime above keeps this gateway busy the whole time.
-  if (process.env.PROMETHEUS_HANDOFF_SYNTHETIC_QUEUE_RESTART === '1' && process.env.PROMETHEUS_HOT_RESTART !== '1') {
+  if (queuesRestart) {
     const { queueGatewayRestart } = require('./gateway-restart-queue') as typeof import('./gateway-restart-queue');
     queueGatewayRestart({
       ctx: { reason: 'manual', timestamp: Date.now(), summary: 'queued handoff e2e' },
-      requester: { sessionId: 'default', reason: 'queued handoff e2e', requestedAt: Date.now() },
+      requester: { sessionId: 'handoff_synthetic_fixture', reason: 'queued handoff e2e', requestedAt: Date.now() },
     });
   }
   function startOne(suffix: string): void {
   const abortSignal = { aborted: false as boolean, reason: undefined as string | undefined };
   const startedAt = Date.now();
   const runtimeId = registerLiveRuntime({
-    kind: 'background_task',
+    kind: queuesRestart ? 'main_chat' : 'background_task',
     label: 'Handoff synthetic runtime (test fixture)',
     sessionId: 'handoff_synthetic_fixture' + suffix,
     taskId: 'handoff-synthetic-fixture' + suffix,

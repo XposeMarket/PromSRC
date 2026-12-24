@@ -1557,8 +1557,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.
-            const priorQueued = restartQueue.readPendingGatewayRestart();
-            if (!draining && priorQueued && restartQueue.isPendingRestartOwnedByThisProcess(priorQueued)) {
+            const priorQueued = draining ? null : restartQueue.readPendingGatewayRestart();
+            if (priorQueued && restartQueue.isPendingRestartOwnedByThisProcess(priorQueued)) {
               ctx.queuedRestart = { id: priorQueued.id, requestedAt: priorQueued.createdAt, requesters: priorQueued.requesters };
             }
             // Same quick restart path used by Telegram/mobile/terminal /restart.
@@ -1573,7 +1573,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 error: true,
               };
             }
-            if (ctx.queuedRestart) restartQueue.clearPendingGatewayRestart();
+            // The queue record stays: the next gateway settles it, including a
+            // request that arrived while this restart was starting.
             return {
               name, args,
               result: ctx.forwardedToPid !== undefined

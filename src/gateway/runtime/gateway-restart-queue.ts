@@ -14,6 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { RestartContext } from '../lifecycle';
+import { writeFileAtomicSync } from '../state-file-quarantine';
 
 export interface QueuedRestartRequester {
   sessionId: string;
@@ -101,9 +102,7 @@ function persist(value: PendingGatewayRestart | null): void {
     try { fs.rmSync(target, { force: true }); } catch { /* best effort */ }
   } else {
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-    fs.renameSync(tmp, target);
+    writeFileAtomicSync(target, JSON.stringify(value, null, 2));
   }
   cache = { loaded: true, value };
 }
@@ -188,13 +187,24 @@ export function queueGatewayRestart(input: {
   const pid = input.pid ?? process.pid;
   const ctx = toQueuedRestartContext(input.ctx);
   const existing = readPendingGatewayRestart();
-  if (existing && existing.gatewayPid === pid) {
+  // A previous gateway's record joins this request too: overwriting it before
+  // the boot pass settles it would lose its requesters.
+  if (existing) {
+    const foreign = existing.gatewayPid !== pid;
     const previous = existing.requesters.find((entry) => entry.sessionId === input.requester.sessionId);
     const requesters = existing.requesters.filter((entry) => entry.sessionId !== input.requester.sessionId);
     // A re-request without a continuation keeps the earlier one instead of wiping it.
     requesters.push({ ...input.requester, continuation: input.requester.continuation || previous?.continuation });
     // ranAsQueued is dropped: a restart already under way does not cover this request.
-    const pending: PendingGatewayRestart = { ...existing, ctx: mergeContexts(existing.ctx, ctx), requesters, lastError: undefined, ranAsQueued: undefined };
+    const pending: PendingGatewayRestart = {
+      ...existing,
+      ...(foreign ? { gatewayPid: pid, adoptedAt: now } : {}),
+      // What a previous gateway already restarted for needs no second restart.
+      ctx: foreign && existing.ranAsQueued ? ctx : mergeContexts(existing.ctx, ctx),
+      requesters,
+      lastError: undefined,
+      ranAsQueued: undefined,
+    };
     persist(pending);
     return { pending, merged: true };
   }
@@ -306,7 +316,7 @@ export function queuedRestartMessage(pending: PendingGatewayRestart, blockers: R
   return [
     `Restart queued (${pending.id}${merged ? ', merged into the already-queued restart' : ''}).`,
     `${blockers.length} other active turn(s) are running: ${blockers.map(describeRuntime).join(', ')}.`,
-    'The gateway restarts automatically as soon as it is quiet. If it stays busy, it restarts after a bounded wait once every running turn can finish on the old gateway process. Until then new scheduled, heartbeat, brain and timer runs are held; in-flight work finishes normally either way.',
+    'The gateway restarts automatically as soon as it is quiet. If it stays busy, it normally restarts after a bounded wait while running turns finish on the old gateway process; a restart that cannot carry them keeps waiting for quiet. Until then new scheduled, heartbeat, brain and timer runs are held; in-flight work finishes normally either way.',
     'After the restart, this chat gets one automatic follow-up turn (with your continuation, if you passed one).',
     'Do NOT set timers or poll for this. End your turn now. Use gateway_restart action:"status" to check it or action:"cancel" to cancel it.',
   ].join(' ');
@@ -375,13 +385,27 @@ export function buildQueuedRestartContinuation(input: {
   });
 }
 
+/** `<queue id>:<session>:<requestedAt>`. A later request from the same chat is a new follow-up. */
+const followUpKey = (queueId: string, entry: QueuedRestartRequester): string => `${queueId}:${entry.sessionId}:${entry.requestedAt}`;
+
+/** True when the follow-up `existing` answers the same chat's request `key`, or a newer version of it. */
+export function restartFollowUpCovers(existing: unknown, key: string): boolean {
+  const split = (value: string): [string, number] => {
+    const at = value.lastIndexOf(':');
+    return [value.slice(0, at), Number(value.slice(at + 1))];
+  };
+  const [target, requestedAt] = split(key);
+  const [other, otherRequestedAt] = split(String(existing || ''));
+  return other === target && otherRequestedAt >= requestedAt;
+}
+
 /**
  * Boot pass: wake every chat that queued a restart. Handles both a queued
  * restart that actually ran (restartCtx.queuedRestart) and a stale pending
  * record left by a previous process that restarted or crashed some other way.
  *
  * Delivery is durable and idempotent: each wake-up timer carries a
- * `restartQueueKey` (queue id + session) so retries never duplicate, and any
+ * `restartQueueKey` (queue id + session + request time) so retries never duplicate, and any
  * requester whose timer could not be created stays persisted (as a record no
  * process owns, so it never drains) for the runner to retry.
  */
@@ -395,7 +419,7 @@ export function scheduleQueuedRestartContinuations(
   const add = (queueId: string, requesters: QueuedRestartRequester[], reason: string, requestedAt: number, ranAt: number, ranAsQueued: boolean): void => {
     for (const built of buildQueuedRestartContinuation({ requesters, reason, requestedAt, ranAt, ranAsQueued })) {
       const requester = requesters.find((entry) => entry.sessionId === built.sessionId)!;
-      jobs.push({ key: `${queueId}:${built.sessionId}`, queueId, sessionId: built.sessionId, instruction: built.instruction, requester, ranAsQueued, reason, requestedAt });
+      jobs.push({ key: followUpKey(queueId, requester), queueId, sessionId: built.sessionId, instruction: built.instruction, requester, ranAsQueued, reason, requestedAt });
     }
   };
   const ran = restartCtx?.queuedRestart;
@@ -414,8 +438,14 @@ export function scheduleQueuedRestartContinuations(
     if (adopted) adoptStaleRestart(stale);
   }
   if (stale && staleForeign && !adopted) {
-    const covered = new Set(jobs.map((job) => job.sessionId));
-    add(stale.id, stale.requesters.filter((entry) => !covered.has(entry.sessionId)),
+    // One follow-up per chat. A chat that asked again during the attempt gets its newer request.
+    const newer = stale.requesters.filter((entry) => {
+      const at = jobs.findIndex((job) => job.sessionId === entry.sessionId);
+      if (at >= 0 && jobs[at].requester.requestedAt >= entry.requestedAt) return false;
+      if (at >= 0) jobs.splice(at, 1);
+      return true;
+    });
+    add(stale.id, newer,
       stale.ctx.summary || stale.ctx.title || String(stale.ctx.reason), stale.createdAt, now, !!stale.ranAsQueued);
   }
   // Undelivered wake-ups from earlier attempts live in their own file, so a
@@ -520,7 +550,11 @@ export function startGatewayRestartQueueRunner(deps: {
     const current = readPendingGatewayRestart();
     if (current?.id !== pending.id) return;
     console.warn(`[restart-queue] Queued restart ${pending.id} failed; keeping it queued: ${lastError}`);
-    persist({ ...current, ranAsQueued: undefined, lastError });
+    const restored = { ...current, ranAsQueued: undefined, lastError };
+    try { persist(restored); } catch (error: any) {
+      cache = { loaded: true, value: restored };
+      console.warn(`[restart-queue] Could not save ${pending.id}: ${error?.message || error}`);
+    }
   };
   const tick = async (): Promise<void> => {
     if (firing) return;
@@ -552,11 +586,11 @@ export function startGatewayRestartQueueRunner(deps: {
     lastBlockers = decision.blockers.map(describeRuntime);
     if (!decision.fire) return;
     firing = true;
-    persist({ ...pending, ranAsQueued: true });
     console.log(decision.blockers.length
       ? `[restart-queue] Gateway still busy after ${Math.round((now - pending.createdAt) / 60_000)} min; running queued restart ${pending.id} while ${decision.blockers.length} turn(s) finish on the old process.`
       : `[restart-queue] Gateway quiet for ${Math.round(quietMs / 1000)}s; running queued restart ${pending.id}.`);
     try {
+      persist({ ...pending, ranAsQueued: true });
       const outcome = await deps.restart(ctx);
       if (outcome === 'handoff_aborted' || outcome === 'spawn_failed') {
         console.warn(`[restart-queue] Queued restart ${pending.id} did not take effect (${outcome}); it is restored after the acceptance window.`);
