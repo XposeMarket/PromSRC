@@ -59,7 +59,7 @@ import {
   auditSkillImport,
   type SkillImportAudit,
 } from './skill-import-auditor';
-import { SKILL_TRIGGER_STOPWORDS } from '../../config/soul-loader';
+import { SKILL_TRIGGER_STOPWORDS } from '../../skills/trigger-stopwords';
 
 export interface Skill {
   id: string;

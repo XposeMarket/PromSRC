@@ -17,7 +17,7 @@ const OWNERS: Record<string, string> = {
   ACTIVE_TASK_STATUSES: 'gateway/tasks/task-status-groups.ts',
   SETTLED_TASK_STATUSES: 'gateway/tasks/task-status-groups.ts',
   SKILL_TOOL_NAMES: 'gateway/skills-runtime/skill-tool-names.ts',
-  SKILL_TRIGGER_STOPWORDS: 'config/soul-loader.ts',
+  SKILL_TRIGGER_STOPWORDS: 'skills/trigger-stopwords.ts',
   stripSkillEmojiFrontmatter: 'gateway/skills-runtime/skill-frontmatter.ts',
   HEARTBEAT_SILENCE_RULE: 'gateway/agents-runtime/subagent-manager.ts',
   XAI_REALTIME_VOICE_IDS: 'gateway/voice/voice-provider-registry.ts',
