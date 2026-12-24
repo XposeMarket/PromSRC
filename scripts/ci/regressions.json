@@ -758,6 +758,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify each tool has one implementation",
+      "run": "npm run test:tool-single-owner",
+      "seconds": 4
+    },
+    {
       "name": "Verify stale approvals expire",
       "run": "npm run test:approval-stale-expiry",
       "seconds": 1
