@@ -7,7 +7,7 @@
 // agents have no standing assignments and get an empty string.
 
 import { getAgentById } from '../../config/config.js';
-import { getCronSchedulerInstance } from '../scheduling/cron-scheduler.js';
+import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance.js';
 import { listTaskSummaries } from '../tasks/task-store.js';
 
 const ASSIGNED_TASK_STATUSES = [

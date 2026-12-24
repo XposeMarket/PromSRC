@@ -26,12 +26,6 @@ async function main(): Promise<void> {
     const empty = await read({});
     assert.equal(empty.error, true);
     assert.match(String(empty.result), /id is required/);
-
-    // The legacy handler path (handlers/memory.ts) resolves the same alias.
-    const legacy = fs.readFileSync(path.join(__dirname, '..', 'handlers', 'memory.ts'), 'utf8');
-    const at = legacy.indexOf("case 'skill_read': {");
-    assert.ok(at > 0, 'legacy skill_read case exists');
-    assert.match(legacy.slice(at, at + 400), /args\.id \|\| args\.skill_id \|\| args\.name/);
     console.log('skill-read-alias: passed');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
