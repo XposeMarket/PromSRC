@@ -555,8 +555,9 @@ export async function runDesktopWindowSequence(args: Fields,
     return packet;
   }
   try {
-    const { getDesktopWindowGenerationByKey } = await import('./desktop/state');
-    const { buildUiActionIntent, classifyFinalActionTarget, finalActionApprovalId } = await import('./final-action-gate');
+    // require, not import(): these must be the same module instances the handlers update.
+    const { getDesktopWindowGenerationByKey } = require('./desktop/state') as typeof import('./desktop/state');
+    const { buildUiActionIntent, classifyFinalActionTarget, finalActionApprovalId } = require('./final-action-gate') as typeof import('./final-action-gate');
     const generation = () => getDesktopWindowGenerationByKey(token);
     let baseline = generation();
     const checkGeneration = () => {

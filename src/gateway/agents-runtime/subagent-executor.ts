@@ -1967,7 +1967,7 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     if (desktopWrapper.error) return { name, args, result: desktopWrapper.error, error: true };
     if (desktopWrapper.name === 'desktop_window_sequence') {
       if (process.platform !== 'win32') {
-        const { getPlatformUnsupportedMessage } = await import('../desktop/state');
+        const { getPlatformUnsupportedMessage } = require('../desktop/state') as typeof import('../desktop/state');
         return { name, args, error: true, result: getPlatformUnsupportedMessage('desktop automation') };
       }
       const parent = deps.abortSignal;
