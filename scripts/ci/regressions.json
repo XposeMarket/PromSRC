@@ -246,6 +246,16 @@
       "seconds": 1
     },
     {
+      "name": "Verify disconnect needs the owner, chained restarts keep the turn, and waiting cards are never aborted",
+      "run": [
+        "npx tsx scripts/test-legacy-disconnect-owner.ts",
+        "npx tsx src/gateway/routes/plugin-setup-access.regression.ts",
+        "npx tsx src/gateway/restart-recovery-chain.regression.ts",
+        "npx tsx src/gateway/chat/question-watchdog.regression.ts"
+      ],
+      "seconds": 6
+    },
+    {
       "name": "Verify stranded timer restart recovery",
       "run": ["npm run test:timer-stranded", "node scripts/test-automation-trigger-display.mjs"],
       "seconds": 1
