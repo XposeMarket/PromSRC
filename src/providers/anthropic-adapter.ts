@@ -921,69 +921,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   // --- Chat -------------------------------------------------------------------
 
-  // Trim system prompt progressively to fit within Anthropic's 200k token limit.
-  // Anthropic counts system + messages + tools together.
-  // Use 3.5 chars/token (code-heavy content tokenizes denser than plain text).
-  // Target 180k tokens to leave a 20k headroom for response + overhead.
-  // Strips in order: TODAY_NOTES ? tools policy blocks ? USER section ? SOUL truncation.
-  private trimSystemForBudget(system: string, bodyWithoutSystem: string, model = ''): string {
-    // The budget used to be a flat 180k tokens for every model. Opus 5.x /
-    // Sonnet 4.6+ have a 1M window, so once a chat passed ~180k tokens the
-    // budget went negative and the ENTIRE system prompt was dropped (logged
-    // systemChars=57): no memory, notes, or restart-recovery context.
-    const SAFE_TOKEN_BUDGET = Math.floor(anthropicContextWindowTokens(model) * 0.9);
-    const CHARS_PER_TOKEN   = 3.5;
-    const SAFE_CHAR_BUDGET  = Math.floor(SAFE_TOKEN_BUDGET * CHARS_PER_TOKEN); // 630_000
-
-    const bodyChars = bodyWithoutSystem.length;
-    if (bodyChars + system.length <= SAFE_CHAR_BUDGET) return system; // fits � no trim needed
-
-    let s = system;
-    const budget = () => SAFE_CHAR_BUDGET - bodyChars;
-
-    // Pass 1: strip [TODAY_NOTES] block
-    if (s.length > budget()) {
-      s = s.replace(/\[TODAY_NOTES[^\]]*\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-    }
-
-    // Pass 2: strip the [MODEL ROUTING] + per-category tool policy blocks
-    if (s.length > budget()) {
-      s = s.replace(/\[MODEL ROUTING\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-      s = s.replace(/(?:WEB|BROWSER|DESKTOP|FILE|TASK|SCHEDULE|SHELL|MEMORY|DEBUG|TEAMS|INTEGRATIONS) TOOLS:[\s\S]*?(?=\n\n(?:[A-Z]{2,}[ A-Z]+ TOOLS:|$))/g, '').trim();
-    }
-
-    // Pass 3: remove the entire [USER] block
-    if (s.length > budget()) {
-      s = s.replace(/\[USER\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-    }
-
-    // Pass 4: truncate [SOUL] to its first 800 chars, keeping the header
-    if (s.length > budget()) {
-      s = s.replace(/(\[SOUL\]\n)([\s\S]{800})[\s\S]*?(?=\n\n\[|\s*$)/, '$1$2\n[... soul truncated for context budget ...]').trim();
-    }
-
-    // Pass 5: hard truncate whatever remains to fit.
-    // If budget is negative (messages+tools alone fill the limit), strip system entirely
-    // so the API at least gets a valid request.
-    // Never lose the restart/continuation context: it is the only thing that
-    // tells a resumed turn what it already did. Re-attach it after truncation.
-    const protectedBlocks = (s.match(/\[(GATEWAY RESTART RECOVERY|HOT RESTART CONTEXT)\][\s\S]*?\[\/\1\]/g) || []).join('\n\n');
-    if (s.length > Math.max(0, budget())) {
-      const limit = budget() - protectedBlocks.length;
-      if (protectedBlocks) {
-        const rest = s.replace(/\[(GATEWAY RESTART RECOVERY|HOT RESTART CONTEXT)\][\s\S]*?\[\/\1\]/g, '').trim();
-        return (limit > 0 ? rest.slice(0, limit) + '\n[... system prompt truncated for context budget ...]\n\n' : '') + protectedBlocks;
-      }
-      s = limit <= 0
-        ? ''
-        : s.slice(0, limit) + '\n[... system prompt truncated for Anthropic 200k context limit ...]';
-    }
-
-    return s;
-  }
-
-  // Build the Anthropic `system` block array from a (already budget-trimmed)
-  // system string. Splits on the cache marker so the STABLE prefix
+  // Split on the cache marker so the STABLE prefix
   // (persona/memory/tool-policy) is cached while the VOLATILE tail
   // (today's notes, retrieved memory, skill turn-context) stays uncached.
   // For OAuth the Claude Code preamble MUST remain the first block (subscription
@@ -1145,28 +1083,18 @@ export class AnthropicAdapter implements LLMProvider {
     const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, isOAuth || isOfficialAnthropicRoute(this.directConfig));
 
     if (system) {
-      // Base64 image payloads are not tokens at 3.5 chars/token: a 1.8MB body
-      // that was mostly screenshots drove the budget negative and stripped the
-      // ENTIRE system prompt (logged 2026-09-23/24 as systemChars=57). Count
-      // each image at a flat ~1,600 tokens instead of its base64 length.
-      let imageCount = 0;
-      const bodyWithoutSystem = JSON.stringify({ ...body, system: undefined }, (key, value) => {
-        if (key === 'data' && typeof value === 'string' && value.length > 1000) { imageCount += 1; return ''; }
-        return value;
-      }) + ' '.repeat(Math.min(imageCount * 5_600, 400_000));
-      const trimmed = this.trimSystemForBudget(system, bodyWithoutSystem, model);
-      if (trimmed.length < system.length) {
-        console.warn(`[anthropic] system prompt trimmed ${system.length} -> ${trimmed.length} chars for ${model} (body ${bodyWithoutSystem.length} chars)`);
-      }
+      // The gateway budgets and compacts history. A character estimate cannot
+      // safely identify optional instructions. Surface a real context overflow
+      // rather than silently sending a request without the owner's restrictions.
       // Prompt-cache order is tools -> system -> messages. A per-turn volatile
       // tail left in `system` invalidates the cached prefix for the ENTIRE
       // conversation history on every new user turn (measured 2026-10-13:
       // 20-43k tokens re-written per turn). Move it onto the current user turn
       // so tools + stable system + prior history stay a cache hit. Opt out with
       // anthropic.volatile_context_in_system: true.
-      let systemForBlocks = trimmed;
+      let systemForBlocks = system;
       if ((anthropicCfg as any).volatile_context_in_system !== true) {
-        const { stable, volatile } = splitOnCacheMarker(trimmed);
+        const { stable, volatile } = splitOnCacheMarker(system);
         if (volatile.trim() && stable.trim() && attachVolatileContextToUserTurn(anthropicMessages, volatile)) {
           systemForBlocks = stable;
         }
