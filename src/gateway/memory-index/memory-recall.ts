@@ -149,7 +149,8 @@ function randomBulletId(): string {
   return out;
 }
 
-function collectBulletIds(content: string): Set<string> {
+/** Every id anywhere in the text, lowercased, including lines no bullet lookup would reach. */
+export function collectBulletIds(content: string): Set<string> {
   const taken = new Set<string>();
   const re = /<!--\s*m:([a-z0-9]{4,8})\s*-->/gi;
   let match: RegExpExecArray | null;
@@ -259,7 +260,7 @@ export function replaceMemoryBulletById(content: string, id: string, newFact: st
   const lines = String(content || '').split('\n');
   let target = -1;
   forEachSectionBullet(lines, (index) => {
-    if (target === -1 && lines[index].match(BULLET_ID_RE)?.[1] === wanted) target = index;
+    if (target === -1 && lines[index].match(BULLET_ID_RE)?.[1]?.toLowerCase() === wanted) target = index;
   });
   if (target === -1) return { content };
   const line = lines[target];
@@ -278,7 +279,7 @@ export function removeMemoryBulletById(content: string, id: string): { content: 
   let target = -1;
   let category = '';
   forEachSectionBullet(lines, (index, cat) => {
-    if (target === -1 && lines[index].match(BULLET_ID_RE)?.[1] === wanted) { target = index; category = cat; }
+    if (target === -1 && lines[index].match(BULLET_ID_RE)?.[1]?.toLowerCase() === wanted) { target = index; category = cat; }
   });
   if (target === -1) return { content };
   const removed = bulletBody(lines[target]);
@@ -302,12 +303,26 @@ export function nearestMemoryBullets(content: string, fact: string, limit = 3, m
   });
   return scored.sort((a, b) => b.score - a.score).slice(0, limit);
 }
+
+/** Index of the newline before the last `---` rule, or -1. A rule inside a code fence is text. */
+function closingRuleIndex(fileContent: string): number {
+  let closing = -1;
+  let offset = 0;
+  let inFence = false;
+  for (const line of fileContent.split('\n')) {
+    if (FENCE_LINE_RE.test(line)) inFence = !inFence;
+    else if (!inFence && offset > 0 && line.startsWith('---')) closing = offset - 1;
+    offset += line.length + 1;
+  }
+  return closing;
+}
+
 /** Adds one bullet (with any child lines) at the end of a category, creating the category if needed. Nothing else changes. */
 export function insertMemoryBullet(fileContent: string, category: string, entry: string[]): string {
   const section = categoryRange(fileContent, category);
   if (!section) {
     const fileEol = fileContent.includes('\r\n') ? '\r\n' : '\n';
-    const closing = fileContent.lastIndexOf('\n---');
+    const closing = closingRuleIndex(fileContent);
     let insertAt = closing === -1 ? fileContent.length : closing;
     if (closing > 0 && fileContent[closing - 1] === '\r') insertAt = closing - 1;
     return fileContent.slice(0, insertAt) + `${fileEol}${fileEol}## ${category}${fileEol}${entry.join(fileEol)}${fileEol}` + fileContent.slice(insertAt);

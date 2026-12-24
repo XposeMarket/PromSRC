@@ -14,6 +14,7 @@ import { acquireMemoryAccess, getMemoryAccessGateState } from '../../memory-inde
 import { invalidateMemoryAtomSnapshot } from '../../memory-index/memory-atoms.js';
 import {
   BULLET_ID_RE,
+  collectBulletIds,
   deleteMemoryFact,
   ensureMemoryBulletIds,
   findMemoryBulletById,
@@ -578,6 +579,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         const { tagKnownMemoryTopics } = await import('../../memory-index/memory-topics.js');
         const taggedContent = filename === 'MEMORY.md' ? tagKnownMemoryTopics(content, migrated.content) : content;
         const write = writeMemoryFact(migrated.content, category, taggedContent, today);
+        if (!findMemoryBulletById(write.content, write.id)) return { name, args, result: `memory_write: ${filename} has a code block that is not closed near [${category}], so nothing was saved. Fix the file and retry.`, error: true };
         { const commitErr = commitMemoryFile(memoryPath, write.content, migrated.archived, raw); if (commitErr) return { name, args, result: `memory_write not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
@@ -673,6 +675,8 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           try {
             const before = readProfile(memoryPath);
             const erased = removeMemoryBulletById(before, idArg);
+            // Never report an erase while a line with this id would stay, and never guess which one was meant.
+            if (collectBulletIds(erased.content).has(idArg)) return { name, args, result: `memory_delete: m:${idArg} is also on another line of ${filename}, so nothing was changed. Call memory read, which gives repeated entries their own ids, then delete the right one. If this repeats, the line is outside a normal category list and needs a file edit.`, error: true };
             active = erased.removed !== undefined;
             const commitErr = active ? commitMemoryFile(memoryPath, erased.content, [], before) : null;
             if (commitErr) return { name, args, result: `memory_delete not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };

@@ -112,6 +112,31 @@ async function main(): Promise<void> {
     assert.equal((await memory({ action: 'delete', id: 'alone', permanent: true })).error, false, 'an archive without its profile can be erased');
     assert.ok(!fs.existsSync(file) && !archive().includes('m:alone'));
 
+    // Ids match in any letter case, and an id used twice is refused before either file changes.
+    fs.appendFileSync(archiveFile, '- [m:mixid] Old wording [2025-05-05] [archived 2025-06-01: replaced by m:mixid; from games]\n');
+    const twice = '# MEMORY.md\n\n## games\n- First [2026-01-01] <!-- m:MixId -->\n- Second [2026-01-01] <!-- m:mixid -->\n';
+    fs.writeFileSync(file, twice);
+    const kept = archive();
+    assert.match((await memory({ action: 'delete', id: 'mixid', permanent: true })).result, /also on another line/);
+    assert.deepEqual([read(), archive()], [twice, kept], 'an ambiguous erase changes neither file');
+    await memory({ action: 'read' });
+    assert.equal((await memory({ action: 'delete', id: 'mixid', permanent: true })).error, false, 'reading gives the second entry its own id');
+    assert.doesNotMatch(read() + archive(), /First|Old wording/);
+    assert.match(read(), /- Second \[2026-01-01\] <!-- m:(?!mixid)/);
+
+    // A new category goes outside a closing code block, before a real closing rule, or nowhere.
+    const fenced = '# MEMORY.md\n\n## games\n- a [2026-01-01] <!-- m:aaaaa -->\n\n```\n---\n```\n';
+    for (const [start, end] of [[fenced, ''], [fenced, '\n---\n'], [fenced.replace(/\n/g, '\r\n'), '\r\n---\r\n']]) {
+      fs.writeFileSync(file, start + end);
+      assert.equal((await memory({ action: 'write', category: 'work', content: 'Standup is at nine' })).error, false);
+      assert.ok(read().startsWith(start) && read().endsWith(end), 'the code block and closing rule are intact');
+      assert.match((await memory({ action: 'read' })).result, /## work\r?\n- \[m:[a-z0-9]+\] Standup is at nine/);
+    }
+    const unclosed = fenced.replace(/```\n$/, '');
+    fs.writeFileSync(file, unclosed);
+    assert.match((await memory({ action: 'write', category: 'work', content: 'Standup is at nine' })).result, /not closed/);
+    assert.equal(read(), unclosed, 'a fact that could not be found again is not saved');
+
     // Erasing wins over a restore that starts while it is still running.
     fs.writeFileSync(file, '# MEMORY.md\n\n## games\n- Racing fact [2026-01-01] <!-- m:racer -->\n');
     await memory({ action: 'delete', id: 'racer' });
