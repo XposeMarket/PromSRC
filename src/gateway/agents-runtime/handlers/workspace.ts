@@ -7,6 +7,7 @@ import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
 import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { runBoundedWorkspaceSearch } from './../../workspace-search';
+import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { runElevatedCommand } from './../../process/elevated-command';
 import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-tracker';
 import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe } from './../../dev-source-patchset';
@@ -797,13 +798,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charWindow: Number(args.char_window) || undefined,
         });
         let grep = grepWith(matcher);
-        const alternatives = grep.totalMatches === 0 ? alternativesMatcher(matcher) : null;
+        const alternatives = grep.totalMatches === 0 && args.literal !== true ? alternativesMatcher(matcher) : null;
         if (alternatives) grep = grepWith(alternatives.matcher);
         const payload = {
           file: resolvedFile.displayPath,
           pattern,
           search_note: alternatives && grep.totalMatches > 0 ? alternatives.note : undefined,
-          search_mode: matcher.mode,
+          search_mode: alternatives && grep.totalMatches > 0 ? 'literal_alternatives' : matcher.mode,
           match_count: grep.totalMatches,
           returned_count: grep.matches.length,
           truncated_count: grep.truncatedCount,
@@ -911,7 +912,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         }
         const gitignoreRules = args.gitignore === false || args.respect_gitignore === false ? [] : readSimpleGitignore(searchDir);
         const pathLookup = args.path_only === true || args.mode === 'path';
-        const searchWith = (using: SearchMatcher) => runBoundedWorkspaceSearch({
+        const searchWith = (using: SearchMatcher, durationMs: number) => runBoundedWorkspaceSearch({
           searchDir,
           displayRoot: resolvedDir.displayPath,
           matcher: using,
@@ -922,7 +923,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           storeLimit,
           maxFileBytes,
           maxFiles,
-          maxDurationMs,
+          maxDurationMs: durationMs,
           maxDepth,
           contextLines,
           before: Number(args.before) || 40,
@@ -934,10 +935,16 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           pathOnly: pathLookup,
           signal: deps.abortSignal?.signal,
         });
-        let search = await searchWith(matcher);
-        const foundNothing = () => (pathLookup ? search.pathMatches.length : search.totalMatchesObserved) === 0;
-        const alternatives = foundNothing() ? alternativesMatcher(matcher) : null;
-        if (alternatives) search = await searchWith(alternatives.matcher);
+        let search = await searchWith(matcher, maxDurationMs);
+        // Only a finished search can say the exact text is not there. Both passes share one time budget.
+        const remainingMs = maxDurationMs - search.elapsedMs;
+        let alternatives = !pathLookup && args.literal !== true && search.totalMatchesObserved === 0 && search.stopReason === 'completed' && remainingMs >= 500
+          ? alternativesMatcher(matcher) : null;
+        if (alternatives) {
+          const second = await searchWith(alternatives.matcher, remainingMs);
+          if (second.totalMatchesObserved > 0) search = { ...second, elapsedMs: search.elapsedMs + second.elapsedMs };
+          else alternatives = null;
+        }
         const orderedMatches = search.matches.sort(compareGrepMatches(pattern));
         const sortedMatches = orderedMatches.slice(offset, offset + maxResults);
         // Exhausted only when the walk finished with no storage/file/time cap hit.
@@ -949,8 +956,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const payload = {
           directory: resolvedDir.displayPath,
           pattern,
-          search_note: alternatives && !foundNothing() ? alternatives.note : undefined,
-          search_mode: matcher.mode,
+          search_note: alternatives?.note,
+          search_mode: alternatives ? 'literal_alternatives' : matcher.mode,
           operation: args.path_only === true || args.mode === 'path' ? 'path_lookup' : 'content_search',
           elapsed_ms: search.elapsedMs,
           files_visited: search.filesVisited,
@@ -1808,7 +1815,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             error: true,
           };
         }
-        const normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
+        let normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         // Visible shells are an explicit escape hatch only. The old `window`
         // alias made it too easy for a model/tool payload to open a terminal
         // accidentally, and the `/k` launcher below left every such shell
@@ -1872,6 +1879,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             return { name, args, result: `Administrator command failed: ${error?.message || error}`, error: true };
           }
         }
+        normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
         const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS);
         let streamToSse = true;
         const onCommandOutput = (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => {

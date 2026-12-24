@@ -207,13 +207,8 @@ export function alternativesMatcher(exact: SearchMatcher): { matcher: SearchMatc
   if (exact.mode !== 'literal') return null;
   const parts = exact.pattern.split('|').map((part) => part.replace(/\\$/, '').trim()).filter(Boolean);
   if (parts.length < 2) return null;
-  // \b, .* and [a-z] mean the whole pattern was written as a regex; otherwise only | is special.
-  let matcher: SearchMatcher | null = null;
-  if (/\\[a-zA-Z(.]|\.[*+]|\[[^\]]+\]/.test(exact.pattern)) {
-    try { matcher = createSearchMatcher(exact.pattern, { regex: true, caseInsensitive: exact.caseInsensitive }); } catch { /* not a valid regex */ }
-  }
-  matcher ||= createSearchMatcher(parts.map(escapeRegExp).join('|'), { regex: true, caseInsensitive: exact.caseInsensitive });
-  return { matcher, note: 'No line contains this exact text, so these are matches for any one of the alternatives separated by "|". Pass regex:true to ask for that directly.' };
+  const matcher = createSearchMatcher(parts.map(escapeRegExp).join('|'), { regex: true, caseInsensitive: exact.caseInsensitive });
+  return { matcher, note: 'No searched line contains this exact text, so these are matches for any one of the alternatives separated by "|". Each one is matched literally; pass regex:true for a real pattern.' };
 }
 
 export function detectLanguage(filePath: string): string {

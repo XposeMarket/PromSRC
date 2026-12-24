@@ -1,6 +1,5 @@
 import fs from 'fs';
 import { literalCommand, literalStatements, ARGV_SUFFIX } from '../process/literal-command';
-import { expandSearchPaths } from '../process/search-path-expansion';
 import path from 'path';
 import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
@@ -577,9 +576,6 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
       if (action !== 'run' || args.command || args.elevated || args.visible || args.pty || args.stdin || (args.shell && args.shell !== 'auto') || process.platform !== 'win32') return { name, args, error: 'Literal arguments require a captured Windows run without command, explicit shell, elevation or PTY.' };
       try { args.command = literalCommand(args) + ARGV_SUFFIX; } catch (e) { return {name,args,error:String(e)}; }
       delete args.program; delete args.argv; delete args.search;
-    } else if (process.platform === 'win32' && workspacePath && ['run', 'start'].includes(action) && typeof args.command === 'string'
-      && (!args.shell || ['auto', 'powershell'].includes(args.shell))) {
-      args.command = expandSearchPaths(args.command, path.resolve(workspacePath, String(args.cwd || '.')));
     }
     if (['run', 'start', 'status', 'log', 'wait', 'kill', 'submit'].includes(action)) {
       const runArgs = {

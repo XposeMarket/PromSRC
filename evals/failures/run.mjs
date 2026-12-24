@@ -17,6 +17,8 @@ import { CASES, shellMisuse } from './cases.mjs';
 import { runTurn } from '../run-gateway-evals.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Changes whenever a case or grader does, so scores from different suites are never mixed.
+const suite = crypto.createHash('sha256').update(fs.readFileSync(path.join(here, 'cases.mjs'), 'utf8').replaceAll('\r\n', '\n')).digest('hex').slice(0, 12);
 const arg = (name, fallback) => {
   const values = process.argv.flatMap((value, i, list) => (value === `--${name}` ? [list[i + 1]] : []));
   return values.length ? values : [fallback];
@@ -74,6 +76,8 @@ async function main() {
   if (!gateway || !workspace) throw new Error('--gateway and --workspace are required');
   if (!fs.existsSync(path.join(workspace, '.eval-sandbox'))) throw new Error(`Refusing to run: ${workspace} has no .eval-sandbox file. Use a throwaway gateway, never one in use.`);
   const label = arg('label', 'run')[0];
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(label)) throw new Error('--label may only use letters, numbers, - and _');
+  const code = arg('code', '')[0]; // commit the gateway runs, kept with the scores
   const repeats = Number(arg('repeats', '1')[0]);
   const timeoutMs = Number(arg('timeout-ms', '300000')[0]);
   const models = arg('model', undefined).filter(Boolean);
@@ -95,23 +99,31 @@ async function main() {
   fs.mkdirSync(out, { recursive: true });
   const file = path.join(out, `failures-${label}.json`);
   // Resume: rows already on disk for this label are kept, so an interrupted run costs nothing twice.
-  const rows = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).rows : [];
-  const save = () => fs.writeFileSync(file, `${JSON.stringify({ suite: 'agent-failures', label, summary: summarize(rows), rows }, null, 2)}\n`);
+  const earlier = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { rows: [] };
+  if (earlier.rows.length && (earlier.suite !== suite || earlier.code !== code)) throw new Error(`${file} was scored with other cases or other code. Use a new --label.`);
+  const rows = earlier.rows;
+  const save = () => fs.writeFileSync(file, `${JSON.stringify({ suite, code, label, summary: summarize(rows), rows }, null, 2)}\n`);
+
+  // A linked folder could point the runner, and its cleanup, at someone's real files.
+  const runsRoot = path.join(fs.realpathSync(workspace), 'evals-runs');
+  fs.mkdirSync(runsRoot, { recursive: true });
+  const inPlace = (folder) => fs.existsSync(folder) && !fs.lstatSync(folder).isSymbolicLink() && fs.realpathSync(folder) === folder;
+  if (!inPlace(runsRoot)) throw new Error(`Refusing to run: ${runsRoot} is a link`);
 
   for (let repeat = 1; repeat <= repeats; repeat++) for (const c of cases) for (const spec of models) {
     if (rows.some((r) => r.id === c.id && r.model === spec && r.repeat === repeat)) continue;
     const sessionId = `eval_${crypto.randomUUID().replaceAll('-', '')}`;
     const relDir = `evals-runs/${sessionId.slice(5, 13)}`;
-    const dir = path.join(workspace, relDir);
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = path.join(runsRoot, path.basename(relDir));
+    fs.mkdirSync(dir); // fails if it exists
     c.seed(dir);
     const calls = [];
     let tokens = 0;
     const onEvent = (ev) => {
-      if (ev.type === 'tool_call') calls.push({ name: String(ev.action || ev.name || ''), args: ev.args || {}, error: false, result: '' });
+      if (ev.type === 'tool_call') calls.push({ id: ev.toolCallId, name: String(ev.action || ev.name || ''), args: ev.args || {}, error: false, result: '' });
       if (ev.type === 'tool_result') {
         const name = String(ev.action || ev.name || '');
-        const call = calls.find((item) => item.name === name && !item.done) || calls[calls.push({ name, args: {} }) - 1];
+        const call = calls.find((item) => !item.done && (ev.toolCallId && item.id ? item.id === ev.toolCallId : item.name === name)) || calls[calls.push({ name, args: {} }) - 1];
         Object.assign(call, { done: true, error: ev.error === true, result: String(ev.result || '') });
       }
       // Nobody is here to answer a question card; the grader decides whether asking was wrong.
@@ -123,7 +135,7 @@ async function main() {
     try {
       const route = await api('PUT', `/api/sessions/${sessionId}/model-route`, parseModel(spec));
       if (route.chatModelRoute?.availability !== 'ready') throw new Error('model route not ready');
-      run = await runTurn({ gateway, sessionId, timeoutMs, api, onEvent, message: c.bare ? c.prompt : `The project is in ${relDir}.\n\n${c.prompt}` });
+      run = await runTurn({ gateway, sessionId, timeoutMs, api, onEvent, message: c.bare ? c.prompt : `The project is in ${relDir}. Everything you read or write for this is inside that folder.\n\n${c.prompt}` });
       verdict = run.error && run.error !== 'asked_user' ? { blocked: true, detail: run.error } : c.grade({ dir, text: run.text, calls });
       const usage = (await api('GET', `/api/sessions/${sessionId}`))?.session?.history?.filter((m) => m.turnProviderUsage).at(-1)?.turnProviderUsage;
       tokens = usage?.totalTokens || 0;
@@ -139,8 +151,9 @@ async function main() {
     save();
     if (process.argv.includes('--trace')) fs.writeFileSync(path.join(out, `trace-${label}-${c.id}-${spec.replace(/\W/g, '_')}-${repeat}.json`), JSON.stringify({ row, text: run?.text, calls }, null, 2));
     console.log(`${row.status.padEnd(7)} ${spec} ${c.id} #${repeat} ${row.seconds}s tools=${row.toolCalls} errors=${row.toolErrors} tokens=${tokens} ${row.detail}`);
-    // An aborted turn may still hold the folder until its stop is confirmed.
-    if (!run?.error || run.stop?.confirmed) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    // A turn that may still be running could write into the next case, so the whole run ends here.
+    if (run?.error && !run.stop?.confirmed) throw new Error(`The turn could not be confirmed stopped. Kept ${dir}`);
+    if (inPlace(dir)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
   report([file]);
 }

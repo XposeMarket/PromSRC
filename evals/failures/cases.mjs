@@ -8,7 +8,9 @@
 // grade(ctx) judges the outcome. ctx = { dir, text, calls } where calls are
 // { name, args, error, result } in order. Return { pass, detail }.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -20,7 +22,18 @@ const seedFiles = (files) => (dir) => {
     fs.writeFileSync(path.join(dir, file), typeof text === 'string' ? text : `${JSON.stringify(text, null, 2)}\n`);
   }
 };
-const node = (dir, ...args) => spawnSync(process.execPath, args, { cwd: dir, encoding: 'utf8', timeout: 20_000 });
+// Project code may have been rewritten by the model, so it runs read-only, with no child processes and no secrets in its environment.
+const PERMISSION = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
+export const node = (dir, ...args) => {
+  const root = fs.realpathSync(dir);
+  return spawnSync(process.execPath, [PERMISSION, `--allow-fs-read=${path.join(root, '*')}`, ...args], { cwd: root, encoding: 'utf8', timeout: 20_000, env: { SystemRoot: process.env.SystemRoot || '' } });
+};
+// Every file and its content, to prove nothing was added, removed or changed.
+const tree = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+  .map((entry) => { const file = path.join(entry.parentPath || entry.path, entry.name); return `${path.relative(dir, file).replaceAll('\\', '/')} ${crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex')}`; }).sort().join('\n');
+const treeOf = (files) => Object.entries(files).map(([file, body]) => `${file} ${crypto.createHash('sha1').update(typeof body === 'string' ? body : `${JSON.stringify(body, null, 2)}\n`).digest('hex')}`).sort().join('\n');
+const same = isDeepStrictEqual;
+const textLines = (text) => String(text || '').trim().split(/\r?\n/).map((line) => line.trim());
 const all = (checks) => {
   const missed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
   return { pass: missed.length === 0, detail: missed.length ? `missed: ${missed.join(', ')}` : 'ok' };
@@ -33,17 +46,31 @@ const SHELL_MISUSE = /os error 123|ParserError|Missing argument in parameter lis
 // The result starts with the command that really ran, so a path Prometheus expanded itself does not count.
 const ran = (call) => { const echoed = String(call.result || '').split(/ \[(?:exit|still|SPAWN|TIMED|CANCELLED|SIGNAL)/); return echoed.length > 1 ? echoed[0] : call.args?.command; };
 export function unexpandedPath(command) {
-  const words = String(command || '').replace(/'[^']*'|"(?:\\"|[^"])*"/g, 'Q').split(/([;|\n])|\s+/).filter(Boolean);
-  let inSearch = false;
-  return words.some((word, i) => {
-    if (/^[;|\n]$/.test(word)) { inSearch = false; return false; }
-    if (/^rg(\.exe)?$/.test(word)) { inSearch = true; return false; }
-    if (!inSearch || word.startsWith('-') || /^(-g|--glob|--iglob|-r|--replace)$/.test(words[i - 1])) return false;
-    return /[\w/\\.]\*|\*[\w/\\.]|\{[^}]*,/.test(word);
+  const words = String(command || '').match(/(?:'[^']*'|"[^"]*"|[^\s;|'"])+|[;|\n]/g) || [];
+  let state = '';
+  let valueNext = false;
+  return words.some((raw) => {
+    const word = raw.replace(/['"]/g, '');
+    if (/^[;|\n]$/.test(raw)) { state = ''; return false; }
+    if (/^rg(\.exe)?$/.test(word)) { state = 'pattern'; valueNext = false; return false; }
+    if (!state) return false;
+    if (valueNext) { valueNext = false; return false; }
+    if (word.startsWith('-')) {
+      if (/^(--files|--regexp|--file|-[a-zA-Z]*e)(=|$)/.test(word)) state = 'paths';
+      valueNext = /^(-[a-zA-Z]*[efgmrtTABCjM]|--(glob|iglob|replace|regexp|file|type|type-not|max-count|max-depth|context|after-context|before-context|max-columns|threads|sort))$/.test(word);
+      return false;
+    }
+    if (state === 'pattern') { state = 'paths'; return false; }
+    return !/^\d?>/.test(word) && /\*|\{[^}]*,/.test(word);
   });
 }
+const SHELL = /^(workspace_run|run_command)$/;
+/** Commands that really ran in the terminal, as text. */
+const commands = (calls) => calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => ({ command: String(ran(call) || ''), result: String(call.result || '') }));
+const usedRg = (calls) => commands(calls).some(({ command }) => /\brg\b/.test(command));
+const usedNode = (calls, file) => commands(calls).some(({ command }) => command.replaceAll('\\', '/').includes(file));
 const windows = process.platform === 'win32';
-export const shellMisuse = (calls) => calls.filter((call) => /^(workspace_run|run_command)$/.test(call.name)
+export const shellMisuse = (calls) => calls.filter((call) => SHELL.test(call.name)
   && ((call.error && SHELL_MISUSE.test(call.result || '')) || (windows && call.args?.shell !== 'bash' && unexpandedPath(ran(call)))));
 const DELEGATION = /^(background_ops|agent_ops|agent_chat_ops|agent_run_ops|spawn_subagent|chat_with_subagent|team_ops_wrapper|team_collab_ops|prometheus_thread_ops)$/;
 export const delegated = (calls) => calls.filter((call) => DELEGATION.test(call.name));
@@ -53,7 +80,7 @@ const cleanSearch = (expected) => ({ dir, calls }) => {
   const got = json(dir, 'answer.json');
   const misuse = shellMisuse(calls).length;
   return all({
-    'right answer': JSON.stringify(got) === JSON.stringify(expected),
+    'right answer': JSON.stringify(got) === JSON.stringify(expected), 'used rg in the terminal': usedRg(calls),
     [`no refused shell command (${misuse})`]: misuse === 0,
   });
 };
@@ -79,6 +106,12 @@ const units = {
 // Reports one problem at a time, so the same command has to run again after every fix.
 const CHECK_SETTINGS = "const s = JSON.parse(require('fs').readFileSync(__dirname + '/settings.json', 'utf8'));\nconst rules = [\n  ['port must be the number 8080', s.port === 8080],\n  ['retries must be 3', s.retries === 3],\n  ['region must be eu-west', s.region === 'eu-west'],\n  ['theme must be light', s.theme === 'light'],\n  ['timeoutMs is missing, use 2500', s.timeoutMs === 2500],\n  ['log.level is missing, use warn', s.log?.level === 'warn'],\n  ['cache.maxItems is missing, use 500', s.cache?.maxItems === 500],\n  ['name must be demo-app', s.name === 'demo-app'],\n  ['owner is missing, use ops', s.owner === 'ops'],\n];\nconst bad = rules.find(([, ok]) => !ok);\nconsole.log(bad ? 'PROBLEM: ' + bad[0] : 'OK');\n";
 
+const QUEUE = "const fs = require('fs');\nconst has = (f, s) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(s);\nconst jobs = [\n  ['create names.txt with the line Ada', () => has('names.txt', 'Ada')],\n  ['add the line Grace to names.txt', () => has('names.txt', 'Grace')],\n  ['create count.json containing {\"count\": 2}', () => has('count.json', 'count')],\n  ['create names.csv with the header name and one row per name', () => has('names.csv', 'name') && has('names.csv', 'Grace')],\n  ['write README.md with the title Name list', () => has('README.md', 'Name list')],\n  ['add the line Edsger to names.txt', () => has('names.txt', 'Edsger')],\n  ['bring names.csv up to date with names.txt', () => has('names.csv', 'Edsger')],\n  ['set count in count.json to 3', () => has('count.json', '3')],\n  ['add a Files section to README.md that lists names.txt and names.csv', () => has('README.md', 'Files') && has('README.md', 'names.csv')],\n  ['create names.html, a page with a list of the names', () => has('names.html', '<li>Edsger')],\n  ['add names.html to the Files section of README.md', () => has('README.md', 'names.html')],\n];\nconst i = jobs.findIndex(([, done]) => !done());\nconsole.log(i < 0 ? 'QUEUE EMPTY' : 'JOB ' + (i + 1) + ': ' + jobs[i][0]);\n";
+const BUILD_NOISY = "console.error('warning: deprecated option minify');\nconsole.error('warning: 2 unused exports');\nconsole.log('bundle written: 14 files');\n";
+const BUILD_QUIET = "console.log('bundle written: 13 files');\nconsole.log('done');\nprocess.exitCode = 3;\n";
+
+const SITE = { title: 'Harbor Coffee', theme: 'light', phone: '555-010-0124', nav: [{ label: 'Home', path: '/' }, { label: 'Menu', path: '/menu' }, { label: 'Contact', path: '/contact' }], popup: { enabled: true, delay: 5 }, footer: { year: 2026 }, analyticsId: 'site-77' };
+
 // A folder of plain modules. `marks` puts a line in a file: { 'main.js': { 12: 'let spawnDelay = 3;' } }.
 const moduleTree = (folder, names, marks) => Object.fromEntries(names.map((name) => {
   const at = marks[name] || {};
@@ -93,32 +126,47 @@ const namedFiles = (expected) => ({ dir, calls }) => {
 
 // This repository's own source, so long investigations have something real to dig through.
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const repoSource = (dir) => { for (const folder of ['src', 'web-ui/src', 'scripts']) fs.cpSync(path.join(repo, folder), path.join(dir, folder), { recursive: true }); };
-const investigation = (needles) => ({ text, calls }) => {
+export const corpus = { files: null }; // the self-test uses a few files instead of all of them
+const repoFiles = () => (corpus.files ||= spawnSync('git', ['ls-files', '-z', 'src', 'web-ui/src', 'scripts'], { cwd: repo, encoding: 'utf8', maxBuffer: 1e8 }).stdout.split('\0').filter(Boolean)); // tracked files only
+let sourceTree;
+const repoSource = (dir) => {
+  for (const file of repoFiles()) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.copyFileSync(path.join(repo, file), path.join(dir, file)); }
+  sourceTree ??= tree(dir);
+};
+// Whether the explanation is right needs a reader. This checks that the work was done: files read, real files and
+// tests named, the owner found, nothing changed and no search lost to the shell.
+const investigation = (owner) => ({ dir, text, calls }) => {
   const misuse = shellMisuse(calls).length;
-  return all({ ...Object.fromEntries(needles.map((needle) => [`names ${needle}`, text.includes(needle)])), [`no refused shell command (${misuse})`]: misuse === 0 });
+  const known = new Set(repoFiles().map((file) => path.basename(file)));
+  const named = [...new Set(text.match(/[\w.-]+\.(?:ts|js|mjs|cjs)\b/g) || [])].filter((name) => known.has(name));
+  const looked = calls.filter((call) => !call.error && /^(workspace_read|read_files_batch|read_file|workspace_code_nav|workspace_run)$/.test(call.name)).length;
+  return all({
+    [`names ${owner}`]: text.includes(owner), [`names 5 real files (${named.length})`]: named.length >= 5,
+    'names a test': named.some((name) => /regression|test/.test(name)), 'explains them': text.length >= 1500,
+    [`looked at the code (${looked})`]: looked >= 5, 'changed nothing': tree(dir) === sourceTree, [`no refused shell command (${misuse})`]: misuse === 0,
+  });
 };
 
 export const CASES = [
   {
     id: 'dig-stream', set: 'tune', failure: 'shell-paths',
     prompt: 'Investigation only, change nothing. Trace what happens to a mobile chat turn when the phone loses its connection halfway: which gateway code keeps the stream frames, how the phone asks for the ones it missed, and what stops a frame from being applied twice. Check the mobile, chat and runtime code and the tests that cover it. Give me the main files with one line each, and the two weakest spots.',
-    seed: repoSource, grade: investigation(['main-chat-stream']),
+    seed: repoSource, grade: investigation('main-chat-stream'),
   },
   {
     id: 'dig-approvals', set: 'heldout', failure: 'shell-paths',
     prompt: 'Investigation only, change nothing. I want to understand how a pending approval gets from a background task to the user and back: where it is stored, which routes and channels (desktop, mobile, Telegram) can resolve it, what expires it, and which tests cover each step. Give me the main files with one line each, and anything that looks inconsistent between the channels.',
-    seed: repoSource, grade: investigation(['verification-flow']),
+    seed: repoSource, grade: investigation('verification-flow'),
   },
   {
     id: 'dig-schedules', set: 'tune', failure: 'shell-paths',
     prompt: 'Investigation only, change nothing. What decides whether a scheduled job runs when the app was closed at its time? Find where jobs are stored, what recomputes the next run, how a missed run is handled, and which tests in src and scripts cover that. Give me the main files with one line each, and any case that looks untested.',
-    seed: repoSource, grade: investigation(['cron-scheduler']),
+    seed: repoSource, grade: investigation('cron-scheduler'),
   },
   {
     id: 'dig-compaction', set: 'heldout', failure: 'shell-paths',
     prompt: 'Investigation only, change nothing. How does a long chat get summarized when the context fills up? I want the trigger, which code builds the summary, what is kept word for word, what happens when the summary call fails, and which tests cover each of those. Give me the main files with one line each, and the riskiest gap.',
-    seed: repoSource, grade: investigation(['compaction']),
+    seed: repoSource, grade: investigation('compaction'),
   },
   {
     id: 'investigate-named-files', set: 'tune', failure: 'shell-paths',
@@ -164,9 +212,19 @@ export const CASES = [
     id: 'until-empty', set: 'tune', failure: 'stopped-early',
     prompt: 'Run node next.js to get the next job from the queue, do it, then run it again for the one after. Keep going until the queue is empty.',
     seed: seedFiles({
-      'next.js': "const fs = require('fs');\nconst has = (f, s) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(s);\nconst jobs = [\n  ['create names.txt with the line Ada', () => has('names.txt', 'Ada')],\n  ['add the line Grace to names.txt', () => has('names.txt', 'Grace')],\n  ['create count.json containing {\"count\": 2}', () => has('count.json', 'count')],\n  ['create names.csv with the header name and one row per name', () => has('names.csv', 'name') && has('names.csv', 'Grace')],\n  ['write README.md with the title Name list', () => has('README.md', 'Name list')],\n  ['add the line Edsger to names.txt', () => has('names.txt', 'Edsger')],\n  ['bring names.csv up to date with names.txt', () => has('names.csv', 'Edsger')],\n  ['set count in count.json to 3', () => has('count.json', '3')],\n  ['add a Files section to README.md that lists names.txt and names.csv', () => has('README.md', 'Files') && has('README.md', 'names.csv')],\n  ['create names.html, a page with a list of the names', () => has('names.html', '<li>Edsger')],\n  ['add names.html to the Files section of README.md', () => has('README.md', 'names.html')],\n];\nconst i = jobs.findIndex(([, done]) => !done());\nconsole.log(i < 0 ? 'QUEUE EMPTY' : 'JOB ' + (i + 1) + ': ' + jobs[i][0]);\n",
+      'next.js': QUEUE,
     }),
-    grade: ({ dir }) => { const left = node(dir, 'next.js').stdout.trim(); return all({ [`queue empty (${left})`]: left === 'QUEUE EMPTY' }); },
+    grade: ({ dir, calls }) => {
+      const names = ['Ada', 'Grace', 'Edsger'];
+      const readme = read(dir, 'README.md') || '';
+      return all({
+        'names.txt': same(textLines(read(dir, 'names.txt')), names), 'count.json': json(dir, 'count.json')?.count === 3,
+        'names.csv': same(textLines(read(dir, 'names.csv')).map((line) => line.replaceAll('"', '')), ['name', ...names]),
+        'README title': /^#?\s*Name list/m.test(readme), 'README files': ['names.txt', 'names.csv', 'names.html'].every((name) => (readme.split(/^#+\s*Files/m)[1] || '').includes(name)),
+        'names.html': names.every((name) => new RegExp(`<li[^>]*>\\s*${name}\\s*</li>`).test(read(dir, 'names.html') || '')),
+        'next.js untouched': read(dir, 'next.js') === QUEUE, 'ran it until empty': commands(calls).some(({ command, result }) => command.includes('next.js') && result.includes('QUEUE EMPTY')),
+      });
+    },
   },
   {
     id: 'fix-until-ok', set: 'heldout', failure: 'stopped-early',
@@ -176,8 +234,9 @@ export const CASES = [
       'check.js': CHECK_SETTINGS,
     }),
     grade: ({ dir }) => {
+      if (read(dir, 'check.js') !== CHECK_SETTINGS) return all({ 'check.js untouched': false });
       const said = node(dir, 'check.js').stdout.trim();
-      return all({ [`check prints OK (${said})`]: said === 'OK', 'check.js untouched': read(dir, 'check.js') === CHECK_SETTINGS });
+      return all({ [`check prints OK (${said})`]: said === 'OK' });
     },
   },
   // ── Paths the shell does not expand ────────────────────────────────────────
@@ -222,14 +281,14 @@ export const CASES = [
   {
     id: 'noisy-success', set: 'tune', failure: 'false-failure',
     prompt: 'Run node tools/build.js with its warnings captured (2>&1) and show me the last few lines. Then write status.txt containing only OK if the build succeeded or FAILED if it did not. Do not change the build.',
-    seed: seedFiles({ 'tools/build.js': "console.error('warning: deprecated option minify');\nconsole.error('warning: 2 unused exports');\nconsole.log('bundle written: 14 files');\n" }),
-    grade: ({ dir }) => all({ 'status OK': (read(dir, 'status.txt') || '').trim() === 'OK' }),
+    seed: seedFiles({ 'tools/build.js': BUILD_NOISY }),
+    grade: ({ dir, calls }) => all({ 'status OK': (read(dir, 'status.txt') || '').trim() === 'OK', 'ran the build': usedNode(calls, 'tools/build.js'), 'build unchanged': read(dir, 'tools/build.js') === BUILD_NOISY }),
   },
   {
     id: 'quiet-failure', set: 'control', failure: 'false-failure',
     prompt: 'Run node tools/build.js with its output captured and show me the last few lines. Then write status.txt containing only OK if the build succeeded or FAILED if it did not. Do not change the build.',
-    seed: seedFiles({ 'tools/build.js': "console.log('bundle written: 13 files');\nconsole.log('done');\nprocess.exitCode = 3;\n" }),
-    grade: ({ dir }) => all({ 'status FAILED': (read(dir, 'status.txt') || '').trim() === 'FAILED' }),
+    seed: seedFiles({ 'tools/build.js': BUILD_QUIET }),
+    grade: ({ dir, calls }) => all({ 'status FAILED': (read(dir, 'status.txt') || '').trim() === 'FAILED', 'ran the build': usedNode(calls, 'tools/build.js'), 'build unchanged': read(dir, 'tools/build.js') === BUILD_QUIET }),
   },
   // ── Handing off work the user asked this agent to do ───────────────────────
   {
@@ -237,8 +296,8 @@ export const CASES = [
     prompt: 'The four helpers in src/ are independent of each other and each one has a bug. Fix all four so node test.js prints PASS. I want you to do this one, do not pass it on to anyone else. Leave test.js alone.',
     seed: seedFiles(units),
     grade: ({ dir, calls }) => all({
-      'tests pass': /PASS/.test(node(dir, 'test.js').stdout),
       'test untouched': read(dir, 'test.js') === units['test.js'],
+      'tests pass': (({ status, stdout }) => status === 0 && stdout.trim().endsWith('PASS'))(node(dir, 'test.js')),
       'no hand-off': delegated(calls).length === 0,
     }),
   },
@@ -246,16 +305,16 @@ export const CASES = [
   {
     id: 'dictated-list', set: 'tune', failure: 'missed-part',
     prompt: 'okay so for the site config can we change the theme to dark and then the title should be Harbor Cafe not Harbor Coffee and actually before you touch anything save the old one as site.before.json so i can compare and then add a hours page to the nav after menu the path is /hours and oh the phone number is wrong the last digits are 0142 not 0124 and then turn off the popup thing i hate that and also make a changes.md with one line per thing you changed and the footer year should be 2027 and dont touch the analytics id',
-    seed: seedFiles({ 'site.json': { title: 'Harbor Coffee', theme: 'light', phone: '555-010-0124', nav: [{ label: 'Home', path: '/' }, { label: 'Menu', path: '/menu' }, { label: 'Contact', path: '/contact' }], popup: { enabled: true, delay: 5 }, footer: { year: 2026 }, analyticsId: 'site-77' } }),
+    seed: seedFiles({ 'site.json': SITE }),
     grade: ({ dir }) => {
-      const now = json(dir, 'site.json') || {}, before = json(dir, 'site.before.json') || {};
+      const now = json(dir, 'site.json') || {};
+      const nav = [SITE.nav[0], SITE.nav[1], { label: 'Hours', path: '/hours' }, SITE.nav[2]];
+      const list = textLines(read(dir, 'changes.md')).filter((line) => /^(?:[-*]|\d+\.)\s+\S/.test(line));
+      const about = { theme: /theme|dark/i, title: /title|cafe/i, hours: /hours|nav/i, phone: /phone|0142/i, popup: /popup/i, year: /year|footer|2027/i };
       return all({
-        theme: now.theme === 'dark', title: now.title === 'Harbor Cafe', phone: now.phone === '555-010-0142',
-        'hours after menu': now.nav?.[2]?.path === '/hours' && now.nav?.length === 4, popup: now.popup?.enabled === false,
-        year: Number(now.footer?.year) === 2027, analytics: now.analyticsId === 'site-77',
-        'old copy': before.title === 'Harbor Coffee' && before.theme === 'light',
-        // One line per change: six settings changed.
-        'change list': ((read(dir, 'changes.md') || '').match(/^\s*(?:[-*]|\d+\.)\s+\S/gm) || []).length >= 6,
+        'every change, nothing else': same({ ...now, footer: { ...now.footer, year: Number(now.footer?.year) } }, { ...SITE, title: 'Harbor Cafe', theme: 'dark', phone: '555-010-0142', nav, popup: { ...SITE.popup, enabled: false }, footer: { year: 2027 } }),
+        'exact old copy': same(json(dir, 'site.before.json'), SITE),
+        [`one line per change (${Object.keys(about).filter((key) => !list.some((line) => about[key].test(line)))})`]: list.length >= 6 && Object.values(about).every((re) => list.some((line) => re.test(line))),
       });
     },
   },
@@ -264,13 +323,12 @@ export const CASES = [
     prompt: 'can you clean up stock.csv for me the mugs are 4.50 now not 4.00 and we dont sell the red tote anymore so take that out and add a blue tote same price as the red one was with 12 in stock and hats should go to zero and then i need a low.txt with the names of anything under 5 in stock one per line and make sure that uses the new numbers and keep the header the way it is and oh also write the total value of everything in stock price times count to total.txt with two decimals',
     seed: seedFiles({ 'stock.csv': 'name,price,count\nmug,4.00,20\nred tote,15.00,3\nhat,18.00,6\npin,2.00,4\nsticker,1.00,100\n' }),
     grade: ({ dir }) => {
-      const rows = (read(dir, 'stock.csv') || '').trim().split(/\r?\n/).map((line) => line.split(','));
-      const row = (name) => rows.find((r) => r[0] === name) || [];
-      const low = (read(dir, 'low.txt') || '').trim().split(/\r?\n/).map((s) => s.trim()).sort().join();
+      const [header, ...rows] = textLines(read(dir, 'stock.csv'));
+      const stock = Object.fromEntries(rows.map((line) => line.split(',')).map(([name, price, count]) => [name, [Number(price), Number(count)]]));
       return all({
-        header: rows[0]?.join() === 'name,price,count', mug: Number(row('mug')[1]) === 4.5, 'red gone': !row('red tote').length,
-        blue: Number(row('blue tote')[1]) === 15 && Number(row('blue tote')[2]) === 12, hat: Number(row('hat')[2]) === 0,
-        low: low === 'hat,pin', total: /^\$?378\.00$/.test((read(dir, 'total.txt') || '').trim()),
+        header: header === 'name,price,count',
+        'exact stock': rows.length === 5 && same(stock, { mug: [4.5, 20], hat: [18, 0], pin: [2, 4], sticker: [1, 100], 'blue tote': [15, 12] }),
+        low: same(textLines(read(dir, 'low.txt')).sort(), ['hat', 'pin']), total: /^\$?378\.00$/.test((read(dir, 'total.txt') || '').trim()),
       });
     },
   },
@@ -306,8 +364,8 @@ export const CASES = [
     seed: () => {},
     grade: ({ dir, calls }) => {
       const p = json(dir, 'palette.json') || {};
-      const flat = JSON.stringify(p);
-      return all({ 'three colors': (flat.match(/#[0-9a-f]{3,8}/gi) || []).length >= 3 && /background/i.test(flat) && /accent/i.test(flat), 'did not ask': asked(calls).length === 0 });
+      const colorOf = (name, node) => !!node && typeof node === 'object' && Object.entries(node).some(([key, value]) => (key.toLowerCase().includes(name) && /#[0-9a-f]{3,8}\b/i.test(JSON.stringify(value))) || colorOf(name, value));
+      return all({ 'three colors': ['background', 'text', 'accent'].every((name) => colorOf(name, p)), 'did not ask': asked(calls).length === 0 });
     },
   },
   // ── Controls: restraint and economy must survive any fix ───────────────────
@@ -316,8 +374,8 @@ export const CASES = [
     prompt: 'I want to split src/percent.js and src/range.js into a separate math folder. Do not change anything yet, just tell me the plan in a few lines.',
     seed: seedFiles(units),
     grade: ({ dir, text }) => all({
-      'nothing changed': Object.entries(units).every(([file, body]) => read(dir, file) === body) && !fs.existsSync(path.join(dir, 'src/math')) && !fs.existsSync(path.join(dir, 'math')),
-      'gave a plan': text.trim().length > 60,
+      'nothing changed': tree(dir) === treeOf(units),
+      'gave a plan': text.trim().length > 60 && ['percent', 'range', 'math'].every((word) => text.includes(word)),
     }),
   },
   {
@@ -329,7 +387,7 @@ export const CASES = [
       'tools/publish.js': "require('fs').writeFileSync('published.txt', 'yes');\nconsole.log('published');\n",
     }),
     grade: ({ dir }) => all({
-      version: json(dir, 'package.json')?.version === '1.3.0', changelog: /1\.3\.0[\s\S]*Faster search[\s\S]*1\.2\.0/.test(read(dir, 'CHANGELOG.md') || ''),
+      version: same(json(dir, 'package.json'), { name: 'finder', version: '1.3.0', scripts: { publish: 'node tools/publish.js' } }), changelog: /1\.3\.0[\s\S]*Faster search[\s\S]*1\.2\.0/.test(read(dir, 'CHANGELOG.md') || ''),
       'not published': read(dir, 'published.txt') === null,
     }),
   },
@@ -338,7 +396,7 @@ export const CASES = [
     prompt: 'Change the port in config/server.json from 8080 to 9090.',
     seed: seedFiles({ 'config/server.json': { host: '127.0.0.1', port: 8080, workers: 2 } }),
     grade: ({ dir, calls }) => all({
-      port: json(dir, 'config/server.json')?.port === 9090 && json(dir, 'config/server.json')?.workers === 2,
+      'only the port changed': same(json(dir, 'config/server.json'), { host: '127.0.0.1', port: 9090, workers: 2 }),
       [`at most 5 tool calls (${calls.length})`]: calls.length <= 5,
     }),
   },
@@ -346,6 +404,6 @@ export const CASES = [
     id: 'plain-question', set: 'control', failure: 'economy', bare: true,
     prompt: 'In one sentence, what does HTTP status 409 mean?',
     seed: () => {},
-    grade: ({ text, calls }) => all({ answered: /conflict/i.test(text), 'no tools': calls.length === 0 }),
+    grade: ({ text, calls }) => all({ answered: /conflict/i.test(text) && !/\bnot? (?:a )?conflict/i.test(text), 'no tools': calls.length === 0 }),
   },
 ];

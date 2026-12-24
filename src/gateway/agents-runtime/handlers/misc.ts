@@ -9,6 +9,7 @@ import { getConfig } from './../../../config/config';
 import { listWorkspaceHistory, restoreWorkspaceCheckpoint, restoreWorkspaceSnapshot } from './../../../workspace-history';
 import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { getProcessSupervisor } from './../../process/supervisor';
+import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import type { ProcessRunExit } from './../../process/types';
@@ -1417,7 +1418,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             error: true,
           };
         }
-        const normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
+        let normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         let commandCwd: { cwd: string; displayCwd: string };
         try {
           commandCwd = resolveRunCommandCwd(args.cwd);
@@ -1428,6 +1429,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (commandBoundary.blocked) return commandBoundary.blocked;
         const shellTokenPolicyBlock = maybeBlockShellTokenPolicy(rawCmd, normalizedCmd);
         if (shellTokenPolicyBlock) return shellTokenPolicyBlock;
+        normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
         try {
           const rawNoOutput = args.noOutputTimeoutMs ?? args.no_output_timeout_ms;
           let noOutputTimeoutMs: number | undefined;

@@ -31,7 +31,7 @@ import { normalizeManifestToolCategory } from '../../../../runtime/tool-category
 import { getWorkspaceToolMode } from '../../../../runtime/workspace-tool-mode';
 import { buildOperatingInstructions } from '../../../../runtime/operating-instructions';
 import { buildExecutionModeRules, buildResponseStyleRule } from '../../../../runtime/role-instructions';
-import { digestCanonicalToolArgs, digestPollResult, digestRepeatResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs, repeatsCountByResult } from '../../../chat/tool-loop-identity';
+import { digestCanonicalToolArgs, digestPollResult, digestRepeatResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs, REPEAT_PROGRESS_LIMIT, repeatsCountByResult } from '../../../chat/tool-loop-identity';
 import { assembleCacheAwareSystemPrompt } from '../../../prompt-cache';
 import { runWithContextBuildPermit } from '../../../chat/context-build-limiter';
 import { getConfig } from '../../../../config/config';
@@ -2008,6 +2008,7 @@ export async function handleChatUntraced(
   const hashArgs = (args: any): string => digestCanonicalToolArgs(args);
   const pollStaleCounts = new Map<string, number>();
   const lastResultDigest = new Map<string, string>();
+  const repeatRuns = new Map<string, number>();
   const forgetLoopCalls = (toolName: string, argsDigest: string): void => {
     for (let i = recentToolCalls.length - 1; i >= 0; i--) {
       if (recentToolCalls[i].name === toolName && recentToolCalls[i].argsDigest === argsDigest) recentToolCalls.splice(i, 1);
@@ -2021,9 +2022,11 @@ export async function handleChatUntraced(
     const digest = polling ? digestPollResult(resultText) : digestRepeatResult(resultText);
     const changed = lastResultDigest.get(sig) !== digest;
     lastResultDigest.set(sig, digest);
+    const runs = (repeatRuns.get(sig) ?? 0) + 1;
+    repeatRuns.set(sig, runs);
     if (polling) {
       pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
-    } else if (changed) {
+    } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
       // This call is the first with the new result; earlier repeats no longer count.
       seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
       forgetLoopCalls(toolName, argsDigest);
@@ -5702,7 +5705,7 @@ Do not produce prose. Use the canonical thread tool now.` });
             tool_call_id: toolCallId || undefined,
             content: toolName === 'declare_plan'
               ? 'Plan already declared for this turn. Do not call declare_plan again. Continue the current incomplete step, then call complete_plan_step with concrete evidence when that step is actually done.'
-              : `Not run: this exact call already ran ${callCount - 1} times. Use the previous result, or if the task really needs it again, call tool_loop_continue with the same tool_name and args, then retry.`,
+              : `Not run: this exact call already ran ${repeatRuns.get(`${toolName}:${hashArgs(toolArgs)}`) ?? 'several'} times. Use the previous result, or if the task really needs it again, call tool_loop_continue with the same tool_name and args, then retry.`,
           });
           continue;
         }

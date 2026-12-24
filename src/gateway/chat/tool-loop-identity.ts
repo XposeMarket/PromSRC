@@ -70,11 +70,14 @@ export function repeatsCountByResult(toolName: string, args: unknown): boolean {
   return name === 'workspace_run' && String(a.action ?? 'run').trim().toLowerCase() === 'run';
 }
 
+/** After this many runs of one call in a turn, new results stop counting as progress. */
+export const REPEAT_PROGRESS_LIMIT = 20;
+
 /** Digest of a repeated call's result without run ids and timings. Counts stay: "3 failed" to "2 failed" is progress. */
 export function digestRepeatResult(resultText: unknown): string {
   const normalized = String(resultText ?? '')
     .replace(/\brun_[0-9a-f]+\b/gi, 'run')
-    .replace(/\belapsed(?:_ms)?=\S+/gi, '')
+    .replace(/"?\b(?:elapsed|duration)(?:_?ms)?"?\s*[=:]\s*[\d.]+/gi, '')
     .replace(/\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b/g, '#')
     .replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b/gi, '#')
     .replace(/\s+/g, ' ')
