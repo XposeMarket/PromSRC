@@ -157,7 +157,8 @@ function classifyGatewaySupervisorObservation(observation) {
       state: 'identity_mismatch',
       action: 'wait',
       reasonCode: 'pid_identity_unconfirmed',
-      resetFailures: false,
+      // Before its first heartbeat a child is still starting: see below.
+      resetFailures: !observation.childHasListened,
       heartbeatAgeMs,
       progressAgeMs,
       checkpointAgeMs,
@@ -197,8 +198,10 @@ function classifyGatewaySupervisorObservation(observation) {
   }
 
   // Its heartbeat starts before it listens. A slow start is not a hang, and its
-  // failed probes must not count against it once it does listen.
-  if (!managedRuntimeIdentity) {
+  // failed probes must not count against it once it does listen. A child that has
+  // listened before is past that: an empty owner list then means the port lookup
+  // failed (or the listener died), and a hung gateway must stay recoverable.
+  if (!managedRuntimeIdentity && !observation.childHasListened) {
     return {
       state: 'waiting',
       action: 'wait',
@@ -299,6 +302,17 @@ function readGatewayRuntimeStatus(configDir) {
   return readStateFile(configDir, 'gateway-runtime-status.json');
 }
 
+/**
+ * Liveness evidence and the time to judge it by. `now` is taken after the reads:
+ * a heartbeat written while a probe was timing out would otherwise look
+ * future-dated and be ignored.
+ */
+function readGatewaySupervisorState(configDir) {
+  const runtimeStatus = readGatewayRuntimeStatus(configDir);
+  const progressLease = readGatewayProgressLease(configDir);
+  return { runtimeStatus, progressLease, now: Date.now() };
+}
+
 function boundedLabel(value, max = 96) {
   const text = String(value || '').replace(/[\r\n\t]/g, ' ').trim();
   return text ? text.slice(0, max) : undefined;
@@ -379,8 +393,8 @@ function appendGatewaySupervisorEvidence(configDir, evidence) {
 
 module.exports = {
   classifyGatewaySupervisorObservation,
-  readGatewayProgressLease,
   readGatewayRuntimeStatus,
+  readGatewaySupervisorState,
   buildGatewaySupervisorEvidence,
   appendGatewaySupervisorEvidence,
 };

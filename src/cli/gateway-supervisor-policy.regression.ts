@@ -8,6 +8,7 @@ import {
   classifyGatewaySupervisorObservation,
   nextGatewayHealthFailureCount,
   readGatewayRuntimeStatus,
+  readGatewaySupervisorState,
   type GatewaySupervisorObservation,
 } from './gateway-supervisor-policy';
 
@@ -440,6 +441,42 @@ function observation(overrides: Partial<GatewaySupervisorObservation> = {}): Gat
   assert.equal(decision.action, 'wait');
   assert.equal(decision.reasonCode, 'child_not_listening');
   assert.equal(decision.resetFailures, true, 'start-up probes must not count once it listens');
+  // Same before the first heartbeat exists.
+  let failures = 0;
+  const probe = (overrides: Partial<GatewaySupervisorObservation>) => {
+    const result = classifyGatewaySupervisorObservation(observation({ consecutiveFailures: ++failures, ...overrides }));
+    if (result.resetFailures) failures = 0;
+    return result.action;
+  };
+  for (let i = 0; i < 4; i++) assert.equal(probe({ portOwnerPids: [], runtimeStatus: null }), 'wait');
+  assert.equal(probe({ childHasListened: true }), 'wait', 'the first failure after it listens is a first failure');
+  assert.equal(probe({ childHasListened: true }), 'restart');
+}
+
+{
+  // The port lookup also returns nothing when netstat or lsof fails. A child
+  // that has listened and then hung must stay recoverable.
+  const hung = { portOwnerPids: [], childHasListened: true };
+  assert.equal(classifyGatewaySupervisorObservation(observation({ ...hung, consecutiveFailures: 1 })).action, 'wait');
+  assert.equal(classifyGatewaySupervisorObservation(observation(hung)).action, 'restart');
+  assert.equal(classifyGatewaySupervisorObservation(observation({ ...hung, portOwnerPids: [9999] })).action, 'wait', 'never when someone else owns the port');
+}
+
+{
+  // A heartbeat written while the probe was timing out is newer than the probe's
+  // start. Judged by that start it looked future-dated and was ignored.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-supervisor-state-'));
+  try {
+    const probeStartedAt = Date.now() - 5_000;
+    fs.writeFileSync(path.join(temp, 'gateway-runtime-status.json'), JSON.stringify({ pid: 1234, timestamp: probeStartedAt + 4_000 }));
+    const state = readGatewaySupervisorState(temp);
+    const decision = classifyGatewaySupervisorObservation(observation(state));
+    assert.equal(decision.reasonCode, 'health_timeout_but_heartbeat_fresh');
+    assert.equal(decision.resetFailures, true);
+    assert.equal(classifyGatewaySupervisorObservation(observation({ ...state, now: probeStartedAt })).action, 'restart', 'the old order');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 {

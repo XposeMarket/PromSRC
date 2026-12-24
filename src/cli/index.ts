@@ -33,8 +33,8 @@ import {
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
   nextGatewayHealthFailureCount,
-  readGatewayProgressLease,
   readGatewayRuntimeStatus,
+  readGatewaySupervisorState,
   type GatewayRuntimeStatusSnapshot,
 } from './gateway-supervisor-policy.js';
 import {
@@ -1015,11 +1015,9 @@ async function runSupervisedGateway(): Promise<void> {
       // A planned restart exit released its own listener; the netstat owner scan
       // would only delay the relaunch (measured ~1.5s right after the exit).
       const plannedRestart = code === GATEWAY_PLANNED_RESTART_EXIT_CODE;
-      const now = Date.now();
       const probe = await probeGatewayHealth(1200);
       const portOwnerPids = plannedRestart ? [] : getGatewayPortOwnerPids();
-      const runtimeStatus = readGatewayRuntimeStatus(getGatewayStateRoot());
-      const progressLease = readGatewayProgressLease(getGatewayStateRoot());
+      const { runtimeStatus, progressLease, now } = readGatewaySupervisorState(getGatewayStateRoot());
       const decision = classifyGatewaySupervisorObservation({
         now,
         healthOk: probe.healthy,
@@ -1109,11 +1107,11 @@ async function runSupervisedGateway(): Promise<void> {
 
   let consecutiveFailures = 0;
   let failureChildPid: number | undefined;
+  let listenedChildPid: number | undefined;
   const readCpuPercent = createSystemCpuMeter();
   while (!stopping) {
     await sleep(15_000);
     if (stopping) break;
-    const now = Date.now();
     // Sample the child before probing. launch() assigns through a nested
     // closure, which TypeScript's control-flow analysis does not model after
     // the initial null assignment.
@@ -1131,11 +1129,11 @@ async function runSupervisedGateway(): Promise<void> {
       healthy: probe.healthy,
     });
     failureChildPid = childPid;
-    const runtimeStatus = readGatewayRuntimeStatus(getGatewayStateRoot());
-    const progressLease = readGatewayProgressLease(getGatewayStateRoot());
     // PID inspection shells out on supported platforms. Keep the healthy path
     // cheap; ownership is required only before a failed probe may cause a kill.
     const portOwnerPids = probe.healthy ? [] : getGatewayPortOwnerPids();
+    if (childPid && (probe.healthy || portOwnerPids.includes(childPid))) listenedChildPid = childPid;
+    const { runtimeStatus, progressLease, now } = readGatewaySupervisorState(getGatewayStateRoot());
     const childExited = !observedChild || observedChild.exitCode !== null || observedChild.signalCode !== null;
     const decision = classifyGatewaySupervisorObservation({
       now,
@@ -1149,6 +1147,7 @@ async function runSupervisedGateway(): Promise<void> {
       heartbeatFreshMs: 20_000,
       legacyBusyGraceMs: GATEWAY_BUSY_RESTART_GRACE_MS,
       systemCpuPercent,
+      childHasListened: !!childPid && listenedChildPid === childPid,
       expectedProcessStartedAt: activeGatewayProcessStartedAt ?? undefined,
       runtimeStatus,
       progressLease,

@@ -42,6 +42,13 @@ async function main() {
     await fs.promises.writeFile(file, row('c', 13));
     const rewritten = await readIndexedSessionUsageSince(file, 'c', second.cursor);
     assert.deepEqual([inputs(rewritten), rewritten.fromStart], [[13], true], 'a replaced ledger is read from the start');
+    // A rewrite that keeps the first rows and grows the file is still a replacement.
+    const kept = Array.from({ length: 100 }, (_, i) => row('other', i)).join('');
+    await fs.promises.writeFile(file, kept + row('c', 1));
+    const beforeGrowth = await readIndexedSessionUsageSince(file, 'c');
+    await fs.promises.writeFile(file, kept + row('c', 9) + row('c', 2));
+    const grown = await readIndexedSessionUsageSince(file, 'c', beforeGrowth.cursor);
+    assert.deepEqual([inputs(grown), grown.fromStart], [[9, 2], true]);
     // Six callers during a run share one more run, started after they asked.
     const runs = new Map<string, Promise<number>>();
     let started = 0;

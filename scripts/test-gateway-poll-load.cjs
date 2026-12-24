@@ -87,6 +87,11 @@ async function main() {
   } finally { JSON.parse = parse; }
   fs.writeFileSync(ledger, usageRow(9));
   assert.equal((await meter.aggregateSessionModelUsage('long_thread')).totalTokens, 9, 'a replaced ledger starts over');
+  const kept = usageRow(0, { sessionId: 'other' }).repeat(100);
+  fs.writeFileSync(ledger, kept + usageRow(1));
+  await meter.aggregateSessionModelUsage('long_thread');
+  fs.writeFileSync(ledger, kept + usageRow(9) + usageRow(2));
+  assert.equal((await meter.aggregateSessionModelUsage('long_thread')).totalTokens, 11, 'so does one rewritten past its first rows');
 
   assert.deepEqual(await meter.estimateToolObservationRawTokens('missing', { tokenizer: 'heuristic' }), { files: 0, tokens: 0, bytes: 0 });
 
