@@ -783,6 +783,8 @@ function renderBgTasks() {
   const orderedCols = placeGoalColumns(byStatus.needs_assistance.length
     ? [nyCol, ...BGT_COLUMNS.filter((c) => c.key !== 'needs_assistance')]
     : BGT_COLUMNS, key => byStatus[key], shownColumns, bgtLateGoalColumns);
+  const lateColumns = document.createElement('div');
+  lateColumns.className = 'bgt-late-cols';
   for (const col of orderedCols) {
     const items = byStatus[col.key];
     const olderCount = unloadedFinished?.[col.key] || 0;
@@ -803,12 +805,14 @@ function renderBgTasks() {
         <button onclick="event.stopPropagation();bgtLoadOlderTasks('${col.key}')" style="border:1px dashed color-mix(in srgb, var(--text) 18%, transparent);background:transparent;color:var(--muted);border-radius:8px;padding:5px;font-size:11px;font-weight:600;cursor:pointer;text-align:center">↓ Load older (${olderCount} more on the gateway)</button>` : ''}
       </div>
     `;
-    board.appendChild(colEl);
+    (bgtLateGoalColumns.has(col.key) ? lateColumns : board).appendChild(colEl);
     if (items.length === 0 && !olderCount) {
       // Empty placeholder
       colEl.querySelector('.bgt-col-cards').innerHTML = `<div style="text-align:center;padding:20px 8px;color:var(--muted);font-size:11px;border:1.5px dashed var(--line);border-radius:10px">No ${col.label.toLowerCase()} tasks</div>`;
     }
   }
+
+  if (lateColumns.childElementCount) board.appendChild(lateColumns);
 
   // If no tasks at all
   restoreRequestCards();
