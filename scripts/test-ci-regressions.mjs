@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, planRelated, testFilesOf } from './ci/run-regressions.mjs';
+import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, planRelated, testFilesOf, timingNotes } from './ci/run-regressions.mjs';
 
 const require = createRequire(import.meta.url);
 const yaml = require('js-yaml');
@@ -55,7 +55,12 @@ assert.equal(distRestore.with.key, distSave.with.key);
 assert.ok(shardJob.steps.indexOf(distRestore) < shardJob.steps.indexOf(runnerStep) && shardJob.steps.indexOf(runnerStep) < shardJob.steps.indexOf(distSave));
 assert.match(runnerStep.run, /--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
 assert.match(runnerStep.run, /--web-ui-ready/, 'reuse the bundle built earlier in this job');
+// npm's 900 MB download cache is restored only for a dependency change or the shard whose plan names it.
+const npmCache = shardJob.steps.filter((s) => s.with?.cache === 'npm');
+assert.equal(npmCache.length, 1);
+assert.match(String(npmCache[0].if), /steps\.modules\.outputs\.cache-hit != 'true' \|\| contains\(steps\.plan\.outputs\.setups, ',npm-cache,'\)/);
 for (const entry of manifest.regressions) {
+  if (commandsOf(entry).some((command) => /test:embed/.test(command))) assert.ok(entry.needs.includes('npm-cache'), 'the packed consumer installs from npm');
   // A direct read of the generated static tree always needs the web bundle.
   const readsBundle = testFilesOf(entry, pkg.scripts).some((f) => fs.existsSync(path.join(repoRoot, f))
     && /['"`]generated\/public-web-ui\/static\//.test(fs.readFileSync(path.join(repoRoot, f), 'utf8')));
@@ -147,6 +152,37 @@ try {
   for (const name of ['first fails', 'blocked by bad setup', 'hangs', 'last fails too', 'setup: bad']) assert.ok(summary.text.includes(name), `summary lists ${name}`);
   assert.match(summary.markdown, /\| Result \| Seconds \|/);
   ok('runner reports every failure, runs setups once, blocks dependents and enforces timeouts');
+
+  // Side by side: the same results, and a failure there is decided by a run on its own.
+  const lines = [];
+  const together = validateManifest({
+    setups: fixture.setups,
+    regressions: [
+      ...fixture.regressions.map((entry) => ({ ...entry, name: `${entry.name} (jobs)` })),
+      // Fails while another process holds the file, passes alone.
+      { name: 'only alone', run: `node -e "const f=require('fs');if(f.existsSync('busy'))process.exit(1)"` },
+      { name: 'holds busy', run: `node -e "const f=require('fs');f.writeFileSync('busy','');setTimeout(()=>f.rmSync('busy'),1500)"`, seconds: 50 },
+      { name: 'marked alone', run: `node -e "if(require('fs').existsSync('busy'))process.exit(1)"`, alone: true, seconds: 40 },
+    ],
+  });
+  fs.writeFileSync(path.join(temp, 'busy'), '');
+  const parallel = await runSuite({ manifest: together, entries: together.regressions, label: 'jobs', jobs: 4, cwd: temp, out: { write: (chunk) => lines.push(String(chunk)) }, err: sink });
+  const parallelStatus = Object.fromEntries(parallel.results.map((result) => [result.name.replace(' (jobs)', ''), result.status]));
+  for (const [name, value] of Object.entries(status)) assert.equal(parallelStatus[name], value, `${name} is ${value} with or without jobs`);
+  assert.equal(parallel.results.length, together.regressions.length + 2, 'every regression and setup reported exactly once');
+  assert.equal(parallelStatus['only alone'], 'passed');
+  assert.equal(parallelStatus['marked alone'], 'passed');
+  assert.match(lines.join(''), /[Pp]assed only when run alone.*only alone/, 'a pass that needed a second run is reported');
+  assert.equal(summarize(parallel).verdict, 'FAIL', 'real failures still fail');
+  assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x', alone: 'yes' }] }), /alone must be true/);
+  await assert.rejects(main(['--shard', '1/5', '--jobs', '0']), /--jobs expects/);
+  ok('running side by side reports the same failures and repeats a failed regression alone');
+
+  const timings = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`regression "${i}" ${'x'.repeat(60)}`, i]));
+  const notes = timingNotes(timings);
+  assert.ok(notes.length > 1 && notes.every((note) => note.length <= 4096), 'no annotation reaches the length GitHub cuts');
+  assert.deepEqual(Object.assign({}, ...notes.map((note) => JSON.parse(note))), timings);
+  ok('timings annotations stay below the size GitHub truncates');
 
   const clean = await runSuite({ manifest: fixture, entries: fixture.regressions.filter((e) => e.name === 'passes'), label: 'clean', cwd: temp, out: sink, err: sink });
   assert.equal(summarize(clean).verdict, 'PASS');
