@@ -117,20 +117,23 @@ function asArgument(text: string): string {
 
 export function expandSearchPaths(command: string, cwd: string): string {
   if (!/\brg\b/i.test(command) || !/[*?{]/.test(command) || command.length > MAX_COMMAND) return command;
-  // Another folder means another set of files; literal arguments must stay literal.
-  if (CHANGES_FOLDER.test(command) || command.includes(ARGV_SUFFIX.trim())) return command;
+  if (CHANGES_FOLDER.test(command)) return command; // another folder means another set of files
+  // program + argv arrives with quotes this app added, so there they do not mean "keep as typed".
+  const literal = command.endsWith(ARGV_SUFFIX);
   const commands = commandWords(command);
   if (!commands) return command;
   let out = command;
   for (const statement of commands.reverse()) {
-    const words = statement[1]?.text === '=' ? statement.slice(2) : statement; // $hits = rg ...
+    const typed = statement[1]?.text === '=' ? statement.slice(2) : statement; // $hits = rg ...
+    const words = literal ? typed.map((word) => ({ ...word, text: word.text.replace(/^'(.*)'$/s, (_, inner) => inner.replace(/''/g, "'")) })) : typed;
     if (!/^rg(\.exe)?$/i.test(words[0]?.text || '')) continue;
     // A quoted or computed option could take the next word as its value.
-    if (words.some(({ text }) => /^(?:['"]{1,2}-|[$@])/.test(text)
+    if (!literal && words.some(({ text }) => /^(?:['"]{1,2}-|[$@])/.test(text)
       || (text.startsWith('-') && /^[^=]*[$'"]/.test(text) && !/^-[a-zA-Z]*[eg]['"]/.test(text)))) continue;
     for (const { text, start, end } of pathArguments(words).reverse()) {
       // Only below the folder: no drive, share, home or parent path.
       if (!EXPANDABLE.test(text) || /^[/\\]|\*\*|\.\./.test(text)) continue;
+      if (fs.existsSync(path.resolve(cwd, text))) continue; // a file really has this name
       const named = expandBraces(text);
       if (!named) return command;
       if (/[{}]/.test(named.join('')) || (named.length === 1 && !/[*?]/.test(text))) continue;

@@ -24,9 +24,16 @@ function checkSearchPaths(){
     // Patterns, option values, redirect targets, quoted or dynamic text, no match, and quoting the scanner does not model.
     for(const same of ['rg src/*.ts','rg -n needle* src','rg -g src/*.ts needle src','rg needle src > src/*.ts','rg needle "src/*.ts"','rg needle $d/*.ts','rg needle src/*.zip','rg needle src/**/*.ts','rg needle src `\n src/*.ts',"@'\nrg needle src/*.ts\n'@",'echo rg needle src/*.ts','git add src/*.ts','rg needle src # src/*.ts','rg -r $1 needle src','rg needle \\\\host\\share\\*.ts',
       // Another folder, a quoted or computed option, anything outside the folder, literal arguments.
-      'cd src; rg needle *.ts','if (1) {Set-Location src}; rg needle src/*.ts','rg needle "-g" *.md src','rg needle $opts src/*.ts','rg needle ../*.ts','rg needle src/{a.ts,../../x}','rg needle {C:/x,src}/*.ts','rg needle /src/*.ts','rg needle src/*.ts # prom:literal-argv',
+      'cd src; rg needle *.ts','if (1) {Set-Location src}; rg needle src/*.ts','rg needle "-g" *.md src','rg needle $opts src/*.ts','rg needle ../*.ts','rg needle src/{a.ts,../../x}','rg needle {C:/x,src}/*.ts','rg needle /src/*.ts',
       // Too many combinations: give up at once.
       `rg needle ${'{a,b}'.repeat(25)}`,`rg needle src/${'*'.repeat(3000)}x`])assert.equal(expandSearchPaths(same,root),same);
+    const argv=(...list:string[])=>normalize('workspace_run',{action:'run',program:'rg',argv:list},root)!.args.command as string;
+    if(process.platform==='win32'){
+      assert.equal(expandSearchPaths(argv('-n','a*|b{1,2}','src/b.*','lib/{one,two}','-g','*.md'),root),argv('-n','a*|b{1,2}','src/b.md','src/b.ts','lib/one','lib/two','-g','*.md'));
+      for(const same of [argv('src/*.ts','src'),argv('-e','x','-g','src/*.ts','src'),argv('--','-g','src'),argv("it's *",'src')])assert.equal(expandSearchPaths(same,root),same);
+    }
+    fs.writeFileSync(path.join(root,'src/{p,q}.txt'),'');
+    assert.equal(expandSearchPaths('rg needle src/{p,q}.txt',root),'rg needle src/{p,q}.txt','a file really named that way wins');
     fs.writeFileSync(path.join(root,'-n.log'),'');fs.writeFileSync(path.join(root,'@x.log'),'');
     assert.equal(expandSearchPaths('rg needle *.log',root),"rg needle ./-n.log '@x.log'",'a file name never becomes an option');
     fs.writeFileSync(path.join(root,'a\u2019b.log'),'');
