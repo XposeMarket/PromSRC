@@ -18,6 +18,7 @@ import {
   registerLiveRuntime,
 } from '../live-runtime-registry';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
+import { SETTLED_TASK_STATUSES } from '../tasks/task-status-groups';
 
 type RunInteractiveTurn = (
   message: string,
@@ -57,8 +58,6 @@ interface Observation {
 }
 
 type InternalWatchDeliveryKind = 'match' | 'timeout' | 'gateway_restart_interruption';
-
-const TERMINAL_TASK_STATUSES = new Set(['complete', 'failed', 'needs_assistance', 'awaiting_user_input', 'paused', 'stalled']);
 const TOOL_LIMITED_SESSION_RE = /^(task_|task_recovery_|task_resume_brief_|subagent_|run_once_|cron_|schedule_|auto_|team_dispatch_|team_member_room_|team_coord_|proposal_|code_exec|background_)/i;
 
 function normalizeRelPath(raw: any): string {
@@ -256,7 +255,7 @@ export function internalWatchMatches(watch: InternalWatch, obs: Observation): bo
     }
     const statuses = Array.isArray(condition.terminalStatuses) && condition.terminalStatuses.length
       ? new Set(condition.terminalStatuses.map((s) => String(s)))
-      : TERMINAL_TASK_STATUSES;
+      : SETTLED_TASK_STATUSES;
     return !!obs.exists && !!obs.status && statuses.has(String(obs.status)) && textChecksPass(condition, obs);
   }
 

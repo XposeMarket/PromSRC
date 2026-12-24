@@ -758,6 +758,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify shared rules keep one owner",
+      "run": "npx tsx src/gateway/shared-rule-owners.regression.ts",
+      "seconds": 3
+    },
+    {
       "name": "Verify stale approvals expire",
       "run": "npm run test:approval-stale-expiry",
       "seconds": 1

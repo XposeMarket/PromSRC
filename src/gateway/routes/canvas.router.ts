@@ -80,6 +80,7 @@ import {
   restoreWorkspaceSnapshot,
   toSnapshotRef,
 } from '../../workspace-history';
+import { type CreativeLibrarySection, type CreativeAnimationTarget, type CreativeLibraryPackCatalogEntry, type CreativeLibraryRegistry, CREATIVE_LIBRARY_SECTIONS, CREATIVE_LIBRARY_SECTION_TYPES, CREATIVE_LIBRARY_CATEGORIES, getCreativeLibraryRegistryPath, sanitizeCreativeRegistryId, sanitizeAnimationPresetId, normalizeLibrarySection, normalizeAnimationTargets, normalizeAnimationState } from '../creative/custom-registries';
 
 export const router = Router();
 
@@ -1760,44 +1761,6 @@ function broadcastCreativeRenderJobUpdate(
   });
 }
 
-type CreativeLibrarySource = 'builtin' | 'custom';
-type CreativeLibrarySection = 'text' | 'shapes' | 'icons' | 'images' | 'components';
-type CreativeAnimationTarget = 'text' | 'shape' | 'image' | 'icon' | 'group';
-
-type CreativeLibraryPackCatalogEntry = {
-  id: string;
-  label: string;
-  category: 'core' | 'icons' | 'motion' | 'components' | 'shapes';
-  description: string;
-  includes: string[];
-  defaultEnabled: boolean;
-  source?: CreativeLibrarySource;
-  enabled?: boolean;
-  installedAt?: string | null;
-  updatedAt?: string | null;
-  manifestPath?: string | null;
-  manifestPathRelative?: string | null;
-  sourceUrl?: string | null;
-  elements?: Partial<Record<CreativeLibrarySection, any[]>>;
-  animationPresets?: any[];
-};
-
-type CreativeLibraryRegistryEntry = {
-  enabled: boolean;
-  source: CreativeLibrarySource;
-  installedAt: string;
-  updatedAt: string;
-  manifestPath?: string | null;
-  manifestPathRelative?: string | null;
-  sourceUrl?: string | null;
-};
-
-type CreativeLibraryRegistry = {
-  version: number;
-  updatedAt: string;
-  libraries: Record<string, CreativeLibraryRegistryEntry>;
-};
-
 type CustomCreativeLibraryElementEntry = {
   kind: string;
   label: string;
@@ -1826,17 +1789,6 @@ type CustomCreativeLibraryPack = CreativeLibraryPackCatalogEntry & {
   elements: Partial<Record<CreativeLibrarySection, CustomCreativeLibraryElementEntry[]>>;
   animationPresets: CustomCreativeAnimationPresetEntry[];
 };
-
-const CREATIVE_LIBRARY_SECTIONS: CreativeLibrarySection[] = ['text', 'shapes', 'icons', 'images', 'components'];
-const CREATIVE_LIBRARY_SECTION_TYPES: Record<CreativeLibrarySection, string> = {
-  text: 'text',
-  shapes: 'shape',
-  icons: 'icon',
-  images: 'image',
-  components: 'group',
-};
-const CREATIVE_LIBRARY_CATEGORIES = new Set(['core', 'icons', 'motion', 'components', 'shapes']);
-const CREATIVE_ANIMATION_TARGETS = new Set<CreativeAnimationTarget>(['text', 'shape', 'image', 'icon', 'group']);
 
 const BUILTIN_CREATIVE_LIBRARY_PACKS: CreativeLibraryPackCatalogEntry[] = [
   {
@@ -1926,25 +1878,6 @@ function cloneData<T>(value: T): T {
   return JSON.parse(JSON.stringify(value));
 }
 
-function sanitizeCreativeLibraryId(raw: string, fallback = ''): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80) || fallback;
-}
-
-function sanitizeCreativeAnimationPresetId(raw: string, fallback = ''): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_')
-    .replace(/[^a-z0-9._]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 80) || fallback;
-}
-
 function sanitizeCreativeLibraryLabel(raw: string, fallback = 'Library Pack', limit = 80): string {
   return String(raw || '')
     .trim()
@@ -1957,40 +1890,6 @@ function sanitizeCreativeLibraryDescription(raw: string, fallback = 'Imported cu
     .trim()
     .replace(/\s+/g, ' ')
     .slice(0, 240) || fallback;
-}
-
-function normalizeCreativeLibraryCategory(raw: string, fallback = 'components'): CreativeLibraryPackCatalogEntry['category'] {
-  const normalized = String(raw || '').trim().toLowerCase();
-  return CREATIVE_LIBRARY_CATEGORIES.has(normalized)
-    ? normalized as CreativeLibraryPackCatalogEntry['category']
-    : fallback as CreativeLibraryPackCatalogEntry['category'];
-}
-
-function normalizeCreativeLibrarySection(raw: string): CreativeLibrarySection | null {
-  const normalized = String(raw || '').trim().toLowerCase();
-  if (normalized === 'text' || normalized === 'texts') return 'text';
-  if (normalized === 'shape' || normalized === 'shapes') return 'shapes';
-  if (normalized === 'icon' || normalized === 'icons') return 'icons';
-  if (normalized === 'image' || normalized === 'images') return 'images';
-  if (normalized === 'component' || normalized === 'components' || normalized === 'group' || normalized === 'groups') return 'components';
-  return null;
-}
-
-function normalizeCreativeAnimationTargets(input: any): CreativeAnimationTarget[] {
-  const rawValues = Array.isArray(input) ? input : [input];
-  const targets = rawValues
-    .map((value) => String(value || '').trim().toLowerCase())
-    .filter((value): value is CreativeAnimationTarget => CREATIVE_ANIMATION_TARGETS.has(value as CreativeAnimationTarget));
-  return targets.length ? [...new Set(targets)] : ['text', 'shape', 'image', 'icon', 'group'];
-}
-
-function sanitizeCreativeAnimationState(raw: any): Record<string, number> {
-  const source = isPlainObject(raw) ? raw : {};
-  const result: Record<string, number> = {};
-  ['x', 'y', 'xOffset', 'yOffset', 'width', 'height', 'scale', 'opacity', 'rotation'].forEach((key) => {
-    if (Number.isFinite(Number(source[key]))) result[key] = Number(source[key]);
-  });
-  return result;
 }
 
 function sanitizeCreativeMotionEffects(raw: any): Record<string, any> | null {
@@ -2017,7 +1916,7 @@ function normalizeCustomCreativeLibraryElement(
   libraryId: string,
 ): CustomCreativeLibraryElementEntry | null {
   if (!isPlainObject(raw)) return null;
-  const kind = sanitizeCreativeLibraryId(String(raw.kind || raw.id || raw.label || '').trim(), '');
+  const kind = sanitizeCreativeRegistryId(String(raw.kind || raw.id || raw.label || '').trim(), '');
   if (!kind) return null;
   const label = sanitizeCreativeLibraryLabel(String(raw.label || raw.kind || raw.id || '').trim(), kind);
   const meta = isPlainObject(raw.meta) ? cloneData(raw.meta) : {};
@@ -2039,16 +1938,16 @@ function normalizeCustomCreativeLibraryElement(
 
 function normalizeCustomCreativeAnimationPreset(raw: any, libraryId: string): CustomCreativeAnimationPresetEntry | null {
   if (!isPlainObject(raw)) return null;
-  const id = sanitizeCreativeAnimationPresetId(String(raw.id || raw.label || '').trim(), '');
+  const id = sanitizeAnimationPresetId(String(raw.id || raw.label || '').trim(), '');
   if (!id) return null;
   return {
     id,
     label: sanitizeCreativeLibraryLabel(String(raw.label || raw.id || '').trim(), id),
     libraryId,
-    targets: normalizeCreativeAnimationTargets(raw.targets),
+    targets: normalizeAnimationTargets(raw.targets),
     defaultDurationMs: Math.max(100, Number(raw.defaultDurationMs) || 500),
-    from: sanitizeCreativeAnimationState(raw.from),
-    to: sanitizeCreativeAnimationState(raw.to),
+    from: normalizeAnimationState(raw.from),
+    to: normalizeAnimationState(raw.to),
     holdMs: Math.max(0, Number(raw.holdMs) || 0),
     ease: String(raw.ease || 'power2.out').trim() || 'power2.out',
     effects: sanitizeCreativeMotionEffects(raw.effects),
@@ -2106,10 +2005,6 @@ function getCreativeLibraryPacksDir(storage: ReturnType<typeof resolveCreativeSt
   return packsDir;
 }
 
-function getCreativeLibraryRegistryPath(storage: ReturnType<typeof resolveCreativeStorage>): string {
-  return path.join(getCreativeLibrariesDir(storage), 'registry.json');
-}
-
 function readCreativeLibraryRegistry(storage: ReturnType<typeof resolveCreativeStorage>): CreativeLibraryRegistry {
   const registryPath = getCreativeLibraryRegistryPath(storage);
   if (!fs.existsSync(registryPath)) {
@@ -2146,7 +2041,7 @@ function normalizeCustomCreativeLibraryManifest(
   if (!isPlainObject(source)) {
     throw new Error('Creative pack manifest must be a JSON object.');
   }
-  const id = sanitizeCreativeLibraryId(String(options.id || source.id || source.label || '').trim(), '');
+  const id = sanitizeCreativeRegistryId(String(options.id || source.id || source.label || '').trim(), '');
   if (!id) {
     throw new Error('Creative pack manifest needs an id or label.');
   }
@@ -2157,7 +2052,7 @@ function normalizeCustomCreativeLibraryManifest(
   const elements: Partial<Record<CreativeLibrarySection, CustomCreativeLibraryElementEntry[]>> = {};
   CREATIVE_LIBRARY_SECTIONS.forEach((section) => {
     const rawEntries = Object.entries(sourceElements).reduce((collection: any[], [rawSection, entries]) => {
-      if (normalizeCreativeLibrarySection(rawSection) !== section || !Array.isArray(entries)) return collection;
+      if (normalizeLibrarySection(rawSection) !== section || !Array.isArray(entries)) return collection;
       return collection.concat(entries);
     }, []);
     const normalizedEntries = rawEntries
@@ -2188,7 +2083,7 @@ function normalizeCustomCreativeLibraryManifest(
 }
 
 function getCustomCreativeLibraryManifestFilePath(storage: ReturnType<typeof resolveCreativeStorage>, libraryId: string): string {
-  return path.join(getCreativeLibraryPacksDir(storage), `${sanitizeCreativeLibraryId(libraryId)}.json`);
+  return path.join(getCreativeLibraryPacksDir(storage), `${sanitizeCreativeRegistryId(libraryId)}.json`);
 }
 
 function readCustomCreativeLibraryPacks(storage: ReturnType<typeof resolveCreativeStorage>): CustomCreativeLibraryPack[] {
@@ -6852,7 +6747,7 @@ router.get('/api/canvas/creative-libraries', (req: any, res: any, next: any) => 
 
 router.post('/api/canvas/creative-libraries', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
   const sessionId = String(req.body?.sessionId || 'default').trim() || 'default';
-  const libraryId = sanitizeCreativeLibraryId(String(req.body?.libraryId || '').trim());
+  const libraryId = sanitizeCreativeRegistryId(String(req.body?.libraryId || '').trim());
   const enabled = req.body?.enabled !== false;
   if (!libraryId) {
     res.status(400).json({ success: false, error: 'libraryId is required' });
@@ -6972,7 +6867,7 @@ router.post('/api/canvas/creative-libraries/import', (req: any, res: any, next: 
 
 router.delete('/api/canvas/creative-libraries/:libraryId', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
   const sessionId = String(req.query?.sessionId || req.body?.sessionId || 'default').trim() || 'default';
-  const libraryId = sanitizeCreativeLibraryId(String(req.params?.libraryId || '').trim(), '');
+  const libraryId = sanitizeCreativeRegistryId(String(req.params?.libraryId || '').trim(), '');
   if (!libraryId) {
     res.status(400).json({ success: false, error: 'libraryId is required' });
     return;

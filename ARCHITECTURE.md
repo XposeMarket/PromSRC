@@ -88,6 +88,10 @@ from coming back into `dist/`.
 | Add a provider | `src/providers/` (implement `LLMProvider`), register in `provider-registry.ts` |
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
+| Classify a task status (active, settled) | `src/gateway/tasks/task-status-groups.ts` |
+| Change how a team manager or member turn is tracked | `src/gateway/teams/team-turn-tracker.ts` |
+| Add an OpenAI image model | `src/image-generation/openai-image-models.ts` |
+| Add a numeric environment setting | `envInt` in `src/runtime/env-number.ts` |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
 | Change recovery after restart | `src/gateway/runtime/execution-contract.ts`, `src/gateway/runtime-recovery.ts` |
 

@@ -23,28 +23,8 @@ import { rankSkillMatches } from '../../skills-runtime/skills-manager';
 import { readOptionalSkillManifest, validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
 import { submitSkillRoutingFeedback, getSkillRoutingEvidence, sha } from '../../learning/turn-recorder';
 import { resolveRoutingOriginal } from '../../skills-runtime/routing-original';
-
-
-const SKILL_TOOL_NAMES = new Set([
-  'skill_list',
-  'skill_read',
-  'skill_resource_list',
-  'skill_resource_read',
-  'skill_import_bundle',
-  'skill_inspect',
-  'skill_manifest_write',
-  'skill_create_bundle',
-  'skill_resource_write',
-  'skill_resource_delete',
-  'skill_export_bundle',
-  'skill_update_from_source',
-  'skill_create',
-  'skill_audit_all',
-  'skill_update_metadata',
-  'skill_repair_metadata',
-  'skill_candidate_submit',
-  'skill_curator',
-]);
+import { stripSkillEmojiFrontmatter } from '../../skills-runtime/skill-frontmatter';
+import { SKILL_TOOL_NAMES } from '../../skills-runtime/skill-tool-names';
 
 // Model-facing hints must name the PUBLIC surface: core skill_list/skill_read and
 // the skill_ops wrapper (skills category). The raw skill_* names behind skill_ops
@@ -330,18 +310,6 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
     }
   }
   return changed ? manifest : null;
-}
-
-function stripSkillEmojiFrontmatter(content: string): string {
-  const raw = String(content || '');
-  if (!raw.startsWith('---')) return raw;
-  const end = raw.indexOf('\n---', 3);
-  if (end < 0) return raw;
-  const frontmatter = raw.slice(0, end)
-    .split('\n')
-    .filter((line) => !/^\s*emoji\s*:/i.test(line))
-    .join('\n');
-  return frontmatter + raw.slice(end);
 }
 
 type RankedSkill = {

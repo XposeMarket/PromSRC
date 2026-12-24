@@ -1,0 +1,21 @@
+/** Every tool that reads or manages skills: routed to the skills executor and left out of skill-episode work counts. */
+export const SKILL_TOOL_NAMES = new Set([
+  'skill_list',
+  'skill_read',
+  'skill_resource_list',
+  'skill_resource_read',
+  'skill_import_bundle',
+  'skill_inspect',
+  'skill_manifest_write',
+  'skill_create_bundle',
+  'skill_resource_write',
+  'skill_resource_delete',
+  'skill_export_bundle',
+  'skill_update_from_source',
+  'skill_create',
+  'skill_audit_all',
+  'skill_update_metadata',
+  'skill_repair_metadata',
+  'skill_candidate_submit',
+  'skill_curator',
+]);
