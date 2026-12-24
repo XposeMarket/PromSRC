@@ -32,9 +32,9 @@ import { fireThreadCallbacks, registerThreadCallback } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
 import type { ResolvedTurnRouteSource } from '../chat/turn-route-snapshot';
 import { handleMainChatGoalCommand } from '../main-chat-goals';
-import { abortLiveRuntime, addPendingRuntimeSteerForSession, clearStartingSessionSteers, finishLiveRuntime, listInterruptedRuntimes, listLiveRuntimes, registerLiveRuntime, updateLiveRuntimeCheckpoint, type RuntimeSteerEvent } from '../live-runtime-registry';
+import { abortLiveRuntime, addPendingRuntimeSteerForSession, clearStartingSessionSteers, finishLiveRuntime, listInterruptedRuntimes, listLiveRuntimes, registerLiveRuntime, onRuntimeSteersDelivered, updateLiveRuntimeCheckpoint, type RuntimeSteerEvent } from '../live-runtime-registry';
 import type { ChatSteerInternalOptions } from '../routes/chat/steer';
-import { peerMessageLabel } from './peer-message-label';
+import { peerMessageLabel, peerSteerSender } from './peer-message-label';
 import {
   cancelThreadSupervision,
   assertThreadSupervisionFollowUpAllowed,
@@ -71,8 +71,28 @@ export interface PrometheusThreadOpsDeps {
  */
 type ThreadSteerDelivery = (body: Record<string, any>, internal: ChatSteerInternalOptions) => { status: number; body: any };
 let deliverThreadSteer: ThreadSteerDelivery | null = null;
+let stopShowingHeldSteers: (() => void) | null = null;
 export function setThreadSteerDelivery(deliver: ThreadSteerDelivery | null): void {
   deliverThreadSteer = deliver;
+  stopShowingHeldSteers?.();
+  stopShowingHeldSteers = deliver ? onRuntimeSteersDelivered((events) => events.forEach(showHeldPeerSteer)) : null;
+}
+
+function peerSteerDisplay(actorSessionId: string): ChatSteerInternalOptions {
+  return {
+    channel: 'system',
+    channelLabel: 'peer_thread',
+    workflowLabel: peerMessageLabel(actorSessionId),
+    // Another chat's message is not the user's answer to a question or approval.
+    notifyWaiters: false,
+  };
+}
+
+/** A steer held for a run that was still starting has no row yet. Show it once the model has it. */
+function showHeldPeerSteer(event: RuntimeSteerEvent): void {
+  const sender = peerSteerSender(event);
+  if (!sender || getSession(event.sessionId).history.some((row) => row.messageId === `chat-steer:${event.id}`)) return;
+  deliverThreadSteer?.({ sessionId: event.sessionId, message: event.message, source: event.source }, { ...peerSteerDisplay(sender), acceptedEvent: event });
 }
 
 function steerTargetThread(
@@ -90,11 +110,7 @@ function steerTargetThread(
   if (deliverThreadSteer && activeRuntimeForSession(targetSessionId)) {
     const { status, body } = deliverThreadSteer({ sessionId: targetSessionId, message, source }, {
       ...response,
-      channel: 'system',
-      channelLabel: 'peer_thread',
-      workflowLabel: peerMessageLabel(actorSessionId),
-      // Another chat's message is not the user's answer to a question or approval.
-      notifyWaiters: false,
+      ...peerSteerDisplay(actorSessionId),
     });
     if (status !== 200) return { ok: false, error: body?.error };
     return { ok: true, sessionId: targetSessionId, eventId: body.eventId, runtimeId: body.runtimeId, messageId: body.messageId };

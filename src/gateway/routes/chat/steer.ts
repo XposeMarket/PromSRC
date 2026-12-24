@@ -64,6 +64,8 @@ import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
 export interface ChatSteerInternalOptions {
   kind?: RuntimeSteerEvent['kind'];
   contextSummary?: string;
+  /** Already in the runtime's inbox: only save and show it. */
+  acceptedEvent?: RuntimeSteerEvent;
   requiresWorkerResponse?: boolean;
   responseMode?: RuntimeSteerEvent['responseMode'];
   channel?: 'web' | 'mobile' | 'system';
@@ -117,7 +119,7 @@ export function applyChatSteer(
     if (!activeRuntime?.id) {
       return { status: 409, body: { ok: false, success: false, error: 'No active steerable chat turn for this session.' } };
     }
-    const steer = addPendingRuntimeSteer(activeRuntime.id, {
+    const steer: ReturnType<typeof addPendingRuntimeSteer> = internal.acceptedEvent ? { ok: true, event: internal.acceptedEvent } : addPendingRuntimeSteer(activeRuntime.id, {
       ...(internal.pinRecipient ? { recipientRuntimeId: activeRuntime.id } : {}),
       sessionId,
       message,

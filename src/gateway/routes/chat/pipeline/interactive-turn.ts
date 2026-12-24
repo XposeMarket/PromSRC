@@ -762,7 +762,8 @@ export async function runInteractiveTurn(
   // Preserve every substantive user steer while a goal is active outside of
   // compactable transcript history.  This includes amendments that arrive
   // during the short restart/runner gaps.
-  if (!isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
+  // Timers, thread replies and other chats arrive on the system channel: not the user's words.
+  if (turnOrigin.channel !== 'system' && !isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
     const activeGoal = snapshotMainChatGoal(sessionId);
     if (activeGoal && ['active', 'restarting', 'paused'].includes(String(activeGoal.status || ''))) {
       const amended = recordMainChatGoalRequirement(sessionId, message, 'user_message');

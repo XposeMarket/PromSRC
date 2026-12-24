@@ -48,6 +48,29 @@ if (process.argv[2] !== '--fixture') {
     assert.equal(steers.length, 1, 'the model still receives it exactly once');
     assert.equal(steers[0].requiresWorkerResponse, true);
     assert.equal(ops.buildPrometheusThreadLinksArtifact(args, out).items[0].message, 'peer says hi');
+    // Held for a run that is still starting: no row until the model has it, then exactly one.
+    const registry = require('../src/gateway/live-runtime-registry');
+    const { attributedMessageContent } = require('../src/gateway/threads/peer-message-label');
+    const { buildChatSteerContextBlock } = require('../src/gateway/routes/chat/voice/narrator');
+    touchSession('fixture_starting', { channel:'web', title:'Starting chat' });
+    const held = registry.addPendingRuntimeSteerForSession('fixture_starting', { message:'early note', source:'peer_session:fixture_sender', queueIfStarting:true });
+    assert.equal(held.ok, true);
+    const startingId = registerLiveRuntime({ kind:'main_chat', sessionId:'fixture_starting', label:'fixture' });
+    const early = consumePendingRuntimeSteersForSession('fixture_starting', 16, startingId);
+    const peerRows = () => getSession('fixture_starting').history.filter(row => row.channelLabel === 'peer_thread');
+    assert.equal(early.length, 1); assert.equal(peerRows().length, 0);
+    registry.markRuntimeSteersDelivered(early); registry.markRuntimeSteersDelivered(early);
+    assert.equal(peerRows().length, 1);
+    assert.equal(peerRows()[0].workflowLabel, 'Message from Sender chat');
+    assert.equal(consumePendingRuntimeSteersForSession('fixture_starting', 16, startingId).length, 0, 'showing it never queues it again');
+    // The model is told who wrote it, live and in later turns. The user's own steers are unchanged.
+    const block = buildChatSteerContextBlock(early[0]);
+    assert.match(block, /Sender chat[\s\S]*early note[\s\S]*user did not write it/); assert.doesNotMatch(block, /User steer|user sent this/i);
+    assert.match(attributedMessageContent(peerRows()[0]), /^\[Message from Sender chat\. Sent by another Prometheus chat, not by the user\.\]\nearly note$/);
+    assert.equal(attributedMessageContent({ role:'user', content:'mine', channelLabel:'steer' }), 'mine');
+    assert.match(buildChatSteerContextBlock({ id:'u', source:'web', message:'mine' }), /User steer: mine/);
+    assert.match(require('node:fs').readFileSync(require.resolve('../src/gateway/routes/chat/pipeline/interactive-turn'), 'utf8'),
+      /if \(turnOrigin\.channel !== 'system' &&[^\n]*\n\s*const activeGoal/, 'a peer message never becomes a Goal requirement');
     console.log('PASS peer thread steer is visible in both chats'); process.exit(0);
   })().catch(error => { console.error(error); process.exit(1); });
 }
