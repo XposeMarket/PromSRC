@@ -1,6 +1,5 @@
-// Run a mission and confirm or reject memories.
+// Confirm or reject memory suggestions.
 import { api } from '../../api.js';
-import { log } from '../../utils.js';
 
 // SettingsPage is an ES module, so an unqualified `addProcessEntry` lookup
 // does not fall through to the legacy global in Safari. Keep the existing
@@ -42,32 +41,5 @@ function rejectMemory(index) {
   addProcessEntry('info', 'Memory suggestion rejected by user.');
 }
 
-// ---- Run mission ----
-async function runMission() {
-  const input = document.getElementById('mission-input');
-  const btn = document.getElementById('run-btn');
-  const mission = input.value.trim();
-  if (!mission) return;
-
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> Starting...';
-
-  try {
-    const res = await api('/api/jobs', { method: 'POST', body: JSON.stringify({ mission }) });
-    if (res.error) {
-      log(`Error: ${res.error}`, 'error');
-    } else {
-      log(`Mission started ? Job ${res.jobId.slice(0, 8)}...`, 'success');
-      input.value = '';
-      setTimeout(() => selectJob(res.jobId), 500);
-    }
-  } catch (err) {
-    log(`Failed: ${err.message}`, 'error');
-  }
-
-  btn.disabled = false;
-  btn.innerHTML = '? Run';
-}
 window.confirmMemory = confirmMemory;
 window.rejectMemory = rejectMemory;
-window.runMission = runMission;

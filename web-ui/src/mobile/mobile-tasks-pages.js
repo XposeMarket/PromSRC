@@ -546,7 +546,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     restoreTools();
     mountTurn(listEl, api, _renderMobileMarkdown, true);
     wireNyEntries();
-    wireTaskCards();
+    wireTaskCards(tasks.length);
     const nextJournal = listEl.querySelector('[data-pm-task-journal]');
     if (nextJournal && journalSnapshot) {
       const applyJournalScroll = () => {
@@ -563,13 +563,12 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     }
   }
 
-  function wireTaskCards() {
+  function wireTaskCards(loadedInTab) {
     listEl.querySelectorAll('[data-goal-chat]').forEach(button => {
       button.onclick = () => nyOpenThread(button.dataset.goalChat);
     });
     listEl.querySelector('[data-pm-task-load-more]')?.addEventListener('click', (event) => {
       visibleLimit += taskPageSize;
-      const loadedInTab = tasks.length;
       if (visibleLimit > loadedInTab && listMeta?.windowed && listMeta.hasMoreFinished) {
         // Fetch older finished history from the gateway, then paint.
         finishedWindow = Math.min(2000, finishedWindow + Math.max(taskPageSize, MOBILE_FINISHED_TASK_PAGE));

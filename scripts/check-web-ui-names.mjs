@@ -16,24 +16,7 @@ const source = path.join(root, 'web-ui', 'src');
 const VENDOR_GLOBALS = ['CodeMirror', 'marked', 'DOMPurify', 'Chart', 'mermaid', 'maplibregl', 'fabric', 'GIF', 'Iconify', 'jsQR', 'arguments', 'undefined'];
 
 // Already broken before this check existed. Fix and delete; never add to it.
-const KNOWN = [
-  'web-ui/src/pages/chat/voice/realtime-control.js:speakWithServerTts',
-  'web-ui/src/pages/TasksPage.js:ENDPOINTS',
-  'web-ui/src/pages/TasksPage.js:_errBackdrop',
-  'web-ui/src/pages/TasksPage.js:_errTaskId',
-  'web-ui/src/pages/TasksPage.js:_errTemplate',
-  'web-ui/src/pages/TasksPage.js:_errSelectedAction',
-  'web-ui/src/pages/TasksPage.js:_errCategory',
-  'web-ui/src/legacy-desktop-bootstrap.js:renderJobsList',
-  'web-ui/src/legacy-desktop-bootstrap.js:logLines',
-  'web-ui/src/mobile/mobile-tasks-pages.js:tasks',
-  // Published only once the Proposals or Settings page has been opened.
-  'web-ui/src/pages/TeamsPage.js:loadProposals',
-  'web-ui/src/pages/TeamsPage.js:checkPendingProposalsBadge',
-  'web-ui/src/legacy-desktop-bootstrap.js:loadProposals',
-  'web-ui/src/legacy-desktop-bootstrap.js:checkPendingProposalsBadge',
-  'web-ui/src/legacy-desktop-bootstrap.js:refreshOpenAIModels',
-];
+const KNOWN = [];
 
 function assigned(node) {
   let current = node;

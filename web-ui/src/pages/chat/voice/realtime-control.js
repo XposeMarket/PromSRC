@@ -733,17 +733,8 @@ async function speakDesktopVoiceAgentReply(text) {
     ? 'xai'
     : (voiceTtsProvider || desktopVoiceSettings.ttsProvider || 'browser');
   try {
-    if (provider === 'browser') {
-      speakWithBrowserVoice(reply);
-      return;
-    }
-    if (provider === 'openai_realtime') {
-      await speakWithRealtimeVoice(reply);
-      return;
-    }
-    const selected = getProviderInfo('tts', provider);
-    if (selected && !selected.configured) throw new Error(`${selected.label} needs its API key on the gateway.`);
-    await speakWithServerTts(reply, provider);
+    if (provider === 'openai_realtime') await speakWithRealtimeVoice(reply);
+    else speakWithBrowserVoice(reply);
   } catch (err) {
     console.warn('[voice-agent] desktop ack TTS failed, falling back to browser speech:', err);
     speakWithBrowserVoice(reply);
