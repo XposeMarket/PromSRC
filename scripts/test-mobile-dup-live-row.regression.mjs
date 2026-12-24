@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
 // Regression: session mobile_mvj22x2p_5ywavq rendered [ghost assistant, user, live assistant]
 // after gateway restarts during one long turn. The server checkpoint for the same request came
 // back with a new stream id and re-serialized trace ids, so the recovery merge treated it as a
 // new row and inserted it before its next anchor (the user prompt) -> index 0.
-const source = ts.createSourceFile('mobile-pages.js', fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const source = ts.createSourceFile('mobile-pages.js', readPageSource('web-ui/src/mobile/mobile-pages.js'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = new Set(['_mobileRecoveredLiveTraceTarget', '_mergeMobileHistoryRecords']);
 const functions = source.statements.filter((s) => ts.isFunctionDeclaration(s) && names.has(s.name?.text)).map((s) => s.getText(source));
 assert.equal(functions.length, 2);

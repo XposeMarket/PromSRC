@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { clearMobileRecoveryPlaceholder, MOBILE_CONNECTION_RECOVERY_PLACEHOLDER } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
-import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';

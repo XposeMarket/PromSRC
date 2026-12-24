@@ -7,11 +7,12 @@ import { SecretVault } from '../src/security/vault';
 import { SecureInputService } from '../src/connections/secure-input-service';
 import { bindPluginCredential, resolveBoundPluginCredential } from '../src/connections/plugin-credential-binding';
 import { setPluginCredentialState } from '../src/security/plugin-credential-state';
+import { readPageSource } from './lib/page-source.cjs';
 
 const CANARY = 'R1_SYNTHETIC_CANARY_KEY';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-fix-r1-'));
 const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'protected-fix-r1-empty-'));
-const read = (rel: string) => fs.readFileSync(path.resolve(rel), 'utf8');
+const read = (rel: string) => readPageSource(path.resolve(rel));
 
 try {
   const service = new SecureInputService(dir, 600_000, () => true);

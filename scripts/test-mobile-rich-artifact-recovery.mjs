@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-voice-realtime-runtime.js', 'web-ui/src/mobile/mobile-voice-runtime.js'].map((rel) => fs.readFileSync(rel, 'utf8')).join('\n');
+const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-voice-realtime-runtime.js', 'web-ui/src/mobile/mobile-voice-runtime.js'].map((rel) => readPageSource(rel)).join('\n');
 const chatRouter = readChatRouterSource();
 
 assert.match(mobile, /filter\(\(item\) => item && typeof item === 'object'\)\.slice\(-8\)/, 'the offline cache must retain every rich-card type');

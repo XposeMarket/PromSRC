@@ -1,8 +1,8 @@
 // Regression: mobile "Copy" on a reply must give plain text, not markdown source.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const src = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+const src = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
 const start = src.indexOf('const MOBILE_COPY_DROP_FENCES');
 const end = src.indexOf('function _mobileMessageCopyText');
 assert.ok(start > 0 && end > start, 'mobileMarkdownToPlainText not found');

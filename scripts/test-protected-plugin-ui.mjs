@@ -1,6 +1,6 @@
 // Static + pure-helper checks for PR821 protected plugin UI. No network, no real credentials.
 import assert from 'node:assert/strict';
-import { observeComposerPlacement } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { observeComposerPlacement } from '../web-ui/src/mobile/chat/composer/placement.js';
 import { readPageSource } from './lib/page-source.cjs';
 
 const read = (p) => readPageSource(new URL(`../${p}`, import.meta.url));
