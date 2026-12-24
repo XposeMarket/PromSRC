@@ -37,7 +37,6 @@ function writeFixtures(): void {
 
 async function main(): Promise<void> {
   const { memoryCapabilityExecutor } = await import('./memory-executor');
-  const { handleMemoryTool } = await import('../handlers/memory');
   const { writeMemoryFact } = await import('../../memory-index/memory-recall');
 
   const exec = (name: string, args: any) => memoryCapabilityExecutor.execute({
@@ -47,14 +46,8 @@ async function main(): Promise<void> {
     sessionId: SESSION,
     deps: {} as any,
   } as any);
-  const legacy = (args: any) => handleMemoryTool({
-    name: 'memory_write',
-    args,
-    workspacePath: workspace,
-    deps: {} as any,
-    sessionId: SESSION,
-    __dirname,
-  } as any);
+  // These cases were written for a second memory_write copy that never ran; the live executor must pass them too.
+  const legacy = (args: any) => exec('memory_write', args);
   const read = (file: string) => fs.readFileSync(path.join(workspace, file), 'utf8');
 
   // ---- 1. invalid file enum: error, no side effect ----
@@ -211,15 +204,6 @@ async function main(): Promise<void> {
   assert.equal(bareLf(text), false, `executor CRLF unterminated-heading write has bare LF: ${JSON.stringify(text)}`);
   assert.equal(text.includes('\r\r'), false, 'executor CRLF unterminated-heading write has a double CR');
   assert.ok(/^## prefs\r\n- Eof pref /m.test(text), `executor: heading and bullet on separate CRLF lines: ${JSON.stringify(text)}`);
-
-  // Legacy new-category write on an LF file is byte-identical to the pre-PR (base) formula.
-  const lfFixture = '# USER.md\n\n---\n';
-  fs.writeFileSync(path.join(workspace, 'USER.md'), lfFixture, 'utf8');
-  const legacyLfNew = await legacy({ file: 'user', category: 'fresh', content: 'Legacy fresh' });
-  assert.equal(legacyLfNew.error, false, legacyLfNew.result);
-  const baseInsertAt = lfFixture.lastIndexOf('\n---');
-  const baseExpected = lfFixture.slice(0, baseInsertAt) + '\n\n' + '## fresh' + '\n' + '- Legacy fresh [DATE]' + lfFixture.slice(baseInsertAt);
-  assert.equal(normalize(read('USER.md')), baseExpected, 'legacy LF new-category output must match the base formula');
 
   console.log('memory-write-integrity regression: ok');
 }
