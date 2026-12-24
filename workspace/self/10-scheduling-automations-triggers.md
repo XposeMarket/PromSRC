@@ -21,7 +21,7 @@
 | Recurring/scheduled jobs | `src/gateway/scheduling/cron-scheduler.ts` → `CronScheduler`, `CronJob` | Schedule validation, persistence, execution/locking, run history, owner/team routing. |
 | Schedule admin/detail | `src/gateway/scheduling/schedule-admin-tools.ts`, `schedule-memory.ts`, `schedule-archive.ts` | History/output inspection, run notes, completed archive handling. |
 | Heartbeat timer and instructions | `src/gateway/scheduling/heartbeat-runner.ts` → `SubagentHeartbeatManager` | Config store, per-agent heartbeat setup, reads `<agent workspace>/HEARTBEAT.md`, active-hour and interval behavior. |
-| One-shot timers | `src/gateway/timers/timer-store.ts` → `createMainChatTimer`, `getDueMainChatTimers`; `timer-runner.ts` → `MainChatTimerRunner` | Main-chat timer state and due-turn delivery. |
+| One-shot timers | `src/gateway/timers/timer-create.ts` → `createMainChatTimer`; `timer-store.ts` → `getDueMainChatTimers`; `timer-runner.ts` → `MainChatTimerRunner` | Main-chat timer state and due-turn delivery. |
 | Event trigger contract | `src/gateway/triggers/trigger-types.ts` → `TriggerEvent`, `TriggerRule`, `TriggerAction` | Versioned event/rule/action data model. |
 | Matching and dedupe | `src/gateway/triggers/trigger-engine.ts` → `normalizeTriggerEvent`, `matchesTriggerMatcher`, `TriggerEngine` | Conditions, matcher, reservations/idempotency. |
 | Trigger execution | `trigger-service.ts` → `initTriggerService`; `trigger-runtime.ts` → `PrometheusTriggerRuntime` | Retry/transient failure and action execution bridge. |

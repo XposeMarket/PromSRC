@@ -17,7 +17,6 @@ import { validateCronExpression, validateScheduleTimezone } from '../../scheduli
 import { normalizeScheduleSpec } from '../../scheduling/schedule-pattern';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
   getMainChatTimerMode,
   listMainChatTimers,
   parseMainChatTimerModeArg,
@@ -25,6 +24,7 @@ import {
   withMainChatTimerMode,
   MAIN_CHAT_TIMER_MODE_ERROR as TIMER_MODE_ERROR,
 } from '../../timers/timer-store';
+import { createMainChatTimer } from '../../timers/timer-create';
 import {
   cancelInternalWatch,
   createInternalWatch,

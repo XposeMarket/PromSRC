@@ -15,7 +15,6 @@
     "src/gateway/session.ts": 4648,
     "src/tools/web.ts": 3804,
     "src/gateway/terminal-ui.ts": 3785,
-    "src/gateway/agents-runtime/subagent-executor.ts": 3272,
     "src/gateway/creative/generative-pipeline.ts": 3536,
     "src/gateway/tools/defs/creative-tools.ts": 3513,
     "src/gateway/tasks/background-task-runner.ts": 3495,
@@ -65,7 +64,15 @@
         "src/gateway/agents-runtime/subagent-executor.ts",
         "src/gateway/agents-runtime/handlers/",
         "src/gateway/agents-runtime/workspace-helpers.ts",
-        "src/gateway/agents-runtime/wrapper-normalizers.ts"
+        "src/gateway/agents-runtime/wrapper-normalizers.ts",
+        "src/gateway/agents-runtime/agent-run-view.ts",
+        "src/gateway/agents-runtime/creative-tool-support.ts",
+        "src/gateway/agents-runtime/dev-edit-instructions.ts",
+        "src/gateway/agents-runtime/execute-tool-again.ts",
+        "src/gateway/agents-runtime/file-tool-limits.ts",
+        "src/gateway/agents-runtime/session-ownership.ts",
+        "src/gateway/agents-runtime/team-tool-support.ts",
+        "src/gateway/agents-runtime/tool-call-support.ts"
       ],
       "max": 675
     }

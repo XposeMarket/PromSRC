@@ -698,7 +698,7 @@ async function runSessionChecks(ctx: Record<string, any>): Promise<void> {
     assert.match(slash.text, /doesn't apply here/);
 
     // Timers cannot target a bound chat.
-    const timers = await import('../timers/timer-store');
+    const timers = await import('../timers/timer-create');
     assert.throws(() => timers.createMainChatTimer({ sessionId: 'ea_codex', instruction: 'later', dueAt: new Date(Date.now() + 60_000) }), /connected agent/);
 
     // Turning the agent off: bound chat stays readable and says so; on again: usable.
