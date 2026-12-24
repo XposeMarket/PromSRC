@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const steer = fs.readFileSync('src/gateway/routes/chat/steer.ts', 'utf8');
-const page = fs.readFileSync('web-ui/src/pages/ChatPage.js', 'utf8');
+const page = readPageSource('web-ui/src/pages/ChatPage.js');
 const steerEvents = await import('../web-ui/src/features/chat/runtime/chat-steer-events.js');
 
 assert.match(steer, /\{ attachments: steerAttachments \}/, 'durable steer history must retain runtime image attachments');

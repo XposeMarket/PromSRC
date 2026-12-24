@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { latestStreamSteer, continuationFrames } from '../web-ui/src/features/chat/runtime/chat-steer-events.js';
 
-import fs from 'node:fs';
 import vm from 'node:vm';
 import { chromium } from 'playwright';
 import { isMobileReasoningSummaryEntry } from '../web-ui/src/mobile/mobile-reasoning-summary-fold.js';
 import { agentAvatarHtml } from '../web-ui/src/components/provider-logo.js';
-const read = p => fs.readFileSync(p, 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read = p => readPageSource(p);
 const chat = read('web-ui/src/pages/ChatPage.js');
 const picker = read('web-ui/src/legacy-desktop-bootstrap.js');
 const runtime = read('web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js');

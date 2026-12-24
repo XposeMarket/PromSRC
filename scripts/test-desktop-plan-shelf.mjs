@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { _electron } from "playwright";
+import { readPageModuleWithHooks } from "./lib/page-source.cjs";
 const root = path.resolve("web-ui"),
   origin = "http://desktop-plan.test",
   out = process.env.PLAN_SHOTS;
@@ -39,12 +40,11 @@ try {
     const f = path.resolve(root, "." + (p === "/" ? "/index.html" : p));
     if (!f.startsWith(root + path.sep) || !existsSync(f))
       return route.fulfill({ status: 404, body: "" });
-    if (p === "/src/pages/ChatPage.js")
+    if (/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(p))
       return route.fulfill({
         contentType: "text/javascript",
         body:
-          readFileSync(f, "utf8") +
-          "\nwindow.planFixture={getSessionStreamState,getActiveQueuedPrompts,renderChatMessages,renderQueuedPromptsPanel,renderBackgroundSpawnDock,renderSlashCommandPopover,renderProgressPanel,pushBackgroundSpawnEvent,completeBackgroundSpawnLane,sourcePanelActiveSessionId};",
+          readPageModuleWithHooks(f, { planFixture: ["getSessionStreamState", "getActiveQueuedPrompts", "renderChatMessages", "renderQueuedPromptsPanel", "renderBackgroundSpawnDock", "renderSlashCommandPopover", "renderProgressPanel", "pushBackgroundSpawnEvent", "completeBackgroundSpawnLane", "sourcePanelActiveSessionId"] }),
       });
     return route.fulfill({ path: f });
   });

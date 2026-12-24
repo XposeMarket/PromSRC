@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const read = (file) => readPageSource(file).replace(/\r\n/g, '\n');
 const pages = read('web-ui/src/mobile/mobile-pages.js');
 const renderer = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const desktop = read('web-ui/src/pages/ChatPage.js');

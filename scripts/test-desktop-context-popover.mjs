@@ -1,8 +1,8 @@
 // Replay the recorded provider counts through the desktop popover and production handlers.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { chromium } from 'playwright';
-const read = file => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read = file => readPageSource(new URL('../' + file, import.meta.url));
 const source = read('web-ui/src/pages/ChatPage.js');
 const handlers = source.slice(source.indexOf('async function fetchJsonWithTimeout'), source.indexOf('function toggleVoiceSettingsPopover'));
 const browser = await chromium.launch();

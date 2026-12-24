@@ -3,12 +3,12 @@
 // desktop sidebar shows chats only (no Chats/Skills toggle, no skills loading or listing there).
 // Static checks on the shipped markup/CSS/JS so they run without a browser.
 // usage: node scripts/test-button-restraint.mjs [repoRoot]
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.argv[2] || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+const read = (p) => readPageSource(path.join(root, p));
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); };
 

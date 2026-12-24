@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSourcePanelEnvironmentState } from '../web-ui/src/source-panel-environment.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const chatPage = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
-const generatedChatPage = fs.readFileSync(path.join(root, 'generated/public-web-ui/static/pages/ChatPage.js'), 'utf8');
+const chatPage = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
+const generatedChatPage = readPageSource(path.join(root, 'generated/public-web-ui/static/pages/ChatPage.js'));
 const environmentModule = fs.readFileSync(path.join(root, 'web-ui/src/source-panel-environment.mjs'), 'utf8');
 const generatedEnvironmentModule = fs.readFileSync(path.join(root, 'generated/public-web-ui/static/source-panel-environment.mjs'), 'utf8');
 

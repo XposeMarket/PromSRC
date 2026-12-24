@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
+import {readPageModuleWithHooks} from './lib/page-source.cjs';
 const root=fileURLToPath(new URL('../web-ui/',import.meta.url));
 const base='http://sources.test';
 const browser=await chromium.launch();
@@ -15,7 +16,7 @@ try {
   if(u.pathname.startsWith('/api/')){if(u.pathname==='/api/coding/diff')diffRequests.push(Object.fromEntries(u.searchParams));const json={'/api/background':{statuses:gatewayRuns},'/api/account/status':{authenticated:true,accountRequired:false},'/api/onboarding/status':{nextStep:'done',modelConnected:true},'/api/coding/diff':{diff:patch,baselineKind:'git-head',insertions:1,deletions:1},'/api/canvas/file':{success:true,content:'const size = 316;',inWorkspace:true}};return route.fulfill({json:json[u.pathname]||{}});}
   const file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));
   if(!file.startsWith(path.resolve(root)+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return route.fulfill({status:404,body:''});
-  if(u.pathname==='/src/pages/ChatPage.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(file,'utf8')+'\nwindow.fixture={sourcePanelState,chatResourcesState,setSourcePanelChatContext,renderSourcePanel,openFullSourcePanel,showSourcesMinimizedPanel,loadSourceRuns,ensureBackgroundSpawnDockMap,getTabs:()=>canvasTabs};'});
+  if(/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(u.pathname))return route.fulfill({contentType:'text/javascript',body:readPageModuleWithHooks(file,{fixture:{...Object.fromEntries(['sourcePanelState','chatResourcesState','setSourcePanelChatContext','renderSourcePanel','openFullSourcePanel','showSourcesMinimizedPanel','loadSourceRuns','ensureBackgroundSpawnDockMap'].map(name=>[name,name])),getTabs:'()=>canvasTabs'}})});
   return route.fulfill({path:file});
  });
  await page.goto(base+'/?desktop=1');await page.waitForFunction(()=>window.fixture);await page.waitForTimeout(800);

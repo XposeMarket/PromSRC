@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { readExecutorSource } from './lib/executor-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const read = (relativePath) => readPageSource(path.join(root, relativePath));
 const subagents = read('web-ui/src/pages/SubagentsPage.js');
 const teams = read('web-ui/src/pages/TeamsPage.js');
 const chat = read('web-ui/src/pages/ChatPage.js');

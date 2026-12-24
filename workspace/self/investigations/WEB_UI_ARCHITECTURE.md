@@ -29,7 +29,7 @@ A page module may:
 
 A page module should not implement every card, renderer, persistence rule, transport transition and feature-specific state machine reachable from that page.
 
-`ChatPage.js` and `mobile-pages.js` are legacy exceptions being migrated. New behavior should not expand their ownership unless there is no safe seam yet.
+`ChatPage.js` follows this rule: it only wires up `web-ui/src/pages/chat/`. `mobile-pages.js` is a legacy exception being migrated; new behavior should not expand its ownership unless there is no safe seam yet.
 
 ## 3. Separate presentation from behavior
 

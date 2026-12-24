@@ -15,6 +15,7 @@ import {
 import { createDesktopChatRuntimeAdapter } from '../web-ui/src/features/chat/runtime/desktop-chat-adapter.js';
 import { createMobileChatRuntimeAdapter } from '../web-ui/src/features/chat/runtime/mobile-chat-adapter.js';
 import { createQueuedPromptTools } from '../web-ui/src/features/chat/runtime/queued-prompt.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 resetChatRuntimeRegistryForTests();
 let now = 1_000;
@@ -239,7 +240,7 @@ console.log('Shared chat runtime behavioral tests passed.');
 
 // Exercise the UI routing without posting approval decisions.
 {
-  const desktop = readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+  const desktop = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
   const mobile = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
   const extract = (source, name) => {
     const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));

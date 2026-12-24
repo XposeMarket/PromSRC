@@ -4,6 +4,37 @@ This is the source-location contract for the Prometheus chat UI. If a change can
 
 The target paths marked **planned** are created by the component-ownership program in `workspace/self/WEB_UI_COMPONENT_OWNERSHIP_REFACTOR_PLAN_2026-08-26.md`. Until a migration lands, the listed compatibility owner remains authoritative.
 
+## Desktop chat: `web-ui/src/pages/chat/`
+
+`pages/ChatPage.js` is startup wiring only. The desktop chat page lives in feature folders next to it, and the first line of every file says what it owns. Print the whole map with:
+
+```sh
+rg -m1 "^// " web-ui/src/pages/chat
+```
+
+| Changing | Start in |
+|---|---|
+| Transcript, message markup, cards, generated media, file changes | `messages/` |
+| Streaming, reconnect, live tool trace, steering | `stream/` |
+| Opening, loading, saving, titling and merging chats; side chats | `session/` |
+| Input box, send, queue, attachments, slash commands, skills | `composer/` |
+| Approval and question cards | `approvals/` |
+| Background agent dock and detail | `background-agents/` |
+| Voice, dictation, orb, rooms | `voice/` |
+| Browser panel and teach mode | `browser/` |
+| Canvas files, tabs, preview, panel widths | `canvas/` |
+| Click-to-edit design mode | `design/` |
+| Creative studio | `creative/` |
+| Sources panel | `sources/` |
+| Goal strip, context window, progress panel | `goals.js`, `context-window.js`, `progress-panel.js` |
+
+Working in these files:
+
+- Import what you use from the file that declares it. `npm run check:web-ui-names` (a few seconds) reports undefined names, missing exports and writes to imported bindings.
+- Imports are read-only. To change state owned by another file, call its exported `set...` function.
+- Files may import each other in a loop as long as nothing runs another file's code while loading. Code that must run at startup goes in `ChatPage.js`, which loads last.
+- Text-based tests read the page and its folders together through `scripts/lib/page-source.cjs`, so moving a function between files does not break them.
+
 ## Lookup table
 
 | UI concept | Target owner | Current compatibility owner | State authority |

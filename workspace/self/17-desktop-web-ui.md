@@ -40,7 +40,7 @@ Settings → Diagnostics owns reporting mode and the grouped local report queue.
 | Document and desktop entry | `web-ui/index.html` → document shell; `web-ui/src/desktop-entry.js` → entry imports | Shared frame, sidebar/page roots, modal roots, stylesheet and module order. |
 | App shell, navigation, appearance | `web-ui/src/app.js` → `setMode()`, theme helpers, shell handlers | Sidebar navigation, routing, theme persistence, shell-level controls. |
 | Shared state/API/events | `web-ui/src/state.js`; `web-ui/src/api.js` → `api()`; `web-ui/src/ws.js` → event bus | REST and websocket conventions are shared with the mobile app. |
-| Chat workspace | `web-ui/src/pages/ChatPage.js` | Session list, stream/render, composer, approvals, voice, canvas, generated media. |
+| Chat workspace | `web-ui/src/pages/chat/` by feature folder; `web-ui/src/pages/ChatPage.js` → startup wiring only | Session list, stream/render, composer, approvals, voice, canvas, generated media. Folder map: `web-ui/src/features/chat/OWNERSHIP.md`. Older notes below that say `ChatPage.js` mean this folder. |
 | Tasks | `web-ui/src/pages/TasksPage.js` | Task board, detail/chat, approvals, coding panels. |
 | Teams | `web-ui/src/pages/TeamsPage.js` | Team rooms, manager/runs, files, context, memory and websocket updates. |
 | Schedule | `web-ui/src/pages/SchedulePage.js` | Jobs, run/enable/edit, Brain schedule cards. |
@@ -91,7 +91,7 @@ The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Proj
 There are two important build products:
 
 1. Source authoring lives under `web-ui/`.
-2. `scripts/prepare-public-build.js --web-only` prepares the generated public mirror under `generated/public-web-ui/` (including static assets and entries). `check-public-web-ui-sync.js` checks source and generated copies; `check-web-ui-module-globals.mjs` checks module/global contracts.
+2. `scripts/prepare-public-build.js --web-only` prepares the generated public mirror under `generated/public-web-ui/` (including static assets and entries). `check-public-web-ui-sync.js` checks source and generated copies; `check-web-ui-names.mjs` checks module/global contracts.
 
 `npm run sync:web-ui` first builds the thinking orb, prepares the public web output, then runs `npm run check:web-ui`. `npm run build:web` is validation (`check:web-ui`); it is not the source-edit sync step. `npm run build:web-production` generates the hashed production module/chunk output. For full public desktop packaging, see [24 Release, packaging, update](24-release-packaging-update.md).
 
@@ -188,7 +188,7 @@ Use this checklist as a starting point, not a substitute for the current source/
 ## Page-level orientation
 
 ### Chat
-- Session timeline, server hydration and streaming are owned by `ChatPage.js`.
+- Session timeline is `pages/chat/messages/timeline.js`; server hydration is `pages/chat/session/`; streaming is `pages/chat/stream/`.
 - Before changing send/stop behavior, trace compose → request → SSE events → message/session update.
 - Before changing thread switching, verify active stream catch-up and persisted history reconciliation.
 - Approvals and questions can suspend a turn; keep their visual state separate from ordinary tool progress.

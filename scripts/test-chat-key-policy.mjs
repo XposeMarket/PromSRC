@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { readPageSource } from './lib/page-source.cjs';
 
 globalThis.window = globalThis;
 const { composerKeyAction: action, ignoresComposerKey, sendsChat } = await import('../web-ui/src/features/chat/composer-keys.js');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const src = (rel) => readFileSync(join(root, rel), 'utf8');
+const src = (rel) => readPageSource(join(root, rel));
 
 // 1. Shared decision table.
 const enter = { key: 'Enter' };

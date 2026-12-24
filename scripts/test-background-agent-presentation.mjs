@@ -6,6 +6,7 @@ import { mergeBackgroundReasoningSummary } from '../web-ui/src/background-stream
 import { foldMobileReasoningSummaryGroups, mobileReasoningSummaryTitle } from '../web-ui/src/mobile/mobile-reasoning-summary-fold.js';
 import { applyToolActivityEvent, coalesceToolActivityEntries, renderToolActivityEntry, toolActivitySummary } from '../web-ui/src/tool-activity.js';
 import { normalizeBackgroundAgentWork, resolveBackgroundAgentIdentity } from '../web-ui/src/features/chat/core/background-agent-work.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const testStorage = new Map();
 globalThis.localStorage = { getItem: key => testStorage.get(key) ?? null, setItem: (key, value) => testStorage.set(key, String(value)), removeItem: key => testStorage.delete(key) };
@@ -163,7 +164,7 @@ assert.doesNotMatch(renderToolActivityEntry(malicious), /<img src=x/);
 // Extract small DOM owners from production for both geometry checks and the
 // browser fixture. The fixture uses the actual disclosure handler and styles.
 function extract(file, names) {
-  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const source = ts.createSourceFile(file, readPageSource(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const functions = new Map();
   function visit(node) {
     if (ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text)) functions.set(node.name.text, node.getText(source).replace(/^export /, ''));

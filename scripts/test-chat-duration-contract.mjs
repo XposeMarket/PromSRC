@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const router = readChatRouterSource();
-const desktop = fs.readFileSync('web-ui/src/pages/ChatPage.js', 'utf8');
+const desktop = readPageSource('web-ui/src/pages/ChatPage.js');
 const mobile = [
   fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'),
   fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8'),

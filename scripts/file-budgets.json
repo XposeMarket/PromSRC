@@ -32,7 +32,6 @@
       "web-ui/vendor/"
     ],
     "largeFiles": {
-      "web-ui/src/pages/ChatPage.js": 48469,
       "web-ui/src/styles/mobile.css": 19077,
       "web-ui/src/mobile/mobile-pages.js": 12734,
       "web-ui/src/mobile/mobile-chat-page-runtime.js": 9554,

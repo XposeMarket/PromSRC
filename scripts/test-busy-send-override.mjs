@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { readPageSource } from './lib/page-source.cjs';
 
 // Runs the shipped desktop busy-send branch (queue / goal-steer / auto-steer)
 // with stubbed page state, and checks the one-message Ctrl/Cmd+Enter override
 // against both saved busy-composer settings. No gateway or real chat involved.
-const read = (path) => readFileSync(new URL(`../web-ui/src/${path}`, import.meta.url), 'utf8');
+const read = (path) => readPageSource(new URL(`../web-ui/src/${path}`, import.meta.url));
 const runtimeSrc = read('features/chat/runtime/desktop-send-chat-runtime.js');
 const modeSrc = read('features/chat/runtime/busy-composer-mode.js').replace(/\bexport\s+/g, '');
 const start = runtimeSrc.indexOf('    const sessionQueue = getSessionQueuedPrompts(thisSessionId);');

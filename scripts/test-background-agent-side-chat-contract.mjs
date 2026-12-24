@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { backgroundAgentText } from '../web-ui/src/features/chat/core/background-agent-work.js';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const read = (file) => readPageSource(new URL(`../${file}`, import.meta.url));
 const desktop = read('web-ui/src/pages/ChatPage.js');
 const mobile = read('web-ui/src/mobile/mobile-pages.js');
 const mobileChatRenderer = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');

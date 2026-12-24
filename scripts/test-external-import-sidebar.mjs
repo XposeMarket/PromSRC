@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'web-ui', 'index.html'), 'utf8');
-const chatPage = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'), 'utf8');
+const chatPage = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'));
 const settings = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'), 'utf8');
 const settingsCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'settings.css'), 'utf8');
 const componentCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'components.css'), 'utf8');

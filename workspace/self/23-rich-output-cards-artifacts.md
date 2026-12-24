@@ -20,7 +20,7 @@
 | Artifact model/collector | `src/gateway/rich-artifacts.ts` → `RichArtifact`, `collectRichArtifacts()` | Structured typed payloads attached to messages. |
 | Tool schema | `src/gateway/tools/defs/cis-system.ts` → `show_ui_card` | Live data card shapes and ref contract. |
 | Chat message transport | `src/gateway/routes/chat.router.ts` and `src/gateway/session.ts` → message artifact fields | Stream, final and persisted message paths must agree. |
-| Desktop renderer | `web-ui/src/pages/ChatPage.js` → message/artifact render dispatcher | Ingest SSE final/done and render by type. |
+| Desktop renderer | `web-ui/src/pages/chat/messages/rich-artifacts.js` → `renderArtifacts()` | Ingest SSE final/done and render by type. |
 | Mobile renderer | `web-ui/src/mobile/mobile-pages.js`, `mobile-chat-message-renderer.js` | Normalize, merge and render persisted/live artifacts on phone. |
 | Fence parser/index | `web-ui/src/cards/index.js`, `cards-data.js`, `cards-interactive.js` | Extract card fences, native HTML and controls. |
 | Card runtime/state | `web-ui/src/cards/card-runtime.js` | Delegated events, interactive state and follow-up actions. |

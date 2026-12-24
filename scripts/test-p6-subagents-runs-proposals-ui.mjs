@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import path from 'node:path';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
-const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const read = (relative) => readPageSource(path.join(root, relative));
 const source = {
   reasoning: read('web-ui/src/components/reasoning-selector.js'),
   capabilities: read('web-ui/src/reasoning-capabilities.js'),

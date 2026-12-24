@@ -12,7 +12,7 @@ const failures = [];
 // legacy surface, but raising it alone can never make a growth regression pass.
 // A ceiling change therefore appears as executable policy in review.
 const CODE_OWNED_LEGACY_CEILINGS = Object.freeze({
-  'web-ui/src/pages/ChatPage.js': 2365536, // Reviewed: fix/launcher-file-search (+250 over main 2365286: one import + lazyFolderRow() in canvasRenderWorkspaceTree + loadLazyFolder() hook in toggleCanvasFolder; logic lives in features/right-panel/canvas-lazy-folders.js), measured 2365536 LF bytes; prior: #993 fix/visual-stream-remount (+429 over main 2364860: spread of utils visualRowAdoption into 3 timeline reconciles, 2 data-visual-transparent markers, 3 trace patchers switched to setInnerHTMLPreservingVisuals; logic lives in utils.js and timeline/keyed-dom.js), measured 2365289 LF bytes; prior: fix/composer-draft-reload (+486 over main 2364372: one reload-blocker registration + 3 saveDesktopComposerDraft calls; logic lives in features/chat/app-reload-coordinator.js and composer-drafts.js), measured 2364858 LF bytes; prior: merge train 2026-11-19 #912 desktop chat tabs + #913 fresh-install approvals + #914 fresh-install UI on top of #899/#903/#907, measured 2364287 LF bytes; prior: projects v2 New-project folder hook (3 one-line window.__pmProjectFolder calls, +153; logic lives in chat/project-folder-field.js); prior: #883 heartbeat single-thread fold (foldLegacyHeartbeatSessions + upsert history keep) on top of #891/#890: measured 2354083 LF bytes
+  'web-ui/src/pages/ChatPage.js': 60000, // Startup wiring only. Chat code lives in web-ui/src/pages/chat/.
   'web-ui/src/mobile/mobile-pages.js': 898464,
   // Reviewed against the 2026-10-01 main UI: these are tracked LF-byte
   // boundaries, not dynamic baselines. Future growth still fails CI.
@@ -24,7 +24,7 @@ const CODE_OWNED_LEGACY_CEILINGS = Object.freeze({
 // Reviewed against the extracted mobile-chat-page-runtime.js on 2026-10-01.
 // Keep an explicit code-owned cap so subsequent unreviewed growth still fails.
 const CODE_OWNED_NEW_MODULE_CEILING = 472009;
-const CODE_OWNED_CHAT_FEATURE_MODULE_CEILING = 150000;
+const CODE_OWNED_CHAT_FEATURE_MODULE_CEILING = 150000; // features/chat/ and pages/chat/
 const CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING = 124;
 
 if (baseline.version !== 3) failures.push(`architecture baseline version must be 3 (received ${baseline.version})`);
@@ -116,7 +116,7 @@ function walk(directory) {
     if (actual > maxNewModuleBytes) {
       failures.push(`${relativePath}: ${actual} bytes exceeds module ceiling ${maxNewModuleBytes}`);
     }
-    if (relativePath.startsWith('web-ui/src/features/chat/') && actual > maxChatFeatureModuleBytes) {
+    if (/^web-ui\/src\/(?:features|pages)\/chat\//.test(relativePath) && actual > maxChatFeatureModuleBytes) {
       failures.push(`${relativePath}: ${actual} bytes exceeds chat feature module ceiling ${maxChatFeatureModuleBytes}`);
     }
     validateChatFeatureDependencies(absolute, relativePath);

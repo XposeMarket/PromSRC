@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SW_BUILD_SENTINEL, resolveWebUiBuildId, stampServiceWorkerSource } from './web-ui-build-id';
+import { readPageSource } from '../../../scripts/lib/page-source.cjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'webui-build-id-'));
 try {
@@ -31,7 +32,7 @@ try {
   assert.notEqual(third, second, 'a new source file changes the id');
 
   // The worker route stamps this digest, so mobile and desktop see one id.
-  const stamped = stampServiceWorkerSource(fs.readFileSync(workerPath, 'utf8'), third);
+  const stamped = stampServiceWorkerSource(readPageSource(workerPath), third);
   assert.match(stamped, new RegExp(`const ASSET_BUILD_ID = '${third}';`));
 
   // Production build: the worker already carries its content digest.

@@ -1,9 +1,9 @@
 // Static + pure-helper checks for PR821 protected plugin UI. No network, no real credentials.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { observeComposerPlacement } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+const read = (p) => readPageSource(new URL(`../${p}`, import.meta.url));
 const SA = 'web-ui/src/features/secure-access/';
 const card = read(`${SA}protected-plugin-card.js`);
 const entry = read(`${SA}protected-plugin-entry.js`);

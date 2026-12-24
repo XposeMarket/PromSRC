@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readExecutorSource } from './lib/executor-source.mjs';
 import { createRequire } from 'node:module';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-elevated-approval-'));
@@ -102,7 +103,7 @@ try {
     'src/gateway/comms/telegram-channel.ts',
     'src/gateway/terminal-ui.ts',
   ]) {
-    assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /elevated_command/,
+    assert.match(readPageSource(path.join(root, file)), /elevated_command/,
       `${file} must recognize elevated approvals on the existing approval card path`);
   }
 

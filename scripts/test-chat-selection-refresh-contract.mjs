@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const desktop = read('web-ui/src/pages/ChatPage.js');
 const generatedDesktop = read('generated/public-web-ui/static/pages/ChatPage.js');
 const priority = read('web-ui/src/legacy-desktop-bootstrap.js');

@@ -4,7 +4,6 @@
 // The UI status route now carries the full prompt; the sheet upgrades only
 // text that is a strict prefix of it, once per execution.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   BACKGROUND_PROMPT_LOOKUP_MIN_CHARS,
   backgroundRecordWithFullPrompts,
@@ -12,8 +11,9 @@ import {
   isFullerBackgroundPrompt,
   preferFullBackgroundPrompt,
 } from '../web-ui/src/features/chat/core/background-full-prompts.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const read = (file) => readPageSource(new URL(`../${file}`, import.meta.url));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const ROOT_FULL = 'Review every open PR in the Activity lane. '.repeat(8).trim();

@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle } from '../web-ui/src/mobile/mobile-reasoning-summary-fold.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const desktopPath = new URL('../web-ui/src/pages/ChatPage.js', import.meta.url);
-const desktop = fs.readFileSync(desktopPath, 'utf8');
+const desktop = readPageSource(desktopPath);
 const desktopSendRuntime = fs.readFileSync(new URL('../web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js', import.meta.url), 'utf8');
 const generatedDesktopSendRuntime = fs.readFileSync(new URL('../generated/public-web-ui/static/features/chat/runtime/desktop-send-chat-runtime.js', import.meta.url), 'utf8');
 const teams = fs.readFileSync(new URL('../web-ui/src/pages/TeamsPage.js', import.meta.url), 'utf8');

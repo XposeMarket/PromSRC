@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const { chromium } = require('playwright');
+const { readPageSource } = require('./lib/page-source.cjs');
 const app = express();
 app.use('/src', express.static(path.resolve('web-ui/src')));
 app.get('/', (_, res) => res.send(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:15px system-ui;background:#181a1d;color:#eee;padding:16px;--panel:#242729;--text:#eee}button{padding:12px}#chat{max-width:460px}</style><h2>Protected connection setup</h2><div id="chat"></div><script type="module">
@@ -58,7 +59,7 @@ if(innerWidth>760){document.querySelector('#chat').innerHTML=renderDesktopConnec
    assert.deepEqual(errors,[]);await page.close();console.log(surface+': render/resume/app-switch/no-leak/cancel/pagehide/navigation/timeout/identity/owner PASS');
   }
   const runtime=fs.readFileSync('web-ui/src/mobile/mobile-chat-renderer-runtime.js','utf8');assert.match(runtime,/renderConnectionChatCards\(turnPresentation\)/);for(const host of ['threadEl','patchedEl','host'])assert.ok(runtime.includes('wireConnectionChatCards('+host+', mobileGatewayFetch)'));
-  const desktop=fs.readFileSync('web-ui/src/pages/ChatPage.js','utf8'); assert.match(desktop,/return renderDesktopConnectionCard\(attempt\)/);assert.match(desktop,/installDesktopConnectionCards\(document, api\)/);assert.match(desktop,/seenAttempts\.has\(attemptId\)/);
+  const desktop=readPageSource('web-ui/src/pages/ChatPage.js'); assert.match(desktop,/return renderDesktopConnectionCard\(attempt\)/);assert.match(desktop,/installDesktopConnectionCards\(document, api\)/);assert.match(desktop,/seenAttempts\.has\(attemptId\)/);
   console.log('mobile and desktop credential cards PASS');
  } finally {await browser?.close();await new Promise(r=>server?server.close(r):r());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

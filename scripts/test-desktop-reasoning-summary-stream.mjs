@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import { readPageSource } from './lib/page-source.cjs';
 const desktop = [
-  fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8'),
+  readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url)),
   fs.readFileSync(new URL('../web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js', import.meta.url), 'utf8'),
 ].join('\n');
 const desktopGenerated = [
-  fs.readFileSync(new URL('../generated/public-web-ui/static/pages/ChatPage.js', import.meta.url), 'utf8'),
+  readPageSource(new URL('../generated/public-web-ui/static/pages/ChatPage.js', import.meta.url)),
   fs.readFileSync(new URL('../generated/public-web-ui/static/features/chat/runtime/desktop-send-chat-runtime.js', import.meta.url), 'utf8'),
 ].join('\n');
 const desktopCss = fs.readFileSync(new URL('../web-ui/src/styles/components.css', import.meta.url), 'utf8');

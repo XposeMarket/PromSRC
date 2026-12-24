@@ -7,6 +7,7 @@
 // test-mobile-background-agent-reducer.mjs).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const storage = new Map();
 globalThis.localStorage = {
@@ -119,7 +120,7 @@ for (const [label, persist] of [['shared', persistBackgroundAgentWork], ['deskto
 }
 
 // Desktop wiring (ChatPage.js is a browser module; pin the integration points).
-const chatPage = fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+const chatPage = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
 assert.match(chatPage, /function backgroundSpawnLaneId\(msg = \{\}\) \{\s*return backgroundAgentLaneKey\(/, 'desktop lanes key by conversation root');
 assert.match(chatPage, /if \(!advanceBackgroundAgentLane\(existing, executionId, link, \{[\s\S]{0,400}?\}\)\) return null;/, 'desktop upsert advances rounds and drops stale frames');
 const mobileRenderer = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-chat-renderer-runtime.js', import.meta.url), 'utf8');
