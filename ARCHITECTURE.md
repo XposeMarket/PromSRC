@@ -85,6 +85,8 @@ from coming back into `dist/`.
 | You want to… | Start in |
 |---|---|
 | Add a tool | `src/gateway/tools/defs/` (schema), `src/gateway/tool-builder.ts` (category), `subagent-executor.ts` (handler) |
+| Change a document preview in the canvas | `src/gateway/canvas/document-preview.ts` (which paths may open: `canvas-files.ts`) |
+| Change HTML motion clips | `src/gateway/creative/html-motion-clips.ts` (files, assets, patches, export), `html-motion-render.ts` (inspect, frames, video); routes stay in `routes/canvas.router.ts` |
 | Add a provider | `src/providers/` (implement `LLMProvider`), register in `provider-registry.ts` |
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
@@ -111,7 +113,7 @@ holds the enforced numbers (`npm run check:file-budgets`).
   14-line facade (hard cap 100). See `docs/ARCHITECTURE_MODULES.md` for the
   module map and shared-state owners.
 - Orchestration is now concentrated in `routes/chat/pipeline/handle-chat.ts`
-  (~6.3k), alongside `canvas.router.ts` (~8.4k), `telegram-channel.ts` (~7.4k)
+  (~6.3k), alongside `canvas.router.ts` (~5.8k), `telegram-channel.ts` (~7.4k)
   and `session.ts` (~4.4k). The next target is explicit turn-state ownership
   and lifecycle transitions in handle-chat, not line count for its own sake.
 - The budget checker ratchets: a recorded size more than the slack above a
