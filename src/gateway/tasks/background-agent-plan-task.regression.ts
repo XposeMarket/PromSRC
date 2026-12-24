@@ -72,12 +72,59 @@ async function main() {
   assert.deepEqual(recovered.runtimeProgress.items.map((i: any) => i.status), ['completed', 'completed', 'completed']);
   assert.equal(plans.listPlannedChatRuns().filter((r: any) => r.backgroundAgent?.id === flaky.id).length, 1);
 
+  // An explicit restart is a new execution. It keeps the plan, on one card bound to the new agent.
+  run = async (_p, sid, send) => {
+    tool(send, 'bg_plan_declare', runner.bgPlanDeclare(sid, ['Read', 'Write', 'Check']));
+    tool(send, 'bg_plan_advance', runner.bgPlanAdvance(sid));
+    send('error', { message: 'connection lost' }); return { text: '' };
+  };
+  const broken = spawn('Check production credentials');
+  await runner.backgroundJoin({ backgroundId: broken.id, joinPolicy: 'wait_all' });
+  const brokenRow = await until(() => { const r = rowFor(broken.id); return r?.status === 'failed' && r; }) as any;
+  assert.equal(plans.findResumableChatPlan(brokenRow.sessionId, 'Continue', brokenRow.runtimeId), undefined, 'an agent plan is never adopted by a chat turn');
+  run = async (_p, sid, send) => { tool(send, 'bg_plan_advance', runner.bgPlanAdvance(sid)); await wait(); return { text: 'Restarted answer' }; };
+  const again = runner.backgroundFollowUp(broken.id, 'Check', { spawnerSessionId: 'parent-chat', parentTurnId: 'turn-restart', requestId: 'restart-1' }, true);
+  assert.equal(again.ok, true, again.error);
+  const moved = await until(() => { const r = rowFor(again.id); return r?.runtimeProgress.activeIndex === 2 && r; }) as any;
+  assert.equal(moved.status, 'running');
+  assert.equal(rowFor(broken.id), undefined, 'the failed card is replaced');
+  gate(); await runner.backgroundJoin({ backgroundId: again.id, joinPolicy: 'wait_all' });
+
+  // A later round with an overlapping prompt shows its own assignment and answer.
+  const history = [
+    { role: 'user', content: 'Check production credentials' }, { role: 'assistant', backgroundAgentId: 'bg_a', content: 'First answer' },
+    { role: 'user', content: 'Check', backgroundRoundId: 'bg_b' }, { role: 'assistant', backgroundAgentId: 'bg_b', content: 'Second answer' },
+  ];
+  const round = (id: string, originPrompt: string) => projectTaskTurn({ id: 'chat-plan:x', sourceKind: 'planned_chat', originPrompt, backgroundAgent: { id } }, history).rows.map((r: any) => r.text);
+  assert.deepEqual(round('bg_a', 'Check production credentials'), ['Check production credentials', 'First answer']);
+  assert.deepEqual(round('bg_b', 'Check'), ['Check', 'Second answer']);
+
+  // The gateway died mid-run and recovery could not continue: the card says how it ended.
+  const execStore = require('./background-execution-store');
+  const dead = require('node:child_process').spawnSync(process.execPath, ['-e', '']).pid;
+  const template = execStore.readBackgroundExecution(broken.id).record;
+  const { PlannedChatRunStore } = plans; const crashed = new PlannedChatRunStore(path.join(root, 'planned-chat-runs'), dead);
+  const seed = async (id: string, extra: any) => {
+    await crashed.progress(`rt_${id}`, `background_${id}`, { source: 'declared', activeIndex: 0, items: [{ text: 'A', status: 'in_progress' }, { text: 'B', status: 'pending' }] }, id, undefined, id, { backgroundAgent: { id } });
+    execStore.saveBackgroundExecution({ ...template, id, state: 'in_progress', error: undefined, completedAt: undefined, startedAt: Date.now(), conversationId: undefined, followUp: undefined, operatorCancelled: undefined,
+      outstandingTools: [], plan: { steps: ['A', 'B'], currentStep: 0 }, planRuntimeId: `rt_${id}`, ...extra });
+    const file = path.join(root, 'background-executions', `${id}.json`);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ownerPid: dead }));
+  };
+  await seed('bg_tool', { outstandingTools: [{ id: 'call-1', name: 'workspace_run' }] });
+  await seed('bg_dir', { workDir: path.join(root, 'gone') });
+  await seed('bg_stop', { workerStopRequested: true });
+  runner.recoverBackgroundExecutions();
+  assert.match((await until(() => { const r = rowFor('bg_tool'); return r?.status === 'failed' && r; }) as any).attentionMessage, /unknown tool outcome/);
+  assert.match((await until(() => { const r = rowFor('bg_dir'); return r?.status === 'failed' && r; }) as any).attentionMessage, /working directory/);
+  await until(() => rowFor('bg_stop')?.status === 'cancelled');
+
   // Stopping the agent.
   run = async (_p, sid, send) => { tool(send, 'bg_plan_declare', runner.bgPlanDeclare(sid, ['One', 'Two'])); await wait(); return { text: '' }; };
   const stopped = spawn('Stop me');
   await until(() => rowFor(stopped.id)?.status === 'running');
   runner.backgroundAbort(stopped.id); gate();
   await until(() => rowFor(stopped.id)?.status === 'cancelled');
-  console.log('PASS background agent plans on the Tasks page: running, completed, failed, continued, stopped');
+  console.log('PASS background agent plans on the Tasks page: running, completed, failed, continued, restarted, recovered, stopped');
 }
 main().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

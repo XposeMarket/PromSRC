@@ -770,12 +770,24 @@ export function getBgPlan(sessionId: string): BgPlanState | null {
   return _bgAgentPlans.get(sessionId) || null;
 }
 
+const planAgent = (record: EphemeralBackgroundRecord) => ({
+  id: record.id, chatSessionId: record.spawnerSessionId,
+  providerId: record.providerId, model: record.model, reasoningEffort: record.reasoningEffort,
+});
+
+/** Give the Tasks card the run's outcome. A recovered run may still belong to the gateway that died. */
+function finishBackgroundPlan(record: EphemeralBackgroundRecord): void {
+  if (!record.plan || !record.planRuntimeId || !isBackgroundTerminal(record)) return;
+  const cancelled = record.operatorCancelled || record.error === 'Aborted by operator.';
+  finishPlannedChatRun(record.planRuntimeId, cancelled ? 'cancelled' : record.state === 'completed' ? 'completed' : 'failed', cancelled ? undefined : record.error, record.resumed);
+}
+
 /** A new run attempt continues its saved plan, or starts without one. */
 function restoreBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: string, sessionId: string): void {
   _bgAgentPlans.delete(sessionId);
   if (!record.plan) return;
   if (record.plan.currentStep < record.plan.steps.length) _bgAgentPlans.set(sessionId, { ...record.plan });
-  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId);
+  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId, planAgent(record));
   record.planRuntimeId = runtimeId;
 }
 
@@ -794,10 +806,7 @@ function trackBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: strin
       source: 'declared',
       activeIndex: currentStep,
       items: steps.map((text, i) => ({ text, status: i < currentStep ? 'completed' : i === currentStep ? 'in_progress' : 'pending' })),
-    }, prompt.split('\n', 1)[0], undefined, prompt, {
-      id: record.id, chatSessionId: record.spawnerSessionId,
-      providerId: record.providerId, model: record.model, reasoningEffort: record.reasoningEffort,
-    });
+    }, prompt.split('\n', 1)[0], undefined, prompt, planAgent(record));
   } else if (record.plan) recordPlannedChatActivity(runtimeId, event, data);
 }
 
@@ -1306,10 +1315,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
       }
     } finally { if (runtimeId) finishLiveRuntime(runtimeId); }
     wakeAfterWorkerStop(record);
-    if (record.plan && record.planRuntimeId && isBackgroundTerminal(record)) {
-      const cancelled = record.operatorCancelled || record.error === 'Aborted by operator.';
-      finishPlannedChatRun(record.planRuntimeId, cancelled ? 'cancelled' : record.state === 'completed' ? 'completed' : 'failed', cancelled ? undefined : record.error);
-    }
+    finishBackgroundPlan(record);
     // A finished round closes the in-app browser tabs it opened (the tab on
     // screen stays). Fire and forget; a follow-up round reopens what it needs.
     if (['completed', 'failed', 'cancelled'].includes(String(record.state))) {
@@ -1368,6 +1374,7 @@ export function recoverBackgroundExecutions(options: {
     const record = { ...saved, promise: Promise.resolve(), backgroundStream: createBackgroundAgentStream(), resumed: true } as EphemeralBackgroundRecord;
     _ephemeralBackgroundRuns.set(record.id, record);
     if (terminal) {
+      finishBackgroundPlan(record);
       // Retry until the parent commits the full result to durable history.
       // Queue identity dedupes pending retries; the parent's ACK survives restart.
       if (!record.mergedAt) {
@@ -1381,6 +1388,7 @@ export function recoverBackgroundExecutions(options: {
       record.state = 'failed';
       record.error = 'Recovery blocked: original working directory is unavailable; execution scope was not changed.';
       record.completedAt = Date.now();
+      finishBackgroundPlan(record);
       persistBackgroundReceipt(record);
       queueBackgroundResultForForeground(record);
       continue;
@@ -1391,6 +1399,7 @@ export function recoverBackgroundExecutions(options: {
         ? 'Recovery blocked: custom tool functions cannot be restored safely.'
         : `Recovery blocked: unknown tool outcome (${record.outstandingTools.map((call) => call.id).join(', ')}). Reconcile operation/checkpoint evidence externally before retrying; approvals are not reusable.`;
       record.completedAt = Date.now();
+      finishBackgroundPlan(record);
       persistBackgroundReceipt(record);
       queueBackgroundResultForForeground(record);
       continue;
@@ -1695,6 +1704,7 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
         parentTurnId,
         priorEvidence: formatResumeEvidence(conv.evidence),
         ...(checkpoint?.length && { continuationHistory: checkpoint }),
+        ...(restart && head?.plan && { plan: head.plan, planRuntimeId: head.planRuntimeId }),
       };
       // Executable envelope first: recovery deletes an envelope its
       // conversation never admitted, so a crash between writes is harmless.

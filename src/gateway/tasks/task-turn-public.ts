@@ -56,8 +56,10 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
     const run = history.find(m => m?.role === 'assistant' && m.backgroundAgentId === id);
     if (!run || hidden(run)) return false;
     const prompt = task.originPrompt || '';
-    const opener = history.find(m => m?.role === 'user' && !hidden(m) && prompt && String(m.content || '').startsWith(prompt));
-    add('request',opener?.content || prompt);
+    // Later rounds share this session and can repeat earlier words, so only the first round reads its full text back.
+    const first = history.find(m => m?.role === 'assistant' && m.backgroundAgentId) === run;
+    const opener = first && history.slice(0,history.indexOf(run)).find(m => m?.role === 'user' && !hidden(m) && prompt && String(m.content || '').startsWith(prompt));
+    add('request',opener ? opener.content : prompt);
     const steers = history.filter(m => m?.role === 'user' && m.messageKind === 'background_agent_steer' && m.backgroundAgentId === id && !hidden(m));
     for (const entry of run.liveTraceEntries || []) {
       while (steers.length && Number(steers[0].timestamp) <= Number(entry?.time)) add('steer',steers.shift().content);
