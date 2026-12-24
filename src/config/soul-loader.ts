@@ -11,6 +11,7 @@ import {
 } from '../gateway/skills-runtime/skill-package.js';
 import { readPromptProfileText } from '../gateway/prompt-profile-snapshot.js';
 import { getPrometheusLayout } from '../runtime/storage-layout.js';
+import { SKILL_TRIGGER_STOPWORDS } from '../skills/trigger-stopwords';
 
 // Prefer config next to the project, fall back to home.
 // In packaged Electron runtime PROMETHEUS_DATA_DIR is set by main.js and takes priority
@@ -177,11 +178,6 @@ function tokenizeSkillQuery(input: string): string[] {
   // Note: 'prometheus' and 'prom' excluded from stopwords intentionally — not skill keywords
   return Array.from(new Set(tokens));
 }
-
-const SKILL_TRIGGER_STOPWORDS = new Set([
-  'a', 'an', 'the', 'to', 'for', 'of', 'and', 'or', 'with', 'in', 'on', 'at',
-  'me', 'my', 'our', 'this', 'that', 'please',
-]);
 
 function normalizeSkillTriggerText(input: string): string {
   return String(input || '')

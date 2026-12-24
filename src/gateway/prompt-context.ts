@@ -55,6 +55,7 @@ import { EXTRA_SEARCH_PROVIDERS, EXTRA_SEARCH_ALL_FIELDS } from '../tools/search
 import { DIRECT_TEAM_CATEGORY_POLICY, DIRECT_TEAM_CORE_POLICY } from '../runtime/retired-tool-migrations';
 import { isBackgroundSpawnWorkerSession } from './chat/tool-dispatch-policy';
 import { buildCoreToolsLine, type ToolsContextAudience } from '../runtime/role-instructions';
+import { stripSkillEmojiFrontmatter } from './skills-runtime/skill-frontmatter';
 
 export function buildProblemReportInstruction(mode: 'off' | 'on_request' | 'auto'): string {
   if (mode === 'on_request') return '\n\n[TOOL PROBLEM REPORTS] Only report tool problems when the user asks.';
@@ -1697,18 +1698,6 @@ export function buildToolsContext(activatedCategories: Set<string>, options?: { 
     fingerprint,
     () => buildToolsContextUncached(new Set(categories), { ...options, audience }),
   );
-}
-
-function stripSkillEmojiFrontmatter(content: string): string {
-  const raw = String(content || '');
-  if (!raw.startsWith('---')) return raw;
-  const end = raw.indexOf('\n---', 3);
-  if (end < 0) return raw;
-  const frontmatter = raw.slice(0, end)
-    .split('\n')
-    .filter((line) => !/^\s*emoji\s*:/i.test(line))
-    .join('\n');
-  return frontmatter + raw.slice(end);
 }
 
 function buildActiveSkillsContext(sessionId: string, skillsManager: SkillsManager): string {

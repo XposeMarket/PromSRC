@@ -16,6 +16,7 @@ import {
 } from './model-call-worker-protocol.js';
 import { sampleRuntimeWorkerResources } from './runtime-worker-resources.js';
 import { EventBatcher, scheduleWorkerWarmup } from './worker-latency.js';
+import { envInt } from '../../runtime/env-number';
 
 const workerMaxMessageBytes = envInt(
   'PROMETHEUS_MODEL_WORKER_MAX_MESSAGE_BYTES',
@@ -36,11 +37,6 @@ let activeRequestId = '';
 let activeController: AbortController | null = null;
 let providerStarted = false;
 let shuttingDown = false;
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
-}
 
 function send(message: ModelCallWorkerChildMessage): void {
   if (!process.send || !process.connected) return;

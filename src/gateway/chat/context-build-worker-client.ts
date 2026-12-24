@@ -11,6 +11,7 @@ import {
 } from '../prompt-context.js';
 import type { SkillsManager } from '../skills-runtime/skills-manager.js';
 import type { TurnTimingRecorder } from './turn-timing.js';
+import { envInt } from '../../runtime/env-number';
 
 interface ContextBuildResult {
   context: string;
@@ -66,11 +67,6 @@ export interface ContextBuildWorkerPoolStatus {
   warmupCompletedAt?: number;
   warmupError?: string;
   brokers: RuntimeWorkerBrokerStatus[];
-}
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
 }
 
 const enabled = String(process.env.PROMETHEUS_CONTEXT_BUILD_WORKERS || '1').trim() !== '0';

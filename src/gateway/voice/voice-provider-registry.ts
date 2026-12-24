@@ -2,8 +2,8 @@ import { getConfig } from '../../config/config';
 import { getVault } from '../../security/vault';
 import { getConfiguredXaiCredentialSummary } from '../../auth/xai-account-pool';
 import { isConnected as hasOpenAICodexOAuth } from '../../auth/openai-oauth';
-// Static fallback mirrors XAI_REALTIME_VOICE_IDS; never load routes or fetch voices in status.
-const XAI_REALTIME_VOICE_IDS = ['carina', 'zagan', 'helix', 'orion', 'luna', 'iris', 'altair', 'zenith', 'perseus', 'helios', 'lux', 'kepler', 'rigel', 'cosmo', 'celeste', 'ursa', 'sirius', 'lumen', 'castor', 'naksh', 'atlas', 'eve', 'ara', 'rex', 'sal', 'leo'];
+// Static fallback list, also used by the xAI voice route; never load routes or fetch voices in status.
+export const XAI_REALTIME_VOICE_IDS = ['carina', 'zagan', 'helix', 'orion', 'luna', 'iris', 'altair', 'zenith', 'perseus', 'helios', 'lux', 'kepler', 'rigel', 'cosmo', 'celeste', 'ursa', 'sirius', 'lumen', 'castor', 'naksh', 'atlas', 'eve', 'ara', 'rex', 'sal', 'leo'];
 
 export type VoiceProviderId = 'openai' | 'xai' | `custom:${string}`;
 export type VoiceProviderConfig = {

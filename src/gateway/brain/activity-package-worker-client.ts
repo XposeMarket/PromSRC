@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RuntimeWorkerBroker, type RuntimeWorkerBrokerStatus } from '../process/runtime-worker-broker.js';
 import type { BuildActivityPackageOptions, BuiltActivityPackage } from './activity-package.js';
+import { envInt } from '../../runtime/env-number';
 
 interface ActivityPackageResultReference {
   kind: 'activity_package_reference';
@@ -17,11 +18,6 @@ export interface BrainActivityWorkerStatus {
   timeoutMs: number;
   shuttingDown: boolean;
   broker: RuntimeWorkerBrokerStatus;
-}
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
 }
 
 const enabled = String(process.env.PROMETHEUS_BRAIN_ACTIVITY_WORKER || '1').trim() !== '0';
