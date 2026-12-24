@@ -566,9 +566,10 @@ export async function runDesktopWindowSequence(args: Fields,
       baseline = generation(); // A successful input invalidates its own prior snapshot.
       statuses.push({ action: input.action, status: 'ok' });
       completed++;
-      state = await readState();
-      checkGeneration();
     }
+    // Each handler re-resolves the token, so one packet after the last step is enough.
+    state = await readState();
+    checkGeneration();
   } catch (error) {
     stopped = error instanceof Error ? error.message : 'handler failed';
     if (completed < args.steps.length) statuses.push({ action: args.steps[completed].action, status: 'stopped' });

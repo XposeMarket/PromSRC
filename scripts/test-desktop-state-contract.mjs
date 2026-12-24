@@ -57,18 +57,20 @@ assert.ok(wrappers.normalizeDesktopWrapperTool('desktop_window', {
 
 async function runBatch(steps, failAt = 0) {
   const calls = [];
+  let stateReads = 0;
   const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (tool, args) => {
     assert.equal(tool, 'desktop_window');
     assert.equal(args.window_token, token);
-    if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+    if (args.action === 'state') { stateReads++; return { result: JSON.stringify({ window: { window_token: token } }) }; }
     if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: [{ name: 'First', role: 'Edit' }] }) };
     calls.push(wrappers.normalizeDesktopWrapperTool(tool, args).name);
     return { result: calls.length === failAt ? 'Verification: failed' : 'Verification: confirmed' };
   });
-  return { ...outcome, calls };
+  return { ...outcome, calls, stateReads };
 }
 const ordered = await runBatch(sequenceSteps);
 assert.match(ordered.result, /^3\/3 steps/);
+assert.equal(ordered.stateReads, 2, 'state is read before the first step and after the last, never per step');
 assert.deepEqual(ordered.calls, ['desktop_window_type', 'desktop_window_press_key', 'desktop_window_type']);
 for (const [second, reason] of [
   [{ ...sequenceSteps[1], expect: { element_name: 'Missing' } }, /expect mismatch/],
