@@ -61,11 +61,12 @@ import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComp
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
 import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
+import { requestUploadJson, shouldChunkUpload, uploadFileInChunks } from '../features/chat/core/chunked-upload.js';
 import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
 const desktopManualCompact = createDesktopManualCompact(() => ({
-  api, getChatSessionById, persistSession, renderChatMessages, showToast, restoreDesktopComposerAfterFailedSend,
+  api, getChatSessionById, persistSession, renderChatMessages, showToast, restoreDesktopComposerAfterFailedSend, returnUnsentToComposer,
   loadSessionFromServer: _loadSessionFromServer, scheduleChatContextWindowRefresh, isSessionThinking, isActiveMainGoalRunning,
   getSessionQueuedPrompts, hasPendingPrometheusQuestion, pendingChatFiles, clearChatComposerAfterSend, escHtml,
   desktopTimelineRowSignature, renderLiveTraceCompactionBreak,
@@ -8528,6 +8529,23 @@ function restoreDesktopComposerAfterFailedSend(sessionId, message) {
   const input = document.getElementById('chat-input');
   if (!input || input.value.trim()) return;
   input.value = message;
+  resizeChatInput(input);
+  updateDesktopComposerRichPreview(input);
+  updateDesktopComposerSendButton();
+}
+
+// A stopped upload goes back whole, in front of anything typed or attached since.
+function returnUnsentToComposer(sessionId, message, files) {
+  const key = composerDraftKey('desktop', sessionId);
+  const input = window.activeChatSessionId === sessionId ? document.getElementById('chat-input') : null;
+  const typed = String(input ? input.value : readComposerDraft(key) || '').trim();
+  const text = typed.includes(message) ? typed : [message, typed].filter(Boolean).join('\n\n');
+  saveComposerDraft(key, text);
+  // Attachments are one staging area shared by every chat.
+  pendingChatFiles = [...files.filter((file) => !pendingChatFiles.includes(file)), ...pendingChatFiles];
+  renderChatFilePills();
+  if (!input) return;
+  input.value = text;
   resizeChatInput(input);
   updateDesktopComposerRichPreview(input);
   updateDesktopComposerSendButton();
@@ -18617,6 +18635,7 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   clearBackgroundSpawnDockForSession,
   clearChatComposerAfterSend,
   restoreDesktopComposerAfterFailedSend,
+  returnUnsentToComposer,
   clearDesignMultiSelection,
   clearDesktopActiveChatRun,
   createEmptyChatSession,
@@ -43161,14 +43180,12 @@ async function uploadStagedFilesToCanvas(stagedFiles = pendingChatFiles, { signa
       const mimeType = getMimeType(sf.ext);
       let base64 = sf.base64;
       try {
-        if (!base64) base64 = await readFileAsBase64(sf.file);
-        const r = await fetch('/api/canvas/upload-binary', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename: sf.name, base64, mimeType }),
-          signal,
-        });
-        const d = await r.json();
+        let d = !base64 && shouldChunkUpload(sf.file)
+          ? await uploadFileInChunks(sf.file, { filename: sf.name, signal, request: requestUploadJson }) : null;
+        if (!d) {
+          if (!base64) base64 = await readFileAsBase64(sf.file);
+          d = await requestUploadJson('/api/canvas/upload-binary', { method: 'POST', body: JSON.stringify({ filename: sf.name, base64, mimeType }), signal });
+        }
         if (d.success) {
           throwIfAborted();
           await canvasPresentFile(d.absPath, d.filename, { autoOpen: false });

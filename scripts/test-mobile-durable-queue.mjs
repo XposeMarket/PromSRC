@@ -74,6 +74,7 @@ await window.queue.refresh();
 window.fixtureReady=true;
 </script></body></html>`));
 app.get('/client.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/mobile/mobile-durable-queue.js', import.meta.url), 'utf8')));
+app.get('/features/chat/core/chunked-upload.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/features/chat/core/chunked-upload.js', import.meta.url), 'utf8')));
 app.get('/fixture.css', (_req, res) => res.type('css').send(readFileSync(new URL('../web-ui/src/styles/mobile.css', import.meta.url), 'utf8')));
 const start = registerMobileMainChatQueue(app, {
   isBusy: id => mainChatTurnCoordinator.isActive(id),

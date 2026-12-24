@@ -14,6 +14,7 @@ import { loadNewChatGlance, renderNewChatGlanceHtml } from '../chat/new-chat-gla
 import { createVoiceWorkerRecovery } from './mobile-voice-worker-recovery.js';
 import { latestMobileEditOwner, buildMobileDeliveryPaintPlan, isMobileDeliveryRow, mobileDeliverySplitMessage } from './mobile-thread-order.js';
 import { normalizeMobileImage } from './mobile-image-shrink.js';
+import { readBase64, shouldChunkUpload, uploadFileInChunks } from '../features/chat/core/chunked-upload.js';
 import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js';
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
 import { mergeMobileBackgroundTraceEntries } from './mobile-background-trace-merge.js';
@@ -23,7 +24,7 @@ import { isSteerFrozenRow } from './mobile-restart-continuity.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { backgroundRecordWithFullPrompts, createBackgroundPromptLoader } from '../features/chat/core/background-full-prompts.js';
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
-import { buildMobileAttachmentInlineUrl as _aSrc } from './mobile-api.js';
+import { buildMobileAttachmentInlineUrl as _aSrc, mobileGatewayFetch as _uploadFetch } from './mobile-api.js';
 import { MOBILE_TOOL_PROGRESS_STALE_MS, clearMobileToolProgressState, readMobileToolProgressState, setMobileToolProgressState } from './mobile-tool-progress-state.js';
 
 function _imageGenerationToolName(value) {
@@ -1361,24 +1362,6 @@ export function createMobileChatRendererRuntime(context = {}) {
     return { ...base, kind: 'file' };
   }
   
-  function _readMobileFileBase64(file) {
-    return new Promise((resolve, reject) => {
-      if (!file) {
-        reject(new Error('No file bytes available'));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-        if (!base64) reject(new Error('Could not read file bytes'));
-        else resolve(base64);
-      };
-      reader.onerror = () => reject(reader.error || new Error('Could not read file bytes'));
-      reader.readAsDataURL(file);
-    });
-  }
-  
   async function _uploadMobileChatAttachments(files = [], options = {}) {
     const list = Array.isArray(files) ? files : [];
     const results = [];
@@ -1401,10 +1384,14 @@ export function createMobileChatRendererRuntime(context = {}) {
           delete f.uploadError;
           results.push({ name: filename, ext, workspacePath, relPath: r?.relPath || '' });
         } else {
-          const base64 = f.base64 || await _readMobileFileBase64(f.file);
           const mimeType = f.mimeType || 'application/octet-stream';
-          const r = options.fetch ? await options.fetch('/api/canvas/upload-binary', { method: 'POST', body: JSON.stringify({ filename, base64, mimeType }), timeoutMs: 60000, signal: options.signal })
-            : await uploadMobileBinaryFile({ filename, base64, mimeType, signal: options.signal });
+          const sent = !f.base64 && shouldChunkUpload(f.file) ? await uploadFileInChunks(f.file, {
+            filename, signal: options.signal, request: options.fetch || _uploadFetch,
+            onProgress: options.onProgress, uploadId: f.uploadId,
+          }) : null;
+          const base64 = sent ? '' : f.base64 || await readBase64(f.file);
+          const r = sent || (options.fetch ? await options.fetch('/api/canvas/upload-binary', { method: 'POST', body: JSON.stringify({ filename, base64, mimeType }), timeoutMs: 60000, signal: options.signal })
+            : await uploadMobileBinaryFile({ filename, base64, mimeType, signal: options.signal }));
           const workspacePath = r?.absPath || r?.path || '';
           f.workspacePath = workspacePath;
           f.uploadState = 'uploaded';
@@ -5003,7 +4990,6 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
     _fileToText,
     _isTextLike,
     _normalizeMobileFile,
-    _readMobileFileBase64,
     _uploadMobileChatAttachments,
     _buildMobileFileContextNote,
     _loadMobileNewChatGlance,

@@ -1,3 +1,5 @@
+import { shouldChunkUpload } from '../features/chat/core/chunked-upload.js';
+
 const ROUTE = '/api/chat/mobile-queue';
 const RECEIPT_KEY = 'pm.mobile.last-unconfirmed-queue-receipt';
 
@@ -8,7 +10,8 @@ async function digest(bytes) {
 }
 async function draftFingerprint(message, files, skills) {
   const attachments = await Promise.all(files.map(async file => [file?.name, file?.kind, file?.mimeType,
-    await digest(file?.file?.arrayBuffer ? await file.file.arrayBuffer() : encode(file?.base64 || file?.text || file?.dataUrl || ''))]));
+    // Never load a large video just to recognise the draft again.
+    shouldChunkUpload(file?.file) ? `${file.file.size}:${file.file.lastModified || 0}` : await digest(file?.file?.arrayBuffer ? await file.file.arrayBuffer() : encode(file?.base64 || file?.text || file?.dataUrl || ''))]));
   return digest(encode(JSON.stringify([message, attachments, skills.selectedSkillIds || [], skills.excludedSkillIds || []])));
 }
 

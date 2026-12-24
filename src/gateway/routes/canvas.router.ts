@@ -18,6 +18,7 @@
 import { Router } from 'express';
 import path from 'path';
 import { serveInlinePreview } from './inline-preview';
+import { receiveUploadChunk } from '../uploads/chunked-upload';
 import fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -5040,6 +5041,16 @@ router.post('/api/canvas/upload-binary', (req: any, res: any, next: any) => _req
     await fs.promises.mkdir(path.dirname(absPath), { recursive: true });
     await fs.promises.writeFile(absPath, Buffer.from(pureBase64, 'base64'));
     res.json({ success: true, filename: finalName, relPath, absPath });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/canvas/upload-chunk  body: { uploadId, filename, offset, total, base64 }
+router.post('/api/canvas/upload-chunk', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
+  try {
+    const result = await receiveUploadChunk(getWorkspaceRoot(), req.body || {});
+    res.status(result.status).json(result.body);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
