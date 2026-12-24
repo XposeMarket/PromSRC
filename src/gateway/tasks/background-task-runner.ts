@@ -1783,6 +1783,10 @@ export class BackgroundTaskRunner {
         );
         const normalizedAttemptResult = normalizeProposalExecutorResponse(rawAttemptResult);
         if (!normalizedAttemptResult.ok) {
+          // A pause or cancel cuts the reply off, so an empty answer is expected here.
+          if (pauseRequests.has(task.id)) {
+            return { ok: false, reason: 'Task paused by request.', detail: 'A pause request interrupted the running task.' };
+          }
           const detail = compactProposalError(normalizedAttemptResult.error, 'Executor returned an invalid response.');
           appendJournal(task.id, { type: 'error', content: detail });
           return {
@@ -2436,6 +2440,11 @@ export class BackgroundTaskRunner {
       if (pauseRequests.has(taskId)) {
         // A terminal cancel (failed) already returned above; this exit only handles real pauses.
         const pauseReason = task.pauseReason || 'user_pause';
+        if (pauseReason === 'awaiting_user_input' && task.pendingClarificationQuestion) {
+          await this._pauseForClarification(task, task.pendingClarificationQuestion);
+          flushSession(sessionId);
+          return;
+        }
         const scheduleId = task.pausedByScheduleId;
         this._persistResumeContextSnapshot(
           taskId,
@@ -2640,6 +2649,8 @@ export class BackgroundTaskRunner {
       );
 
       if (!roundOutcome.ok) {
+        // The top of the loop records a pause or cancel under its own status.
+        if (pauseRequests.has(taskId)) continue;
         if (roundOutcome.terminal && isProposalLikeSourceSessionId(sourceSessionId)) {
           const failure = compactProposalError(
             `${roundOutcome.reason} ${roundOutcome.detail}`,
@@ -2708,6 +2719,7 @@ export class BackgroundTaskRunner {
           return;
         }
         const pauseReason = t2?.pauseReason || 'user_pause';
+        if (pauseReason === 'awaiting_user_input') continue;
         updateTaskStatus(taskId, 'paused', { pauseReason });
         appendJournal(taskId, { type: 'pause', content: 'Paused by user request.' });
         this._broadcast('task_paused', { taskId, reason: pauseReason });

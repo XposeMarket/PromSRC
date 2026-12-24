@@ -105,6 +105,28 @@ async function run(): Promise<void> {
   markProposalRepairing(failed.id, 'late repair');
   assert.equal(statusOf(failed.id), 'failed', 'failed proposal cannot be reopened by repair');
 
+  // ── proposals whose work ended are closed, live ones are left alone ─────────
+  const { createTask, updateTaskStatus } = await import('../tasks/task-store.js');
+  const sweep: Record<string, string> = {};
+  for (const kind of ['running', 'paused', 'complete', 'failed', 'missing', 'unstarted', 'review']) {
+    const p = make();
+    approveProposal(p.id);
+    sweep[kind] = p.id;
+    if (kind === 'unstarted' || kind === 'review') continue;
+    const task = kind === 'missing' ? null : createTask({ title: kind, prompt: kind, sessionId: `sweep_${kind}`, channel: 'web', plan: [] } as any);
+    if (task) updateTaskStatus(task.id, kind as any, { finalSummary: `${kind} summary` });
+    markProposalExecuting(p.id, task?.id || 'task_gone');
+  }
+  const startsTask = (p: any) => p.id !== sweep.review;
+  assert.equal(store.reconcileFinishedProposals(startsTask), 0, 'fresh proposals are never swept');
+  assert.equal(store.reconcileFinishedProposals(startsTask, Date.now() + 2 * 3_600_000), 3);
+  assert.equal(statusOf(sweep.unstarted), 'approved', 'a recent approval may still start');
+  assert.equal(store.reconcileFinishedProposals(startsTask, Date.now() + 15 * 86_400_000), 1);
+  assert.deepEqual(Object.fromEntries(Object.entries(sweep).map(([kind, id]) => [kind, statusOf(id)])), {
+    running: 'executing', paused: 'executing', complete: 'executed', failed: 'failed', missing: 'failed', unstarted: 'failed', review: 'approved',
+  });
+  assert.equal(loadProposal(sweep.complete)?.executionResult, 'complete summary');
+
   // ── deny: revoke before start only ──────────────────────────────────────────
   const revoke = make();
   approveProposal(revoke.id);

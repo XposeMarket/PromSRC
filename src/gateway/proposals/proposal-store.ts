@@ -854,6 +854,41 @@ export function markProposalFailed(id: string, reason: string): Proposal | null 
   return p;
 }
 
+/** The owner restarted a failed proposal's own task, so the proposal is running again. */
+export function reopenFailedProposal(id: string | undefined, taskId: string): void {
+  const p = id ? loadProposal(id) : null;
+  if (!p || p.status !== 'failed' || p.executorTaskId !== taskId) return;
+  p.status = 'executing';
+  p.executionResult = undefined;
+  saveProposal(p);
+  appendProposalStatusAudit(p, `Proposal reopened with task ${taskId}`, { taskId });
+}
+
+/**
+ * Close proposals whose work already ended. The runner normally does this, but a crash,
+ * a deleted task or a handoff that never started left them "in progress" forever.
+ * `startsTask` tells an abandoned handoff from an approval that never runs anything.
+ */
+export function reconcileFinishedProposals(startsTask: (proposal: Proposal) => boolean, now = Date.now()): number {
+  const { loadTask } = require('../tasks/task-store.js') as typeof import('../tasks/task-store.js');
+  let closed = 0;
+  for (const p of listProposals(['approved', 'executing', 'repairing'])) {
+    // Leave fresh handoffs alone; the runner may be about to write the same change.
+    if (now - p.updatedAt < 60 * 60 * 1000) continue;
+    let after: Proposal | null = p;
+    if (p.executorTaskId) {
+      const task = loadTask(p.executorTaskId);
+      if (!task) after = markProposalFailed(p.id, 'Closed automatically: its task no longer exists.');
+      else if (task.status === 'complete') after = markProposalExecuted(p.id, task.finalSummary || 'Task complete.');
+      else if (task.status === 'failed') after = markProposalFailed(p.id, task.finalSummary || 'Task failed.');
+    } else if (startsTask(p) && now - (p.decidedAt || p.updatedAt) > AUTOMATED_PROPOSAL_MAX_AGE_DAYS * 86_400_000) {
+      after = markProposalFailed(p.id, 'Closed automatically: approved, but no task ever started.');
+    }
+    if (after && after.status !== p.status) closed++;
+  }
+  return closed;
+}
+
 // ─── Automated-source gate (learning loop) ─────────────────────────────────────
 // Brain/background sources filed 115 of 119 pending proposals and almost none
 // were ever acted on. Automated sources now get: a daily cap, title dedupe
