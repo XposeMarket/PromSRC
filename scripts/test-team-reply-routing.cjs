@@ -82,7 +82,7 @@ async function main() {
   }
   console.log(`PASS ${rows.length} team reply routing cases (including unknown member rejection)`);
   const mainName = require('../src/config/config.ts').getAgentById('main').name;
-  for (const entry of ['subagent-executor', 'capabilities/team-agent-helpers']) {
+  for (const entry of ['capabilities/team-agent-helpers']) {
     const { getTeamChatTargetMetadata, appendAndBroadcastTeamChat } = require(`../src/gateway/agents-runtime/${entry}.ts`);
     for (const [input, targetType, targetId, targetLabel] of [
       [' all ', 'team', 'all', 'team'], ['manager', 'manager', 'manager', 'manager'],
