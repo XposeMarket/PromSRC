@@ -45,7 +45,11 @@ interface Index {
   count: number;
   /** Signature of the one pricing snapshot every summed cost was computed under. */
   pricing: string;
+  /** Changes when the index is rebuilt, which makes older byte offsets meaningless. */
+  generation: symbol;
 }
+/** How far a caller has read one session's rows. */
+export interface SessionUsageCursor { generation: symbol; end: number }
 const indexes = new Map<string, Index>();
 const pending = new Map<string, Promise<Index>>();
 function identity(st: fs.Stats): string { return `${st.dev}:${st.ino}:${st.birthtimeMs}`; }
@@ -71,7 +75,7 @@ async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promis
     const pricing = snapshot.signature;
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
       || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing };
+      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing, generation: Symbol('usage-index') };
       indexes.set(file, index);
     }
     let position = index.offset;
@@ -134,15 +138,31 @@ async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promis
   } finally { await handle.close(); }
 }
 
+/**
+ * Run `start` one at a time per key. Callers that arrive during a run share the next one, so a
+ * burst costs two runs instead of one each, and nobody gets data older than their own call.
+ */
+export async function shareNextRun<T>(runs: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  const current = runs.get(key);
+  if (current) await current.catch(() => {});
+  const next = runs.get(key);
+  if (next && next !== current) return next;
+  const run = start();
+  runs.set(key, run);
+  try { return await run; }
+  finally { if (runs.get(key) === run) runs.delete(key); }
+}
+
 /** `snapshot` lets a caller price the index with the snapshot it already keyed a cache on. */
-export async function ensureSessionUsageIndex(file: string, snapshot?: ModelPricingSnapshot): Promise<Index> {
-  const existing = pending.get(file);
-  if (existing) { await existing; return ensureSessionUsageIndex(file, snapshot); }
-  const operation = updateIndex(file, snapshot || getPricingSnapshot());
-  pending.set(file, operation);
-  try { return await operation; }
-  catch (error) { indexes.delete(file); throw error; }
-  finally { pending.delete(file); }
+export async function ensureSessionUsageIndex(file: string, snapshot: ModelPricingSnapshot = getPricingSnapshot()): Promise<Index> {
+  for (;;) {
+    const index = await shareNextRun(pending, file, () => updateIndex(file, snapshot).catch((error) => {
+      indexes.delete(file);
+      throw error;
+    }));
+    // The shared run may have used another caller's prices.
+    if (index.pricing === snapshot.signature) return index;
+  }
 }
 
 /**
@@ -174,9 +194,21 @@ export async function readIndexedUsageTotalsSince(file: string, cutoff: number, 
   return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, costMicros: t.costMicros, calls: t.calls, timestamp: t.newest }));
 }
 
-export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
+export async function readIndexedSessionUsage(file: string, session: string): Promise<ModelUsageEvent[]> {
+  return (await readIndexedSessionUsageSince(file, session)).events;
+}
+
+/**
+ * One session's rows after `cursor`, or all of them (`fromStart`) without a cursor or when the
+ * ledger was replaced since. Lets a poller keep running totals instead of re-reading every row.
+ */
+export async function readIndexedSessionUsageSince(file: string, session: string, cursor?: SessionUsageCursor, attempt = 0): Promise<{ events: ModelUsageEvent[]; cursor: SessionUsageCursor; fromStart: boolean }> {
   const index = await ensureSessionUsageIndex(file);
+  const fromStart = cursor?.generation !== index.generation;
+  const readTo = fromStart ? 0 : cursor!.end;
   const ranges = (index.sessions.get(session) || []).slice();
+  const next = { generation: index.generation, end: ranges.length ? ranges[ranges.length - 2] + ranges[ranges.length - 1] : 0 };
+  if (!fromStart && next.end <= readTo) return { events: [], cursor: next, fromStart };
   const handle = await fs.promises.open(file, 'r');
   try {
     // A rename or in-place rewrite between indexing and opening must never apply old offsets to new bytes.
@@ -185,12 +217,12 @@ export async function readIndexedSessionUsage(file: string, session: string, att
       || await headHash(handle, index.headLength) !== index.head) {
       await handle.close();
       if (attempt >= 2) throw new Error('Usage ledger repeatedly replaced during session read');
-      return readIndexedSessionUsage(file, session, attempt + 1);
+      return readIndexedSessionUsageSince(file, session, cursor, attempt + 1);
     }
     const result: ModelUsageEvent[] = [];
     for (let i = 0; i < ranges.length; i += 2) {
-      let position = ranges[i];
-      const end = position + ranges[i + 1];
+      const end = ranges[i] + ranges[i + 1];
+      let position = Math.max(ranges[i], readTo);
       let remainder = '';
       const decoder = new TextDecoder();
       while (position < end) {
@@ -204,7 +236,7 @@ export async function readIndexedSessionUsage(file: string, session: string, att
         await yieldLoop();
       }
     }
-    return result;
+    return { events: result, cursor: next, fromStart };
   } finally { await handle.close(); }
 }
 

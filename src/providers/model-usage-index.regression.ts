@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureSessionUsageIndex, readIndexedSessionUsage, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage } from './model-usage-index';
+import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedSessionUsageSince, shareNextRun, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage } from './model-usage-index';
 
 async function main() {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'usage-byte-index-'));
@@ -31,6 +31,23 @@ async function main() {
     assert.equal((await ensureSessionUsageIndex(file)).count, 1, 'replacement rebuilds aggregates and ranges');
     await Promise.all([readIndexedSessionUsage(file, 'c'), readIndexedSessionUsage(file, 'c')]);
     assert.equal((await ensureSessionUsageIndex(file)).count, 1, 'concurrent readers do not double count');
+    // A cursor returns only newer rows, also when they extend the last byte range.
+    const inputs = (read: { events: Array<{ inputTokens?: number }> }) => read.events.map(e => e.inputTokens);
+    const first = await readIndexedSessionUsageSince(file, 'c');
+    assert.deepEqual([inputs(first), first.fromStart], [[8], true]);
+    assert.deepEqual(inputs(await readIndexedSessionUsageSince(file, 'c', first.cursor)), []);
+    await fs.promises.appendFile(file, row('c', 10) + row('b', 11) + row('c', 12));
+    const second = await readIndexedSessionUsageSince(file, 'c', first.cursor);
+    assert.deepEqual([inputs(second), second.fromStart], [[10, 12], false]);
+    await fs.promises.writeFile(file, row('c', 13));
+    const rewritten = await readIndexedSessionUsageSince(file, 'c', second.cursor);
+    assert.deepEqual([inputs(rewritten), rewritten.fromStart], [[13], true], 'a replaced ledger is read from the start');
+    // Six callers during a run share one more run, started after they asked.
+    const runs = new Map<string, Promise<number>>();
+    let started = 0;
+    const run = () => shareNextRun(runs, 'k', async () => { const id = ++started; await new Promise(r => setTimeout(r, 5)); return id; });
+    assert.deepEqual(await Promise.all(Array.from({ length: 7 }, run)), [1, 2, 2, 2, 2, 2, 2]);
+    assert.equal(runs.size, 0);
     // Warm reads must not parse unrelated sessions, even when there are many rows.
     await fs.promises.writeFile(file, row('old', 0, '2000-01-01T00:00:00Z') + Array.from({ length: 12000 }, (_, i) => row('noise', i)).join('') + row('target', 99));
     let ticks = 0;

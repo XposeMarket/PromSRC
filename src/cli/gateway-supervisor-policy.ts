@@ -62,6 +62,8 @@ export interface GatewaySupervisorObservation {
   heartbeatFreshMs: number;
   legacyBusyGraceMs: number;
   maxProgressAgeMs?: number;
+  /** Whole-machine CPU use since the previous probe (0-100). */
+  systemCpuPercent?: number;
   expectedProcessStartedAt?: number;
   runtimeStatus: GatewayRuntimeStatusSnapshot | null;
   progressLease: GatewayProgressLeaseSnapshot | null;
@@ -125,6 +127,7 @@ type SharedPolicyImplementation = {
     observation: GatewaySupervisorObservation,
   ) => GatewaySupervisorDecision;
   readGatewayProgressLease: (configDir: string) => GatewayProgressLeaseSnapshot | null;
+  readGatewayRuntimeStatus: (configDir: string) => GatewayRuntimeStatusSnapshot | null;
   buildGatewaySupervisorEvidence: (args: {
     now: number;
     supervisorPid: number;
@@ -161,5 +164,6 @@ export function nextGatewayHealthFailureCount(input: {
 
 export const classifyGatewaySupervisorObservation = sharedPolicyRuntime.classifyGatewaySupervisorObservation;
 export const readGatewayProgressLease = sharedPolicyRuntime.readGatewayProgressLease;
+export const readGatewayRuntimeStatus = sharedPolicyRuntime.readGatewayRuntimeStatus;
 export const buildGatewaySupervisorEvidence = sharedPolicyRuntime.buildGatewaySupervisorEvidence;
 export const appendGatewaySupervisorEvidence = sharedPolicyRuntime.appendGatewaySupervisorEvidence;

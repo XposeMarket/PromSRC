@@ -50,13 +50,23 @@ assert.ok(inHouseRouteTimeoutMs('/click') > 10_000, 'actions outlast the 10 s pa
 // system-stats CPU: real value from the first read, and stable under bursts.
 let t = 0;
 let ticks = { idle: 1000, user: 1000 };
-const meter = createSystemCpuMeter(() => [{ times: { ...ticks } }], () => t);
+let cpuReads = 0;
+let readCostMs = 0;
+const meter = createSystemCpuMeter(() => { cpuReads++; t += readCostMs; return [{ times: { ...ticks } }]; }, () => t);
 t = 1000; ticks = { idle: 1500, user: 1500 }; // 50% busy since boot
 assert.equal(meter(), 50);
 t = 1100; ticks = { idle: 1500, user: 1600 }; // a 100 ms burst reuses the last value
 assert.equal(meter(), 50);
+assert.equal(cpuReads, 2, 'a burst does not touch the OS');
 // Measured from the last real sample (t=1000), not the ignored burst read.
 t = 2000; ticks = { idle: 1550, user: 1650 }; // 50 idle of 200 ticks = 75% busy
 assert.equal(meter(), 75);
+// Starved PC: one reading takes 200 ms, so the next waits 20 s instead of blocking every poll.
+t = 3000; readCostMs = 200; meter();
+assert.equal(cpuReads, 4);
+t += 19_000; meter();
+assert.equal(cpuReads, 4, 'a slow reading holds off the next one');
+t += 1_000; meter();
+assert.equal(cpuReads, 5);
 
 console.log('PASS in-app browser gateway: dialog args + notes, honest fill text, distinct RPC errors, route timeouts, system CPU');

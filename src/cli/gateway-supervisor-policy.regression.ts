@@ -7,6 +7,7 @@ import {
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
   nextGatewayHealthFailureCount,
+  readGatewayRuntimeStatus,
   type GatewaySupervisorObservation,
 } from './gateway-supervisor-policy';
 
@@ -421,6 +422,39 @@ function observation(overrides: Partial<GatewaySupervisorObservation> = {}): Gat
   assert.equal(nextGatewayHealthFailureCount({ previousCount: 1, previousChildPid: 9780, childPid: 9780, healthy: false }), 2, 'the same child keeps counting');
   assert.equal(nextGatewayHealthFailureCount({ previousCount: 5, previousChildPid: 9780, childPid: 9780, healthy: true }), 0, 'a healthy probe resets');
   assert.equal(nextGatewayHealthFailureCount({ previousCount: 2, healthy: false }), 3, 'with no child at all, failures keep counting');
+}
+
+{
+  // On an overloaded PC a slow gateway gets more time, but not forever.
+  const decide = (consecutiveFailures: number, systemCpuPercent?: number) =>
+    classifyGatewaySupervisorObservation(observation({ consecutiveFailures, systemCpuPercent }));
+  assert.equal(decide(7, 97).action, 'wait');
+  assert.equal(decide(7, 97).reasonCode, 'system_overloaded');
+  assert.equal(decide(8, 97).action, 'restart', 'a hung gateway is still replaced on a PC that stays busy');
+  assert.equal(decide(2, 60).action, 'restart');
+}
+
+{
+  // The heartbeat starts before the listener. A slow start is not a hang.
+  const decision = classifyGatewaySupervisorObservation(observation({ portOwnerPids: [], consecutiveFailures: 5 }));
+  assert.equal(decision.action, 'wait');
+  assert.equal(decision.reasonCode, 'child_not_listening');
+  assert.equal(decision.resetFailures, true, 'start-up probes must not count once it listens');
+}
+
+{
+  // The CLI looked for this file one folder too deep, so all 9,050 supervisor
+  // records from Dec 23-24 2026 had no heartbeat and live gateways were killed.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-supervisor-status-'));
+  try {
+    assert.equal(readGatewayRuntimeStatus(temp), null);
+    fs.writeFileSync(path.join(temp, 'gateway-runtime-status.json'), JSON.stringify({ pid: 1234, timestamp: now - 2_000 }));
+    const decision = classifyGatewaySupervisorObservation(observation({ consecutiveFailures: 6, runtimeStatus: readGatewayRuntimeStatus(temp) }));
+    assert.equal(decision.reasonCode, 'health_timeout_but_heartbeat_fresh');
+    assert.equal(decision.action, 'wait');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 console.log('gateway-supervisor-policy regression passed');

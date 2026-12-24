@@ -228,13 +228,13 @@ function appendEventLoopStallDiagnostic(
   now: number,
   heartbeatDriftMs: number,
   elapsedMs: number,
+  cpuMs: number,
+  cpuPercent: number,
   eventLoop: EventLoopMetrics,
   memory: NodeJS.MemoryUsage,
 ): void {
   if (EVENT_LOOP_STALL_DIAGNOSTIC_MS <= 0 || heartbeatDriftMs < EVENT_LOOP_STALL_DIAGNOSTIC_MS) return;
   try {
-    const cpu = process.cpuUsage(_lastHeartbeatCpuUsage);
-    const cpuMs = (cpu.user + cpu.system) / 1000;
     let runtimes: any[] = [];
     try {
       const runtimePath = path.join(configDir, 'runtimes', 'active-runtimes.json');
@@ -256,7 +256,7 @@ function appendEventLoopStallDiagnostic(
       heartbeatDriftMs,
       elapsedMs,
       cpuMs,
-      eventLoopCpuPercent: elapsedMs > 0 ? Math.round((cpuMs / elapsedMs) * 10_000) / 100 : 0,
+      eventLoopCpuPercent: cpuPercent,
       memory,
       eventLoop,
       memoryPressure: {
@@ -325,10 +325,16 @@ function expireStallLatchIfStillServing(scheduledAt: number): void {
   (timer as any).unref?.();
 }
 
+// Below this share of one core the gateway was waiting, not working: the PC was
+// overloaded or had been asleep. A restart fixes neither, and starting up on a
+// starved PC stalls the replacement too (Dec 23 2026: 8 restarts, boots of up to
+// 85 s). A gateway that stays unresponsive is still the supervisor's to replace.
+const EVENT_LOOP_STALL_RESTART_MIN_CPU_PERCENT = parseNonNegativeIntEnv('PROMETHEUS_GATEWAY_STALL_RESTART_MIN_CPU_PERCENT', 50);
+
 // Brain runtimes are intentionally not special here. A gateway event-loop
 // stall is a process-health failure, so the normal lifecycle restart must own
 // interruption and recovery for every active runtime, including Thought/Dream.
-function maybeScheduleEventLoopStallRecovery(heartbeatDriftMs: number, now: number): void {
+function maybeScheduleEventLoopStallRecovery(heartbeatDriftMs: number, now: number, cpuPercent: number): void {
   if (_gatewayDraining) return;
   if (!EVENT_LOOP_STALL_AUTORESTART_ENABLED) return;
   if (EVENT_LOOP_STALL_RESTART_MS <= 0) return;
@@ -336,6 +342,16 @@ function maybeScheduleEventLoopStallRecovery(heartbeatDriftMs: number, now: numb
   if (process.uptime() * 1000 < EVENT_LOOP_STALL_RESTART_MIN_UPTIME_MS) return;
   if (_eventLoopStallRestartScheduled || _memoryPressureRestartScheduled) return;
   if (now < _eventLoopStallRestartCooldownUntil) return;
+  if (cpuPercent < EVENT_LOOP_STALL_RESTART_MIN_CPU_PERCENT) {
+    console.warn(`[GatewayRuntime] Event loop stalled for ${Math.round(heartbeatDriftMs / 1000)}s at ${cpuPercent}% CPU: the PC was overloaded or asleep, not restarting.`);
+    try {
+      enqueueAsyncAppend(
+        path.join(getConfig().getConfigDir(), 'gateway-recovery-events.ndjson'),
+        JSON.stringify({ timestamp: new Date(now).toISOString(), event: 'event_loop_stall_recovery_skipped', reason: 'low_cpu', pid: process.pid, heartbeatDriftMs, cpuPercent, minCpuPercent: EVENT_LOOP_STALL_RESTART_MIN_CPU_PERCENT }) + '\n',
+      );
+    } catch {}
+    return;
+  }
   _eventLoopStallRestartScheduled = true;
 
   try {
@@ -600,7 +616,10 @@ function writeRuntimeStatus(reason = 'heartbeat'): void {
     const configDir = getConfig().getConfigDir();
     const memory = process.memoryUsage();
     const eventLoop = sampleEventLoopMetrics();
-    appendEventLoopStallDiagnostic(configDir, now, heartbeatDriftMs, elapsedMs, eventLoop, memory);
+    const cpu = process.cpuUsage(_lastHeartbeatCpuUsage);
+    const cpuMs = (cpu.user + cpu.system) / 1000;
+    const cpuPercent = elapsedMs > 0 ? Math.round((cpuMs / elapsedMs) * 10_000) / 100 : 0;
+    appendEventLoopStallDiagnostic(configDir, now, heartbeatDriftMs, elapsedMs, cpuMs, cpuPercent, eventLoop, memory);
     maybeLogMemoryHighWater(configDir, memory, now);
     _lastHeartbeatCpuUsage = process.cpuUsage();
     _lastHeartbeatAt = now;
@@ -651,7 +670,7 @@ function writeRuntimeStatus(reason = 'heartbeat'): void {
       runtimeWorkers: getRuntimeWorkerDiagnostics(),
     }));
     maybeScheduleMemoryPressureRecovery(memory, now);
-    maybeScheduleEventLoopStallRecovery(heartbeatDriftMs, now);
+    maybeScheduleEventLoopStallRecovery(heartbeatDriftMs, now, cpuPercent);
   } catch {}
 }
 

@@ -9,6 +9,11 @@
 const fs = require('fs');
 const path = require('path');
 
+/** At or above this whole-machine CPU use, slow probes say more about the PC than the gateway. */
+const OVERLOADED_CPU_PERCENT = 90;
+/** How many times more failed probes a stalled verdict needs while the PC is overloaded. */
+const OVERLOADED_FAILURE_FACTOR = 4;
+
 function finitePositive(value) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -191,6 +196,22 @@ function classifyGatewaySupervisorObservation(observation) {
     };
   }
 
+  // Its heartbeat starts before it listens. A slow start is not a hang, and its
+  // failed probes must not count against it once it does listen.
+  if (!managedRuntimeIdentity) {
+    return {
+      state: 'waiting',
+      action: 'wait',
+      reasonCode: 'child_not_listening',
+      resetFailures: true,
+      heartbeatAgeMs,
+      progressAgeMs,
+      checkpointAgeMs,
+      leaseExpiresInMs,
+      pidAgreement,
+    };
+  }
+
   if (!progressLease && runtimeStatus?.modelBusy) {
     const busyAtHeartbeat = Math.max(0, Number(runtimeStatus.modelBusyAgeMs) || 0);
     const busyFromStart = ageMs(now, runtimeStatus.modelBusySince) || 0;
@@ -213,11 +234,17 @@ function classifyGatewaySupervisorObservation(observation) {
     }
   }
 
-  if (observation.consecutiveFailures < observation.failureLimit) {
+  // A replacement would start on the same starved PC and stall too. Still bounded,
+  // so a gateway that is really hung is replaced even if the PC never calms down.
+  const overloaded = Number(observation.systemCpuPercent) >= OVERLOADED_CPU_PERCENT;
+  const failureLimit = observation.failureLimit * (overloaded ? OVERLOADED_FAILURE_FACTOR : 1);
+  if (observation.consecutiveFailures < failureLimit) {
     return {
       state: 'waiting',
       action: 'wait',
-      reasonCode: 'health_failure_threshold_pending',
+      reasonCode: observation.consecutiveFailures < observation.failureLimit
+        ? 'health_failure_threshold_pending'
+        : 'system_overloaded',
       resetFailures: false,
       heartbeatAgeMs,
       progressAgeMs,
@@ -254,13 +281,22 @@ function classifyGatewaySupervisorObservation(observation) {
   };
 }
 
-function readGatewayProgressLease(configDir) {
+function readStateFile(configDir, name) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(configDir, 'gateway-progress-lease.json'), 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(path.join(configDir, name), 'utf8'));
     return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
+}
+
+function readGatewayProgressLease(configDir) {
+  return readStateFile(configDir, 'gateway-progress-lease.json');
+}
+
+/** The heartbeat the gateway writes every 5 s (broadcaster.ts writeRuntimeStatus). */
+function readGatewayRuntimeStatus(configDir) {
+  return readStateFile(configDir, 'gateway-runtime-status.json');
 }
 
 function boundedLabel(value, max = 96) {
@@ -344,6 +380,7 @@ function appendGatewaySupervisorEvidence(configDir, evidence) {
 module.exports = {
   classifyGatewaySupervisorObservation,
   readGatewayProgressLease,
+  readGatewayRuntimeStatus,
   buildGatewaySupervisorEvidence,
   appendGatewaySupervisorEvidence,
 };
