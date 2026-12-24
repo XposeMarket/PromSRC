@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { buildMemoryTopicIndex, expandMemoryTopics, memoryTopicPointers } from './memory-topics.js';
+import { buildMemoryTopicIndex, expandMemoryTopics, memoryTopicPointers } from './memory-topic-index.js';
 import { boundRetrievalTrace, type RetrievalTrace } from '../../runtime/retrieval-provenance';
 import fs from 'node:fs';
 import path from 'node:path';

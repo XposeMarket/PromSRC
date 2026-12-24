@@ -75,8 +75,7 @@ async function checkMissingRequester() {
       assert.match(out.result, agent_type === 'unknown' ? /Invalid agent_type/ : /background_spawn.*medium/);
     }
   } finally { globalThis.fetch = fetchBefore; config.agent_model_defaults = defaults; }
-  const handlers = [require('./agents-runtime/handlers/default-tools').handleDefaultTool,
-    require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
+  const handlers = [require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
   for (const handle of handlers) for (const sessionId of [undefined, 'job-session']) {
     const deps = sessionId ? { requestingChatSessionId: null } : {};
     const out = await handle({name:'set_current_model', args:{model:'ollama/local'}, sessionId, deps, workspacePath:dir});
@@ -93,7 +92,7 @@ async function checkMissingRequester() {
     assert.ok(session.evictSessionFromCache('default'));
     assert.equal(session.getChatModelRoute('default')?.model, model);
   }
-  console.log('Both handlers: no requester writes no session; the default main chat switches and persists');
+  console.log('Live handler: no requester writes no session; the default main chat switches and persists');
 }
 checkMissingRequester().catch(error => { console.error(error); process.exitCode = 1; });
 

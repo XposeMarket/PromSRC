@@ -147,16 +147,6 @@ export interface CronStore {
   legacyAutomatedSessionsConsolidated?: boolean;
 }
 
-let _cronSchedulerInstance: CronScheduler | null = null;
-
-export function setCronSchedulerInstance(scheduler: CronScheduler): void {
-  _cronSchedulerInstance = scheduler;
-}
-
-export function getCronSchedulerInstance(): CronScheduler | null {
-  return _cronSchedulerInstance;
-}
-
 export interface AutomatedSession {
   id: string;
   title: string;
