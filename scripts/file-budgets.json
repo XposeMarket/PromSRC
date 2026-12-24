@@ -15,7 +15,6 @@
     "src/gateway/session.ts": 4648,
     "src/tools/web.ts": 3804,
     "src/gateway/terminal-ui.ts": 3785,
-    "src/gateway/agents-runtime/subagent-executor.ts": 3272,
     "src/gateway/creative/generative-pipeline.ts": 3536,
     "src/gateway/tools/defs/creative-tools.ts": 3513,
     "src/gateway/tasks/background-task-runner.ts": 3495,

@@ -30,7 +30,7 @@ async function main() {
   const dir = getConfig().getConfigDir();
   assert.ok(dir === root || dir.startsWith(root + path.sep), `store not isolated: ${dir}`);
   const { getManagedTeam } = require('../src/gateway/teams/managed-teams.ts');
-  const { normalizeAgentTeamWrapperTool } = require('../src/gateway/agents-runtime/subagent-executor.ts');
+  const { normalizeAgentTeamWrapperTool } = require('../src/gateway/agents-runtime/wrapper-normalizers.ts');
   const { executeRegisteredCapabilityTool } = require('../src/gateway/agents-runtime/capabilities/registry.ts');
   const rows = [ // name, message prefix, route, expected runner IDs, failing runner
     ['manager', '[TO_MANAGER] ', 'manager', []],
