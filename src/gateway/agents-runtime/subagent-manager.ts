@@ -122,7 +122,7 @@ export interface SubagentResult {
 
 const SUBAGENT_STORE_DIR = '.prometheus/subagents';
 
-const HEARTBEAT_SILENCE_RULE = [
+export const HEARTBEAT_SILENCE_RULE = [
   '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. This is the silence token and must not notify the user.',
   '- When creating or editing any HEARTBEAT.md for yourself or another agent, always keep this HEARTBEAT_OK silence rule in that file.',
 ].join('\n');

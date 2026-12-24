@@ -117,6 +117,7 @@ import {
 } from '../live-runtime-registry';
 import { notifyTaskWebPush } from '../notifications/task-events';
 import { updateVoiceWorkgroupWorkerStatus } from '../voice/voice-workgroup-store';
+import { splitExecutorProviderRef } from './executor-provider-ref';
 
 // ─── Globals ──────────────────────────────────────────────────────────────────
 const pauseRequests = new Set<string>();
@@ -239,21 +240,6 @@ function buildSubagentToolFilter(agentId: string | undefined): string[] | undefi
   // Subagents inherit the main runtime tool system (core + automatic category
   // activation). Only an explicit allowed_tools list narrows it (minimal agent).
   return resolveAgentToolFilter(agentId);
-}
-
-function splitExecutorProviderRef(ref?: string): { modelOverride?: string; providerOverride?: string } {
-  const raw = String(ref || '').trim();
-  if (!raw) return {};
-  const slashIdx = raw.indexOf('/');
-  if (slashIdx > 0) {
-    const providerOverride = raw.slice(0, slashIdx).trim();
-    const modelOverride = raw.slice(slashIdx + 1).trim();
-    return {
-      providerOverride: providerOverride || undefined,
-      modelOverride: modelOverride || undefined,
-    };
-  }
-  return { modelOverride: raw };
 }
 
 function delay(ms: number): Promise<void> {

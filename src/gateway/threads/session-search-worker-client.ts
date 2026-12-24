@@ -7,6 +7,7 @@ import {
   type SessionSearchResult,
   type SessionSummary,
 } from '../session.js';
+import { envInt } from '../../runtime/env-number';
 
 export interface SessionSearchWorkerOptions {
   channel?: Session['channel'];
@@ -54,27 +55,17 @@ interface SessionSearchWorkerResult {
   rssBytes?: number;
 }
 
-function envMs(name: string, fallback: number, minimum: number, maximum: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value))) : fallback;
-}
-
-function envBytes(name: string, fallback: number, minimum: number, maximum: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value))) : fallback;
-}
-
-const searchTimeoutMs = envMs('PROMETHEUS_SESSION_SEARCH_TIMEOUT_MS', 15_000, 2_000, 2 * 60_000);
-const maxFiles = envMs('PROMETHEUS_SESSION_SEARCH_MAX_FILES', 250, 1, 5000);
-const maxBytes = envBytes('PROMETHEUS_SESSION_SEARCH_MAX_BYTES', 64 * 1024 * 1024, 1 * 1024 * 1024, 512 * 1024 * 1024);
-const maxFileBytes = envBytes('PROMETHEUS_SESSION_SEARCH_MAX_FILE_BYTES', 8 * 1024 * 1024, 64 * 1024, 64 * 1024 * 1024);
-const maxDurationMs = envMs('PROMETHEUS_SESSION_SEARCH_MAX_DURATION_MS', 8_000, 250, 60_000);
-const idleShutdownMs = envMs('PROMETHEUS_SESSION_SEARCH_IDLE_SHUTDOWN_MS', 1500, 250, 60_000);
+const searchTimeoutMs = envInt('PROMETHEUS_SESSION_SEARCH_TIMEOUT_MS', 15_000, 2_000, 2 * 60_000);
+const maxFiles = envInt('PROMETHEUS_SESSION_SEARCH_MAX_FILES', 250, 1, 5000);
+const maxBytes = envInt('PROMETHEUS_SESSION_SEARCH_MAX_BYTES', 64 * 1024 * 1024, 1 * 1024 * 1024, 512 * 1024 * 1024);
+const maxFileBytes = envInt('PROMETHEUS_SESSION_SEARCH_MAX_FILE_BYTES', 8 * 1024 * 1024, 64 * 1024, 64 * 1024 * 1024);
+const maxDurationMs = envInt('PROMETHEUS_SESSION_SEARCH_MAX_DURATION_MS', 8_000, 250, 60_000);
+const idleShutdownMs = envInt('PROMETHEUS_SESSION_SEARCH_IDLE_SHUTDOWN_MS', 1500, 250, 60_000);
 const broker = new RuntimeWorkerBroker({
   name: 'session-history-search',
   entryBasename: '../threads/session-search-worker',
   maxMessageBytes: 2 * 1024 * 1024,
-  startupTimeoutMs: envMs('PROMETHEUS_SESSION_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
+  startupTimeoutMs: envInt('PROMETHEUS_SESSION_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
   defaultJobTimeoutMs: searchTimeoutMs,
   env: { PROMETHEUS_SESSION_SEARCH_WORKER: '1' },
 });

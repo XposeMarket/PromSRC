@@ -9,17 +9,7 @@
 import { getAgentById } from '../../config/config.js';
 import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance.js';
 import { listTaskSummaries } from '../tasks/task-store.js';
-
-const ASSIGNED_TASK_STATUSES = [
-  'queued',
-  'running',
-  'paused',
-  'stalled',
-  'needs_assistance',
-  'awaiting_user_input',
-  'failed',
-  'waiting_subagent',
-] as const;
+import { ACTIVE_TASK_STATUSES } from '../tasks/task-status-groups';
 
 export function buildSubagentAssignmentBlock(subagentId: string | undefined | null): string {
   const id = String(subagentId || '').trim();
@@ -47,7 +37,7 @@ export function buildSubagentAssignmentBlock(subagentId: string | undefined | nu
 
   const taskLines: string[] = [];
   try {
-    const tasks = listTaskSummaries({ status: [...ASSIGNED_TASK_STATUSES] })
+    const tasks = listTaskSummaries({ status: [...ACTIVE_TASK_STATUSES] })
       .filter((t) => t.teamSubagent?.agentId === id || (t as any).subagentProfile === id)
       .slice(0, 12);
     for (const t of tasks) {
