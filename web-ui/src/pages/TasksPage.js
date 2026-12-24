@@ -26,7 +26,7 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  */
 
 import { api } from '../api.js';
-import { goalFeed, goalCard } from '../features/tasks/task-goals.js';
+import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
@@ -557,11 +557,13 @@ function startNeedsYouLive() {
 // --- Fetch & Render ----------------------------------------------------------
 let bgtListRevision = 0;
 let bgtGoals = [];
+const bgtLateGoalColumns = new Set();
+let bgtListLoaded = false;
 const refreshGoals = goalFeed(api, rows => {
   if (rows) bgtGoals = rows;
   const warning = document.getElementById('bgt-goal-warning');
   if (warning) warning.hidden = !!rows;
-  if (window.currentMode === 'bgtasks') renderBgTasks();
+  if (bgtListLoaded && window.currentMode === 'bgtasks') renderBgTasks();
 });
 wsEventBus.on('main_chat_goal_updated', () => {
   if (window.currentMode === 'bgtasks') void refreshGoals();
@@ -613,6 +615,7 @@ async function refreshBgTasks({ goals = true } = {}) {
     prepareTaskQuestionCards(bgtNeedsYouItems);
   }
   if (typeof window.refreshHeartbeatSummary === 'function') window.refreshHeartbeatSummary().catch(() => {});
+  bgtListLoaded = true;
   renderBgTasks();
 }
 
@@ -754,7 +757,6 @@ function renderBgTasks() {
   const byStatus = {};
   for (const col of BGT_COLUMNS) byStatus[col.key] = [];
   for (const entry of needsYouEntries(bgtNeedsYouItems)) byStatus.needs_assistance.push({ type: 'ny_entry', entry });
-  for (const goal of goals) byStatus[goal.status].push({ type: 'goal', goal });
   for (const t of visibleTasks) {
     if (t.sourceKind === 'planned_chat' && bgtNeedsYouItems.some(item => item.sessionId === t.sessionId) && t.status === 'awaiting_user_input') continue;
     const normalizedStatus = isNeedsYouTask(t, nyTaskIds) ? 'needs_assistance' : bgtNormalizeStatus(t.status);
@@ -766,18 +768,21 @@ function renderBgTasks() {
     if (byStatus[normalizedStatus]) byStatus[normalizedStatus].push({ type: 'managed_thread', record });
     else if (byStatus['stalled']) byStatus['stalled'].push({ type: 'managed_thread', record });
   }
+  // After the tasks, so a late goal refresh never pushes them down.
+  for (const goal of goals) byStatus[goal.status].push({ type: 'goal', goal });
 
   const unloadedFinished = bgtUnloadedFinishedByColumn();
   for (const key of ['complete', 'failed']) {
     byStatus[key] = mergeTaskHistory(byStatus[key], decisions.filter(d => d.bucket === key));
   }
   const restoreRequestCards = preserveRequestCards(board, needsYouEntries(bgtNeedsYouItems));
+  const shownColumns = [...board.querySelectorAll('[data-bgt-drop-status]')].map(el => el.dataset.bgtDropStatus);
   board.innerHTML = '';
   // Needs You is the leftmost column whenever something is waiting on the user.
   const nyCol = BGT_COLUMNS.find((c) => c.key === 'needs_assistance');
-  const orderedCols = byStatus.needs_assistance.length
+  const orderedCols = placeGoalColumns(byStatus.needs_assistance.length
     ? [nyCol, ...BGT_COLUMNS.filter((c) => c.key !== 'needs_assistance')]
-    : BGT_COLUMNS;
+    : BGT_COLUMNS, key => byStatus[key], shownColumns, bgtLateGoalColumns);
   for (const col of orderedCols) {
     const items = byStatus[col.key];
     const olderCount = unloadedFinished?.[col.key] || 0;

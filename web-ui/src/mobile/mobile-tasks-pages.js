@@ -420,18 +420,16 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   let nyExpandedId = '';
   let nyAutoOpened = false;
   let goals = [];
+  let tasks = [];
+  let listLoaded = false;
   const hasRows = key => goals.some(g => _pmTaskFilter(g.status) === key) || allTasks.some(t => filterOf(t) === key) || decisions.some(d => d.bucket === key);
-  let userPicked = false;
   const refreshGoals = goalFeed(api, rows => {
     if (!filterEl.isConnected) return;
     page.querySelector('#pm-goal-warning').hidden = !!rows;
     if (!rows) return;
     goals = rows;
-    if (!userPicked && !expandedId && !needsYouCount(allTasks, needsYouItems)) {
-      currentFilter = PM_TASK_FILTERS.find(f => hasRows(f.key))?.key || currentFilter;
-      filterEl.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.filter === currentFilter));
-    }
-    paint();
+    // Goals can land after the tasks. Never move the reader to another tab for them.
+    if (listLoaded) paint();
   });
   const filterOf = (t) => (isNeedsYouTask(t, needsYouTaskIds(needsYouItems)) ? 'needs_you' : _pmTaskFilter(t.status));
   let visibleLimit = taskPageSize;
@@ -471,7 +469,11 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     syncPhoneFilters(filterEl, currentFilter, counts);
     const nyEntries = currentFilter === 'needs_you' ? needsYouEntries(needsYouItems) : [];
     const matchingTasks = allTasks.filter(t => filterOf(t) === currentFilter && !(t.sourceKind === 'planned_chat' && t.status === 'awaiting_user_input' && needsYouItems.some(item => item.sessionId === t.sessionId)));
-    const tasks = [...goals.filter(g => _pmTaskFilter(g.status) === currentFilter), ...mergeTaskHistory(matchingTasks, decisions.filter(d => d.bucket === currentFilter))];
+    // Finished goals sort into history by date; open ones follow the tasks.
+    const goalRows = goals.filter(g => _pmTaskFilter(g.status) === currentFilter);
+    const isHistory = ['complete', 'failed'].includes(currentFilter);
+    tasks = mergeTaskHistory(isHistory ? [...matchingTasks, ...goalRows] : matchingTasks, decisions.filter(d => d.bucket === currentFilter));
+    if (!isHistory) tasks = [...tasks, ...goalRows];
     const hasOlder = serverFinishedCounts && listMeta.hasMoreFinished && ['complete', 'failed'].includes(currentFilter) && counts[currentFilter] > 0;
     if (!tasks.length && !nyEntries.length && !hasOlder) {
       lastPaintSignature = '';
@@ -659,7 +661,6 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       filterEl.querySelectorAll('button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
       currentFilter = b.getAttribute('data-filter');
-      userPicked = true;
       nyAutoOpened = true; // user picked a tab; never auto-switch away from it
       expandedId = '';
       visibleLimit = taskPageSize;
@@ -736,6 +737,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   }
 
   function applyTaskList(nextTasks) {
+    listLoaded = true;
     allTasks = Array.isArray(nextTasks) ? nextTasks : [];
     // A deep-linked task can be older than the finished window the gateway sent;
     // keep its card by pinning the row from its detail fetch.
