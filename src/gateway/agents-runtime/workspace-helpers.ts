@@ -1,3 +1,4 @@
+import { commandWritePaths } from './command-write-paths';
 import fs from 'fs';
 import { guardWorkspaceWrite } from '../workspace-volume';
 import { fileReadWindow, describeReadWindow } from '../../tools/file-read-window';
@@ -993,34 +994,6 @@ function resolveAllowedWorkspacePath(relPath: string, opts: { requireFile?: bool
     return Array.from(paths).filter(Boolean);
   }
 
-  /**
-   * Paths a file-writing command names relative to its working directory. Only a
-   * `..`, home or environment path can leave the workspace; every one can land in
-   * a blocked folder, so callers check those too.
-   */
-  function extractRelativeWritePaths(command: string, cwd: string): string[] {
-    // 2>&1 and $null/nul discards are not files.
-    const text = String(command || '').replace(/(?:\d|\*)?>&(?:\d|\*)/g, ' ').replace(/(?:\d|\*)?>>?\s*(?:\$null|nul)\b/gi, ' ');
-    const writes = />|\b(?:set-content|add-content|out-file|tee|tee-object|new-item|copy-item|move-item|remove-item|rename-item|copy|cp|move|mv|rm|del|mkdir|touch|(?:write|append)file(?:sync)?|writelines|write_text|write_bytes)\b|\bopen\s*\([^)]*['"][wax]/i.test(text);
-    if (!writes) return [];
-    const expand = (value: string) => value
-      .replace(/%(\w+)%|\$env:(\w+)/gi, (whole, a, b) => process.env[a || b] || whole)
-      .replace(/^(?:~|\$\{?HOME\}?)(?=[\\/]|$)/i, () => os.homedir());
-    let base = cwd;
-    const out = new Set<string>();
-    for (const segment of text.split(/;|\r?\n|&&|\|\|/)) {
-      const moved = /^\s*(?:cd|chdir|set-location|push-location|pushd|sl)\s+(?:\/d\s+)?["']?([^"']+?)["']?\s*$/i.exec(segment);
-      if (moved) { base = path.resolve(base, expand(moved[1])); out.add(base); continue; }
-      const quoted = Array.from(segment.matchAll(/"([^"]+)"|'([^']+)'/g), (match) => match[1] || match[2]);
-      for (const token of [...quoted, ...segment.split(/[\s"'`(),=|<>]+/)]) {
-        // Skip URLs, comments, `x:` labels, /flags and \n escapes: they are not paths.
-        if (!/\w|\.\./.test(token) || /^(?:[a-z][\w+.-]+:\/\/|\/\/|[a-z]:(?![\\/])|[\\/][^\\/]*$)/i.test(token)) continue;
-        out.add(path.resolve(base, expand(token)));
-      }
-    }
-    return Array.from(out);
-  }
-
   type CommandBoundaryScope = NonNullable<ToolPermissionCandidate['boundaryScope']>;
   type CommandBoundaryAnalysis = {
     scope: CommandBoundaryScope;
@@ -1207,7 +1180,7 @@ function resolveAllowedWorkspacePath(relPath: string, opts: { requireFile?: bool
       boundary = applyCommandPathBoundary(boundary, candidate, 'path');
       if (boundary.blocked) return boundary;
     }
-    for (const candidate of cwd ? extractRelativeWritePaths(command, cwd) : []) {
+    for (const candidate of cwd ? commandWritePaths(command, cwd) : []) {
       // An approved outside cwd already covers what is under it.
       const underCwd = isPathInsideForPermissions(path.resolve(cwd!), candidate);
       const next = applyCommandPathBoundary(boundary, candidate, 'path');
