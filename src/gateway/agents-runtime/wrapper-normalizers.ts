@@ -5,7 +5,10 @@ import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
 import { type ToolResult } from './../tool-builder';
 import { resolvePrometheusRoot } from './../../runtime/distribution.js';
-import { getBgAgentResults, getCreativeAssets, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, hasProvidedArg } from './subagent-executor';
+import { getBgAgentResults } from './team-tool-support';
+import { getCreativeAssets } from './creative-tool-support';
+import { FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES } from './file-tool-limits';
+import { hasProvidedArg } from './tool-call-support';
 
 
 export function normalizeTypeScriptModule(mod: any): typeof import('typescript') {

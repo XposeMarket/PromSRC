@@ -22,7 +22,11 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
-import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, devServerProcesses, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
+import { devServerProcesses } from '../tool-call-support';
+import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
+import { rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs } from '../wrapper-normalizers';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleMiscToolContext extends ReturnType<typeof createWorkspaceHelpers> {

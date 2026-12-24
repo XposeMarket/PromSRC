@@ -11,7 +11,9 @@ import { routeTeamEvent } from './../../teams/team-event-router';
 import { claimAgentForTeamWorkspace } from './../../teams/team-workspace';
 import { recordAgentRun } from './../../../scheduler';
 import { listTaskSummaries, loadTask, type TaskRecord } from './../../tasks/task-store';
-import { getBgAgentResults, buildTeamDispatchTaskLazy, inferTeamNoteContext, clampAgentChatTimeoutMs, getStandaloneSubagentChatSessionId, getStandaloneSubagentForChat, parseAgentRunStatusFilter, inferAgentRunOwner, agentOwnsRunTask, agentRunCanRecover, summarizeAgentRunForTool, summarizeAgentRunCompact, buildAgentRunToolSnapshot, resolveAgentRunTaskForTool, runStandaloneSubagentChatFromTool, startAgentConversationBackground, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { getBgAgentResults, buildTeamDispatchTaskLazy, inferTeamNoteContext } from '../team-tool-support';
+import { clampAgentChatTimeoutMs, getStandaloneSubagentChatSessionId, getStandaloneSubagentForChat, parseAgentRunStatusFilter, inferAgentRunOwner, agentOwnsRunTask, agentRunCanRecover, summarizeAgentRunForTool, summarizeAgentRunCompact, buildAgentRunToolSnapshot, resolveAgentRunTaskForTool, runStandaloneSubagentChatFromTool, startAgentConversationBackground } from '../agent-run-view';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleAgentsToolContext extends ReturnType<typeof createWorkspaceHelpers> {
