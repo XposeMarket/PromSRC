@@ -11,7 +11,7 @@ import {
   isManualCompactRow,
 } from '../features/chat/core/manual-compact.js';
 import { clearMobileQueueDraftReceipt, createMobileDurableQueue } from './mobile-durable-queue.js';
-import { buildMessageWithAttachments, createMobileUploads, forgetUploadSend, isSendUploading, mergeUnsentDraft, releaseUploadSend, rememberUploadSend, resumeUploadSend, uploadFetchFor, uploadStatusText } from './mobile-upload-progress.js';
+import { attachUploadRecovery, createMobileUploads, forgetUploadSend, handOverUploadSend, isSendUploading, rememberUploadSend, restoreUnsent, settleUploads, uploadFetchFor, uploadStatusText } from './mobile-upload-progress.js';
 import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
 import { noteMobilePendingEvent } from './mobile-ttft-state.js';
@@ -3551,7 +3551,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   });
   const uploads = createMobileUploads({
     send: _uploadMobileChatAttachments, isShown: (sid) => page.isConnected && requestedSession === sid,
-    showStatus: (text) => setChatConnectionStatus(true, text), hideStatus: () => setChatConnectionStatus(false),
+    setStatus: setChatConnectionStatus,
   });
 
   function renderThreadNow() {
@@ -7570,7 +7570,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // still be pending. A session-qualified key lets that duplicate through.
     const sendAttemptKey = `${sendGatewayId}|${msg}|${files.map((file) => `${String(file?.name || '').trim().toLowerCase()}:${String(file?.size || file?.bytes || '').trim()}`).join(',')}`;
     const previousSendAttempt = __pmChat.lastMobileSendAttempt;
-    // Continuing an interrupted upload is not a second tap.
     if (!options.fromQueue && !options.resumedUpload && previousSendAttempt?.key === sendAttemptKey && Date.now() - Number(previousSendAttempt.at || 0) < 8000) return;
     __pmChat.lastMobileSendAttempt = { key: sendAttemptKey, at: Date.now() };
     let selectedGateway = currentChatGateway();
@@ -7636,21 +7635,11 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       }
     }
     if (!stillInChat()) return;
-    const uploadFetch = uploadFetchFor(sendGatewayId, pinMobileGatewayFetch, mobileGatewayFetch);
-    // An upload that did not get through goes back to the composer, next to anything newer.
-    const restoreUploadDraft = (sid) => {
-      const key = draftKeyFor(sid);
-      const shown = page.isConnected && requestedSession === sid;
-      const draft = mergeUnsentDraft(msg, files, shown && input ? input.value : readComposerDraft(key), __pmChat.attachments[sid] || []);
-      __pmChat.attachments[sid] = draft.files;
-      saveComposerDraft(key, draft.text);
-      if (!shown) return;
-      renderPendingAttachments();
-      if (input) input.value = draft.text;
-      resizeComposerInput();
-      _pmUpdateComposerRichPreview(page, input);
-      updateComposerSubmitState();
-    };
+    const restoreDraft = (sid) => restoreUnsent({
+      sessionId: sid, message: msg, files, skipFiles: !!options.attachments, key: draftKeyFor(sid), attachments: __pmChat.attachments,
+      input, shown: page.isConnected && requestedSession === sid, refreshFiles: renderPendingAttachments,
+      refreshText: () => { resizeComposerInput(); _pmUpdateComposerRichPreview(page, input); updateComposerSubmitState(); },
+    });
     const rememberSend = (sessionId, clientRequestId) => options.fromCard || fromQueue ? null : rememberUploadSend({
       gatewayId: sendGatewayId, sessionId, message: msg, files, clientRequestId, saved: options.resumedUpload === true,
       options: { excludedSkillIds, selectedSkillIds, selectedSkillRefs, busyAction: options.busyAction },
@@ -7688,8 +7677,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         __pmChat.lastMobileSendAttempt = null;
         if (stillInChat()) {
           void forgetUploadSend(sendGatewayId, sid);
-          if (options.resumedUpload) restoreUploadDraft(sid);
-        } else if (await releaseUploadSend(sendGatewayId, sid)) { window.__pmMobileResumeUpload?.(); return false; }
+          if (options.resumedUpload) restoreDraft(sid);
+        } else if (await handOverUploadSend(sendGatewayId, sid)) return false;
         pmToast(error?.message || 'Could not confirm the queue. Keep your draft and retry.', 'warn');
         return false;
       }
@@ -7854,50 +7843,11 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     renderThreadNow();
 
     await rememberSend(actualSessionId, clientRequestId);
-    const { results: uploadResults, stopped: uploadStopped } = await uploads.start(actualSessionId, files, uploadFetch);
-    const failedUploads = uploadResults.filter((r) => r.error);
-    const visionFallbackUploads = failedUploads.filter((r) => r.isImage && r.base64);
-    const hardFailedUploads = failedUploads.filter((r) => !(r.isImage && r.base64));
-    if (hardFailedUploads.length) {
-      pmToast(`${hardFailedUploads.length} attachment upload failed`, 'error');
-    } else if (visionFallbackUploads.length) {
-      pmToast(`${visionFallbackUploads.length} image${visionFallbackUploads.length === 1 ? '' : 's'} sent for vision; workspace save failed.`, 'warn');
-    }
-    if (optimisticUserTurn) {
-      optimisticUserTurn.body = optimisticUserTurn.body || { text: msg || 'Attached file(s)', attachments: [] };
-      optimisticUserTurn.body.attachments = files;
-      optimisticUserTurn.attachmentPreviews = files.map(_sanitizeMobileAttachmentPreviewForServer);
-      optimisticUserTurn.uploadState = failedUploads.length
-        ? (failedUploads.length === uploadResults.length ? 'upload_failed' : 'upload_partial')
-        : (files.length ? 'uploaded' : 'ready');
-    }
-    if (files.length) {
-      if (failedUploads.length) {
-        const imageFallbacks = visionFallbackUploads.length;
-        const msgText = imageFallbacks
-          ? `${failedUploads.length} workspace upload${failedUploads.length === 1 ? '' : 's'} failed; image bytes are still attached for vision.`
-          : `${failedUploads.length} attachment upload${failedUploads.length === 1 ? '' : 's'} failed.`;
-        _appendMobileProcess(aiTurn, 'warn', msgText);
-      } else {
-        _appendMobileProcess(aiTurn, 'result', `Uploaded ${files.length} attachment${files.length === 1 ? '' : 's'}.`);
-      }
-      renderThreadNow();
-    }
-    const visionAttachments = files
-      .filter(f => f.kind === 'image' && f.base64 && f.mimeType)
-      .map(f => ({ type: 'image', base64: f.base64, mimeType: f.mimeType, name: f.name }));
-    const apiMessageText = stagedVoiceImageSummary
-      ? [
-          msg || 'Please review the attached image.',
-          '',
-          '[REALTIME VOICE VISUAL CONTEXT]',
-          'The image attached to this turn was summarized for the xAI realtime voice lane before this worker request:',
-          stagedVoiceImageSummary,
-          'Use this visual context directly. Do not say the image has not arrived unless there are no image attachments or visual summary.',
-          '[/REALTIME VOICE VISUAL CONTEXT]',
-        ].join('\n')
-      : msg;
-    const messageForApi = buildMessageWithAttachments(apiMessageText, files, _buildMobileFileContextNote(uploadResults));
+    const { results: uploadResults, stopped: uploadStopped } = await uploads.start(actualSessionId, files, uploadFetchFor(sendGatewayId));
+    const { visionAttachments, messageForApi, gaveUp: uploadGaveUp } = settleUploads({
+      results: uploadResults, files, message: msg, voiceSummary: stagedVoiceImageSummary, turn: optimisticUserTurn, note: _buildMobileFileContextNote(uploadResults),
+      preview: _sanitizeMobileAttachmentPreviewForServer, toast: pmToast, log: (kind, text) => { _appendMobileProcess(aiTurn, kind, text); renderThreadNow(); },
+    });
 
     let stoppedByUser = false;
     let turnFinished = false;
@@ -8016,31 +7966,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     };
 
     let requestAccepted = false;
-    const restoreRejectedMessage = () => {
-      if (requestAccepted || fromQueue || options.fromCard) return;
-      if (files.some((f) => f.uploadId)) { restoreUploadDraft(actualSessionId); return; }
-      if (!options.attachments && !__pmChat.attachments[actualSessionId]?.length && files.length) {
-        __pmChat.attachments[actualSessionId] = files;
-        if (page.isConnected && requestedSession === actualSessionId) renderPendingAttachments();
-      }
-      if (!msg) return;
-      const key = draftKeyFor(actualSessionId);
-      if (readComposerDraft(key)) return;
-      saveComposerDraft(key, msg);
-      if (requestedSession !== actualSessionId || !input || input.value.trim()) return;
-      input.value = msg;
-      resizeComposerInput();
-      _pmUpdateComposerRichPreview(page, input);
-      updateComposerSubmitState();
-    };
-    // Never ask about a video that did not arrive; keep it in the composer.
-    const uploadGaveUp = files.some((f) => f.uploadId && f.uploadState === 'failed');
+    const restoreRejectedMessage = () => { if (!requestAccepted && !fromQueue && !options.fromCard) restoreDraft(actualSessionId); };
     if (uploadStopped || uploadGaveUp || !page.isConnected || requestedSession !== actualSessionId || currentChatGateway()?.gatewayId !== sendGatewayId || window.__pmMobileActiveGatewayId !== sendGatewayId) {
       clearRejectedAdmission(false);
       setBusy(false, actualSessionId);
       if (uploadStopped || uploadGaveUp) void forgetUploadSend(sendGatewayId, actualSessionId);
       // Left the chat, or recovery rebuilt it: its current page finishes the send.
-      else if (await releaseUploadSend(sendGatewayId, actualSessionId)) { window.__pmMobileResumeUpload?.(); return; }
+      else if (await handOverUploadSend(sendGatewayId, actualSessionId)) return;
       restoreRejectedMessage();
       return;
     }
@@ -8069,13 +8001,9 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         if (err?.mobileStreamDisconnected && !requestAccepted) options.onQueueUncertain?.();
         // A 409 is queued behind the server's already-active turn below, so
         // restoring it as a draft would offer the same message twice.
-        const uploadUnconfirmed = !requestAccepted && err?.mobileStreamDisconnected && files.some((f) => f.uploadId);
-        if (uploadUnconfirmed) {
-          // The gateway may or may not have it. Keep the saved copy and ask again shortly.
-          void releaseUploadSend(sendGatewayId, actualSessionId).then((saved) => {
-            if (saved) setTimeout(() => window.__pmMobileResumeUpload?.(), 3000);
-            else restoreRejectedMessage();
-          });
+        if (!requestAccepted && err?.mobileStreamDisconnected && files.some((f) => f.uploadId)) {
+          // The gateway may have it. Keep the saved copy and ask again shortly.
+          void handOverUploadSend(sendGatewayId, actualSessionId, 3000).then((saved) => saved || restoreRejectedMessage());
         } else if (err?.chatPresentation?.key !== 'session-turn-active') {
           restoreRejectedMessage();
           if (!requestAccepted) void forgetUploadSend(sendGatewayId, actualSessionId);
@@ -8181,28 +8109,10 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   }
   window.__pmMobileSendMessage = sendMessage;
 
-  // Finish a large send that a reload, crash or chat switch interrupted.
-  const resumeInterruptedUpload = () => {
-    const gatewayId = currentChatGateway()?.gatewayId;
-    if (!page.isConnected || !gatewayId || requestedSession === MOBILE_CHAT_SESSION_ID || window.ws?.readyState !== 1) return;
-    void resumeUploadSend(gatewayId, requestedSession, (saved) => {
-      if (saved.clientRequestId) {
-        const thread = _activeMobileThread();
-        const stale = thread.findIndex((turn) => turn?.role === 'user' && turn._clientRequestId === saved.clientRequestId);
-        if (stale >= 0) thread.splice(stale, 1);
-      }
-      return sendMessage(saved.message, { ...saved.options, attachments: saved.files, resumedUpload: true, clientRequestId: saved.clientRequestId });
-    }, async (saved) => {
-      if (!saved.clientRequestId) return false; // queued sends carry their own receipt
-      const page = await uploadFetchFor(gatewayId, pinMobileGatewayFetch, mobileGatewayFetch)(`/api/sessions/${encodeURIComponent(requestedSession)}/history-page?limit=100`);
-      if (!Array.isArray(page?.items)) throw new Error('Could not check whether the message arrived.');
-      return page.items.some((row) => row?.clientRequestId === saved.clientRequestId);
-    }).catch((error) => console.warn('[mobile upload] resume failed:', error));
-  };
-  window.__pmMobileResumeUpload = resumeInterruptedUpload;
-  window.__pmMobileShowUpload = (sid, text) => { if (page.isConnected && sid === requestedSession) setChatConnectionStatus(!!text, text); };
-  wsEventBus?.on?.('ws:open', resumeInterruptedUpload);
-  setTimeout(() => { if (isSendUploading(requestedSession)) setChatConnectionStatus(false); resumeInterruptedUpload(); }, 0);
+  const detachUploadRecovery = attachUploadRecovery({
+    page, gatewayId: () => currentChatGateway()?.gatewayId, sessionId: () => requestedSession === MOBILE_CHAT_SESSION_ID ? '' : requestedSession,
+    thread: _activeMobileThread, send: sendMessage, showStatus: setChatConnectionStatus, events: wsEventBus,
+  });
 
   let lastForegroundRecoveryAt = 0;
   const runRecoveryOnReturn = ({ bypassCooldown = false } = {}) => {
@@ -8706,7 +8616,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   };
   const previousCleanup = typeof page._pmCleanup === 'function' ? page._pmCleanup : null;
   page._pmCleanup = () => {
-    wsEventBus?.off?.('ws:open', resumeInterruptedUpload);
+    detachUploadRecovery();
     disposePlacement?.();
     if (input) saveComposerDraft(draftKeyFor(), messageComposerEdit?.previousDraft ?? input.value);
     messageComposerEdit = null;

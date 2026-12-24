@@ -213,7 +213,7 @@ async function recoveryChecks() {
     const pinned = () => 'pinned';
     // Stop reaches queued uploads too, and only direct sends count as a pending turn.
     let signal;
-    const uploads = m.createMobileUploads({ send: (_files, o) => new Promise((_, reject) => { signal = o.signal; o.signal.addEventListener('abort', () => reject(new Error('aborted'))); }), isShown: () => false, showStatus() {}, hideStatus() {} });
+    const uploads = m.createMobileUploads({ send: (_files, o) => new Promise((_, reject) => { signal = o.signal; o.signal.addEventListener('abort', () => reject(new Error('aborted'))); }), isShown: () => false, setStatus() {} });
     const queued = uploads.queue('s', [file], pinned).then(() => 'queued', (e) => e.message);
     const queuedIsTurn = m.isSendUploading('s');
     const stoppedQueue = uploads.stop('s');

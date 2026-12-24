@@ -1,4 +1,6 @@
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
+import { readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
+import { mobileGatewayFetch, pinMobileGatewayFetch } from './mobile-api.js';
 import { newUploadId, shouldChunkUpload } from '../features/chat/core/chunked-upload.js';
 
 export function buildMessageWithAttachments(text, files, uploadNote) {
@@ -26,7 +28,7 @@ export const uploadStatusText = (sessionId) => active.get(sessionId)?.text || ''
 export const isSendUploading = (sessionId) => !!active.get(sessionId)?.direct;
 
 /** Requests for one gateway only. Switching gateways mid-upload must never redirect the file. */
-export function uploadFetchFor(gatewayId, pin, fetch) {
+export function uploadFetchFor(gatewayId, pin = pinMobileGatewayFetch, fetch = mobileGatewayFetch) {
   try { return pin(gatewayId); } catch { /* not paired: the same check, made on every request */ }
   return (path, options) => {
     if (window.__pmMobileActiveGatewayId !== gatewayId) throw Object.assign(new Error('This chat’s gateway changed.'), { status: 400 });
@@ -139,6 +141,92 @@ export async function releaseUploadSend(gatewayId, sessionId) {
   return true;
 }
 
+/** Hand an unfinished send to the chat's current page and start it there. */
+export async function handOverUploadSend(gatewayId, sessionId, delayMs = 0) {
+  if (!await releaseUploadSend(gatewayId, sessionId)) return false;
+  setTimeout(() => window.__pmMobileResumeUpload?.(), delayMs);
+  return true;
+}
+
+/** Return an unsent message to its composer. Large sends keep anything typed or attached since. */
+export function restoreUnsent({ sessionId, message, files, skipFiles, key, attachments, input, shown, refreshFiles, refreshText }) {
+  if (files.some((file) => file.uploadId)) {
+    const draft = mergeUnsentDraft(message, files, shown && input ? input.value : readComposerDraft(key), attachments[sessionId] || []);
+    attachments[sessionId] = draft.files;
+    saveComposerDraft(key, draft.text);
+    if (!shown) return;
+    refreshFiles();
+    if (input) input.value = draft.text;
+    refreshText();
+    return;
+  }
+  if (!skipFiles && !attachments[sessionId]?.length && files.length) {
+    attachments[sessionId] = files;
+    if (shown) refreshFiles();
+  }
+  if (!message || readComposerDraft(key)) return;
+  saveComposerDraft(key, message);
+  if (!shown || !input || input.value.trim()) return;
+  input.value = message;
+  refreshText();
+}
+
+/** After uploading: report failures, settle the user's row, and build what the model receives. Images that kept their bytes still go to it. */
+export function settleUploads({ results, files, message, voiceSummary, turn, note, preview, toast, log }) {
+  const failed = results.filter((r) => r.error);
+  const seen = failed.filter((r) => r.isImage && r.base64).length;
+  const s = (count) => (count === 1 ? '' : 's');
+  if (failed.length > seen) toast(`${failed.length - seen} attachment upload failed`, 'error');
+  else if (seen) toast(`${seen} image${s(seen)} sent for vision; workspace save failed.`, 'warn');
+  if (turn) {
+    turn.body ||= { text: message || 'Attached file(s)', attachments: [] };
+    turn.body.attachments = files;
+    turn.attachmentPreviews = files.map(preview);
+    turn.uploadState = failed.length ? (failed.length === results.length ? 'upload_failed' : 'upload_partial') : (files.length ? 'uploaded' : 'ready');
+  }
+  if (failed.length) log('warn', seen ? `${failed.length} workspace upload${s(failed.length)} failed; image bytes are still attached for vision.` : `${failed.length} attachment upload${s(failed.length)} failed.`);
+  else if (files.length) log('result', `Uploaded ${files.length} attachment${s(files.length)}.`);
+  const text = voiceSummary ? [
+    message || 'Please review the attached image.',
+    '',
+    '[REALTIME VOICE VISUAL CONTEXT]',
+    'The image attached to this turn was summarized for the xAI realtime voice lane before this worker request:',
+    voiceSummary,
+    'Use this visual context directly. Do not say the image has not arrived unless there are no image attachments or visual summary.',
+    '[/REALTIME VOICE VISUAL CONTEXT]',
+  ].join('\n') : message;
+  return {
+    visionAttachments: files.filter((f) => f.kind === 'image' && f.base64 && f.mimeType).map((f) => ({ type: 'image', base64: f.base64, mimeType: f.mimeType, name: f.name })),
+    messageForApi: buildMessageWithAttachments(text, files, note),
+    // Never ask about a video that did not arrive; keep it in the composer.
+    gaveUp: files.some((f) => f.uploadId && f.uploadState === 'failed'),
+  };
+}
+
+/** Finish large sends that a reload, crash or chat switch interrupted, for as long as this page is open. */
+export function attachUploadRecovery({ page, gatewayId, sessionId, thread, send, showStatus, events }) {
+  const resume = () => {
+    const [gateway, sid] = [gatewayId(), sessionId()];
+    if (!page.isConnected || !gateway || !sid || window.ws?.readyState !== 1) return;
+    void resumeUploadSend(gateway, sid, (saved) => {
+      const rows = thread();
+      const stale = saved.clientRequestId ? rows.findIndex((turn) => turn?.role === 'user' && turn._clientRequestId === saved.clientRequestId) : -1;
+      if (stale >= 0) rows.splice(stale, 1);
+      return send(saved.message, { ...saved.options, attachments: saved.files, resumedUpload: true, clientRequestId: saved.clientRequestId });
+    }, async (saved) => {
+      if (!saved.clientRequestId) return false; // queued sends carry their own receipt
+      const latest = await uploadFetchFor(gateway)(`/api/sessions/${encodeURIComponent(sid)}/history-page?limit=100`);
+      if (!Array.isArray(latest?.items)) throw new Error('Could not check whether the message arrived.');
+      return latest.items.some((row) => row?.clientRequestId === saved.clientRequestId);
+    }).catch((error) => console.warn('[mobile upload] resume failed:', error));
+  };
+  window.__pmMobileResumeUpload = resume;
+  window.__pmMobileShowUpload = (sid, text) => { if (page.isConnected && sid === sessionId()) showStatus(!!text, text); };
+  events?.on?.('ws:open', resume);
+  setTimeout(() => { if (isSendUploading(sessionId())) showStatus(false); resume(); }, 0);
+  return () => events?.off?.('ws:open', resume);
+}
+
 /**
  * Continue a send the app was closed during. `send(saved)` starts it again.
  * `wasAccepted(saved)` asks the gateway first: the app can close after the gateway
@@ -166,7 +254,7 @@ export async function resumeUploadSend(gatewayId, sessionId, send, wasAccepted =
 }
 
 // Progress and Stop for attachment uploads, before a gateway turn exists.
-export function createMobileUploads({ send, isShown, showStatus, hideStatus }) {
+export function createMobileUploads({ send, isShown, setStatus }) {
   async function run(sessionId, files, options = {}) {
     if (!files.length) return { results: [], stopped: false };
     if (!files.some((f) => !f.base64 && shouldChunkUpload(f.file))) options = { ...options, quiet: true };
@@ -178,7 +266,7 @@ export function createMobileUploads({ send, isShown, showStatus, hideStatus }) {
         signal: options.controller.signal,
         onProgress: (percent, { waiting = false } = {}) => {
           entry.text = waiting ? `Upload paused at ${percent}%, reconnecting` : `Uploading ${percent}%`;
-          if (isShown(sessionId)) showStatus(entry.text);
+          if (isShown(sessionId)) setStatus(true, entry.text);
           else globalThis.__pmMobileShowUpload?.(sessionId, entry.text);
         },
       });
@@ -188,7 +276,7 @@ export function createMobileUploads({ send, isShown, showStatus, hideStatus }) {
       return { results: [], stopped: true };
     } finally {
       if (active.get(sessionId) === entry) active.delete(sessionId);
-      if (isShown(sessionId)) hideStatus();
+      if (isShown(sessionId)) setStatus(false);
       else globalThis.__pmMobileShowUpload?.(sessionId, '');
     }
   }
