@@ -109,7 +109,8 @@
         "npx tsx src/gateway/brain/brain-continuity.regression.ts",
         "npx tsx src/runtime/context-receipt-latency.regression.ts",
         "npx tsx src/gateway/context/commentary-context.regression.ts",
-        "npx tsx src/gateway/tasks/planned-chat-live-cards.regression.ts"
+        "npx tsx src/gateway/tasks/planned-chat-live-cards.regression.ts",
+        "npx tsx src/gateway/tasks/background-agent-plan-task.regression.ts"
       ],
       "seconds": 6
     },

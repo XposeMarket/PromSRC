@@ -9,6 +9,14 @@ import { broadcastWS } from '../comms/broadcaster';
 export type PlannedRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'paused';
 export interface PlannedRunItem { text: string; status: string; startedAt?: number; completedAt?: number }
 export interface PlannedRunActivity { t: number; kind: 'tool' | 'result' | 'error'; name: string; detail?: string }
+export interface PlannedBackgroundAgent {
+  id: string;
+  /** Chat that spawned the agent; "Open chat" goes here. */
+  chatSessionId?: string;
+  providerId?: string;
+  model?: string;
+  reasoningEffort?: string;
+}
 export interface PlannedChatRun {
   id: string;
   sourceKind: 'planned_chat';
@@ -26,8 +34,13 @@ export interface PlannedChatRun {
   /** Bounded recent tool activity ring. Optional for old records. */
   activity?: PlannedRunActivity[];
   steerReceipts?: { key: string; hash: string; accepted: boolean }[];
+  /** Set when a background agent owns the plan. sessionId is then the agent's own session. */
+  backgroundAgent?: PlannedBackgroundAgent;
+  /** Why a background agent's run failed. */
+  attentionMessage?: string;
   runtimeProgress: { source: 'declared'; activeIndex: number; updatedAt: number; items: PlannedRunItem[] };
 }
+type PlannedCarry = Pick<PlannedChatRun, 'originPrompt' | 'activity' | 'backgroundAgent'> & { items?: PlannedRunItem[] };
 export const PLANNED_ACTIVITY_MAX = 40;
 export const PLANNED_ORIGIN_PROMPT_MAX = 4000;
 const ACTIVE_ITEM = new Set(['in_progress', 'running']);
@@ -230,11 +243,11 @@ export class PlannedChatRunStore {
     if (this.finished.size > 200) this.finished.delete(this.finished.values().next().value as string);
   }
   private normalizeProgress(payload: any): { text: string; status: string }[] | undefined {
-    if (payload?.source !== 'declared' || !Array.isArray(payload.items) || payload.items.length < 2 || payload.items.length > 6) return undefined;
+    if (payload?.source !== 'declared' || !Array.isArray(payload.items) || payload.items.length < 2 || payload.items.length > 8) return undefined;
     const items = payload.items.map((item: any) => ({ text: String(item?.text || '').trim().slice(0, 500), status: ['pending', 'in_progress', 'completed', 'done', 'skipped', 'failed'].includes(item?.status) ? item.status : 'pending' }));
     return items.some((item: any) => !item.text) ? undefined : items;
   }
-  progress(runtimeId: string, sessionId: string, payload: any, fallbackTitle: string, resumedFromRuntimeId?: string, originPrompt?: string, carry?: Pick<PlannedChatRun, 'originPrompt' | 'activity'> & { items?: PlannedRunItem[] }): Promise<void> {
+  progress(runtimeId: string, sessionId: string, payload: any, fallbackTitle: string, resumedFromRuntimeId?: string, originPrompt?: string, carry?: PlannedCarry): Promise<void> {
     // Late calls for a finished run are rejected synchronously; calls queued before finish still land.
     if (this.finished.has(runtimeId)) return Promise.resolve();
     const items = this.normalizeProgress(payload);
@@ -243,13 +256,14 @@ export class PlannedChatRunStore {
     return this.enqueue(runtimeId, () => this.writeProgress(runtimeId, sessionId, payload, items, fallbackTitle, resumedFromRuntimeId, originPrompt, carry));
   }
   /** Read-merge-write for one progress update. Must run inside runtimeId's chain; never enqueues itself. */
-  private async writeProgress(runtimeId: string, sessionId: string, payload: any, items: { text: string; status: string }[], fallbackTitle: string, resumedFromRuntimeId?: string, originPrompt?: string, carry?: Pick<PlannedChatRun, 'originPrompt' | 'activity'> & { items?: PlannedRunItem[] }) {
+  private async writeProgress(runtimeId: string, sessionId: string, payload: any, items: { text: string; status: string }[], fallbackTitle: string, resumedFromRuntimeId?: string, originPrompt?: string, carry?: PlannedCarry) {
     const prior = await this.readAsync(runtimeId);
     if (prior && (prior.status !== 'running' || prior.ownerPid !== this.ownerPid)) return;
     const now = Date.now();
     // originPrompt is set exactly once: prior record wins, then carried (resume), then the new turn message.
     const origin = prior?.originPrompt || carry?.originPrompt || String(originPrompt || '').trim().slice(0, PLANNED_ORIGIN_PROMPT_MAX) || undefined;
     const pendingActivity = this.takePendingActivity(runtimeId);
+    const backgroundAgent = prior?.backgroundAgent || carry?.backgroundAgent;
     const activity = [...(prior?.activity || carry?.activity || []), ...pendingActivity].slice(-PLANNED_ACTIVITY_MAX);
     await this.writeAsync({
       id: `chat-plan:${runtimeId}`, sourceKind: 'planned_chat', runtimeId, ownerPid: this.ownerPid, sessionId,
@@ -259,6 +273,7 @@ export class PlannedChatRunStore {
       ...(origin ? { originPrompt: origin } : {}),
       ...(prior?.steerReceipts ? { steerReceipts: prior.steerReceipts } : {}),
       ...(activity.length ? { activity } : {}),
+      ...(backgroundAgent ? { backgroundAgent } : {}),
       runtimeProgress: { source: 'declared', activeIndex: Math.max(-1, Math.min(items.length, Number(payload.activeIndex) || 0)), updatedAt: now, items: applyPlannedItemTiming(items, prior?.runtimeProgress?.items || carry?.items, now) },
     });
     this.lastActivityWrite.set(runtimeId, now);
@@ -275,7 +290,7 @@ export class PlannedChatRunStore {
       const payload = { ...prior.runtimeProgress, taskSummary: prior.title };
       const items = this.normalizeProgress(payload);
       if (!items) return;
-      await this.writeProgress(runtimeId, sessionId, payload, items, prior.title, priorRuntimeId, undefined, { originPrompt: prior.originPrompt, activity: prior.activity, items: prior.runtimeProgress.items });
+      await this.writeProgress(runtimeId, sessionId, payload, items, prior.title, priorRuntimeId, undefined, { originPrompt: prior.originPrompt, activity: prior.activity, items: prior.runtimeProgress.items, backgroundAgent: prior.backgroundAgent });
     });
   }
 
@@ -304,7 +319,7 @@ export class PlannedChatRunStore {
       await this.writeAsync(row);
     });
   }
-  finish(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>): Promise<void> {
+  finish(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>, attentionMessage?: string): Promise<void> {
     this.known.delete(runtimeId); this.lastActivityWrite.delete(runtimeId); this.markFinished(runtimeId);
     return this.enqueue(runtimeId, async () => {
       // Drain queued activity as part of the terminal write, in the same serialized chain.
@@ -314,9 +329,11 @@ export class PlannedChatRunStore {
       if (entries.length) row.activity = [...(row.activity || []), ...entries].slice(-PLANNED_ACTIVITY_MAX);
       // A turn ending is not evidence that its declared work finished.
       const done = row.runtimeProgress.items.length > 0 && row.runtimeProgress.items.every(item => ['done', 'completed', 'skipped'].includes(item.status));
-      row.status = status === 'cancelled' ? 'cancelled' : status === 'completed' && done ? 'completed' : 'paused';
+      // A background agent is one-shot: its run outcome is final, and there is no turn left to resume.
+      row.status = row.backgroundAgent ? status : status === 'cancelled' ? 'cancelled' : status === 'completed' && done ? 'completed' : 'paused';
+      if (attentionMessage) row.attentionMessage = attentionMessage.slice(0, 320);
       row.updatedAt = Date.now();
-      if (row.status === 'completed' || row.status === 'cancelled') row.completedAt = row.updatedAt;
+      if (['completed', 'cancelled', 'failed'].includes(row.status)) row.completedAt = row.updatedAt;
       else delete row.completedAt;
       if (row.status === 'completed') {
         row.runtimeProgress.items = row.runtimeProgress.items.map(item => (item.status === 'in_progress' || item.status === 'running') ? { ...item, completedAt: item.completedAt || row.completedAt } : item);
@@ -360,7 +377,8 @@ export class PlannedChatRunStore {
     const newestRunning = new Map<string, string>();
     const effective = (row: PlannedChatRun): PlannedRunStatus => {
       if (row.status === 'cancelled') return 'cancelled';
-      if (row.status === 'running') return (row.ownerPid === this.ownerPid ? !liveRuntimeIds.has(row.runtimeId) : !this.alive(row.ownerPid)) ? 'paused' : 'running';
+      if (row.status === 'running') return (row.ownerPid === this.ownerPid ? !liveRuntimeIds.has(row.runtimeId) : !this.alive(row.ownerPid)) ? (row.backgroundAgent ? 'interrupted' : 'paused') : 'running';
+      if (row.backgroundAgent) return row.status;
       return row.status === 'completed' && row.runtimeProgress.items.every(item => ['done', 'completed', 'skipped'].includes(item.status)) ? 'completed' : 'paused';
     };
     for (const row of rows) if (effective(row) === 'running' && !newestRunning.has(row.sessionId)) newestRunning.set(row.sessionId, row.runtimeId);
@@ -373,7 +391,7 @@ export class PlannedChatRunStore {
       return {
         ...rest,
         status: effective(row) === 'running' && newestRunning.get(row.sessionId) === row.runtimeId && pending.some(item => item.sessionId === row.sessionId && (typeof item.createdAt === 'number' ? item.createdAt : Date.parse(String(item.createdAt || ''))) >= row.createdAt) ? 'awaiting_user_input' : effective(row),
-        source: 'Chat', channel: 'Chat', startedAt: row.createdAt, lastProgressAt: row.updatedAt,
+        source: row.backgroundAgent ? 'Background agent' : 'Chat', channel: row.backgroundAgent ? 'Background agent' : 'Chat', startedAt: row.createdAt, lastProgressAt: row.updatedAt,
         currentStepIndex: row.runtimeProgress.activeIndex, supportedActions: effective(row) === 'paused' && newest.get(row.sessionId) === row.runtimeId && !pending.some(item => item.sessionId === row.sessionId) ? ['open_chat', 'resume'] : ['open_chat'],
         // Compact list fields; full originPrompt/activity come from the detail route.
         ...(originPrompt ? { originalAssignment: String(originPrompt).slice(0, 280) } : {}),
@@ -392,11 +410,11 @@ function store() {
   if (cached?.directory !== directory) cached = { directory, store: new PlannedChatRunStore(directory) };
   return cached.store;
 }
-export function recordPlannedChatProgress(runtimeId: string, sessionId: string, payload: any, title: string, resumedFromRuntimeId?: string, originPrompt?: string) {
+export function recordPlannedChatProgress(runtimeId: string, sessionId: string, payload: any, title: string, resumedFromRuntimeId?: string, originPrompt?: string, backgroundAgent?: PlannedBackgroundAgent) {
   try {
     // Serialized async write; broadcast only after it lands.
-    const prior = !resumedFromRuntimeId && payload?.reason === 'plan_resumed' ? findResumableChatPlan(sessionId, 'Continue') : undefined;
-    void store().progress(runtimeId, sessionId, payload, title, resumedFromRuntimeId || prior?.runtimeId, originPrompt, prior && { originPrompt: prior.originPrompt, activity: prior.activity, items: prior.runtimeProgress.items }).then(() => {
+    const prior = !backgroundAgent && !resumedFromRuntimeId && payload?.reason === 'plan_resumed' ? findResumableChatPlan(sessionId, 'Continue') : undefined;
+    void store().progress(runtimeId, sessionId, payload, title, resumedFromRuntimeId || prior?.runtimeId, originPrompt, backgroundAgent ? { backgroundAgent } : prior && { originPrompt: prior.originPrompt, activity: prior.activity, items: prior.runtimeProgress.items }).then(() => {
       if (payload?.source === 'declared') broadcastWS({ type: 'planned_chat_updated', runtimeId, sessionId });
     }).catch(error => console.warn('[planned-chat] Could not save progress:', error));
   } catch (error) { console.warn('[planned-chat] Could not save progress:', error); }
@@ -413,12 +431,12 @@ export function resumePlannedChatRun(priorRuntimeId: string, runtimeId: string, 
   try { void store().resume(priorRuntimeId, runtimeId, sessionId).catch(error => console.warn('[planned-chat] Could not link recovery:', error)); }
   catch (error) { console.warn('[planned-chat] Could not link recovery:', error); }
 }
-export function finishPlannedChatRun(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>) {
-  try { void store().finish(runtimeId, status).then(() => broadcastWS({ type: 'planned_chat_updated', runtimeId })).catch(error => console.warn('[planned-chat] Could not save outcome:', error)); }
+export function finishPlannedChatRun(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>, attentionMessage?: string) {
+  try { void store().finish(runtimeId, status, attentionMessage).then(() => broadcastWS({ type: 'planned_chat_updated', runtimeId })).catch(error => console.warn('[planned-chat] Could not save outcome:', error)); }
   catch (error) { console.warn('[planned-chat] Could not save outcome:', error); }
 }
 export function listPlannedChatRuns(pending: PendingRequest[] = []) {
-  return store().list(new Set(listLiveRuntimes().filter(r => r.kind === 'main_chat').map(r => r.id)), pending);
+  return store().list(new Set(listLiveRuntimes().filter(r => r.kind === 'main_chat' || r.kind === 'background_agent').map(r => r.id)), pending);
 }
 /** Exact stored lineage only. Do not scan the entire task list for each Activity page. */
 export function steerPlannedRun(...args: Parameters<PlannedChatRunStore['steer']>) { return store().steer(...args); }
@@ -460,6 +478,7 @@ export function findResumableChatPlan(sessionId: string, message: string, predec
   }
   if (!CONTINUATION.test(message.trim())) return undefined;
   const newest = listPlannedChatRuns().find(row => row.sessionId === sessionId);
+  if (newest?.backgroundAgent) return undefined;
   if (newest?.status === 'paused') return store().get(newest.runtimeId);
   return newest?.status === 'running' && newest.resumedFromRuntimeId ? store().get(newest.runtimeId) : undefined;
 }

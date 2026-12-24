@@ -59,6 +59,7 @@ import {
   type BackgroundAgentStreamState,
 } from './background-agent-stream';
 import { appendBackgroundSseTrace } from './background-agent-trace';
+import { finishPlannedChatRun, recordPlannedChatActivity, recordPlannedChatProgress, resumePlannedChatRun } from './planned-chat-runs';
 import {
   canExecuteToolCallsInParallel,
   executeToolCallsInParallel,
@@ -241,6 +242,10 @@ interface EphemeralBackgroundRecord extends EphemeralBackgroundStatus {
   parentTurnId?: string;
   /** Bounded, labelled prior tool evidence frozen at admission. */
   priorEvidence?: string;
+  /** Declared plan, saved with the execution so a restarted run keeps its place. */
+  plan?: BgPlanState;
+  /** Tasks-page record for that plan (one per run attempt). */
+  planRuntimeId?: string;
   /** Parent chat was deleted: never persist or deliver this record again. */
   parentDeleted?: boolean;
 }
@@ -729,8 +734,9 @@ function emitBackgroundAgentDone(
 }
 
 // ─── Background Agent Plan State ─────────────────────────────────────────────
-// Isolated per-bg-session plan tracking. Never touches main plan panel or task
-// records — lives entirely in memory, keyed by bg session ID (background_{id}).
+// Isolated per-bg-session plan tracking, keyed by bg session ID (background_{id}).
+// Never touches the main plan panel. startBackgroundExecution mirrors it to the
+// Tasks page through the planned-run store.
 interface BgPlanState {
   steps: string[];
   currentStep: number; // 0-indexed, -1 = not started
@@ -762,6 +768,37 @@ export function bgPlanAdvance(sessionId: string, note?: string): string {
 
 export function getBgPlan(sessionId: string): BgPlanState | null {
   return _bgAgentPlans.get(sessionId) || null;
+}
+
+/** A new run attempt continues its saved plan, or starts without one. */
+function restoreBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: string, sessionId: string): void {
+  _bgAgentPlans.delete(sessionId);
+  if (!record.plan) return;
+  if (record.plan.currentStep < record.plan.steps.length) _bgAgentPlans.set(sessionId, { ...record.plan });
+  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId);
+  record.planRuntimeId = runtimeId;
+}
+
+/** Show a declared background plan on the Tasks page and keep it current. */
+function trackBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: string, sessionId: string, event: string, data: any): void {
+  const name = String(data?.action || data?.name || '');
+  if (event === 'tool_result' && !data?.error && (name === 'bg_plan_declare' || name === 'bg_plan_advance')) {
+    const live = _bgAgentPlans.get(sessionId);
+    // The live entry is dropped when the last step completes.
+    record.plan = live ? { ...live } : record.plan && { ...record.plan, currentStep: record.plan.steps.length };
+    if (!record.plan) return;
+    record.planRuntimeId = runtimeId;
+    const { steps, currentStep } = record.plan;
+    const prompt = String(record.prompt || '').trim();
+    recordPlannedChatProgress(runtimeId, sessionId, {
+      source: 'declared',
+      activeIndex: currentStep,
+      items: steps.map((text, i) => ({ text, status: i < currentStep ? 'completed' : i === currentStep ? 'in_progress' : 'pending' })),
+    }, prompt.split('\n', 1)[0], undefined, prompt, {
+      id: record.id, chatSessionId: record.spawnerSessionId,
+      providerId: record.providerId, model: record.model, reasoningEffort: record.reasoningEffort,
+    });
+  } else if (record.plan) recordPlannedChatActivity(runtimeId, event, data);
 }
 
 function clampBackgroundTimeoutMs(raw: number | undefined): number {
@@ -911,6 +948,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
     if (record.parentDeleted || record.operatorCancelled) return;
     if (backgroundRestartVetoed(record.id)) { backgroundAbort(record.id); return; }
     record.state = 'in_progress';
+    restoreBackgroundPlan(record, runtimeId, runtimeSessionId);
     persistBackgroundReceipt(record);
     emitBackgroundAgentEvent(record, 'status', {
       state: 'in_progress',
@@ -1089,6 +1127,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
           record.outstandingTools = ledger.outstanding;
           record.completedToolEvidence = ledger.evidence;
         }
+        trackBackgroundPlan(record, runtimeId, sessionId, event, data);
         record.toolCategories = Array.from(getActivatedToolCategories(sessionId));
         record.toolCeiling = intersectToolCeiling(getSessionToolCeiling(sessionId), record.toolCeiling);
         const forceCheckpoint = event === 'tool_call' || event === 'tool_result';
@@ -1267,6 +1306,10 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
       }
     } finally { if (runtimeId) finishLiveRuntime(runtimeId); }
     wakeAfterWorkerStop(record);
+    if (record.plan && record.planRuntimeId && isBackgroundTerminal(record)) {
+      const cancelled = record.operatorCancelled || record.error === 'Aborted by operator.';
+      finishPlannedChatRun(record.planRuntimeId, cancelled ? 'cancelled' : record.state === 'completed' ? 'completed' : 'failed', cancelled ? undefined : record.error);
+    }
     // A finished round closes the in-app browser tabs it opened (the tab on
     // screen stays). Fire and forget; a follow-up round reopens what it needs.
     if (['completed', 'failed', 'cancelled'].includes(String(record.state))) {
