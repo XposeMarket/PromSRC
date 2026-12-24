@@ -167,6 +167,53 @@ async function main() {
   assert.deepEqual(resumed.delays, [3000]);
   assert.equal(resumed.state.status, 'failed');
   assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
+  // The user wrote before the restarted gateway could resume: boot leaves the Goal alone, the end of their turn revives it.
+  reset();
+  goals.recordMainChatGoalInterruptedForRestart(sid, 'gateway_crash', Date.now() - 1000);
+  goals.finalizeMainChatGoalCrashRecovery(sid);
+  insert('manual');
+  assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
+  assert.equal(goals.snapshotMainChatGoal(sid)?.status, 'restarting');
+  assert.match(goals.buildMainChatGoalUserTurnContext(goals.snapshotMainChatGoal(sid)), /Status: active[\s\S]*continues by itself/);
+  const old = goals.snapshotMainChatGoal(sid)!;
+  assert.equal(goals.canReviveInterruptedMainChatGoal({ ...old, restartCheckpoint: { ...old.restartCheckpoint!, createdAt: Date.now() - 2 * 86_400_000 } }), false);
+  // Boot and post-turn recovery share one rule: off means off, and a day-old interruption stays put even if the user wrote since.
+  const config = require('../config/config').getConfig().getConfig();
+  const checkpointAge = (ms: number) => session.setMainChatGoal(sid, { ...old, updatedAt: Date.now(), restartCheckpoint: { ...old.restartCheckpoint!, createdAt: Date.now() - ms } });
+  session.getSession(sid).history = [];
+  config.session = { ...(config.session || {}), mainChatGoals: { autoResumeOnRestart: false } };
+  assert.equal(goals.canReviveInterruptedMainChatGoal(old), false);
+  assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
+  config.session.mainChatGoals = {};
+  checkpointAge(25 * 3_600_000);
+  assert.equal(goals.canReviveInterruptedMainChatGoal(goals.snapshotMainChatGoal(sid)), false);
+  assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
+  checkpointAge(3_600_000);
+  let revived!: () => void;
+  const idle = new Promise<void>(resolve => { revived = resolve; });
+  let revivedTurns = 0;
+  runner.configureGoalRunnerDependencies({ activeMainChatGoalRuns: active,
+    broadcastMainChatGoalState: (_: string, event: string) => { if (event === 'runner_idle') revived(); },
+    runInteractiveTurn: async () => { revivedTurns++; goals.handleMainChatGoalCommand(sid, '/goal done'); return progress; },
+    attachRuntimeProcessEntriesToLatestAssistant: () => {}, delayMs: async () => {} } as any);
+  const keepAlive = setInterval(() => {}, 100);
+  runner.continueMainChatGoalAfterUserTurn(sid);
+  await idle;
+  clearInterval(keepAlive);
+  assert.equal(revivedTurns, 1);
+  goals.handleMainChatGoalCommand(sid, '/goal pause');
+  // Prompt content: who wrote a message decides, not how it looks. Recovery notes last one working turn.
+  reset();
+  goals.recordMainChatGoalRequirement(sid, '[thread reply] is the label I want on the page', 'user_message');
+  goals.recordMainChatGoalRequirement(sid, 'Also export a PDF', 'user_message');
+  goals.recordMainChatGoalRuntimeFailure(sid, initial.id, 'boom');
+  assert.match(goals.buildMainChatGoalContinuationPrompt(goals.snapshotMainChatGoal(sid)!), /recoverable runtime[\s\S]*/);
+  goals.recordMainChatGoalContinuationBoundary(sid, initial.id, { successfulToolCalls: 1, meaningfulToolCalls: 1, failedToolCalls: 0 });
+  const next = goals.buildMainChatGoalContinuationPrompt(goals.snapshotMainChatGoal(sid)!);
+  assert.match(next, /Also export a PDF/);
+  assert.match(next, /\[thread reply\] is the label I want/, 'the user can type receipt-looking text');
+  assert.match(fs.readFileSync(path.join(__dirname, 'routes/chat/pipeline/interactive-turn.ts'), 'utf8'), /if \(turnOrigin\.channel !== 'system' &&[^\n]*\n\s*const activeGoal/, 'automation never adds requirements');
+  assert.doesNotMatch(next, /recoverable runtime/);
   console.log('Goal empty recovery: worker + steer, progress, backoff, exhaustion, manual/lease/wait guards and restart passed');
 }
 const timeout = setTimeout(() => { console.error('runner stalled'); process.exit(1); }, 60000);

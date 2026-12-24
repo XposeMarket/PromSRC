@@ -4,7 +4,7 @@ import { mainChatTurnCoordinator } from '../../../chat/turn-coordinator';
 import { getPrometheusQuestionQueue } from '../../../prometheus-questions';
 import { getApprovalQueue } from '../../../verification-flow';
 import { type TurnFileTouch } from '../../../file-change-summary';
-import { pauseMainChatGoalForUsageLimit, buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
+import { pauseMainChatGoalForUsageLimit, buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, canReviveInterruptedMainChatGoal, mayAutoResumeAfterRestart, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { broadcastWS, setModelBusy } from '../../../comms/broadcaster';
 import { registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../../../live-runtime-registry';
 import { type HandleChatResult } from '../../../chat/chat-helpers';
@@ -315,6 +315,22 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
   })();
 }
 
+/**
+ * A user turn just ended: let the Goal carry on. A restart can leave a Goal in
+ * `restarting` because the user wrote first, and nothing else would pick it up.
+ */
+export function continueMainChatGoalAfterUserTurn(sessionId: string): void {
+  const wake = setTimeout(() => {
+    if (canReviveInterruptedMainChatGoal(snapshotMainChatGoal(sessionId))
+      && !activeMainChatGoalRuns.has(sessionId) && !mainChatTurnCoordinator.isActive(sessionId) && !hasHumanWait(sessionId)) {
+      const { goal } = handleMainChatGoalCommand(sessionId, '/goal resume', 'startup');
+      broadcastMainChatGoalState(sessionId, 'post_user_turn_resume', { goal });
+    }
+    if (snapshotMainChatGoal(sessionId)?.status === 'active') startMainChatGoalRunner(sessionId, 'post_user_turn');
+  }, 450);
+  wake.unref?.();
+}
+
 function hasNewInput(sid: string, since: number): boolean {
   // A worker receipt is model context, not another human turn. Never infer
   // this from text: a user can paste a worker transcript verbatim.
@@ -343,7 +359,7 @@ export function resumeMainChatGoalsInterruptedForRestart(targetSessionIds?: stri
     if ((record as any)?.current === false) continue;
     const sessionId = String((record as any)?.sessionId || goal?.sessionId || '').trim();
     if (requested.size > 0 && !requested.has(sessionId)) continue;
-    if (!canAutomaticallyResumeMainChatGoal(goal)) continue;
+    if (!mayAutoResumeAfterRestart(goal)) continue;
     if (!sessionId || !['restarting', 'paused'].includes(String(goal?.status || ''))) continue;
     const pausedReason = String(goal?.pausedReason || goal?.paused_reason || '').toLowerCase();
     const checkpointReason = String(goal?.restartCheckpoint?.reason || '').toLowerCase();

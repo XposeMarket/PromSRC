@@ -6,7 +6,7 @@ import { handleChat, handleChatUntraced, editRerunAbortResetSessions, configureH
 export { handleChatUntraced, editRerunAbortResetSessions } from './chat/pipeline/handle-chat';
 import { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGenerationOverride, isGrokGreetingLikeMessage, INVISIBLE_FILLER_RUN, hasRunawayInvisibleTail, stripInvisibleFillerRuns, trimGrokRunawayRepetition, getParentheticalRuns, isLikelyGrokInlineLoop, trimGrokInlineLoop, shouldCheckBlockedTaskFollowup } from './chat/pipeline/text-guards';
 export { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGenerationOverride, isGrokGreetingLikeMessage, INVISIBLE_FILLER_RUN, hasRunawayInvisibleTail, stripInvisibleFillerRuns, trimGrokRunawayRepetition, getParentheticalRuns, isLikelyGrokInlineLoop, trimGrokInlineLoop, shouldCheckBlockedTaskFollowup } from './chat/pipeline/text-guards';
-import { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart, configureGoalRunnerDependencies } from './chat/pipeline/goal-runner';
+import { startMainChatGoalRunner, continueMainChatGoalAfterUserTurn, resumeMainChatGoalsInterruptedForRestart, configureGoalRunnerDependencies } from './chat/pipeline/goal-runner';
 export { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart } from './chat/pipeline/goal-runner';
 
 import { runInteractiveTurn, configureInteractiveTurnDependencies } from './chat/pipeline/interactive-turn';
@@ -2945,11 +2945,7 @@ async function runAdmittedMainChatTurn({
       }
     }
     setModelBusy(false); // release busy guard — cron scheduler may now run
-    const goalAfterUserTurn = snapshotMainChatGoal(resolvedSessionId);
-    if (goalAfterUserTurn?.status === 'active') {
-      const resumeTimer = setTimeout(() => startMainChatGoalRunner(resolvedSessionId, 'post_user_turn'), 450);
-      resumeTimer.unref?.();
-    }
+    continueMainChatGoalAfterUserTurn(resolvedSessionId);
     if (res && !res.destroyed && !res.writableEnded) res.end();
   }
   return abortSignal.aborted ? 'aborted' : modelUnavailable ? 'not_started' : plannedRunFailed ? 'failed' : 'finished';

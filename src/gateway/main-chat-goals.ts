@@ -1,6 +1,9 @@
 import { randomUUID } from 'crypto';
 import { getConfig } from '../config/config';
 import { getOllamaClient } from '../agents/ollama-client';
+import { parseProviderModelRef } from '../agents/model-routing';
+import { buildProviderById } from '../providers/factory';
+import type { LLMProvider } from '../providers/LLMProvider';
 import { getDevSourceEditContinuation, getLatestPendingDevSourceEditContinuation } from './dev-source-approvals';
 import { getCoordinatedDevEdit } from './dev-edit-coordinator';
 import {
@@ -51,6 +54,8 @@ export interface MainChatGoalPolicy {
   maxIterations: number;
   maxNoProgressTurns: number;
   completionVerificationEnabled: boolean;
+  verifierModel: string;
+  verifierReasoning: string;
   permissions: {
     approvalMode: 'normal' | 'never';
     hardDenyEnabled: boolean;
@@ -195,6 +200,8 @@ export function resolveMainChatGoalPolicy(): MainChatGoalPolicy {
     maxIterations: Number.isFinite(maxIterationsRaw) ? Math.max(1, Math.min(500, Math.floor(maxIterationsRaw))) : 100,
     maxNoProgressTurns: Number.isFinite(maxNoProgressRaw) ? Math.max(1, Math.min(50, Math.floor(maxNoProgressRaw))) : 8,
     completionVerificationEnabled: cfg.completionVerificationEnabled !== false,
+    verifierModel: String(cfg.verifierModel || '').trim(),
+    verifierReasoning: String(cfg.verifierReasoning || '').trim(),
     permissions: {
       approvalMode: cfg?.permissions?.approvalMode === 'normal' ? 'normal' : 'never',
       hardDenyEnabled: cfg?.permissions?.hardDenyEnabled !== false,
@@ -242,6 +249,14 @@ function resolveLiveMainChatModelRef(): string {
   const provider = String(cfg?.llm?.provider || '').trim();
   const model = String(cfg?.llm?.providers?.[provider]?.model || cfg?.models?.primary || '').trim();
   return provider && model ? `${provider}/${model}` : model;
+}
+
+/** The model picked for a Goal support job ("provider/model"), or the main chat's model when none is set. */
+export function resolveGoalSupportRoute(modelRef: string): { model: string; provider?: LLMProvider } | null {
+  const ref = modelRef || resolveLiveMainChatModelRef();
+  const route = parseProviderModelRef(ref);
+  if (!route) return ref ? { model: ref } : null;
+  return { model: route.model, ...(modelRef ? { provider: buildProviderById(route.providerId) } : {}) };
 }
 
 function cloneGoal(goal: MainChatGoalState): MainChatGoalState {
@@ -342,6 +357,8 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
           goal: revised,
           requirementsLedger: goal.requirementsLedger?.map(item => item.source === 'initial_goal' ? { ...item, text: revised, at: now } : item),
           lastReason: 'Objective revised by user.',
+          completionRejections: 0,
+          lastMissingAcceptanceCriteria: [],
           nextStepDirective: 'Recheck the plan and saved evidence against the revised objective before continuing. Do not repeat completed actions.',
         } : {}),
         consecutiveNoProgressTurns: source === 'startup' ? goal.consecutiveNoProgressTurns : 0,
@@ -517,6 +534,10 @@ function parseGoalJsonCandidate(candidate: string): any | null {
     }
   } catch {}
   return null;
+}
+
+export function parseGoalSupportJson(raw: string): any | null {
+  return extractJsonObject(stripThink(raw));
 }
 
 function extractJsonObject(raw: string): any | null {
@@ -705,7 +726,7 @@ export async function maybeSummarizeMainChatGoal(sessionId: string): Promise<Mai
         temperature: 0.1,
         num_ctx: 8192,
         num_predict: Math.max(500, Math.min(1600, policy.summaryMaxWords * 3)),
-        ...(policy.compactionModel || resolveLiveMainChatModelRef() ? { model: policy.compactionModel || resolveLiveMainChatModelRef() } : {}),
+        ...(resolveGoalSupportRoute(policy.compactionModel) || {}),
         ...(policy.compactionReasoning ? { think: policy.compactionReasoning as any } : {}),
         usageContext: { sessionId, agentId: 'main_chat_goal_compactor' },
       },
@@ -791,7 +812,14 @@ export function buildMainChatGoalContinuationPrompt(goal: MainChatGoalState): st
     'You are operating inside an active Goal. Own the objective end to end.',
     'Do not ask the user for confirmation, permission, preferences, or next steps when the existing request and available context are enough to proceed. Make reasonable in-scope assumptions, use the available tools, revise your approach when necessary, and finish every requested part with concrete verification.',
     'Do not stop at partial progress, a plan, an edit, a build, a successful command, or a restart acknowledgement. Continue until the complete requested outcome is implemented and verified.',
-    'Check the objective and user amendments against actual results. Wait for required checks and workers; a pending result is not a pass or a blocker. Call complete_goal only after reviewing the results, with a note and steps_taken citing verification. Prose alone does not close the Goal.',
+    'Keep the full objective. Do not swap it for a smaller, safer or easier version because that is what already works.',
+    'Before calling complete_goal, audit the work. Treat the Goal as unfinished until the evidence proves otherwise:',
+    '- List every concrete thing the user asked for: each feature, numbered item, file, check and later change of scope.',
+    '- For each one, look at the current state itself (file, command output, running app, screenshot, PR state). Do not rely on memory of earlier turns, effort spent, or a plan step being ticked.',
+    '- A passing test or build proves only what it covers. Match the check to the claim.',
+    '- Anything missing, partial, untested or uncertain is not done. Keep working on it.',
+    'Wait for required checks and workers; a pending result is not a pass or a blocker. Then call complete_goal with a note and steps_taken that name the evidence for each requested item, and say plainly what you could not verify. Prose alone does not close the Goal.',
+    ...(goal.completionRejections && goal.lastMissingAcceptanceCriteria?.length ? [`An independent check refused your last complete_goal. Finish or disprove each open item before calling it again:\n${goal.lastMissingAcceptanceCriteria.map(item => `- ${oneLine(item, 400)}`).join('\n')}`] : []),
     ...(goal.consecutiveNoProgressTurns ? ['The previous turn made no measurable tool progress. Take a concrete next action now. Check receipts before retrying uncertain actions, change approach after a failure, or close the Goal if already verified.'] : []),
     'The declared plan is progress tracking, not a completion authority. If the objective is complete, call complete_goal even when plan items are stale, overly broad, or still marked open; owner completion supersedes that bookkeeping.',
     'A finished, verified, ready-to-use deliverable may be completed with clearly documented user activation or physical handoff steps when Prometheus cannot perform those steps itself. Do not use block_goal for that handoff unless the user explicitly made live activation or physical-device verification a required acceptance criterion.',
@@ -801,7 +829,9 @@ export function buildMainChatGoalContinuationPrompt(goal: MainChatGoalState): st
     'Goal:',
     goal.goal,
     '',
-    'Durable acceptance requirements and user amendments:',
+    `Progress: ${goal.turnsUsed} Goal turn(s) finished, ${Math.round(Math.max(0, Date.now() - goalStartTime(goal, Date.now()) - elapsedPauseMs(goal, Date.now())) / 60_000)} minutes of active time.`,
+    '',
+    'What the user has said since starting this Goal (oldest first; the latest message wins). Changes to scope or direction are binding. Questions, status checks and "continue" are not requirements:',
     formatGoalRequirements(goal),
     '',
     planInstruction,
@@ -901,8 +931,8 @@ export function applyMainChatGoalOutcome(
       const finalized = finalizePause(goal, now);
       return {
         ...goal,
-        ...judgeDiagnostics,
         ...finalized,
+        ...judgeDiagnostics,
         status: 'done',
         turnsUsed: nextTurnsUsed,
         lastTurnAt: now,
@@ -923,8 +953,8 @@ export function applyMainChatGoalOutcome(
       const finalized = finalizePause(goal, now);
       return {
         ...goal,
-        ...judgeDiagnostics,
         ...finalized,
+        ...judgeDiagnostics,
         status: 'blocked',
         turnsUsed: nextTurnsUsed,
         lastTurnAt: now,
@@ -994,6 +1024,22 @@ export function applyMainChatGoalOutcome(
 export interface MainChatGoalCompletionAttempt {
   note: string;
   stepsTaken: string[];
+  /** Points the independent check still disputed when the closeout was accepted anyway. */
+  openConcerns?: string[];
+}
+
+/** The independent check refused a closeout. The Goal stays active and remembers what is still open. */
+export function recordMainChatGoalCheckRejection(sessionId: string, expectedGoalId: string, missing: string[], reason: string): MainChatGoalState | null {
+  return updateMainChatGoal(sessionId, (goal) => {
+    if (!goal || goal.id !== expectedGoalId || goal.status !== 'active') return goal;
+    return {
+      ...goal,
+      completionRejections: (goal.completionRejections || 0) + 1,
+      lastMissingAcceptanceCriteria: missing,
+      lastReason: `Goal check found unfinished work: ${oneLine(reason || missing.join('; '), 500)}`,
+      updatedAt: Date.now(),
+    };
+  });
 }
 
 export async function completeMainChatGoalFromOwner(
@@ -1012,9 +1058,8 @@ export async function completeMainChatGoalFromOwner(
     };
     return { accepted: false, goal: current, verification };
   }
-  // Prometheus owns the Goal and explicitly called complete_goal after the
-  // handler's deterministic evidence checks. Do not send that decision to a
-  // second LLM; persist the owner's closeout directly.
+  // The complete_goal handler has already run its checks (goal-completion-check.ts).
+  // This only persists the accepted closeout.
   const verification: MainChatGoalOutcome = {
     status: 'done',
     reason: attempt.note,
@@ -1025,7 +1070,7 @@ export async function completeMainChatGoalFromOwner(
     evidence: attempt.stepsTaken.map((item) => `Step taken: ${item}`),
     unresolvedIssues: [],
     missingAcceptanceCriteria: [],
-    verificationGaps: [],
+    verificationGaps: attempt.openConcerns || [],
   };
   const ownerPlan = findResumableGoalTurnPlan(current);
   const appliedGoal = applyMainChatGoalOutcome(sessionId, expectedGoalId, verification);
@@ -1180,6 +1225,8 @@ export function recordMainChatGoalContinuationBoundary(
         : `Continuation boundary passed with ${input.meaningfulToolCalls} measurable tool action(s).`,
       iterations: rows.slice(-100),
       consecutiveRuntimeFailures: 0,
+      // Recovery and revision notes are for the next working turn only.
+      nextStepDirective: stalled ? current.nextStepDirective : undefined,
       updatedAt: now,
     };
   });
@@ -1435,9 +1482,42 @@ export function recordMainChatGoalRequirement(sessionId: string, text: string, s
   });
 }
 
-function formatGoalRequirements(goal: MainChatGoalState, max = 20): string {
-  const rows = Array.isArray(goal.requirementsLedger) ? goal.requirementsLedger.slice(-max) : [];
-  return rows.length ? rows.map((item, index) => `${index + 1}. ${oneLine(item.text, 500)}${item.source ? ` (${item.source})` : ''}`).join('\n') : '(none recorded)';
+export function formatGoalRequirements(goal: MainChatGoalState, max = 20): string {
+  // The objective is always printed in full above this list.
+  const rows = (Array.isArray(goal.requirementsLedger) ? goal.requirementsLedger : []).filter(item => item.source !== 'initial_goal').slice(-max);
+  return rows.length ? rows.map((item, index) => `${index + 1}. ${oneLine(item.text, 900)}`).join('\n') : '(nothing yet)';
+}
+
+/** What an ordinary user turn needs to know about this chat's Goal. The Goal loop has its own prompt. */
+export function buildMainChatGoalUserTurnContext(goal: MainChatGoalState | null): string {
+  if (!goal || !['active', 'restarting', 'paused', 'blocked'].includes(goal.status)) return '';
+  const continues = goal.status === 'active' || canReviveInterruptedMainChatGoal(goal);
+  const steps = (findResumableGoalTurnPlan(goal)?.steps || []).slice(0, 12);
+  const why = oneLine(goal.blockedReason || goal.pausedReason || '', 400);
+  return [
+    '[ACTIVE GOAL]',
+    `The user started a Goal in this chat with /goal. Status: ${continues ? 'active' : goal.status}, ${goal.turnsUsed} Goal turn(s) finished.${!continues && why ? ` Reason: ${why}` : ''}`,
+    `Goal: ${oneLine(goal.goal, 1500)}`,
+    steps.length ? `Plan:\n${steps.map(step => `- [${step.status}] ${oneLine(step.text, 200)}`).join('\n')}` : '',
+    continues
+      ? 'Handle the user\'s message now. The Goal continues by itself after this reply, so never ask them to say "continue". If they change what the Goal should deliver, follow the change; their message is saved with the Goal. The Goal can only be closed from its own turns, not from this one.'
+      : 'Handle the user\'s message now. The Goal will not continue by itself. If they want it to keep going, tell them to use Resume on the goal bar or send /goal resume.',
+    '[/ACTIVE GOAL]',
+  ].filter(Boolean).join('\n');
+}
+
+/** Restart recovery without the user: only when allowed, and only for a recent interruption. Older ones need an explicit resume. */
+export function mayAutoResumeAfterRestart(goal: MainChatGoalState | null | undefined): boolean {
+  const policy = resolveMainChatGoalPolicy();
+  // Never `updatedAt`: a new user message moves it.
+  const interruptedAt = Number(goal?.restartCheckpoint?.createdAt || goal?.pauseStartedAt || 0);
+  return policy.enabled && policy.autoResumeOnRestart && canAutomaticallyResumeMainChatGoal(goal)
+    && Date.now() - interruptedAt < 24 * 60 * 60_000;
+}
+
+/** A restart left this Goal waiting for an owner that never came back. */
+export function canReviveInterruptedMainChatGoal(goal: MainChatGoalState | null | undefined): boolean {
+  return goal?.status === 'restarting' && mayAutoResumeAfterRestart(goal);
 }
 
 export function finalizeMainChatGoalCrashRecovery(

@@ -19,7 +19,7 @@ import { autoAttachChatInputResources, redactResourceText } from '../../../resou
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
-import { buildMainChatGoalCompletionReport, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
+import { buildMainChatGoalCompletionReport, buildMainChatGoalUserTurnContext, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { runWithInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { findBlockedTaskForSession, buildBlockedTaskStatusMessage, tryHandleBlockedTaskFollowup } from '../../../tasks/task-router';
@@ -679,7 +679,8 @@ export async function runInteractiveTurn(
   })();
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
-  const mergedCallerContext = [originCtx, callerContext, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
+  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -760,7 +761,8 @@ export async function runInteractiveTurn(
   // Preserve every substantive user steer while a goal is active outside of
   // compactable transcript history.  This includes amendments that arrive
   // during the short restart/runner gaps.
-  if (!isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
+  // Timers, thread replies and other chats arrive on the system channel: not the user's words.
+  if (turnOrigin.channel !== 'system' && !isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
     const activeGoal = snapshotMainChatGoal(sessionId);
     if (activeGoal && ['active', 'restarting', 'paused'].includes(String(activeGoal.status || ''))) {
       const amended = recordMainChatGoalRequirement(sessionId, message, 'user_message');

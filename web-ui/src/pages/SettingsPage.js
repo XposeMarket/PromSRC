@@ -2341,6 +2341,9 @@ async function loadSessionCompactionSettings() {
     if (wordsEl) wordsEl.value = String(Number(s.rollingCompactionSummaryMaxWords) || 900);
     if (modelEl) modelEl.value = String(s.rollingCompactionModel || '');
     await applyGoalRoutingToForm('compactor', s?.mainChatGoals?.compactionModel || '', s?.mainChatGoals?.compactionReasoning || '');
+    await applyGoalRoutingToForm('verifier', s?.mainChatGoals?.verifierModel || '', s?.mainChatGoals?.verifierReasoning || '');
+    const goalCheckEl = document.getElementById('goal-verifier-enabled');
+    if (goalCheckEl) goalCheckEl.checked = s?.mainChatGoals?.completionVerificationEnabled !== false;
     window._contextSelection = s.contextProfile ? { profile: s.contextProfile, budget: s.contextBudget || {} } : null;
     const contextWrap = document.getElementById('settings-context-budget-summary');
     if (contextWrap) {
@@ -5267,6 +5270,9 @@ function buildSessionSettingsPayload() {
     mainChatGoals: {
       compactionModel: goalRoute('compactor'),
       compactionReasoning: getSettingsValue('goal-compactor-reasoning').trim(),
+      completionVerificationEnabled: document.getElementById('goal-verifier-enabled')?.checked !== false,
+      verifierModel: goalRoute('verifier'),
+      verifierReasoning: getSettingsValue('goal-verifier-reasoning').trim(),
     },
   };
 }

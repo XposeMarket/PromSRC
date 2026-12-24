@@ -76,7 +76,8 @@ import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirro
 import { BackgroundTaskRunner } from '../../../tasks/background-task-runner';
 import { addVoiceWorkgroupWorker, loadVoiceWorkgroup } from '../../../voice/voice-workgroup-store';
 import { decidePostActionObservation, summarizeBrowserObservationState, summarizeDesktopObservationState, type PostActionObservationDecision, type BrowserObservationPageState, type DesktopObservationPacketState } from '../../../observation-policy';
-import { blockMainChatGoalFromOwner, findResumableGoalTurnPlan, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
+import { blockMainChatGoalFromOwner, findResumableGoalTurnPlan, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner, recordMainChatGoalCheckRejection } from '../../../main-chat-goals';
+import { checkMainChatGoalCompletion, MAX_GOAL_CHECK_REJECTIONS } from '../../../goal-completion-check';
 import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { canExecuteToolCallsInParallel, executeToolCallsInParallel, findRepeatedToolCalls, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
@@ -413,7 +414,8 @@ export async function handleChatUntraced(
       && live.id === goalOwner?.id && live.goal === goalOwner.goal;
   };
   let goalLifecycleClosed = false;
-  const goalPlanReminder = 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
+  // complete_goal and block_goal exist only on the Goal's own turns.
+  const goalPlanReminder = !isHandleChatGoalContinuation ? 'Finish the active step, then answer the user. The Goal continues by itself after this reply.' : 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
   const handleChatGoalPolicy = isHandleChatGoalContinuation ? resolveMainChatGoalPolicy() : null;
   const handleChatGoalExecutionPolicy = isHandleChatGoalContinuation ? {
     mode: 'goal_autonomous' as const,
@@ -820,7 +822,7 @@ export async function handleChatUntraced(
     type: 'function',
     function: {
       name: 'complete_goal',
-      description: 'Close the Goal only after checking every requested outcome and amendment against actual results. Call separately after reviewing required tool and worker results. Include verification in steps_taken. Stale plan bookkeeping does not prevent completion. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
+      description: 'Close the Goal only after checking every requested outcome and amendment against actual results. Call separately after reviewing required tool and worker results. Include verification in steps_taken. An independent check reads the closeout and can send it back with what is still missing. Stale plan bookkeeping does not prevent completion. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
       parameters: {
         type: 'object',
         required: ['note', 'steps_taken'],
@@ -5755,13 +5757,34 @@ Do not produce prose. Use the canonical thread tool now.` });
           messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: failText });
           continue;
         }
-        sendSSE('info', { message: 'Saving Prometheus Goal completion...' });
+        sendSSE('info', { message: 'Checking the finished work against the Goal...' });
+        const check = await checkMainChatGoalCompletion({
+          sessionId, goal: activeGoal, note, stepsTaken, toolResults: allToolResults,
+          chatRoute: admittedRouteSnapshot ? { model: admittedRouteSnapshot.model, provider: admittedRouteSnapshot.provider } : undefined,
+          signal: (abortSignal as any)?.signal,
+        });
+        // The check takes a moment: the user may have stopped or revised the Goal meanwhile.
+        const refusal = !ownsGoal() ? 'The Goal changed while the finished work was being checked. Do not close it.'
+          : check.verdict === 'fail' && (activeGoal.completionRejections || 0) < MAX_GOAL_CHECK_REJECTIONS
+            ? `Goal not closed. An independent check found unfinished work:\n${check.missing.map((item) => `- ${item}`).join('\n')}\nFinish each item, or show concrete evidence that it is already done, then call complete_goal again.` : '';
+        if (refusal) {
+          if (ownsGoal()) {
+            recordMainChatGoalCheckRejection(sessionId, activeGoal.id, check.missing, check.reason);
+            broadcastMainChatGoalState(sessionId, 'completion_refused', { message: 'Goal check found unfinished work. Continuing.' });
+          }
+          allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, refusal, true));
+          sendSSE('tool_result', { action: toolName, result: refusal, error: true, stepNum: allToolResults.length });
+          messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: refusal });
+          continue;
+        }
+        const openConcerns = check.verdict === 'fail' ? check.missing : [];
         const completion = await completeMainChatGoalFromOwner(sessionId, activeGoal.id, {
           note,
           stepsTaken,
+          openConcerns,
         });
         const resultText = completion.accepted
-          ? `Goal completed by Prometheus. ${completion.verification.reason}`
+          ? `Goal completed by Prometheus. ${completion.verification.reason}${openConcerns.length ? `\nThe independent check still disputes these points. Tell the user about them plainly in your final reply:\n${openConcerns.map((item) => `- ${item}`).join('\n')}` : ''}`
           : `Goal completion could not be saved because the active Goal changed. ${completion.verification.reason}`;
         allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, resultText, !completion.accepted));
         sendSSE('tool_result', { action: toolName, result: resultText, error: !completion.accepted, stepNum: allToolResults.length, extra: { accepted: completion.accepted, goal: completion.goal } });
@@ -5844,7 +5867,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         allToolResults.push(makeInstrumentedToolResult(toolName, planArgs, planSummary, false));
         sendSSE('tool_result', { action: toolName, result: planSummary, error: false, stepNum: allToolResults.length });
         const planActiveBehavior = plannedSteps.length >= 2
-          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn.' + (turnOwnsActiveGoal
+          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn.' + (turnOwnsActiveGoal && isHandleChatGoalContinuation
             ? ' Once the Goal objective is verified, call complete_goal with the note and steps_taken even if stale plan items remain. Use block_goal only for genuine blockers after exhausting safe alternatives.'
             : ' Finish only after every step is complete.')
           : '';

@@ -4954,6 +4954,19 @@
                 <option value="">provider default</option>
               </select>
             </div>
+            <div>
+              <div data-settings-icon-label="eye" style="font-size:11px;color:var(--muted);margin-bottom:4px">Goal check</div>
+              <input id="goal-verifier-enabled" type="checkbox" aria-label="Check goals before they close" checked>
+              <select id="goal-verifier-prov" class="settings-input" style="width:100%;margin-bottom:4px" onchange="goalRoutingProviderChange('verifier')">
+                <option value="">use current main chat</option>
+              </select>
+              <select id="goal-verifier-model" class="settings-input" style="width:100%;margin-bottom:4px" onchange="syncGoalRoutingReasoning('verifier')">
+                <option value="">select provider first</option>
+              </select>
+              <select id="goal-verifier-reasoning" class="settings-input" style="width:100%">
+                <option value="">provider default</option>
+              </select>
+            </div>
           </div>
 
 

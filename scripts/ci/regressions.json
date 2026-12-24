@@ -261,6 +261,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify a Goal closeout gets one independent check that can never trap the Goal",
+      "run": "npm run test:goal-completion-check",
+      "seconds": 15
+    },
+    {
       "name": "Verify durable main-chat goal user stop",
       "run": "npm run test:goal-stop-recovery",
       "seconds": 1

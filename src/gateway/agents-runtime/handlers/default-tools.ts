@@ -968,12 +968,13 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 'coordinator',
                 'background_spawn',
                 'goal_compactor',
+                'goal_verifier',
               ];
               if (!VALID_TYPES.includes(agentType)) {
                 return { name, args, result: `ERROR: Invalid agent_type "${agentType}". Valid values: ${VALID_TYPES.join(', ')}`, error: true };
               }
-              const isGoalSupportRoute = agentType === 'goal_compactor';
-              const goalPrefix = 'compaction';
+              const isGoalSupportRoute = agentType === 'goal_compactor' || agentType === 'goal_verifier';
+              const goalPrefix = agentType === 'goal_verifier' ? 'verifier' : 'compaction';
               const endpoint = isGoalSupportRoute ? '/api/settings/session' : '/api/settings/agent-model-defaults';
               const payload = isGoalSupportRoute
                 ? { mainChatGoals: {
@@ -1097,6 +1098,12 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                   model: cfg2.session?.mainChatGoals?.compactionModel || null,
                   reasoning_effort: cfg2.session?.mainChatGoals?.compactionReasoning || null,
                   fallback: 'current_primary',
+                },
+                verifier: {
+                  enabled: cfg2.session?.mainChatGoals?.completionVerificationEnabled !== false,
+                  model: cfg2.session?.mainChatGoals?.verifierModel || null,
+                  reasoning_effort: cfg2.session?.mainChatGoals?.verifierReasoning || null,
+                  fallback: 'chat_model',
                 },
               },
               individual_agent_overrides: agents,
