@@ -855,7 +855,8 @@
       "name": "Verify web-ui build id ignores npm script changes",
       "needs": ["web-ui"],
       "run": "npm run test:webui-build-id-stability",
-      "seconds": 4
+      "seconds": 4,
+      "alone": true
     },
     {
       "name": "Verify complete mediation across execution paths",

@@ -115,6 +115,12 @@ const escapeData = (value) => String(value).replace(/%/g, '%25').replace(/\r/g, 
 const activeChildren = new Set();
 let interrupted = null;
 
+/** Stops every running command; nothing new starts afterwards. */
+export function interruptSuite(signal) {
+  interrupted = signal;
+  for (const child of activeChildren) killTree(child);
+}
+
 function killTree(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
@@ -212,6 +218,7 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
         const held = { write: (chunk) => { chunks.push(String(chunk)); return true; } };
         const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-'));
         const outcome = await runItem(entry.name, entry, { out: held, err: held, env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still held by a leftover process: only temp files */ }
         if (!outcome.ok) { failedTogether.set(entry, outcome); continue; }
         passedTogether.add(entry);
         results.push({ name: entry.name, status: 'passed', seconds: outcome.seconds, estimate: entry.seconds, detail: '' });
@@ -222,14 +229,15 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
 
   for (const entry of entries) {
     if (passedTogether.has(entry)) continue;
+    let blockedBy = null;
+    for (const need of entry.needs || []) {
+      if (interrupted) break;
+      if (!setupState.has(need)) await runSetup(need);
+      if (!setupState.get(need).ok && !blockedBy) blockedBy = need;
+    }
     if (interrupted) {
       results.push({ name: entry.name, status: 'not run', seconds: 0, detail: `interrupted by ${interrupted}` });
       continue;
-    }
-    let blockedBy = null;
-    for (const need of entry.needs || []) {
-      if (!setupState.has(need)) await runSetup(need);
-      if (!setupState.get(need).ok && !blockedBy) blockedBy = need;
     }
     if (blockedBy) {
       const detail = `not run because setup "${blockedBy}" failed`;
@@ -421,7 +429,7 @@ export async function main(argv) {
     console.error(usage());
     return 2;
   }
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { interrupted = signal; for (const child of activeChildren) killTree(child); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => interruptSuite(signal));
   const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady, jobs: args.jobs });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);

@@ -162,7 +162,7 @@ try {
       // Fails while another process holds the file, passes alone.
       { name: 'only alone', run: `node -e "const f=require('fs');if(f.existsSync('busy'))process.exit(1)"` },
       { name: 'holds busy', run: `node -e "const f=require('fs');f.writeFileSync('busy','');setTimeout(()=>f.rmSync('busy'),1500)"`, seconds: 50 },
-      { name: 'marked alone', run: `node -e "if(require('fs').existsSync('busy'))process.exit(1)"`, alone: true, seconds: 40 },
+      { name: 'marked alone', run: `node -e "const f=require('fs');f.appendFileSync('alone-runs','x');if(f.existsSync('busy'))process.exit(1)"`, alone: true, seconds: 40 },
     ],
   });
   fs.writeFileSync(path.join(temp, 'busy'), '');
@@ -172,11 +172,31 @@ try {
   assert.equal(parallel.results.length, together.regressions.length + 2, 'every regression and setup reported exactly once');
   assert.equal(parallelStatus['only alone'], 'passed');
   assert.equal(parallelStatus['marked alone'], 'passed');
+  assert.equal(fs.readFileSync(path.join(temp, 'alone-runs'), 'utf8'), 'x', 'an alone entry runs once, after the others');
+  assert.doesNotMatch(lines.join(''), /only when run alone[^\n]*marked alone/);
   assert.match(lines.join(''), /[Pp]assed only when run alone.*only alone/, 'a pass that needed a second run is reported');
   assert.equal(summarize(parallel).verdict, 'FAIL', 'real failures still fail');
   assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x', alone: 'yes' }] }), /alone must be true/);
   await assert.rejects(main(['--shard', '1/5', '--jobs', '0']), /--jobs expects/);
   ok('running side by side reports the same failures and repeats a failed regression alone');
+
+  // An interrupt during the first of two setups starts neither the second one nor the entry. Own
+  // process per case, because an interrupt is final for the process that received it.
+  const runner = JSON.stringify(new URL('./ci/run-regressions.mjs', import.meta.url).href);
+  for (const [label, jobs, alone] of [['serial', 1, false], ['side by side', 2, false], ['alone', 2, true]]) {
+    const script = `import fs from 'node:fs';
+      const { runSuite, interruptSuite } = await import(${runner});
+      const setups = { one: { run: 'node -e "require(\\'fs\\').writeFileSync(\\'one\\',\\'\\');setTimeout(()=>{},60000)"' }, two: { run: 'node -e "require(\\'fs\\').writeFileSync(\\'two\\',\\'\\')"' } };
+      const entries = [{ name: 'a', run: 'node -e "require(\\'fs\\').writeFileSync(\\'entry\\',\\'\\')"', needs: ['one', 'two']${alone ? ', alone: true' : ''} }];
+      const poll = setInterval(() => { if (fs.existsSync('one')) { clearInterval(poll); interruptSuite('SIGTERM'); } }, 50);
+      const quiet = { write: () => true };
+      const run = await runSuite({ manifest: { setups, regressions: entries }, entries, jobs: ${jobs}, cwd: process.cwd(), out: quiet, err: quiet });
+      console.log(JSON.stringify({ status: run.results.at(-1).status, two: fs.existsSync('two'), entry: fs.existsSync('entry') }));`;
+    const dir = fs.mkdtempSync(path.join(temp, 'interrupt-'));
+    const result = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+    assert.deepEqual(JSON.parse(result), { status: 'not run', two: false, entry: false }, `${label}: nothing starts after an interrupt`);
+  }
+  ok('an interrupt during a setup starts no further setup or regression');
 
   const timings = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`regression "${i}" ${'x'.repeat(60)}`, i]));
   const notes = timingNotes(timings);
