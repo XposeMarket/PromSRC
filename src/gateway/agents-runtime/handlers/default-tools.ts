@@ -52,7 +52,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const serverId = parts[1];
             const toolName = parts.slice(2).join('__');
             try {
-              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {});
+              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
               const text = mcpResult.content
                 .map((c: any) => c.text || c.data || '')
                 .join('\n')
@@ -598,6 +598,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 id,
                 name: args.name || id,
                 enabled: args.enabled !== false,
+                toolTimeoutSec: args.toolTimeoutSec,
                 transport: args.transport || args.type || 'stdio',
                 command: args.command,
                 args: args.args,
