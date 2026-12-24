@@ -123,6 +123,17 @@ async function main() {
     assert.strictEqual(built[0].author.role, 'system');
     assert.strictEqual(built[0].metadata.is_visually_hidden_from_conversation, true);
     assert.match(built[0].content.parts[0], /SYS/);
+    // A restriction in the middle must not disappear when the system prompt grows.
+    const policy = `${'a'.repeat(35_000)}\nAsk before publishing.\n${'b'.repeat(45_000)}`;
+    for (const bridge of [false, true]) {
+      const [system] = buildChatGPTWebMessages([
+        { role: 'system', content: 'Identity' },
+        { role: 'system', content: policy },
+        { role: 'user', content: 'Continue.' },
+      ], bridge);
+      assert.ok(system.content.parts[0].startsWith(`Identity\n\n${policy}\n\n[PROMETHEUS BRIDGE]`),
+        'preserve the complete system policy before the bridge note');
+    }
     assert.match(built[0].content.parts[0], /"Prometheus" connector \(app\) is attached/);
     const withPath = buildChatGPTWebMessages([{ role: 'user', content: 'hi' }], { id: 'asdk_app_x', name: 'Prometheus', linkId: 'link_y' });
     assert.match(withPath[0].content.parts[0], /path "\/Prometheus\/link_y\/<tool_name>"/, 'system note tells ChatGPT the connector tool path');
