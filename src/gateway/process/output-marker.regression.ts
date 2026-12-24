@@ -41,6 +41,24 @@ async function main(): Promise<void> {
     const wrote = await run({ action: 'run', command: 'echo done > written.txt', timeout_ms: 20000 });
     assert.ok(!wrote.error, wrote.result);
     assert.ok(fs.existsSync(path.join(workspace, 'written.txt')));
+
+    // Writing by relative path stays inside the same boundary as an absolute one.
+    const { createWorkspaceHelpers } = await import('../agents-runtime/workspace-helpers');
+    const helpers = createWorkspaceHelpers({ name: 'run_command', args: {}, workspacePath: workspace, deps: {}, sessionId: 'output-marker-regression', updateArgs() {} } as any);
+    const boundary = (text: string) => helpers.analyzeRunCommandBoundary(text, workspace);
+    for (const text of ['echo done > notes.txt', 'npm test > out/log.txt 2>&1', 'cmd /c "echo a: b" > a.txt', 'node -e "fs.writeFileSync(\'x.txt\', \'a\\nb\') // done"', 'git diff main..HEAD > a.diff', 'cat ../readme.md']) {
+      assert.equal(boundary(text).requiresExplicitApproval, false, text);
+    }
+    for (const text of ['echo done > ../outside.txt', 'node -e "fs.writeFileSync(\'../outside.txt\', \'x\')"', 'cd .. && echo done > outside.txt', 'Set-Content -Path ../outside.txt -Value x', 'cp notes.txt ~/outside.txt']) {
+      assert.equal(boundary(text).requiresExplicitApproval, true, text);
+      assert.ok(!boundary(text).blocked, text);
+    }
+    fs.mkdirSync(path.join(workspace, 'private'));
+    (getConfig().getConfig() as any).tools.permissions.files = { blocked_paths: [path.join(workspace, 'private')] };
+    const refused = await run({ action: 'run', command: 'echo done > private/secret.txt', timeout_ms: 20000 });
+    assert.equal(refused.error, true);
+    assert.match(refused.result, /blocked path/);
+    assert.ok(!fs.existsSync(path.join(workspace, 'private', 'secret.txt')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
