@@ -34,6 +34,7 @@ const teamAgentExecutor = read('src/gateway/agents-runtime/capabilities/team-age
 const backgroundTrace = read('src/gateway/tasks/background-agent-trace.ts');
 const backgroundRunner = read('src/gateway/tasks/background-task-runner.ts');
 const teamCoordinator = read('src/gateway/teams/team-coordinator.ts');
+const teamTurnTracker = read('src/gateway/teams/team-turn-tracker.ts');
 
 assert.match(
   subagents,
@@ -232,7 +233,8 @@ assert.match(backgroundTrace, /eventType === 'token_narration_boundary'[\s\S]{0,
 assert.match(backgroundTrace, /if \(explicitlyPrivateReasoning\) return null/, 'spawned/background agents must drop explicitly private reasoning');
 assert.match(backgroundTrace, /if \(isReasoningSummary\)[\s\S]{0,320}source: 'reasoning_summary',\s*visibility: 'summary'/, 'summary packets must stay on the distinct summary channel, never commentary');
 assert.match(backgroundRunner, /event === 'token_narration_boundary'[\s\S]{0,420}appendJournal\(taskId,[\s\S]{0,120}type: 'reasoning'/, 'task agents must journal actual commentary boundaries for recovery');
-assert.match(teamCoordinator, /event === 'token_narration_boundary'[\s\S]{0,300}'preamble'/, 'team managers must persist commentary preambles');
-assert.match(teamMemberRoom, /event === 'token_narration_boundary'[\s\S]{0,300}'preamble'/, 'team members must persist commentary preambles');
+assert.match(teamTurnTracker, /event === 'token_narration_boundary'[\s\S]{0,300}'preamble'/, 'team turns must persist commentary preambles');
+assert.match(teamCoordinator, /captureTeamStreamEvent\(tracker, event, data\)/, 'team managers must record turns through the shared tracker');
+assert.match(teamMemberRoom, /captureTeamStreamEvent\(tracker, event, data\)/, 'team members must record turns through the shared tracker');
 
 console.log('desktop subagent/team/side composer contract: visible surfaces reuse the real main composer DOM without duplicate main ids');

@@ -9,6 +9,8 @@ import { mobileCameraRuntimeContextText, buildRealtimeVoiceAgentInstructions, bu
 import { router, storageAwareStatus, _skillsManager } from './dependencies';
 import { capturePersonalityContextSnapshot } from '../../../prompt-context.js';
 import { getConfig } from '../../../../config/config.js';
+import { XAI_REALTIME_VOICE_IDS } from '../../../voice/voice-provider-registry';
+export { XAI_REALTIME_VOICE_IDS } from '../../../voice/voice-provider-registry';
 
 
 // ============================================================================
@@ -29,15 +31,6 @@ export const XAI_REALTIME_WS_BASE = process.env.XAI_REALTIME_WS_URL || 'wss://ap
 export const DEFAULT_XAI_REALTIME_MODEL = process.env.XAI_REALTIME_MODEL || 'grok-voice-latest';
 export const DEFAULT_XAI_REALTIME_VOICE = process.env.XAI_REALTIME_VOICE || 'eve';
 export const XAI_REALTIME_USER_AGENT = process.env.XAI_TTS_USER_AGENT || 'Hermes-Agent/0.14.0';
-// Built-in xAI voices. The API's /v1/tts/voices endpoint is the source of
-// truth for custom/team voices; keep the current built-in roster here so the
-// picker still works immediately for connected OAuth accounts.
-export const XAI_REALTIME_VOICE_IDS = [
-  'carina', 'zagan', 'helix', 'orion', 'luna', 'iris', 'altair', 'zenith',
-  'perseus', 'helios', 'lux', 'kepler', 'rigel', 'cosmo', 'celeste', 'ursa',
-  'sirius', 'lumen', 'castor', 'naksh', 'atlas',
-  'eve', 'ara', 'rex', 'sal', 'leo',
-];
 
 export type XaiRealtimeAuthCandidate = { token: string; auth: 'xai_oauth' | 'api_key'; accountId?: string; label: string };
 

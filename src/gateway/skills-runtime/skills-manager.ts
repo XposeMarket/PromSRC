@@ -59,6 +59,7 @@ import {
   auditSkillImport,
   type SkillImportAudit,
 } from './skill-import-auditor';
+import { SKILL_TRIGGER_STOPWORDS } from '../../skills/trigger-stopwords';
 
 export interface Skill {
   id: string;
@@ -187,11 +188,6 @@ function normalizeSkillMatchText(value: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
-
-const SKILL_TRIGGER_STOPWORDS = new Set([
-  'a', 'an', 'the', 'to', 'for', 'of', 'and', 'or', 'with', 'in', 'on', 'at',
-  'me', 'my', 'our', 'this', 'that', 'please',
-]);
 
 // Pure and called per trigger x per skill on every ranking pass (skill_list,
 // composer routing, curator previews). Skill-side strings are stable across

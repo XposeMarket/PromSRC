@@ -26,7 +26,7 @@ import { ensureScheduleOwnerAgent, ensureScheduleRuntimeForAgent } from './sched
 import { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningOptions } from './schedule-reasoning';
 import { archiveCompletedScheduledJob, deleteArchivedScheduledJob } from './schedule-archive';
 import { readAgentPromptFile } from '../../agents/agent-prompt-file.js';
-import { appendSubagentChatMessage, getSubagentChatHistory } from '../agents-runtime/subagent-chat-store';
+import { appendSubagentChatMessage, getSubagentChatHistory, sanitizeSubagentChatId } from '../agents-runtime/subagent-chat-store';
 import { compactFileChangesCard } from '../agents-runtime/agent-chat-task-file-changes';
 import {
   createTask,
@@ -38,7 +38,6 @@ import {
   appendJournal,
   writeToEvidenceBus,
   mutatePlan,
-  type TaskPlanStep,
 } from '../tasks/task-store';
 import { buildScheduledTaskPlan, finalizeScheduledPlanSteps } from './scheduled-task-plan';
 import {
@@ -60,6 +59,9 @@ import {
   extractPromptRequiredWorkspaceReads,
   normalizeWorkspaceAliasPath,
 } from '../scheduled-output-guard';
+import { normalizeScheduleSkillIds } from './schedule-normalize';
+import { setTaskPlanFromDeclaredSteps, setTaskPlanFromProgress } from '../tasks/task-run-mirror';
+import { SETTLED_TASK_STATUSES } from '../tasks/task-status-groups';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -267,14 +269,6 @@ function buildScheduledRunCompletionScope(job: CronJob): string {
   ].join('\n');
 }
 
-function normalizeScheduleSkillIds(value: any): string[] {
-  return Array.from(new Set(
-    (Array.isArray(value) ? value : [])
-      .map((id: any) => String(id || '').trim())
-      .filter(Boolean)
-  ));
-}
-
 function normalizeScheduleContextRefs(value: any): NonNullable<CronJob['context_refs']> {
   if (!Array.isArray(value)) return [];
   const now = Date.now();
@@ -372,7 +366,6 @@ function finalizeScheduledTaskPlan(taskId: string, success: boolean, notes: stri
 type JobRunStatus = 'ok' | 'success' | 'error';
 
 const TOP_OF_HOUR_STAGGER_MS = 5 * 60 * 1000;
-const TASK_TERMINAL_STATUSES = new Set(['complete', 'failed', 'needs_assistance', 'awaiting_user_input', 'paused', 'stalled']);
 const RUN_HISTORY_COMPACTION_DELAY_MS = 15 * 1000;
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -381,12 +374,8 @@ const runTeamAgentViaChatLazy: typeof import('../teams/team-dispatch-runtime')['
   return runTeamAgentViaChat(...args);
 };
 
-function sanitizeAgentIdForSession(agentId: string): string {
-  return String(agentId || '').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 120) || 'agent';
-}
-
 function getSubagentChatSessionId(agentId: string): string {
-  return `subagent_chat_${sanitizeAgentIdForSession(agentId)}`;
+  return `subagent_chat_${sanitizeSubagentChatId(agentId)}`;
 }
 
 function buildScheduleOwnerCallerContext(agentId: string, agent: any, mainWorkspace: string, artifactWorkspace: string, job: CronJob, taskId: string, runId: string): string {
@@ -456,49 +445,6 @@ function shouldDeliverStandaloneScheduleToMain(job: CronJob, subagentId: string,
 
   const agent = getAgentById(subagentId) as any;
   return agent?.subagentType === 'schedule_owner' && String(agent?.scheduleId || '') === job.id;
-}
-
-function setTaskPlanFromProgress(taskId: string, data: any): void {
-  const items = Array.isArray(data?.items) ? data.items : [];
-  if (!items.length) return;
-  const task = loadTask(taskId);
-  if (!task) return;
-  const toPlanStatus = (status: any): TaskPlanStep['status'] => {
-    const value = String(status || '').toLowerCase();
-    if (value === 'in_progress' || value === 'running') return 'running';
-    if (value === 'done' || value === 'complete') return 'done';
-    if (value === 'failed') return 'failed';
-    if (value === 'skipped') return 'skipped';
-    return 'pending';
-  };
-  task.plan = items.slice(0, task.maxPlanDepth || 20).map((item: any, index: number) => ({
-    index,
-    description: String(item?.text || `Step ${index + 1}`).slice(0, 240),
-    status: toPlanStatus(item?.status),
-  }));
-  const activeIndex = Number(data?.activeIndex);
-  task.currentStepIndex = Number.isFinite(activeIndex) && activeIndex >= 0
-    ? Math.min(activeIndex, Math.max(0, task.plan.length - 1))
-    : task.currentStepIndex;
-  task.lastProgressAt = Date.now();
-  saveTask(task);
-}
-
-function setTaskPlanFromDeclaredSteps(taskId: string, steps: any[]): void {
-  const cleanSteps = Array.isArray(steps)
-    ? steps.map((step) => String(step || '').trim()).filter(Boolean).slice(0, 8)
-    : [];
-  if (!cleanSteps.length) return;
-  const task = loadTask(taskId);
-  if (!task) return;
-  task.plan = cleanSteps.map((description, index) => ({
-    index,
-    description: description.slice(0, 240),
-    status: index === 0 ? 'running' : 'pending',
-  }));
-  task.currentStepIndex = 0;
-  task.lastProgressAt = Date.now();
-  saveTask(task);
 }
 
 const scheduledTaskReasoningBuffers = new Map<string, { text: string; timer: NodeJS.Timeout }>();
@@ -655,7 +601,7 @@ async function waitForTaskTerminal(taskId: string, timeoutMs: number) {
   while (Date.now() < deadline) {
     const task = loadTask(taskId);
     if (!task) return null;
-    if (TASK_TERMINAL_STATUSES.has(String(task.status))) return task;
+    if (SETTLED_TASK_STATUSES.has(String(task.status))) return task;
     await delay(1000);
   }
   return loadTask(taskId);
