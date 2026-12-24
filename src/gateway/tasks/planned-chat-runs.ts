@@ -281,7 +281,7 @@ export class PlannedChatRunStore {
     if (!this.finished.has(runtimeId)) this.known.add(runtimeId);
   }
   /** Reserves destination ordering synchronously: the source read runs inside runtimeId's chain, so a finish() called meanwhile lands after this write. */
-  resume(priorRuntimeId: string, runtimeId: string, sessionId: string, backgroundAgent?: PlannedBackgroundAgent): Promise<void> {
+  resume(priorRuntimeId: string, runtimeId: string, sessionId: string, backgroundAgent?: PlannedBackgroundAgent, assignment?: string): Promise<void> {
     if (this.finished.has(runtimeId)) return Promise.resolve();
     this.writerSessions.set(runtimeId, sessionId);
     return this.enqueue(runtimeId, async () => {
@@ -290,7 +290,10 @@ export class PlannedChatRunStore {
       const payload = { ...prior.runtimeProgress, taskSummary: prior.title };
       const items = this.normalizeProgress(payload);
       if (!items) return;
-      await this.writeProgress(runtimeId, sessionId, payload, items, prior.title, priorRuntimeId, undefined, { originPrompt: prior.originPrompt, activity: prior.activity, items: prior.runtimeProgress.items, backgroundAgent: backgroundAgent || prior.backgroundAgent });
+      // A restarted agent is a new run with its own message; the same agent continuing keeps its first one.
+      const restarted = !!backgroundAgent && !!assignment && prior.backgroundAgent?.id !== backgroundAgent.id;
+      const originPrompt = restarted ? assignment.trim().slice(0, PLANNED_ORIGIN_PROMPT_MAX) : prior.originPrompt;
+      await this.writeProgress(runtimeId, sessionId, payload, items, prior.title, priorRuntimeId, undefined, { originPrompt, activity: prior.activity, items: prior.runtimeProgress.items, backgroundAgent: backgroundAgent || prior.backgroundAgent });
     });
   }
 
@@ -429,8 +432,8 @@ export function recordPlannedChatActivity(runtimeId: string, event: string, data
     if (entry) store().activity(runtimeId, entry);
   } catch (error) { console.warn('[planned-chat] Could not record activity:', error); }
 }
-export function resumePlannedChatRun(priorRuntimeId: string, runtimeId: string, sessionId: string, backgroundAgent?: PlannedBackgroundAgent) {
-  try { void store().resume(priorRuntimeId, runtimeId, sessionId, backgroundAgent).catch(error => console.warn('[planned-chat] Could not link recovery:', error)); }
+export function resumePlannedChatRun(priorRuntimeId: string, runtimeId: string, sessionId: string, backgroundAgent?: PlannedBackgroundAgent, assignment?: string) {
+  try { void store().resume(priorRuntimeId, runtimeId, sessionId, backgroundAgent, assignment).catch(error => console.warn('[planned-chat] Could not link recovery:', error)); }
   catch (error) { console.warn('[planned-chat] Could not link recovery:', error); }
 }
 export function finishPlannedChatRun(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>, attentionMessage?: string, takeover = false) {

@@ -787,7 +787,7 @@ function restoreBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: str
   _bgAgentPlans.delete(sessionId);
   if (!record.plan) return;
   if (record.plan.currentStep < record.plan.steps.length) _bgAgentPlans.set(sessionId, { ...record.plan });
-  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId, planAgent(record));
+  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId, planAgent(record), record.prompt);
   record.planRuntimeId = runtimeId;
 }
 

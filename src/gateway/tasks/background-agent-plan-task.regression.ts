@@ -89,6 +89,10 @@ async function main() {
   assert.equal(moved.status, 'running');
   assert.equal(rowFor(broken.id), undefined, 'the failed card is replaced');
   gate(); await runner.backgroundJoin({ backgroundId: again.id, joinPolicy: 'wait_all' });
+  const restarted = await until(() => { const r = rowFor(again.id); return r && r.status !== 'running' && r; }) as any;
+  const restartedRows = projectTaskTurn(plans.readActivityRun(restarted.runtimeId), sessions.getSession(restarted.sessionId).history).rows;
+  assert.deepEqual(restartedRows.filter((r: any) => r.kind === 'request').map((r: any) => r.text), ['Check'], 'the restarted card shows the restart message');
+  assert.match(restartedRows.at(-1).text, /Restarted answer/);
 
   // A later round with an overlapping prompt shows its own assignment and answer.
   const history = [
