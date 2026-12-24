@@ -91,6 +91,9 @@ from coming back into `dist/`.
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
+| Create or cancel a chat timer | `src/gateway/timers/timer-create.ts` (create, reads the chat), `timer-store.ts` (list, update, cancel; never imports sessions) |
+| Reach the running scheduler | `src/gateway/scheduling/cron-scheduler-instance.ts`, not `cron-scheduler.ts` |
+| Add an import between backend modules | `npx tsx src/import-cycles.regression.ts` fails on a new runtime import cycle and lists the four that remain |
 | Change recovery after restart | `src/gateway/runtime/execution-contract.ts`, `src/gateway/runtime-recovery.ts` |
 
 ## Known structural debt
