@@ -472,13 +472,23 @@ function validateSequence({ window_token, steps }: Fields): string | undefined {
 
 /** Dispatch ordinary wrapper calls, never input primitives or approval grants. */
 export async function runDesktopWindowSequence(args: Fields,
-  dispatch: (tool: string, input: Fields, signal: AbortSignal) => Promise<{ result: string; error?: boolean }>, parent?: AbortSignal) {
+  dispatch: (tool: string, input: Fields, signal: AbortSignal, holdClock: (held: boolean) => void) => Promise<{ result: string; error?: boolean }>, parent?: AbortSignal) {
   const invalid = validateSequence(args);
   if (invalid) return { error: true, result: invalid };
-  const deadline = Date.now() + 30_000;
+  let deadline = Date.now() + 30_000;
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const timer = setTimeout(cancel, 30_000);
+  let timer = setTimeout(cancel, 30_000);
+  let heldAt = 0;
+  // Time a person spends on a step's approval card is not execution time.
+  const holdClock = (held: boolean) => {
+    if (held === !!heldAt) return;
+    clearTimeout(timer);
+    if (held) { heldAt = Date.now(); return; }
+    deadline += Date.now() - heldAt;
+    heldAt = 0;
+    timer = setTimeout(cancel, Math.max(0, deadline - Date.now()));
+  };
   parent?.addEventListener('abort', cancel, { once: true });
   const token = args.window_token;
   const statuses: Fields[] = [];
@@ -494,7 +504,7 @@ export async function runDesktopWindowSequence(args: Fields,
     const wait = input.action === 'wait_for_change';
     const pending = dispatch(wait ? 'desktop_screen' : 'desktop_window', wait
       ? { action: input.action, timeout_ms: Math.min(input.timeout_ms ?? 3000, deadline - Date.now()) }
-      : { ...input, window_token: token }, controller.signal);
+      : { ...input, window_token: token }, controller.signal, holdClock);
     checkTime();
     let abort!: () => void;
     const interrupted = new Promise<never>((_, reject) => {

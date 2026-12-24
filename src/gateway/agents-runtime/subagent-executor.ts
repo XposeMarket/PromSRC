@@ -1969,8 +1969,12 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
         return { name, args, error: true, result: getPlatformUnsupportedMessage('desktop automation') };
       }
       const parent = deps.abortSignal;
-      const outcome = await runDesktopWindowSequence(desktopWrapper.args, (tool, input, signal) =>
-        executeTool(tool, input, workspacePath, { ...deps, abortSignal: {
+      const outcome = await runDesktopWindowSequence(desktopWrapper.args, (tool, input, signal, holdClock) =>
+        executeTool(tool, input, workspacePath, { ...deps, broadcastWS: (event: any) => {
+          if (event?.type === 'approval_created') holdClock(true);
+          else if (event?.type === 'approval_approved' || event?.type === 'approval_denied') holdClock(false);
+          deps.broadcastWS?.(event);
+        }, abortSignal: {
           signal, get aborted() { return signal.aborted || !!parent?.aborted; },
         } }, sessionId), parent?.signal);
       return { name, args, ...outcome };

@@ -81,6 +81,25 @@ for (const [second, reason] of [
 }
 assert.deepEqual((await runBatch(sequenceSteps, 1)).calls, ['desktop_window_type']);
 
+// A slow approval must not spend the 30s execution budget; slow execution must.
+const realNow = Date.now;
+for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^0\/2 steps, stopped at 1: 30s deadline reached/]]) {
+  let skew = 0;
+  Date.now = () => realNow() + skew;
+  try {
+    const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args, _signal, holdClock) => {
+      if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+      if (approvalWait) holdClock(true);
+      skew += 60_000;
+      if (approvalWait) holdClock(false);
+      return { result: 'Verification: confirmed' };
+    });
+    assert.match(outcome.result, expected);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 const invoke = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'invoke', state_id: 's1', element_id: 'e1',
 });
