@@ -2,7 +2,9 @@ import {
   findMemoryBulletById,
   removeMemoryBulletById,
   replaceMemoryBulletById,
+  ensureMemoryBulletIds,
   writeMemoryFact,
+  memoryFactsConflict,
   isPoisonMemoryFact,
   renderMemoryIdsForPrompt,
 } from '../memory-index/memory-recall';
@@ -29,8 +31,10 @@ export function draftMemory(
   const before = digest(raw);
   if (c.kind === 'add' && m?.kind === 'add') {
     if (!m.value || raw.toLowerCase().includes(m.value.toLowerCase()) || isPoisonMemoryFact(m.value)) return;
+    // Nobody reviews this write, so a possible contradiction stops it instead of leaving both facts.
+    if (bullets(ensureMemoryBulletIds(raw).content).some((r) => /^preferences$/i.test(r.section) && memoryFactsConflict(r.value, m.value!))) return;
     const write = writeMemoryFact(raw || '# User\n\n---\n', 'preferences', m.value, date);
-    if (write.supersededCount || write.flaggedAsUntrusted || write.nearDuplicates.some((d) => d.score >= 0.85))
+    if (write.flaggedAsUntrusted || write.nearDuplicates.some((d) => d.score >= 0.85))
       return;
     const id = digest([c.id, before]).slice(0, 5);
     if (raw.includes(`m:${id}`)) return;

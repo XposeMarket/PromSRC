@@ -1,8 +1,6 @@
 export type MemoryFactWriteResult = {
   content: string;
   id: string;
-  supersededCount: number;
-  superseded: Array<{ id?: string; text: string; lines?: string[] }>;
   flaggedAsUntrusted: boolean;
   nearDuplicates: Array<{ id?: string; category: string; text: string; score: number }>;
 };
@@ -56,8 +54,9 @@ export function isPoisonMemoryFact(value: string): boolean {
 }
 
 /**
- * Returns true only when two same-category bullets plausibly describe the same
- * fact and disagree on a number, explicit date, or polarity.
+ * True when two same-category bullets may describe the same fact and disagree on a
+ * number, explicit date, or polarity. This is a guess, and it is often wrong for bullets
+ * that only share a "Label:" prefix: use it to hold back a write, never to remove a fact.
  */
 export function memoryFactsConflict(previous: string, next: string): boolean {
   const before = cleanFact(previous);
@@ -285,46 +284,6 @@ export function removeMemoryBulletById(content: string, id: string): { content: 
   return { content: lines.join('\n'), removed, category, removedLines };
 }
 
-/**
- * Same supersede rule as writeMemoryFact, applied after an in-place update: every OTHER
- * top-level bullet in the category that memoryFactsConflict with the new text is removed
- * (with its child block) and returned for archiving. The kept id is never touched.
- */
-export function supersedeSectionConflicts(
-  fileContent: string,
-  category: string,
-  newFact: string,
-  keepId: string,
-): { content: string; superseded: Array<{ id?: string; text: string; lines: string[] }> } {
-  const section = categoryRange(fileContent, category);
-  if (!section) return { content: fileContent, superseded: [] };
-  const keep = normalizeBulletIdArg(keepId);
-  const sectionText = fileContent.slice(section.bodyStart, section.end);
-  const lines = sectionText.split(/\r?\n/);
-  const superseded: Array<{ id?: string; text: string; lines: string[] }> = [];
-  const eol = section.eol;
-  const kept: string[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index];
-    const id = line.match(BULLET_ID_RE)?.[1]?.toLowerCase();
-    const isTop = TOP_BULLET_RE.test(line);
-    if (isTop && id !== keep && !/\[memory-status:untrusted/i.test(line) && memoryFactsConflict(line, newFact)) {
-      const end = bulletBlockEnd(lines, index);
-      superseded.push({ id, text: bulletBody(line), lines: lines.slice(index, end).map((l) => l.replace(/\r$/, '')) });
-      index = end;
-      continue;
-    }
-    kept.push(line);
-    index += 1;
-  }
-  if (!superseded.length) return { content: fileContent, superseded };
-  return {
-    content: fileContent.slice(0, section.bodyStart) + kept.join(eol) + fileContent.slice(section.end),
-    superseded,
-  };
-}
-
 /** Token Jaccard against every top-level section bullet (not just the category). Untrusted bullets are never suggested. */
 export function nearestMemoryBullets(content: string, fact: string, limit = 3, minScore = 0.25): Array<{ id?: string; category: string; text: string; score: number }> {
   const lines = String(content || '').split('\n');
@@ -339,54 +298,33 @@ export function nearestMemoryBullets(content: string, fact: string, limit = 3, m
   });
   return scored.sort((a, b) => b.score - a.score).slice(0, limit);
 }
-export function writeMemoryFact(fileContent: string, category: string, fact: string, date: string): MemoryFactWriteResult {
-  const safeFact = oneLineFact(fact);
-  const poisoned = isPoisonMemoryFact(safeFact);
-  const id = newBulletId(collectBulletIds(fileContent));
-  const flag = poisoned ? ' [memory-status:untrusted]' : '';
-  const entry = `- ${safeFact} [${date}]${flag} <!-- m:${id} -->`;
+/** Adds one bullet (with any child lines) at the end of a category, creating the category if needed. Nothing else changes. */
+export function insertMemoryBullet(fileContent: string, category: string, entry: string[]): string {
   const section = categoryRange(fileContent, category);
   if (!section) {
     const fileEol = fileContent.includes('\r\n') ? '\r\n' : '\n';
     const closing = fileContent.lastIndexOf('\n---');
     let insertAt = closing === -1 ? fileContent.length : closing;
     if (closing > 0 && fileContent[closing - 1] === '\r') insertAt = closing - 1;
-    const content = fileContent.slice(0, insertAt) + `${fileEol}${fileEol}## ${category}${fileEol}${entry}${fileEol}` + fileContent.slice(insertAt);
-    return finishMemoryWrite(content, id, [], poisoned, safeFact);
+    return fileContent.slice(0, insertAt) + `${fileEol}${fileEol}## ${category}${fileEol}${entry.join(fileEol)}${fileEol}` + fileContent.slice(insertAt);
   }
-
-  const sectionText = fileContent.slice(section.bodyStart, section.end);
-  const eol = section.eol;
-  const superseded: Array<{ id?: string; text: string; lines?: string[] }> = [];
-  const kept: string[] = [];
-  const rawLines = sectionText.split(/\r?\n/);
-  for (let i = 0; i < rawLines.length;) {
-    const line = rawLines[i];
-    if (!poisoned && line.startsWith('- ') && !/\[memory-status:untrusted/i.test(line) && memoryFactsConflict(line, safeFact)) {
-      const end = bulletBlockEnd(rawLines, i);
-      superseded.push({ id: line.match(BULLET_ID_RE)?.[1]?.toLowerCase(), text: bulletBody(line), lines: rawLines.slice(i, end) });
-      i = end;
-      continue;
-    }
-    kept.push(line);
-    i += 1;
-  }
-  // kept[0] is the (possibly empty) newline piece after the heading; always keep it so the
-  // entry never lands on the heading line, even when every bullet was superseded.
-  const body = kept.join(eol);
-  const content = fileContent.slice(0, section.bodyStart) + body + eol + entry + eol + fileContent.slice(section.end);
-  return finishMemoryWrite(content, id, superseded, poisoned, safeFact);
+  const { eol, bodyStart, end } = section;
+  const body = fileContent.slice(bodyStart, end).split(/\r?\n/).join(eol);
+  return fileContent.slice(0, bodyStart) + body + eol + entry.join(eol) + eol + fileContent.slice(end);
 }
 
-function finishMemoryWrite(
-  content: string,
-  id: string,
-  superseded: Array<{ id?: string; text: string; lines?: string[] }>,
-  poisoned: boolean,
-  safeFact: string,
-): MemoryFactWriteResult {
-  const nearDuplicates = nearestMemoryBullets(content, safeFact).filter((bullet) => bullet.id !== id);
-  return { content, id, supersededCount: superseded.length, superseded, flaggedAsUntrusted: poisoned, nearDuplicates };
+/** Never removes or edits another fact. Similar ones are returned so the caller can decide. */
+export function writeMemoryFact(fileContent: string, category: string, fact: string, date: string): MemoryFactWriteResult {
+  const safeFact = oneLineFact(fact);
+  const flaggedAsUntrusted = isPoisonMemoryFact(safeFact);
+  const id = newBulletId(collectBulletIds(fileContent));
+  const flag = flaggedAsUntrusted ? ' [memory-status:untrusted]' : '';
+  return {
+    content: insertMemoryBullet(fileContent, category, [`- ${safeFact} [${date}]${flag} <!-- m:${id} -->`]),
+    id,
+    flaggedAsUntrusted,
+    nearDuplicates: nearestMemoryBullets(fileContent, safeFact),
+  };
 }
 
 export function deleteMemoryFact(fileContent: string, category: string, exactContent: string): { content: string; deleted: boolean; id?: string; removed?: string; removedLines?: string[] } {

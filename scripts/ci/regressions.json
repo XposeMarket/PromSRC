@@ -317,6 +317,11 @@
       "seconds": 5
     },
     {
+      "name": "Verify saving a memory never removes another one, and archived facts can be restored or erased",
+      "run": "npx tsx src/gateway/memory/memory-archive.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify memory write integrity (file enum, one-line bullets, CRLF section writes)",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/memory-write-integrity.regression.ts",
       "seconds": 25
