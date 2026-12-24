@@ -43,6 +43,29 @@ async function main(): Promise<void> {
   assert.ok(!/url is required/i.test(String(batch.result)), 'batch call must not hit the single-url guard');
   assert.deepEqual(rows.map((row: any) => row.url), ['http://127.0.0.1:9/one', 'http://127.0.0.1:9/two']);
 
+  // Search tools advertise provider_timeout_ms, but this executor used to drop it.
+  const realFetch = globalThis.fetch;
+  const realTimeout = AbortSignal.timeout;
+  const waits: number[] = [];
+  globalThis.fetch = (async () => { throw new Error('offline fixture'); }) as typeof fetch;
+  AbortSignal.timeout = (ms: number) => { waits.push(ms); return new AbortController().signal; };
+  try {
+    for (const name of ['web_search', 'web_search_single', 'web_search_multi']) {
+      waits.length = 0;
+      await webMediaCapabilityExecutor.execute({
+        name,
+        args: { query: 'fixture', provider: 'ddg', provider_timeout_ms: 2345 },
+        workspacePath: process.cwd(),
+        sessionId: 'regression-web-search-timeout',
+        deps: {} as any,
+      });
+      assert.ok(waits.length > 0 && waits.every((ms) => ms === 2345), `${name} waited ${waits.join(', ') || 'nothing'}`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    AbortSignal.timeout = realTimeout;
+  }
+
   console.log('web-fetch-batch regression: ok');
 }
 
