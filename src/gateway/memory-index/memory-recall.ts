@@ -90,14 +90,25 @@ function normalizeCategoryHeading(value: string): string {
 function categoryRange(fileContent: string, category: string): { bodyStart: number; end: number; eol: '\r\n' | '\n' } | null {
   const wanted = normalizeCategoryHeading(category);
   if (!wanted) return null;
-  const headingRe = /^##[ \t]+(.+?)[ \t]*\r?$/gm;
-  let match: RegExpExecArray | null;
   let bodyStart = -1;
-  while ((match = headingRe.exec(fileContent)) !== null) {
-    if (normalizeCategoryHeading(match[1]) === wanted) {
+  let end = fileContent.length;
+  let offset = 0;
+  let inFence = false;
+  // Headings and rules inside a code fence are text, as in forEachSectionBullet.
+  for (const line of fileContent.split('\n')) {
+    const start = offset;
+    offset += line.length + 1;
+    if (FENCE_LINE_RE.test(line)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    if (bodyStart === -1) {
+      const heading = line.match(/^##[ \t]+(.+?)[ \t]*\r?$/);
       // bodyStart is the heading's own line terminator ("\r" of CRLF, or "\n"). Its eol is the
       // one this section is written with.
-      bodyStart = match.index + match[0].replace(/\r$/, '').length;
+      if (heading && normalizeCategoryHeading(heading[1]) === wanted) bodyStart = start + line.replace(/\r$/, '').length;
+    } else if (HEADING_LINE_RE.test(line) || line.startsWith('---')) {
+      // The section ends at the previous line's terminator: its CR for CRLF, so that CR is never body text.
+      end = start - 1;
+      if (end > bodyStart && fileContent[end - 1] === '\r') end -= 1;
       break;
     }
   }
@@ -106,13 +117,6 @@ function categoryRange(fileContent: string, category: string): { bodyStart: numb
   const eol: '\r\n' | '\n' = fileContent.startsWith('\r\n', bodyStart)
     ? '\r\n'
     : (bodyStart >= fileContent.length && fileContent.includes('\r\n') ? '\r\n' : '\n');
-  // A boundary is a LF; for CRLF the section ends at the CR before it, so the blank line's CR is never
-  // treated as body text (that is what produced the stray "\r" and bare "\n" before "---").
-  const lineEnd = (index: number) => (index > bodyStart && fileContent[index - 1] === '\r' ? index - 1 : index);
-  const nextHeading = fileContent.indexOf('\n## ', bodyStart);
-  const closing = fileContent.indexOf('\n---', bodyStart);
-  const boundaries = [nextHeading, closing].filter((value) => value >= 0).map(lineEnd);
-  const end = Math.min(fileContent.length, ...boundaries);
   return { bodyStart, end, eol };
 }
 
@@ -308,9 +312,15 @@ export function insertMemoryBullet(fileContent: string, category: string, entry:
     if (closing > 0 && fileContent[closing - 1] === '\r') insertAt = closing - 1;
     return fileContent.slice(0, insertAt) + `${fileEol}${fileEol}## ${category}${fileEol}${entry.join(fileEol)}${fileEol}` + fileContent.slice(insertAt);
   }
-  const { eol, bodyStart, end } = section;
-  const body = fileContent.slice(bodyStart, end).split(/\r?\n/).join(eol);
-  return fileContent.slice(0, bodyStart) + body + eol + entry.join(eol) + eol + fileContent.slice(end);
+  const { eol, end } = section;
+  return fileContent.slice(0, end) + eol + entry.join(eol) + eol + fileContent.slice(end);
+}
+
+/** Whether a trusted bullet in this category may contradict the new fact. */
+export function categoryMayConflict(fileContent: string, category: string, fact: string): boolean {
+  const section = categoryRange(fileContent, category);
+  return !!section && fileContent.slice(section.bodyStart, section.end).split(/\r?\n/)
+    .some((line) => TOP_BULLET_RE.test(line) && !/\[memory-status:untrusted/i.test(line) && memoryFactsConflict(line, fact));
 }
 
 /** Never removes or edits another fact. Similar ones are returned so the caller can decide. */

@@ -60,13 +60,13 @@ function migrateMemoryContent(raw: string): { content: string; archived: string[
   return { content: ensureMemoryBulletIds(kept.join('\n')).content, archived };
 }
 
-import { archiveFor, commitProfile, readProfile } from '../../brain-learning/profile-commit';
+import { archiveFor, commitProfile, readArchive, readProfile } from '../../brain-learning/profile-commit';
 import { digest } from '../../brain-learning/journal';
 
-function commitMemoryFile(memoryPath: string, content: string, archived: string[], original: string): string | null {
+function commitMemoryFile(memoryPath: string, content: string, archived: string[], original: string, check: () => boolean = () => true): string | null {
   try {
     commitProfile(memoryPath, content, archived, {
-      id: digest([memoryPath, original, content, archived]), expected: digest(original), check: () => true,
+      id: digest([memoryPath, original, content, archived]), expected: digest(original), check,
     });
     return null;
   } catch (err: any) { return String(err?.message || err); }
@@ -214,7 +214,7 @@ function resolveMemoryPath(workspacePath: string, filename: string, sessionId?: 
     return personalPath;
   }
   const primary = path.join(workspacePath, filename);
-  if (fs.existsSync(primary)) return primary;
+  if (fs.existsSync(primary) || fs.existsSync(archiveFor(primary))) return primary;
   const configWorkspace = getConfig().getWorkspacePath();
   return path.join(configWorkspace, filename);
 }
@@ -666,22 +666,32 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_delete blocked: ${String(err?.message || err)}`, error: true }; }
+        if (permanent) {
+          // No await between the two edits, so nothing in this gateway can restore the fact halfway through.
+          let copies = 0;
+          let active = false;
+          try {
+            const before = readProfile(memoryPath);
+            const erased = removeMemoryBulletById(before, idArg);
+            active = erased.removed !== undefined;
+            const commitErr = active ? commitMemoryFile(memoryPath, erased.content, [], before) : null;
+            if (commitErr) return { name, args, result: `memory_delete not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };
+            copies = purgeArchivedFact(memoryPath, idArg);
+          } catch (err: any) {
+            return { name, args, result: `memory_delete: archived copies of m:${idArg} were not erased${active ? `, but it is out of ${filename}` : ''}. Retry the same call: ${String(err?.message || err)}`, error: true };
+          } finally {
+            if (active) {
+              if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
+              await syncMemoryFileIndexes(memoryPath);
+            }
+          }
+          if (!active && !copies) return { name, args, result: `memory_delete: no fact with id m:${idArg} in ${filename} or its archive.`, error: true };
+          return { name, args, result: `Permanently deleted m:${idArg} from ${filename} and its archive (${copies} archived ${copies === 1 ? 'copy' : 'copies'}). Past chats, notes and backups may still mention it.`, error: false };
+        }
         if (!fs.existsSync(memoryPath)) return { name, args, result: `memory_delete: ${filename} not found at ${memoryPath}`, error: true };
         const today = new Date().toISOString().split('T')[0];
         const raw = fs.readFileSync(memoryPath, 'utf-8');
         const migrated = migrateMemoryContent(raw);
-        if (permanent) {
-          const erased = removeMemoryBulletById(migrated.content, idArg);
-          const commitErr = commitMemoryFile(memoryPath, erased.content, migrated.archived, raw);
-          if (commitErr) return { name, args, result: `memory_delete not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };
-          if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
-          await syncMemoryFileIndexes(memoryPath);
-          let copies = 0;
-          try { copies = purgeArchivedFact(memoryPath, idArg); }
-          catch (err: any) { return { name, args, result: `memory_delete: m:${idArg} is out of ${filename}, but its archived copies were not erased. Retry the same call: ${String(err?.message || err)}`, error: true }; }
-          if (erased.removed === undefined && !copies) return { name, args, result: `memory_delete: no fact with id m:${idArg} in ${filename} or its archive.`, error: true };
-          return { name, args, result: `Permanently deleted m:${idArg} from ${filename} and its archive (${copies} archived ${copies === 1 ? 'copy' : 'copies'}). Past chats, notes and backups may still mention it.`, error: false };
-        }
         const archived = [...migrated.archived];
         let next = migrated.content;
         let label = '';
@@ -717,15 +727,16 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         try {
           const memoryPath = resolveMemoryPath(workspacePath, filename, sessionId);
           // Quarantined text is never shown or brought back.
-          const facts = listArchivedFacts(readProfile(archiveFor(memoryPath)))
-            .filter((fact) => !/\[memory-status:untrusted/i.test(fact.text) && ![fact.text, ...fact.children].some(isPoisonMemoryFact));
+          const archive = readArchive(memoryPath);
+          const facts = listArchivedFacts(archive)
+            .filter((fact) => ![fact.text, ...fact.children].some((line) => /\[memory-status:untrusted/i.test(line) || isPoisonMemoryFact(line)));
           const raw = readProfile(memoryPath);
           const migrated = migrateMemoryContent(raw || `# ${filename}\n\n---\n`);
           if (!id) {
             const words = String(args.query || '').toLowerCase().split(/\s+/).filter(Boolean);
             const matches = facts.filter((fact) => fact.id
               && findMemoryBulletById(migrated.content, fact.id)?.text !== fact.text
-              && words.every((word) => `${fact.text} ${fact.category}`.toLowerCase().includes(word))).reverse();
+              && words.every((word) => `${fact.id} ${fact.text} ${fact.category}`.toLowerCase().includes(word))).reverse();
             const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
             const rows = matches.slice(0, limit).map((fact) => `- [m:${fact.id}] ${fact.text.slice(0, 240)}${fact.text.length > 240 ? '...' : ''} (${fact.note || 'archived'})`);
             return { name, args, result: rows.length
@@ -739,7 +750,9 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           if (!category) return { name, args, result: `memory_restore: category is required for m:${id}; it was archived without one. Its text: ${fact.text}`, error: true };
           const similar = nearestMemoryBullets(migrated.content, fact.text);
           const next = insertMemoryBullet(migrated.content, category, [`- ${fact.text} <!-- m:${id} -->`, ...fact.children]);
-          const commitErr = commitMemoryFile(memoryPath, next, migrated.archived, raw);
+          if (findMemoryBulletById(next, id)?.text !== fact.text) return { name, args, result: `memory_restore: ${filename} has a code block that is not closed near [${category}], so nothing was changed. Fix the file and retry.`, error: true };
+          // This commit may append to the archive. Anything else means the entry could be gone.
+          const commitErr = commitMemoryFile(memoryPath, next, migrated.archived, raw, () => readArchive(memoryPath).startsWith(archive));
           if (commitErr) return { name, args, result: `memory_restore not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };
           if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
           await syncMemoryFileIndexes(memoryPath);

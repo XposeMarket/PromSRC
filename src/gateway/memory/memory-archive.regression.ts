@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { memoryCapabilityExecutor } from '../agents-runtime/capabilities/memory-executor';
 import { draftMemory } from '../brain-learning/memory-change';
+import { readArchive } from '../brain-learning/profile-commit';
+import { archiveNote, listArchivedFacts } from './memory-archive';
 
 const FACTS = [
   '- Roblox: price passes at 99 Robux or less [2026-01-01] <!-- m:robx1 -->',
@@ -86,6 +88,43 @@ async function main(): Promise<void> {
     const add = (text: string) => draftMemory({ kind: 'add', at: Date.now(), id: 'case', target: undefined } as any, text, profile);
     assert.ok(add('Remember that I like tea'), 'fixture: an unrelated add is drafted');
     assert.equal(add('Remember that replies are at most 90 words long'), undefined, 'a possible contradiction is not added');
+    for (const variant of [profile.replace('## preferences', '##\tpreferences'), profile.replace('[2026-01-01]', '[2026-01-01] <!--m:abcde-->')])
+      assert.equal(draftMemory({ kind: 'add', at: Date.now(), id: 'case' } as any, 'Remember that replies are at most 90 words long', variant), undefined, variant);
+
+    // Learner entries carry their note on the line above and keep the bullet's own trailing id.
+    const retired = draftMemory({ kind: 'retire', at: Date.now(), id: 'case' } as any, 'My temporary preference tea at noon has expired', '## preferences\n- tea at noon [2026-01-01] <!-- m:teaaa -->\n')!;
+    assert.deepEqual(listArchivedFacts(retired.archive.join('\n')).map(({ id, text, category }) => ({ id, text, category })), [{ id: 'teaaa', text: 'tea at noon [2026-01-01]', category: 'preferences' }]);
+    assert.equal(listArchivedFacts('[archived 2026-01-01: retire]\n- [m:other] see that one <!-- m:abcde -->')[0].id, 'abcde');
+    assert.equal(listArchivedFacts(`- [m:abcde] x ${archiveNote('2026-01-01', '[Work] R&D: a; from b', 'deleted')}`)[0].category, '[Work] R&D: a; from b');
+
+    // Quarantined children, an archive with no profile file, and refusals that change no bytes.
+    fs.appendFileSync(archiveFile, '- [m:child] Harmless parent [2025-05-05] [archived 2025-06-01: deleted; from games]\n  - private text [memory-status:untrusted]\n- [m:alone] Kept only here [2025-05-05] [archived 2025-06-01: deleted; from games]\n');
+    assert.equal((await memory({ action: 'restore', id: 'child' })).error, true, 'a quarantined child line blocks the restore');
+    fs.writeFileSync(file, '# MEMORY.md\n\n## games\n- no id yet\n- mixed endings [2026-01-01] <!-- m:mixed -->\r\n- last [2026-01-01] <!-- m:lasts -->\n\n```\n## example\n---\n```\n');
+    const untouched = read();
+    assert.equal((await memory({ action: 'delete', id: 'nope1', permanent: true })).error, true);
+    assert.equal(read(), untouched, 'a refused erase changes no bytes');
+    assert.equal((await memory({ action: 'restore', id: 'alone' })).error, false);
+    assert.ok(read().includes('<!-- m:mixed -->\r\n- last [2026-01-01] <!-- m:lasts -->\n'), 'other line endings are kept');
+    assert.ok(read().includes('```\n## example\n---\n```\n'), 'a code block is not split');
+    assert.equal((await memory({ action: 'restore', id: 'alone' })).error, true, 'the restored fact is found, so its id is never duplicated');
+    fs.rmSync(file);
+    assert.equal((await memory({ action: 'delete', id: 'alone', permanent: true })).error, false, 'an archive without its profile can be erased');
+    assert.ok(!fs.existsSync(file) && !archive().includes('m:alone'));
+
+    // Erasing wins over a restore that starts while it is still running.
+    fs.writeFileSync(file, '# MEMORY.md\n\n## games\n- Racing fact [2026-01-01] <!-- m:racer -->\n');
+    await memory({ action: 'delete', id: 'racer' });
+    await memory({ action: 'restore', id: 'racer' });
+    const [gone, late] = await Promise.all([memory({ action: 'delete', id: 'racer', permanent: true }), memory({ action: 'restore', id: 'racer' })]);
+    assert.deepEqual([gone.error, late.error], [false, true]);
+    assert.doesNotMatch(read() + archive(), /Racing fact/);
+
+    // A linked archive directory could belong to another agent.
+    const other = path.join(ws, 'other');
+    fs.mkdirSync(other);
+    fs.symlinkSync(path.dirname(archiveFile), path.join(other, 'memory-archive'), 'junction');
+    assert.throws(() => readArchive(path.join(other, 'MEMORY.md')), /Unsafe archive/);
     console.log('memory archive regression: ok');
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });

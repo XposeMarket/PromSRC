@@ -36,15 +36,20 @@ function withProfileLock<T>(file: string, run: () => T): T {
     fs.unlinkSync(lock);
   }
 }
-/** Edits only the archive beside a profile file. A missing or unchanged archive is left alone. */
-export function rewriteArchive(file: string, edit: (archive: string) => string): void {
+/** The archive beside a profile file, or ''. A linked directory could belong to another agent. */
+export function readArchive(file: string): string {
   const archiveFile = archiveFor(file);
-  if (!fs.existsSync(archiveFile)) return;
+  if (!fs.existsSync(archiveFile)) return '';
+  if (fs.lstatSync(path.dirname(archiveFile)).isSymbolicLink()) throw Error('Unsafe archive');
+  return readProfile(archiveFile);
+}
+/** Edits only the archive. A missing or unchanged one is left alone. */
+export function rewriteArchive(file: string, edit: (archive: string) => string): void {
+  if (!readArchive(file)) return;
   withProfileLock(file, () => {
-    if (fs.lstatSync(path.dirname(archiveFile)).isSymbolicLink()) throw Error('Unsafe archive');
-    const old = readProfile(archiveFile),
+    const old = readArchive(file),
       next = edit(old);
-    if (next !== old) writeFileAtomicSync(archiveFile, next);
+    if (next !== old) writeFileAtomicSync(archiveFor(file), next);
   });
 }
 // Gateway profile writers are synchronous under the same per-target lock. Do not

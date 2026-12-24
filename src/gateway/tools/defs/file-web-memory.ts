@@ -2232,7 +2232,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'memory',
-        description: 'Read or edit durable facts. Write/update never remove other facts. Restore lists archived facts, or returns one by id. Search ranks past chats, notes, facts and ideas by match strength. Recall uses the fast transcript/notes/ideas index. Related finds [[topic]] backlinks in scoped MEMORY.md (limit 1-50). Recall excludes quarantined instructions. Managers/agents use only their private memory file.',
+        description: 'Read or edit durable facts. Write/update never remove other facts. Restore lists archived facts; with id it reactivates one. Search ranks past chats, notes, facts and ideas by match strength. Recall uses the fast transcript/notes/ideas index. Related finds [[topic]] backlinks in scoped MEMORY.md (limit 1-50). Recall excludes quarantined instructions. Managers/agents use only their private memory file.',
         parameters: {
           type: 'object',
           required: ['action'],
