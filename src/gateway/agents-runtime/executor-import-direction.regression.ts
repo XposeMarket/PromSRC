@@ -41,9 +41,10 @@ assert.deepEqual(
 
 // A handler loaded first, before the executor, can still run another tool through it.
 const { executeTool } = require('./execute-tool-again') as typeof import('./execute-tool-again');
-void executeTool('chat_with_subagent', {}, dataDir, {} as any, 'background_import_direction').then((result) => {
-  assert.equal(result.name, 'chat_with_subagent');
-  assert.equal(typeof result.result, 'string');
+process.exitCode = 1; // a call that never settles must not look like a pass
+void executeTool('spawn_subagent', { run_now: false, create_if_missing: { constraints: 'not-an-array' } }, dataDir, {} as any, 'executor_direction_test').then((result) => {
+  assert.equal(result.error, true, 'the executor still checks the arguments of a tool started this way');
+  assert.match(String(result.result), /INVALID_CREATE_SCHEMA/);
   console.log(`executor-import-direction: ${files.length} files checked, late lookup works`);
   process.exit(0);
-}, (error) => { console.error(error); process.exit(1); });
+}).catch((error) => { console.error(error); process.exit(1); });
