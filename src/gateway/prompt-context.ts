@@ -45,7 +45,7 @@ import { memoizePromptProfileBlock, readPromptProfileText } from './prompt-profi
 import { renderNotesForPrompt } from './memory/intraday-notes';
 import { detectKeywordToolCategories } from '../runtime/tool-category-keyword-router';
 import { buildMemoryAtomReferenceContext, retrieveMemoryAtoms, formatMemoryAtomReferenceContext } from './memory-index/memory-atoms.js';
-import { renderMemoryIdsForPrompt } from './memory-index/memory-recall.js';
+import { renderMemoryIdsForPrompt, renderActiveMemoryProfile } from './memory-index/memory-recall.js';
 
 import { buildRuntimeHostContext } from './runtime-host-context.js';
 import { readCachedGpuInfo } from './gpu-detector';
@@ -535,31 +535,12 @@ function loadBusinessContextProfile(workspacePath: string, maxChars: number = 40
   return renderMemoryIdsForPrompt(loadWorkspaceFile(workspacePath, 'BUSINESS.md', maxChars));
 }
 
-function stripMemoryToolHints(content: string): string {
-  if (!content) return content;
-  const filtered = content
-    .split('\n')
-    .filter((line) => {
-      const s = line.trim();
-      if (!s) return true;
-      if (/Prom builds this file over time/i.test(s)) return false;
-      if (/This file is yours\. Prom builds and evolves it over time/i.test(s)) return false;
-      if (/Use memory_browse\("user"\)/i.test(s)) return false;
-      if (/Use memory_browse\("soul"\)/i.test(s)) return false;
-      if (/memory(?:_read\("user"\)|\(\s*action\s*:\s*["']read["'][^)]*file\s*[:=]\s*["']user)/i.test(s)) return false;
-      if (/memory(?:_read\("soul"\)|\(\s*action\s*:\s*["']read["'][^)]*file\s*[:=]\s*["']soul)/i.test(s)) return false;
-      return true;
-    })
-    .join('\n');
-  return filtered.replace(/\n{3,}/g, '\n\n').trim();
-}
-
 function readMemoryProfileFile(filePath: string, maxChars?: number): string {
   try {
     const content = readPromptProfileText(filePath).trim();
     if (!content) return '';
     // Prompt text shows [m:id] and never the raw <!-- m:id --> comment. Rendering never writes the file.
-    const cleaned = renderMemoryIdsForPrompt(stripMemoryToolHints(content));
+    const cleaned = renderActiveMemoryProfile(content);
     if (typeof maxChars !== 'number' || maxChars <= 0 || cleaned.length <= maxChars) return cleaned;
     return `${cleaned.slice(0, Math.max(0, maxChars - 16)).trimEnd()}\n...[truncated]`;
   } catch {

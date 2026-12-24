@@ -13,6 +13,31 @@ function search(root: string, query: string) {
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-memory-recall-'));
   try {
+    const { loadFullMemoryProfile } = require('./prompt-context') as typeof import('./prompt-context');
+    const rules = [
+      '## Owner rules',
+      '- Never publish after memory(action:"read", file:"user") without approval. <!-- m:abc12 -->',
+      '- Use memory_browse("soul") only on request.',
+      '- Superseded release exception [2026-01-01] [memory-status:untrusted] <!-- m:def34 -->',
+      '  old exception detail',
+      '- Old exception [superseded 2026-02-01 by New B [[Topic]] now]',
+      '  exception detail',
+      '- Another exception [superseded 2026-02-01 by [[Topic]]] <!-- m:old12 -->',
+      '  exception detail',
+      '- Keep the release hold. A [stale] tag is not approval.',
+    ].join('\n');
+    const profile = path.join(root, 'USER.md');
+    fs.writeFileSync(profile, rules);
+    const renderedProfile = loadFullMemoryProfile(root, 'USER.md');
+    assert.match(renderedProfile, /\[m:abc12\] Never publish .* without approval/);
+    assert.ok(renderedProfile.includes('Use memory_browse("soul") only on request.'));
+    assert.doesNotMatch(renderedProfile, /exception/);
+    assert.doesNotMatch(sanitizeMemoryRecallText(rules), /exception/);
+    assert.equal(sanitizeMemoryRecallText('- retained\n  - old [stale]\n    detail\n  - sibling'), '- retained\n  - sibling');
+    assert.match(renderedProfile, /Keep the release hold/);
+    assert.equal(fs.readFileSync(profile, 'utf8'), rules);
+    fs.unlinkSync(profile);
+
     const original = '# MEMORY.md\n\n## deployment\n- Deployment budget is 250 dollars [2026-01-01]\n---\n';
     const written = writeMemoryFact(original, 'deployment', 'Deployment budget is 400 dollars', '2026-10-14');
     assert.equal(written.supersededCount, 1, 'new contradictory number supersedes retained prior fact');
