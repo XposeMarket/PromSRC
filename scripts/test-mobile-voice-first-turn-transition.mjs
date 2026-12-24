@@ -51,9 +51,9 @@ assert.match(
   'the chat renderer runtime must pass the lyric renderer through its extracted ownership boundary',
 );
 assert.match(
-  pages,
-  /"_renderMobileVoiceLyrics": \{ enumerable: true, get: \(\) => _renderMobileVoiceLyrics \}/,
-  'the parent mobile runtime must inject its lyric renderer into the extracted Chat owner',
+  chatRendererRuntime,
+  /import \{[^}]*\b_renderMobileVoiceLyrics\b[^}]*\} from '\.\/chat\/worker-deck\.js';/,
+  'the Chat owner must import the lyric renderer',
 );
 const rendererContext = new Proxy({
   ICONS: {},

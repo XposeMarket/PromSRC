@@ -22,7 +22,7 @@ assert.equal(generatedRuntime, sourceRuntime, 'generated mobile-chat-renderer-ru
 assert.equal(generatedMessageRenderer, sourceMessageRenderer, 'generated mobile-chat-message-renderer.js must mirror source');
 assert.match(sourcePages, /import\('\.\/mobile-chat-renderer-runtime\.js'\)/, 'Chat must lazy-load its renderer runtime');
 assert.doesNotMatch(sourcePages, /from ['"]\.\/mobile-chat-renderer-runtime\.js['"]/, 'Chat must not statically import its renderer runtime');
-assert.match(sourcePageRuntime, /return async function renderChatPage/, 'Chat route must await renderer hydration');
+assert.match(sourcePageRuntime, /export async function renderChatPage/, 'Chat route must await renderer hydration');
 assert.match(sourcePageRuntime, /await loadMobileChatRendererRuntime\(\)/, 'Chat route must hydrate before the first render');
 assert.match(sourcePages, /function _renderChatMessageHtml\(\.\.\.args\) \{ return _mobileChatRendererInvoke\('_renderChatMessageHtml', args\); \}/, 'rich-message construction must be a renderer facade');
 assert.match(sourcePages, /function _renderThread\(\.\.\.args\) \{ return _mobileChatRendererInvoke\('_renderThread', args\); \}/, 'transcript rendering must be a renderer facade');

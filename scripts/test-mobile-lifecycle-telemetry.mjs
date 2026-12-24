@@ -37,8 +37,8 @@ assert.match(rendererTelemetry, /const hasTranscriptTurn = runtimeRows\.some\(/,
   'first transcript paint must be tied to an actual runtime transcript turn');
 assert.match(rendererTelemetry, /if \(hasTranscriptTurn && !mobileFirstTranscriptPaintMarked\)/,
   'first transcript paint must not be emitted for an empty transcript container');
-assert.match(rendererTelemetry, /context\.markMobileLifecycle\?\.\('firstTranscriptPaint'\)/);
-assert.match(read(sourcePath('mobile-pages.js')), /"markMobileLifecycle": \{ enumerable: true/);
+assert.match(rendererTelemetry, /markMobileLifecycle\('firstTranscriptPaint'\)/);
+assert.match(rendererTelemetry, /import \{ markMobileLifecycle \} from '\.\/chat\/lifecycle\.js';/);
 
 for (const name of [
   'mobile-api.js',

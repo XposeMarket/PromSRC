@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { mobileReplayFrameAfterSteer } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { mobileReplayFrameAfterSteer } from '../web-ui/src/mobile/mobile-restart-continuity.js';
 import { readPageSource } from './lib/page-source.cjs';
 
 const file = 'web-ui/src/mobile/mobile-pages.js';
