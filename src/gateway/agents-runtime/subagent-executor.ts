@@ -3,9 +3,7 @@ import { getOperationLedger, isExternalSideEffect } from '../operation-ledger';
 import { createWorkspaceHelpers } from './workspace-helpers';
 import { normalizeDevSourceWrapperTool, isWorkspacePrometheusSourceCopyPath, normalizeWorkspaceWrapperTool, normalizeBrowserWrapperTool, normalizeExternalAppWrapperTool, normalizeAgentTeamWrapperTool, isPlainObjectArg, normalizeCreativeWrapperTool, normalizeMediaGenerateWrapperTool, normalizePromRepoOpsWrapperTool, normalizeBackgroundOpsWrapperTool, normalizeSkillOpsWrapperTool } from './wrapper-normalizers';
 export { normalizeTypeScriptModule, validateSourceSyntaxBeforeWrite, rejectInvalidSourceEdit, inferDevSourceSurface, normalizeDevSourceFileArg, normalizeDevSourcePathArg, normalizeDevSourceWrapperTool, normalizeWorkspacePatchOp, positiveNumberArg, hasNonEmptyValue, copyIfPresent, compactWorkspaceReadArgs, compactWorkspaceGrepArgs, compactWorkspaceBatchReadArgs, compactWorkspaceEditArgs, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, isWorkspacePrometheusSourceCopyPath, normalizeWorkspaceWrapperTool, normalizeBrowserWrapperTool, copyVercelWrapperAlias, normalizeVercelWrapperRecord, normalizeVercelWrapperArgs, normalizeExternalAppWrapperTool, TEAM_GOAL_SUBACTIONS, normalizeAgentTeamWrapperTool, isPlainObjectArg, firstNonEmptyString, normalizeCreativeImageSourceCandidate, normalizeCreativeAssetIdCandidate, normalizeCreativeWrapperArgs, resolveCreativeToolSource, normalizeCreativeWrapperTool, normalizeMediaGenerateWrapperTool, normalizePromRepoOpsWrapperTool, normalizeBackgroundOpsWrapperTool, normalizeSkillOpsWrapperTool, collectDeliveryFilePaths } from './wrapper-normalizers';
-import { handleSchedulingTool } from './handlers/scheduling';
 import { handleWebTool } from './handlers/web';
-import { handleMemoryTool } from './handlers/memory';
 import { handleExistingTool } from './handlers/creative-controls';
 import { handleDeliveryTool } from './handlers/delivery';
 import { handleWorkspaceTool } from './handlers/workspace';
@@ -91,36 +89,6 @@ export const buildTeamDispatchTaskLazy: typeof import('../teams/team-dispatch-ru
   const { buildTeamDispatchTask } = getTeamDispatchRuntime();
   return buildTeamDispatchTask(...args);
 };
-
-export function normalizeScheduleToolSkillIds(value: any): string[] {
-  return Array.from(new Set(
-    (Array.isArray(value) ? value : [])
-      .map((id: any) => String(id || '').trim())
-      .filter(Boolean)
-  ));
-}
-
-export function normalizeScheduleToolContextRefs(value: any, existing: any[] = []): any[] {
-  if (!Array.isArray(value)) return [];
-  const existingById = new Map((Array.isArray(existing) ? existing : []).map((ref: any) => [String(ref?.id || ''), ref]));
-  const now = Date.now();
-  return value.map((raw: any) => {
-    const title = String(raw?.title || '').trim().slice(0, 160);
-    const content = String(raw?.content || '').trim().slice(0, 12000);
-    if (!title || !content) return null;
-    // Ids are kept verbatim: trimming made ' a' and 'a' the same reference (Astra, PR #1063).
-    const rawId = String(raw?.id ?? '');
-    const id = rawId.trim() ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const prior = existingById.get(id) || {};
-    return {
-      id,
-      title,
-      content,
-      createdAt: Number(raw?.createdAt || raw?.created_at || prior?.createdAt || now) || now,
-      updatedAt: Number(raw?.updatedAt || raw?.updated_at || now) || now,
-    };
-  }).filter(Boolean);
-}
 import { browserVisionScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
 import '../desktop-tools';
 import { normalizeDesktopWrapperTool } from '../desktop-wrappers';
@@ -136,7 +104,7 @@ import './background-work-dir';
 import '../site-shortcuts';
 import '../../tools/deploy-analysis-team.js';
 import { type ToolResult, type TaskControlResponse } from '../tool-builder';
-import { addCreativeReferences, getCanvasProjectRoot, getCreativeReferences, noteToolCategoryUse } from '../session';
+import { getCanvasProjectRoot, noteToolCategoryUse } from '../session';
 import { classifyToolFromManifest } from '../../runtime/tool-category-manifest';
 import { sendCreativeCommand } from '../creative/command-bus';
 import type { HyperframesPatchOp } from '../creative/hyperframes-bridge';
@@ -153,9 +121,8 @@ import { ensurePrometheusExtensionRuntimeLoaded } from '../../extensions/extensi
 import '../process/command-outcome';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../extensions/runtime-registry';
 import { resolveGenericApiRequestCall } from '../../extensions/api-plugin/generic-api-request';
-import { appendJournal, createTask, findTaskBySessionId, getEvidenceBusSnapshot, loadTask, setTaskStepRunning, updateTaskStatus, type TaskRecord, type TaskStatus, type TaskSummary } from '../tasks/task-store';
+import { appendJournal, findTaskBySessionId, getEvidenceBusSnapshot, loadTask, updateTaskStatus, type TaskRecord, type TaskStatus, type TaskSummary } from '../tasks/task-store';
 import '../scheduling/schedule-agent';
-import { bindTaskRunToSession, getTaskRunBinding } from '../tasks/task-run-mirror';
 import type { SkillWindow } from '../prompt-context';
 import { isToolHiddenInPublicBuild, resolvePrometheusRoot } from '../../runtime/distribution.js';
 import { isTerminalFirstWorkspaceMode } from '../../runtime/workspace-tool-mode.js';
@@ -406,18 +373,6 @@ const BROWSER_CONTROL_GATED_TOOLS = new Set([
   'browser_element_watch',
 ]);
 
-export function loadBusinessContextSnapshot(workspacePath: string, maxChars: number = 4000): string {
-  try {
-    const businessPath = path.join(workspacePath, 'BUSINESS.md');
-    if (!fs.existsSync(businessPath)) return '';
-    const content = fs.readFileSync(businessPath, 'utf-8').trim();
-    if (content.length <= maxChars) return content;
-    return `${content.slice(0, Math.max(0, maxChars - 16)).trimEnd()}\n...[truncated]`;
-  } catch {
-    return '';
-  }
-}
-
 export function sanitizeCreativeStorageSegment(raw: string, fallback = 'default'): string {
   const cleaned = String(raw || '')
     .trim()
@@ -639,62 +594,6 @@ export async function patchHyperframesClipInEditor(input: {
     throw new Error(updated.error || 'could not update HyperFrames clip in the creative editor.');
   }
   return { patched, extraction, updated };
-}
-
-function extractXStatusId(raw: any): string | null {
-  const text = String(raw || '').trim();
-  const match = text.match(/\/status\/(\d+)/i);
-  return match?.[1] || (/^\d{8,}$/.test(text) ? text : null);
-}
-
-export function registerCreativeReferencesFromXPayload(sessionId: string, payload: any): number {
-  const report = payload?.x_media;
-  const files = Array.isArray(report?.downloaded_files) ? report.downloaded_files : [];
-  if (!files.length) return 0;
-  const analyses = new Map<string, any>(
-    (Array.isArray(report?.analyses) ? report.analyses : [])
-      .map((item: any) => [String(item?.rel_path || ''), item])
-      .filter((entry: any[]) => !!entry[0]),
-  );
-  const tweets = Array.isArray(payload?.tweets) ? payload.tweets : [];
-  const primaryTweetId = extractXStatusId(payload?.url);
-  const primaryTweet = tweets.find((tweet: any) => String(tweet?.id || '') === primaryTweetId) || tweets[0] || null;
-  const primaryHandle = String(primaryTweet?.handle || '').replace(/^@/, '').toLowerCase();
-  const tweetById = new Map<string, any>(tweets.map((tweet: any) => [String(tweet?.id || ''), tweet]));
-
-  const references = files.map((file: any) => {
-    const relPath = String(file?.rel_path || '').trim();
-    const analysis = analyses.get(relPath);
-    const sourceTweetId = String(file?.source_tweet_id || extractXStatusId(file?.source_tweet_link) || '').trim();
-    const sourceTweet = tweetById.get(sourceTweetId);
-    const sourceHandle = String(sourceTweet?.handle || '').replace(/^@/, '').toLowerCase();
-    const authority = sourceTweetId && primaryTweetId && sourceTweetId === primaryTweetId
-      ? 'primary'
-      : (primaryHandle && sourceHandle && primaryHandle === sourceHandle ? 'supporting' : 'low');
-    const kind = ['image', 'video', 'audio'].includes(String(file?.kind || '').toLowerCase())
-      ? String(file.kind).toLowerCase()
-      : 'other';
-    return {
-      sourceUrl: String(file?.url || payload?.url || '').trim() || null,
-      sourceType: 'x_post' as const,
-      sourceTweetId: sourceTweetId || null,
-      sourceTweetLink: String(file?.source_tweet_link || '').trim() || null,
-      authority: authority as any,
-      intent: 'mixed' as const,
-      kind: kind as any,
-      path: relPath || null,
-      absPath: file?.path ? String(file.path) : null,
-      selectedFrames: Array.isArray(analysis?.sample_frames)
-        ? analysis.sample_frames.map((frame: any) => String(frame || '').trim()).filter(Boolean)
-        : (kind === 'image' && relPath ? [relPath] : []),
-      analysis: analysis?.analysis ? String(analysis.analysis) : null,
-      transcript: analysis?.transcript ? String(analysis.transcript) : null,
-      note: `Auto-saved from web_fetch media extraction for ${payload?.url || file?.url || 'X media'}.`,
-    };
-  });
-  const before = getCreativeReferences(sessionId).length;
-  addCreativeReferences(sessionId, references);
-  return Math.max(0, getCreativeReferences(sessionId).length - before);
 }
 
 export function firstDownloadedMediaFile(toolResult: any): any | null {
@@ -1470,99 +1369,6 @@ export function resolveRestartOwningTask(sessionId: string) {
   return isLiveRestartOwnerStatus((task as any).status) ? task : null;
 }
 
-function shouldStartTeamStatusTaskMirror(phase: string, currentTask: string, blockedReason: string): boolean {
-  const normalizedPhase = String(phase || '').trim().toLowerCase();
-  const taskText = String(currentTask || '').trim();
-  const blockedText = String(blockedReason || '').trim();
-  if (!taskText && !blockedText) return false;
-  if (['ready', 'idle', 'done', 'complete', 'completed', 'standby', 'standing_by'].includes(normalizedPhase)) {
-    return false;
-  }
-  return [
-    'executing',
-    'running',
-    'planning',
-    'reviewing',
-    'verifying',
-    'checking',
-    'working',
-    'blocked',
-    'waiting_for_context',
-  ].includes(normalizedPhase) || !!taskText;
-}
-
-export function maybeStartTeamStatusTaskMirror(
-  sessionId: string,
-  deps: ExecuteToolDeps,
-  noteContext: {
-    teamId: string;
-    authorId: string;
-    conversationMode: 'manager' | 'member_room' | 'member_direct' | 'dispatch';
-  },
-  agentName: string,
-  phase: string,
-  currentTask: string,
-  blockedReason: string,
-): string | undefined {
-  if (getTaskRunBinding(sessionId)?.taskId) return undefined;
-  if (!shouldStartTeamStatusTaskMirror(phase, currentTask, blockedReason)) return undefined;
-
-  const taskText = String(currentTask || blockedReason || 'Team member work').trim();
-  const title = `${agentName || noteContext.authorId}: ${taskText.slice(0, 80)}`;
-  const task = createTask({
-    title,
-    prompt: taskText,
-    sessionId,
-    channel: 'web',
-    plan: [{
-      index: 0,
-      description: taskText.slice(0, 160) || title,
-      status: 'pending',
-    }],
-    teamSubagent: {
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-    },
-  });
-  updateTaskStatus(task.id, 'running');
-  setTaskStepRunning(task.id, 0);
-  appendJournal(task.id, {
-    type: 'status_push',
-    content: `Task mirror started from update_my_status: ${String(phase || 'running')}${taskText ? ` | ${taskText}` : ''}`,
-  });
-  bindTaskRunToSession(sessionId, {
-    taskId: task.id,
-    source: 'team_status',
-    teamId: noteContext.teamId,
-    agentId: noteContext.authorId,
-  });
-  try {
-    deps.broadcastWS?.({
-      type: 'task_running',
-      taskId: task.id,
-      title,
-      source: 'team_status',
-      sessionId,
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-    });
-    deps.broadcastWS?.({ type: 'task_panel_update', taskId: task.id, teamId: noteContext.teamId, agentId: noteContext.authorId });
-    deps.broadcastTeamEvent?.({
-      type: 'task_running',
-      taskId: task.id,
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-      taskSummary: taskText,
-      source: 'team_status',
-      startedAt: task.startedAt,
-    });
-  } catch {}
-  return task.id;
-}
-
 function getSourceVerificationCommandForSession(sessionId: string): string {
   const task = resolveTaskForSession(sessionId);
   const explicit = String(
@@ -1647,32 +1453,6 @@ function devEditMutationFiles(name: string, args: any, projectRoot: string): Arr
     if (absPath.startsWith(root)) result.push({ file, absPath });
   }
   return Array.from(new Map(result.map(item => [item.file, item])).values());
-}
-
-export function persistSearchResultSources(workspacePath: string, sessionId: string, result: string): void {
-  const items: Array<Record<string, unknown>> = [];
-  const labeled = /\[\d+\]\s+([^\r\n]+)\r?\n\s*(https?:\/\/[^\s<>'"\)\]]+)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = labeled.exec(String(result || ''))) !== null) {
-    items.push({ title: match[1], url: match[2].replace(/[.,;:!?]+$/, '') });
-  }
-  if (items.length === 0) {
-    const urls = String(result || '').match(/https?:\/\/[^\s<>'"\)\]]+/gi) || [];
-    for (const url of urls) items.push({ url: url.replace(/[.,;:!?]+$/, '') });
-  }
-  if (items.length > 0) {
-    try { getResourceStore(workspacePath).registerSourceItems(sessionId, items, { actor: 'web_search', origin: 'tool_observation' }); } catch (error: any) {
-      console.warn('[Resources] Search source registration skipped:', redactResourceText(error?.message || error));
-    }
-  }
-}
-
-export function persistFetchedSource(workspacePath: string, sessionId: string, item: Record<string, unknown>): void {
-  try {
-    getResourceStore(workspacePath).registerSourceItems(sessionId, [item], { actor: 'web_fetch', fetched: true });
-  } catch (error: any) {
-    console.warn('[Resources] Fetched source registration skipped:', redactResourceText(error?.message || error));
-  }
 }
 
 // These tools can add or promote resources after the tool-call event has
@@ -3318,35 +3098,8 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'creative_composition_save':
       case 'creative_composition_render':
         return await handleCreativeTool({ name, args, workspacePath, deps, sessionId });
-      case 'business_context_mode':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'list_entities':
-        case 'read_entity':
-        case 'write_entity':
-        case 'append_entity_event':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'web_search':
-        case 'web_search_single':
-        case 'web_search_multi':
         case 'shopping_search_products':
-        case 'web_fetch':
-        case 'download_url':
         return await handleWebTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'clone_repo':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'download_media':
-        case 'generate_image':
-        case 'generate_video':
-        case 'analyze_image':
-        case 'analyze_video':
-        return await handleWebTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'video_analyze_imported_video':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'git_status':
         case 'git_log':
@@ -3395,37 +3148,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
 
       case 'run_command':
         return await handleWorkspaceTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname, approvedCommandApprovalId });
-
-      case 'background_spawn':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'background_status':
-      case 'background_progress':
-        case 'background_follow_up':
-        case 'background_stop': case 'background_restart':
-        case 'background_steer':
-        case 'background_wait':
-        case 'background_join':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'task_control':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'timer':
-        return await handleSchedulingTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'internal_watch':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'schedule_job':
-        case 'schedule_job_history':
-        case 'schedule_job_detail':
-        case 'schedule_job_log_search':
-        case 'schedule_job_patch':
-        case 'schedule_job_outputs':
-        case 'schedule_job_stuck_control':
-        case 'automation_dashboard':
-        return await handleSchedulingTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'team_manage':
         return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
@@ -3524,12 +3246,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'desktop_send_to_telegram':
       case 'desktop_task':
         return await handleBrowserDesktopTool({ name, args, workspacePath, deps, sessionId, broadcastBrowserStatus, maybeBroadcastBrowserStatus });
-      case 'memory_write':
-        case 'memory_read':
-        case 'memory_search':
-        case 'memory_read_record':
-        case 'write_note':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'architect_workflow':
       case 'verify_workflow_credentials':
@@ -3540,24 +3256,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'execute_workflow_template':
       case 'create_node_subagent':
         return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'skill_list':
-        case 'skill_read':
-        case 'skill_resource_list':
-        case 'skill_resource_read':
-        case 'skill_import_bundle':
-        case 'skill_inspect':
-        case 'skill_manifest_write':
-        case 'skill_create_bundle':
-        case 'skill_resource_write':
-        case 'skill_resource_delete':
-        case 'skill_export_bundle':
-        case 'skill_update_from_source':
-        case 'skill_create':
-        case 'skill_audit_all':
-        case 'skill_update_metadata':
-        case 'skill_repair_metadata':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
  default: return await handleDefaultTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass });
 
     }
