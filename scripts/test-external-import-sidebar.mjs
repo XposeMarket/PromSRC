@@ -13,7 +13,7 @@ const componentCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 
 const projectsCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'projects.css'), 'utf8');
 const mobileApi = fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-api.js'), 'utf8');
 const mobileShell = fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-shell.js'), 'utf8');
-const mobilePages = fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js'), 'utf8');
+const mobilePages = readPageSource(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js'));
 const mobileCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'mobile.css'), 'utf8');
 const pairingRouter = fs.readFileSync(path.join(root, 'src', 'gateway', 'routes', 'pairing.router.ts'), 'utf8');
 

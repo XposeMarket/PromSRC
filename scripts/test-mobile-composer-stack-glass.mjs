@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const css = read('web-ui/src/styles/mobile-composer-stack.css');
 const generatedCss = read('generated/public-web-ui/static/styles/mobile-composer-stack.css');
 const mobileCss = read('web-ui/src/styles/mobile.css');

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   MOBILE_STREAM_IDLE_TIMEOUT_MS,
   readChunkWithIdleTimeout,
@@ -13,8 +12,9 @@ import {
   resolveDrawerActiveRun,
   createMobileSilenceBackstop,
 } from '../web-ui/src/mobile/mobile-turn-lifecycle.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+const read = (p) => readPageSource(new URL(`../${p}`, import.meta.url));
 const api = read('web-ui/src/mobile/mobile-api.js');
 const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
 const pages = read('web-ui/src/mobile/mobile-pages.js');

@@ -33,7 +33,6 @@
     ],
     "largeFiles": {
       "web-ui/src/styles/mobile.css": 19077,
-      "web-ui/src/mobile/mobile-pages.js": 12734,
       "web-ui/src/mobile/mobile-chat-page-runtime.js": 9554,
       "web-ui/src/styles/components.css": 9533,
       "web-ui/src/pages/SettingsPage.js": 7678,

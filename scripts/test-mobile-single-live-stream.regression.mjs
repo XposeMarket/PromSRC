@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-const source = ts.createSourceFile('mobile-pages.js', fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+import { readPageSource } from './lib/page-source.cjs';
+const source = ts.createSourceFile('mobile-pages.js', readPageSource('web-ui/src/mobile/mobile-pages.js'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = new Set(['_mobileRecoveredLiveTraceTarget', '_mergeMobileHistoryRecords']);
 const functions = source.statements.filter((s) => ts.isFunctionDeclaration(s) && names.has(s.name?.text)).map((s) => s.getText(source));
 assert.equal(functions.length, 2);

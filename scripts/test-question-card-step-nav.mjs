@@ -5,16 +5,16 @@
 // composer as its own surface. Mobile: ‹ › around the X/X counter revisit
 // reached steps and keep earlier answers.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const { parse } = require('acorn');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+const read = (p) => readPageSource(path.join(root, p));
 
 function fn(source, name) {
   let found;

@@ -64,7 +64,7 @@ const chatSource = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'Cha
 const slashCommandsSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'features', 'chat', 'core', 'slash-commands.js'), 'utf8');
 const mobileApiSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-api.js'), 'utf8');
 const mobilePagesSource = [
-  fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js'), 'utf8'),
+  readPageSource(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js')),
   fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-chat-page-runtime.js'), 'utf8'),
 ].join('\n');
 const cliSource = fs.readFileSync(path.join(root, 'src', 'cli', 'index.ts'), 'utf8');

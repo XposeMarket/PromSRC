@@ -13,7 +13,7 @@ const failures = [];
 // A ceiling change therefore appears as executable policy in review.
 const CODE_OWNED_LEGACY_CEILINGS = Object.freeze({
   'web-ui/src/pages/ChatPage.js': 60000, // Startup wiring only. Chat code lives in web-ui/src/pages/chat/.
-  'web-ui/src/mobile/mobile-pages.js': 898464,
+  'web-ui/src/mobile/mobile-pages.js': 60000, // Route entry only. Chat code lives in web-ui/src/mobile/chat/.
   // Reviewed against the 2026-10-01 main UI: these are tracked LF-byte
   // boundaries, not dynamic baselines. Future growth still fails CI.
   'web-ui/src/mobile/mobile-chat-renderer-runtime.js': 260536, // Reviewed: feat/question-card-nav ‹ X/X › step arrows in the question card head (+646; nav logic lives in mobile-pages.js _mobileQuestionNav); #916 P1 landing for harness chats (+213); #877 reasoning interleave in tool body (+1218); #756 agent-chat Copy/sender toggle; #762 terminal-row disclosure + thread order (+856); merge train 2026-10-26 #774/#764 (+75)
@@ -24,7 +24,7 @@ const CODE_OWNED_LEGACY_CEILINGS = Object.freeze({
 // Reviewed against the extracted mobile-chat-page-runtime.js on 2026-10-01.
 // Keep an explicit code-owned cap so subsequent unreviewed growth still fails.
 const CODE_OWNED_NEW_MODULE_CEILING = 472009;
-const CODE_OWNED_CHAT_FEATURE_MODULE_CEILING = 150000; // features/chat/ and pages/chat/
+const CODE_OWNED_CHAT_FEATURE_MODULE_CEILING = 150000; // features/chat/, pages/chat/ and mobile/chat/
 const CODE_OWNED_MOBILE_RENDERER_CONTEXT_CEILING = 124;
 
 if (baseline.version !== 3) failures.push(`architecture baseline version must be 3 (received ${baseline.version})`);
@@ -116,7 +116,7 @@ function walk(directory) {
     if (actual > maxNewModuleBytes) {
       failures.push(`${relativePath}: ${actual} bytes exceeds module ceiling ${maxNewModuleBytes}`);
     }
-    if (/^web-ui\/src\/(?:features|pages)\/chat\//.test(relativePath) && actual > maxChatFeatureModuleBytes) {
+    if (/^web-ui\/src\/(?:features|pages|mobile)\/chat\//.test(relativePath) && actual > maxChatFeatureModuleBytes) {
       failures.push(`${relativePath}: ${actual} bytes exceeds chat feature module ceiling ${maxChatFeatureModuleBytes}`);
     }
     validateChatFeatureDependencies(absolute, relativePath);

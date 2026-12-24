@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const api = fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-api.js'), 'utf8');
 const pages = [
-  fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-pages.js'), 'utf8'),
+  readPageSource(path.join(root, 'web-ui/src/mobile/mobile-pages.js')),
   fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-voice-page.js'), 'utf8'),
   fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-subagent-pages.js'), 'utf8'),
   // Voice delivery helpers moved into the voice runtime module.

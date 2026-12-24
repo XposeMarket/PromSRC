@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createMobileChatMessageRenderer } from '../web-ui/src/mobile/mobile-chat-message-renderer.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const pages = [
-  fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'),
+  readPageSource('web-ui/src/mobile/mobile-pages.js'),
   fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8'),
 ].join('\n');
 const voicePage = fs.readFileSync('web-ui/src/mobile/mobile-voice-page.js', 'utf8');

@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = path.join(root, 'web-ui');
 const generatedRoot = path.join(root, 'generated', 'public-web-ui', 'static');
-const read = (file) => fs.readFileSync(file, 'utf8');
+const read = (file) => readPageSource(file);
 const source = (relative) => path.join(sourceRoot, 'src', relative);
 const generated = (relative) => path.join(generatedRoot, relative);
 

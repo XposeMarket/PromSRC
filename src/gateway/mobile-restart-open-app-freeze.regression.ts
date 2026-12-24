@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 // ── Mobile app left open across a mid-turn restart must keep streaming ──────
 //
@@ -15,7 +15,7 @@ import path from 'node:path';
 // Checkpoint/status rows are continuity markers, never the turn's answer.
 
 const pagesPath = path.join(__dirname, '..', '..', 'web-ui', 'src', 'mobile', 'mobile-pages.js');
-const source = readFileSync(pagesPath, 'utf8').replace(/\r\n/g, '\n');
+const source = readPageSource(pagesPath).replace(/\r\n/g, '\n');
 
 const start = source.indexOf('function _mobileHistoryHasCompletedTurnSince(');
 assert.ok(start >= 0, '_mobileHistoryHasCompletedTurnSince must exist');

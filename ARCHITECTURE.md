@@ -89,6 +89,7 @@ from coming back into `dist/`.
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
+| Change mobile chat UI | `web-ui/src/mobile/chat/`, by feature file (same map) |
 | Change desktop chat UI | `web-ui/src/pages/chat/`, by feature folder (map: `web-ui/src/features/chat/OWNERSHIP.md`) |
 | Change recovery after restart | `src/gateway/runtime/execution-contract.ts`, `src/gateway/runtime-recovery.ts` |
 
@@ -116,13 +117,14 @@ holds the enforced numbers (`npm run check:file-budgets`).
   fails CI, so shrinking a file always tightens its allowance.
 - The desktop chat page is split by feature: `web-ui/src/pages/ChatPage.js` is
   startup wiring and the code lives in `web-ui/src/pages/chat/` (map:
-  `web-ui/src/features/chat/OWNERSHIP.md`). The largest web UI files left are
-  `styles/mobile.css` ~19k lines, `mobile/mobile-pages.js` ~12.7k and
-  `mobile/mobile-chat-page-runtime.js` ~9.5k; 17 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
+  `web-ui/src/features/chat/OWNERSHIP.md`). Mobile chat follows the same shape:
+  `web-ui/src/mobile/mobile-pages.js` is the route entry and the code lives in
+  `web-ui/src/mobile/chat/`. The largest web UI files left are `styles/mobile.css`
+  ~19k lines and `mobile/mobile-chat-page-runtime.js` ~9.5k; 16 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
   holds reviewed LF-byte ceilings for six legacy surfaces and fails any other
   web UI module over 472,009 bytes (roughly 9,500 lines). Since 2026-11-20 the
   line budget also covers web UI source (`webUi` block in
-  `scripts/file-budgets.json`; vendored and minified files excluded): all 17
+  `scripts/file-budgets.json`; vendored and minified files excluded): all 16
   oversized files are recorded at their current size, a new UI file over 3,000
   lines fails, and the ratchet forces an allowance down after a file shrinks,
   which the byte ceilings do not do on their own. `scripts/check-web-ui-names.mjs` fails on

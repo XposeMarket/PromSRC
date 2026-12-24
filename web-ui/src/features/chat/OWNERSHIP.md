@@ -35,6 +35,22 @@ Working in these files:
 - Files may import each other in a loop as long as nothing runs another file's code while loading. Code that must run at startup goes in `ChatPage.js`, which loads last.
 - Text-based tests read the page and its folders together through `scripts/lib/page-source.cjs`, so moving a function between files does not break them.
 
+## Mobile chat: `web-ui/src/mobile/chat/`
+
+`mobile/mobile-pages.js` is the route entry and re-exports what other mobile pages use. Print the map with `rg -m1 "^// " web-ui/src/mobile/chat`. The rules above apply here too.
+
+| Changing | Start in |
+|---|---|
+| Message markup, cards, media, file changes, message actions | `messages/` |
+| Live tool trace, process entries, errors | `trace/` |
+| Server history, merging, duplicates, edited prompts | `history/` |
+| Shared state and storage keys | `state.js` |
+| Approvals, questions, goals, sources, side chats, steering | the file of that name |
+| Slash commands and skills in the composer | `composer/` |
+| Voice state and runtime loading | `voice/` |
+| Chat page layout, composer events, send, recovery | `../mobile-chat-page-runtime.js` |
+| Transcript rendering, background agent dock | `../mobile-chat-renderer-runtime.js` |
+
 ## Lookup table
 
 | UI concept | Target owner | Current compatibility owner | State authority |

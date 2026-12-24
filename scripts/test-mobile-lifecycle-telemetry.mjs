@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const read = (relative) => readPageSource(path.join(root, relative));
 const sourcePath = (name) => `web-ui/src/mobile/${name}`;
 const generatedPath = (name) => `generated/public-web-ui/static/mobile/${name}`;
 
@@ -56,7 +57,7 @@ const publicFile = (pathname) => path.join(publicRoot, String(pathname).replace(
 const mobileHtml = read('generated/public-web-ui/mobile.html');
 const mobileCss = manifest.entries?.mobile?.css;
 assert.doesNotMatch(mobileHtml, /<script[^>]+jsqr\/jsQR\.js/, 'production mobile HTML must not fetch the scanner before use');
-assert.ok(manifest.initial.mobile.paths.some(file => file.endsWith('.js') && fs.readFileSync(publicFile(file), 'utf8').includes('/vendor/jsqr/jsQR.js')), 'production mobile boot must install the lazy QR loader');
+assert.ok(manifest.initial.mobile.paths.some(file => file.endsWith('.js') && readPageSource(publicFile(file)).includes('/vendor/jsqr/jsQR.js')), 'production mobile boot must install the lazy QR loader');
 assert.ok(fs.existsSync(publicFile('/vendor/jsqr/jsQR.js')), 'production jsQR fallback must be present');
 assert.ok(mobileCss && fs.existsSync(publicFile(mobileCss)), 'production mobile CSS entry must exist');
 assert.ok(manifest.initial?.mobile?.paths?.includes(mobileCss), 'mobile CSS must remain in the mobile boot closure');
@@ -75,7 +76,7 @@ const productionMarkFiles = manifest.assets
   .map((pathname) => publicFile(pathname));
 const productionText = productionMarkFiles
   .filter((filename) => fs.existsSync(filename))
-  .map((filename) => fs.readFileSync(filename, 'utf8'))
+  .map((filename) => readPageSource(filename))
   .join('\n');
 for (const name of lifecycleNames) assert.match(productionText, new RegExp(name), `${name}: production mark missing`);
 

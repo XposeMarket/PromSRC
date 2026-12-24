@@ -8,7 +8,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
 // page file -> folder that holds its feature modules
-const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat' };
+const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat', 'mobile/mobile-pages.js': 'chat' };
 
 const IMPORT = /^import\s+(?:([\w$]+)\s+from\s+|\*\s+as\s+([\w$]+)\s+from\s+|\{([^}]*)\}\s+from\s+)?'([^']+)';[^\S\n]*\n?/gm;
 const SETTER = /^export function (\w+)\(value\) \{ return \(([\w$]+) = value\); \}\n/gm;

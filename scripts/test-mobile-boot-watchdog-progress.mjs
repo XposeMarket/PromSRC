@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'web-ui/mobile.html'), 'utf8');
@@ -154,7 +155,7 @@ function extractFunction(source, name) {
   throw new Error(`unbalanced ${name}`);
 }
 {
-  const pages = fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-pages.js'), 'utf8');
+  const pages = readPageSource(path.join(root, 'web-ui/src/mobile/mobile-pages.js'));
   const upserts = [];
   const ctx = {
     __pmChat: {

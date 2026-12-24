@@ -3,7 +3,6 @@
 // user was in, not a blank New Chat. Only New Chat (or deleting that chat)
 // forgets it, and agent-owned/draft sessions are never remembered.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -12,6 +11,7 @@ import {
   rememberMobileChatTabRoute,
   resolveMobileChatTabRoute,
 } from '../web-ui/src/mobile/mobile-session-route.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const memoryStore = () => {
   const map = new Map();
@@ -59,7 +59,7 @@ assert.equal(resolveMobileChatTabRoute('#mobile/chat', s), '#mobile/chat');
 // Wiring: every way of reaching Chat goes through the resolver, chat routes are
 // recorded on render, and both New Chat paths clear the memory first.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+const read = (f) => readPageSource(path.join(root, f));
 const router = read('web-ui/src/mobile/mobile-router.js');
 assert.match(router, /export function mobileNavigate\(route\)[\s\S]{0,1500}route = resolveMobileChatTabRoute\(route\);/);
 assert.match(router, /if \(page === 'chat' && arg\) rememberMobileChatTabRoute\(arg\);/);
