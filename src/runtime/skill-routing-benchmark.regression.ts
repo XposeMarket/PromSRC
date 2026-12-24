@@ -38,6 +38,38 @@ function resolve(message: string, forcedSkillIds?: string[]) {
   return resolveSkillRuntimeRouting({ skills, rankedMatches: ranked, message, forcedSkillIds });
 }
 
+for (const text of [
+  'Please don’t use $coding-debugger.',
+  'Please, don’t use $coding-debugger.',
+  'Do not use the $coding-debugger skill.',
+  'Do not debug typescript authentication failure in the backend.',
+  'Ignore my earlier request to use skill:coding-debugger.',
+  'I changed my mind about using $coding-debugger. Stop.',
+  'Not asking to use $coding-debugger. Just acknowledge.',
+]) {
+  const report = resolve(text, ['coding-debugger']);
+  assert.deepEqual(report.candidates, [], text);
+  assert.equal(report.discoveryRecommended, false, text);
+}
+for (const text of [
+  'Don’t understand how to debug typescript authentication failure in the backend',
+  'Never seen anyone debug typescript authentication failure in the backend',
+  'Do not hesitate to debug typescript authentication failure in the backend',
+]) {
+  assert(resolve(text).candidates.some(c => c.id === 'coding-debugger'), text);
+}
+for (const text of [
+  'Do not publish. Use $coding-debugger.', 'Don’t deploy but use $coding-debugger',
+  'Do not deploy, use $coding-debugger instead', 'Use $coding-debugger without publishing.',
+  'Do not deploy: use $coding-debugger.', 'Do not deploy—use $coding-debugger.',
+  'Do not publish (use $coding-debugger here)', 'I changed my mind about deploying so use $coding-debugger',
+  'Do not deploy without using $coding-debugger', 'Do not use any skill other than $coding-debugger',
+  'I changed my mind about not using $coding-debugger', 'Do not deploy use $coding-debugger',
+  'Do not make changes while you review this PR with $coding-debugger',
+]) {
+  assert(resolve(text).candidates.some(c => c.id === 'coding-debugger'), text);
+}
+
 let exact = 0;
 const failures: Array<{ id: string; expected: string[]; actual: string[]; discoveryExpected: boolean; discoveryActual: boolean }> = [];
 for (const test of SKILL_ROUTING_BENCHMARK_CASES) {
