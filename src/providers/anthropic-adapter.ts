@@ -1114,11 +1114,12 @@ export class AnthropicAdapter implements LLMProvider {
     const anthropicCfg = raw.llm?.providers?.[this.id] || raw.llm?.providers?.anthropic || {};
     const configuredEffort = this.normalizeEffort((anthropicCfg as any).reasoning_effort, model);
     const requestedEffort = this.normalizeEffort(options?.think, model);
-    const effort = requestedEffort || configuredEffort;
-    // 5.2 thinking is always on, including automation's legacy think:false hint.
-    const extendedThinkingEnabled = /^claude-(?:fable|mythos)-5-2(?:-|$)/.test(model) || (options?.think !== false
-      && options?.think !== 'none'
-      && (anthropicCfg.extended_thinking === true || !!options?.think));
+    const thinkingRequested = options?.think !== false && options?.think !== 'none'
+      && (anthropicCfg.extended_thinking === true || !!options?.think);
+    // Always-on models need an explicit thinking block for the replay binding guard.
+    const alwaysThinking56 = /^claude-(?:opus|sonnet)-5-6(?:-|$)/.test(model);
+    const extendedThinkingEnabled = thinkingRequested || alwaysThinking56 || /^claude-(?:fable|mythos)-5-2(?:-|$)/.test(model);
+    const effort = requestedEffort || configuredEffort || (alwaysThinking56 && !thinkingRequested ? 'low' : undefined);
 
     const fastSpeed = normalizeSpeed('anthropic', model, options?.speed || anthropicCfg.speed || (anthropicCfg.fast_mode === true ? 'fast' : 'standard')) === 'fast';
     const vaultTokens = !this.directConfig && this.configDir
@@ -1203,7 +1204,6 @@ export class AnthropicAdapter implements LLMProvider {
       body.speed = 'fast';
     }
 
-    // Thinking: enabled via config setting, suppressed for automation turns (think === false).
     // Claude Opus 4.7+ rejects manual budgets; Claude Opus/Sonnet 4.6 support
     // adaptive thinking and deprecate manual budgets, so prefer adaptive there too.
     if (extendedThinkingEnabled) {
