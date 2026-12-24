@@ -8,6 +8,7 @@ import { clearTokens, isConnected as anthropicIsConnected, loadTokens, saveToken
 import { pasteAnthropicKey, type AnthropicKeyPasteDeps } from './routes/anthropic-key-route.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 // Regression for "my Claude and OpenAI API keys don't work in Prometheus"
 // (2026-12-09): pasted keys arrived with phone/copy junk or appended to the
@@ -213,7 +214,7 @@ async function openAIKeyCheckCases(): Promise<void> {
   assert.match(keyRoute, /if \(!probe\.authType\) return \{ status: 200, body: \{ success: false, error: probe\.error \} \};/, 'an unverified key (probe error) is never stored');
   // Phones open the same SettingsPage (mobile-router hands settings deep links
   // to the desktop document), so these fields cover both surfaces.
-  const desktop = fs.readFileSync(path.join(root, 'web-ui/src/pages/SettingsPage.js'), 'utf8');
+  const desktop = readPageSource(path.join(root, 'web-ui/src/pages/SettingsPage.js'));
   assert.match(desktop, /function addAnthropicFallbackKey\(/);
   assert.match(desktop, /addAccount: true/);
   const html = fs.readFileSync(path.join(root, 'web-ui/index.html'), 'utf8');

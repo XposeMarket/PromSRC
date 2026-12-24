@@ -58,7 +58,7 @@ assert.deepEqual(parseWindowsListeningPids(netstat, 18789), [4242]);
 
 const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.js'), 'utf8');
 const desktopPreloadSource = fs.readFileSync(path.join(root, 'electron', 'preload.js'), 'utf8');
-const settingsPageSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'), 'utf8');
+const settingsPageSource = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'));
 const settingsHtml = fs.readFileSync(path.join(root, 'web-ui', 'index.html'), 'utf8');
 const chatSource = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'));
 const slashCommandsSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'features', 'chat', 'core', 'slash-commands.js'), 'utf8');

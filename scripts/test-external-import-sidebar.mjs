@@ -7,7 +7,7 @@ import { readPageSource } from './lib/page-source.cjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'web-ui', 'index.html'), 'utf8');
 const chatPage = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'));
-const settings = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'), 'utf8');
+const settings = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'));
 const settingsCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'settings.css'), 'utf8');
 const componentCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'components.css'), 'utf8');
 const projectsCss = fs.readFileSync(path.join(root, 'web-ui', 'src', 'styles', 'projects.css'), 'utf8');

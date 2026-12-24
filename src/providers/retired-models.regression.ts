@@ -12,6 +12,7 @@ import { normalizeProviderModel, inferProviderForBareModel, RETIRED_MODEL_SUCCES
 import { captureTurnRouteSnapshot } from '../gateway/chat/turn-route-snapshot';
 import { normalizeSpeed, supportsFastSpeed } from './reasoning-capabilities';
 import { ANTHROPIC_MODELS } from './anthropic-adapter';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 let failures = 0;
 function check(name: string, fn: () => void): void {
@@ -87,7 +88,7 @@ check('no catalog or picker list offers a retired Anthropic/xAI id', () => {
   for (const rel of files) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, 'utf8');
+    const text = readPageSource(file);
     for (const id of retiredIds) {
       assert.ok(!text.includes(`'${id}`) && !text.includes(`"${id}`), `${rel} still lists ${id}`);
     }

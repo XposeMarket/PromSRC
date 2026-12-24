@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-api-spend-'));
@@ -259,7 +260,7 @@ async function main(): Promise<void> {
     assert.notEqual(pricing.getPricingSnapshot().signature, priced.signature);
     // Every scan-path caller passes the snapshot: no per-row config read remains.
     for (const rel of ['model-usage-index.ts', 'model-usage.ts']) {
-      const text = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+      const text = readPageSource(path.join(__dirname, rel));
       const calls = text.match(/usageRowCostMicros\([^)]*\)/g) || [];
       assert.ok(calls.length > 0 && calls.every((c) => /,\s*\w+\)$/.test(c)), `${rel}: usageRowCostMicros callers pass the pricing snapshot: ${calls.join(' | ')}`);
     }
@@ -316,7 +317,7 @@ async function main(): Promise<void> {
     assert.equal(fs.existsSync(path.join(repo, 'src', 'gateway', 'routes', 'openai-key-save.ts')), false);
     assert.equal(fs.existsSync(path.join(repo, 'web-ui', 'src', 'settings', 'openai-key-connect.js')), false);
     for (const rel of ['src/gateway/routes/settings.router.ts', 'web-ui/src/pages/SettingsPage.js', 'web-ui/src/mobile/mobile-settings.js']) {
-      const text = fs.readFileSync(path.join(repo, rel), 'utf8');
+      const text = readPageSource(path.join(repo, rel));
       assert.doesNotMatch(text, /save:\s*true|openai-key-save|openai-key-connect/, `${rel}: no credential write on Test`);
     }
 

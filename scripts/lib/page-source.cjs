@@ -8,7 +8,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
 // page file -> folder that holds its feature modules
-const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat' };
+const SPLIT_PAGES = { 'pages/ChatPage.js': 'chat', 'pages/SettingsPage.js': 'settings' };
 
 const IMPORT = /^import\s+(?:([\w$]+)\s+from\s+|\*\s+as\s+([\w$]+)\s+from\s+|\{([^}]*)\}\s+from\s+)?'([^']+)';[^\S\n]*\n?/gm;
 const SETTER = /^export function (\w+)\(value\) \{ return \(([\w$]+) = value\); \}\n/gm;
@@ -54,7 +54,7 @@ function readPageSource(input) {
     bodies.push(current === file ? body : body.replace(/^export (?=(?:async )?function|const|let|var|class)/gm, ''));
     return next;
   };
-  // ChatPage.js imports every module in its original top-to-bottom order.
+  // The page imports every module in its original top-to-bottom order.
   const queue = visit(file, pageText);
   while (queue.length) {
     const current = queue.shift();

@@ -1,8 +1,8 @@
 // Static regression guard for first-install desktop UI wiring.
 // Run: npm run test:first-install-ui
-import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const read = (file) => fs.readFileSync(file, 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read = (file) => readPageSource(file);
 
 const settings = read('web-ui/src/pages/SettingsPage.js');
 const html = read('web-ui/index.html');

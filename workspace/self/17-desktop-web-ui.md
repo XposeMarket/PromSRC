@@ -22,7 +22,7 @@ The pane rebuilds its trace from `lane.events`. Text deltas (`token`, `thinking_
 - Regression: `node scripts/test-settings-rhythm.mjs` (Chromium desktop + phone, fixture). `npm run test:settings-rhythm:webkit` adds the WebKit phone pass and fails if WebKit is missing. Evidence is written only when `SETTINGS_RHYTHM_EVIDENCE` is set.
 
 ### Agent problem reports
-Settings → Diagnostics owns reporting mode and the grouped local report queue. `SettingsPage.js` loads and mutates it through GET/PATCH `/api/problem-reports`; rows expose Copy as issue and Dismiss, while Clear is confirmation-gated. The backend remains authoritative for validation, dedupe and storage.
+Settings → Diagnostics owns reporting mode and the grouped local report queue. `pages/settings/diagnostics.js` loads and mutates it through GET/PATCH `/api/problem-reports`; rows expose Copy as issue and Dismiss, while Clear is confirmation-gated. The backend remains authoritative for validation, dedupe and storage.
 
 ## TL;DR
 - `web-ui/` is the editable UI source; the gateway serves `generated/public-web-ui/`. Never edit generated copies to implement a feature.
@@ -49,7 +49,7 @@ Settings → Diagnostics owns reporting mode and the grouped local report queue.
 | Proposals | `web-ui/src/pages/ProposalsPage.js` | Review/approval management. |
 | Hub | `web-ui/src/pages/HubPage.js` | Hub and tool/skill activity surfaces. |
 | Audit and memory | `web-ui/src/pages/AuditPage.js`, `MemoryPage.js` | Separate activity/audit vs memory browsing. |
-| Settings/config | `web-ui/src/pages/SettingsPage.js`; `web-ui/src/auth/account.js` | Settings modal panels and account UI; backend policy is separate. |
+| Settings/config | `web-ui/src/pages/settings/` (one file per tab or provider; `rg -m1 "^// " web-ui/src/pages/settings` prints the map), `web-ui/src/settings/` (Models page, Brain, paired devices, shared controls); `web-ui/src/auth/account.js` | Settings panels and account UI. `SettingsPage.js` is startup wiring only; backend policy is separate. |
 | Projects | `web-ui/src/pages/ProjectsPage.js` | Project dashboard; generated card components also live under `components/`. |
 | Tool activity | `web-ui/src/tool-activity.js` → `renderToolActivityEntry()`, `toolActivitySummary()` | Readable detail, status, diffs, provider/tool icons and expansion persistence. |
 | Cards and response rendering | `web-ui/src/cards/`, `web-ui/src/utils.js` → `renderMarkdown()` | Rich outputs and visual sandboxing; see [23 Rich output](23-rich-output-cards-artifacts.md). |

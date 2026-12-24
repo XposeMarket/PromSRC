@@ -92,6 +92,7 @@ from coming back into `dist/`.
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
 | Change desktop chat UI | `web-ui/src/pages/chat/`, by feature folder (map: `web-ui/src/features/chat/OWNERSHIP.md`) |
+| Change a Settings panel | `web-ui/src/pages/settings/`, one file per tab or provider |
 | Create or cancel a chat timer | `src/gateway/timers/timer-create.ts` (create, reads the chat), `timer-store.ts` (list, update, cancel; never imports sessions) |
 | Reach the running scheduler | `src/gateway/scheduling/cron-scheduler-instance.ts`, not `cron-scheduler.ts` |
 | Add an import between backend modules | `npx tsx src/import-cycles.regression.ts` fails on a new runtime import cycle and lists the four that remain |
@@ -123,7 +124,7 @@ holds the enforced numbers (`npm run check:file-budgets`).
   startup wiring and the code lives in `web-ui/src/pages/chat/` (map:
   `web-ui/src/features/chat/OWNERSHIP.md`). The largest web UI files left are
   `styles/mobile.css` ~19k lines, `mobile/mobile-pages.js` ~12.7k and
-  `mobile/mobile-chat-page-runtime.js` ~9.5k; 17 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
+  `mobile/mobile-chat-page-runtime.js` ~9.5k; 16 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
   holds reviewed LF-byte ceilings for six legacy surfaces and fails any other
   web UI module over 472,009 bytes (roughly 9,500 lines). Since 2026-11-20 the
   line budget also covers web UI source (`webUi` block in
