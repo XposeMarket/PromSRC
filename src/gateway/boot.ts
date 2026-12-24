@@ -18,7 +18,8 @@ import {
 import { markDevSourceEditContinuationComplete, type DevSourceEditContinuation } from './dev-source-approvals';
 import { markCoordinatedDevApplyBatch } from './dev-edit-coordinator';
 import { scheduleQueuedRestartContinuations, type ContinuationDeps } from './runtime/gateway-restart-queue';
-import { createMainChatTimer, listMainChatTimers } from './timers/timer-store';
+import { listMainChatTimers } from './timers/timer-store';
+import { createMainChatTimer } from './timers/timer-create';
 
 /** Timer-store adapter for queued-restart wake-ups (idempotent by restartQueueKey). */
 export function queuedRestartContinuationDeps(): ContinuationDeps {

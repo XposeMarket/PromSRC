@@ -71,7 +71,8 @@ import {
   desktopWaitForChange, desktopDiffScreenshot, desktopScreenshotWithHistory,
   getDesktopToolDefinitions, getDesktopAdvisorPacket,
 } from './desktop-tools';
-import { CronScheduler, setCronSchedulerInstance } from './scheduling/cron-scheduler';
+import { CronScheduler } from './scheduling/cron-scheduler';
+import { setCronSchedulerInstance } from './scheduling/cron-scheduler-instance';
 import { HeartbeatRunner, setHeartbeatRunnerInstance } from './scheduling/heartbeat-runner';
 import { MainChatTimerRunner, timerChatSteerBody, timerChatSteerOptions, timerSteerResultFromChatSteer } from './timers/timer-runner';
 import { startGatewayRestartQueueRunner } from './runtime/gateway-restart-queue';
