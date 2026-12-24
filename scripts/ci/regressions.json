@@ -770,7 +770,7 @@
     {
       "name": "Verify no new runtime import cycles",
       "run": "npx tsx src/import-cycles.regression.ts",
-      "seconds": 10
+      "seconds": 20
     },
     {
       "name": "Verify stale approvals expire",

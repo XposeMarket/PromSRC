@@ -2,7 +2,7 @@
  * Runtime import cycles make a module's behavior depend on which file loads
  * first. This lists the groups that still exist; it fails when a new one
  * appears, when a listed group gains a file, or when one is fixed but still
- * listed. Type-only imports and imports used only as types do not count.
+ * listed. Type-only imports and requires inside functions do not count.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,32 +26,22 @@ const KNOWN: Record<string, string[]> = {
 
 type Graph = Map<string, Set<string>>;
 
-/** Files a module needs at run time, as the compiler would keep them. */
+/** Files a module loads as soon as it loads: the top-level requires left after TypeScript compiles it. */
 export function runtimeImports(file: string, source: string, resolve: (from: string, spec: string) => string | null): Set<string> {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  const used = new Set<string>();
+  const { outputText } = ts.transpileModule(source, {
+    fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, removeComments: true },
+  });
+  const out = new Set<string>();
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
-    if (ts.isIdentifier(node)) used.add(node.text);
+    if (ts.isFunctionLike(node)) return; // a lazy require does not decide load order
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+      const spec = node.arguments[0];
+      const target = spec && ts.isStringLiteralLike(spec) ? resolve(file, spec.text) : null;
+      if (target && target !== file) out.add(target);
+    }
     ts.forEachChild(node, visit);
   };
-  visit(tree);
-  const out = new Set<string>();
-  for (const statement of tree.statements) {
-    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-    if (!statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    if (ts.isExportDeclaration(statement)) { if (statement.isTypeOnly) continue; } else if (statement.importClause) {
-      const clause = statement.importClause;
-      if (clause.isTypeOnly) continue;
-      const names = clause.name ? [clause.name.text] : [];
-      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) names.push(clause.namedBindings.name.text);
-      else if (clause.namedBindings) names.push(...clause.namedBindings.elements.filter((item) => !item.isTypeOnly).map((item) => item.name.text));
-      if (!names.some((name) => used.has(name))) continue;
-    }
-    const target = resolve(file, statement.moduleSpecifier.text);
-    if (target && target !== file) out.add(target);
-  }
+  visit(ts.createSourceFile(`${file}.js`, outputText, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
   return out;
 }
 
@@ -92,19 +82,33 @@ const walk = (dir: string): void => {
 walk(__dirname);
 const resolve = (from: string, spec: string): string | null => {
   if (!spec.startsWith('.')) return null;
-  const base = path.posix.join(path.posix.dirname(from), spec).replace(/\.js$/, '');
+  const base = path.posix.join(path.posix.dirname(from), spec).replace(/\/$/, '').replace(/\.js$/, '');
   return [`${base}.ts`, `${base}/index.ts`].find((candidate) => files.has(candidate)) || null;
 };
 
-const sample = new Map([['a.ts', "import { b } from './b'; b();"], ['b.ts', "import { a } from './a'; export const b = () => a;"], ['c.ts', "import { a } from './a'; type T = typeof a;"]]);
-const sampleGraph: Graph = new Map([...sample].map(([file, source]) => [file, runtimeImports(file, source, (_from, spec) => `${spec.slice(2)}.ts`)]));
-assert.deepEqual(findCycles(sampleGraph), [['a.ts', 'b.ts']], 'finds a real cycle and ignores a type-only import');
+// a.ts needs b.ts; whether they form a cycle depends on what b.ts keeps of its import of a.ts at run time.
+const sampleCycles = (back: string): string[][] => {
+  const sample = new Map([['a.ts', "import { b } from './b'; b();"], ['b.ts', `${back}\nexport const b = () => 1;`]]);
+  return findCycles(new Map([...sample].map(([file, source]) => [file, runtimeImports(file, source, (_from, spec) => `${spec.slice(2)}.ts`)])));
+};
+for (const runs of ["import { a } from './a'; a();", "import './a';", "export * from './a';", "import a = require('./a'); a();", "const a = require('./a');"]) {
+  assert.deepEqual(sampleCycles(runs), [['a.ts', 'b.ts']], `finds the cycle in: ${runs}`);
+}
+for (const erased of ["import type { A } from './a';", "export { type A } from './a';", "import { A } from './a'; export type { A };", "import { A } from './a'; const o = { A: 1 }; let x: A;", "const lazy = () => require('./a');"]) {
+  assert.deepEqual(sampleCycles(erased), [], `no run-time cycle in: ${erased}`);
+}
+assert.equal(resolve('gateway/server-v2.ts', './creative/onnx/'), files.has('gateway/creative/onnx/index.ts') ? 'gateway/creative/onnx/index.ts' : null);
 
-const cycles = findCycles(new Map([...files].map(([file, source]) => [file, runtimeImports(file, source, resolve)])));
+// Compiling is slow, so first keep only files that could be in a cycle: every relative path they mention, types included.
+const mentioned: Graph = new Map([...files].map(([file, source]) => [
+  file, new Set([...source.matchAll(/['"`](\.[^'"`\n]*)['"`]/g)].map((match) => resolve(file, match[1])).filter((target): target is string => !!target && target !== file)),
+]));
+const suspects = new Set(findCycles(mentioned).flat());
+const cycles = findCycles(new Map([...suspects].map((file) => [file, runtimeImports(file, files.get(file)!, resolve)])));
 assert.ok(files.size > 500);
 assert.deepEqual(
   cycles.sort((a, b) => a[0].localeCompare(b[0])),
   Object.values(KNOWN).map((group) => [...group].sort()).sort((a, b) => a[0].localeCompare(b[0])),
   'Move what both sides need into its own file. Remove a group from KNOWN once it is fixed.',
 );
-console.log(`import-cycles: ${files.size} files, ${cycles.length} known groups left`);
+console.log(`import-cycles: ${files.size} files, ${suspects.size} compiled, ${cycles.length} known groups left`);
