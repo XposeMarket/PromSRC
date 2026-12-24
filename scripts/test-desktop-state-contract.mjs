@@ -35,6 +35,52 @@ assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 1720, hei
 assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 620, height: 1392, targetWindow: sampleWindow }), false);
 assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 800, height: 600, targetWindow: sampleWindow, normalizedScreenshot: { originalWidth: 1600, originalHeight: 1200, originalBytes: 1, bytes: 1 } }), true);
 
+const sequenceSteps = [
+  { action: 'type', text: 'first' },
+  { action: 'press_key', key: 'Tab' },
+  { action: 'type', text: 'second' },
+];
+const sequence = wrappers.normalizeDesktopWrapperTool('desktop_window', {
+  action: 'sequence', window_token: token, steps: sequenceSteps,
+});
+assert.ifError(sequence.error);
+assert.equal(sequence.args.window_token, token);
+assert.deepEqual(sequence.args.steps, sequenceSteps);
+for (const steps of [[], Array(13).fill(sequenceSteps[0]), [{ action: 'sequence' }, ...sequenceSteps]]) {
+  assert.ok(wrappers.normalizeDesktopWrapperTool('desktop_window', {
+    action: 'sequence', window_token: token, steps,
+  }).error, 'invalid batches must fail before dispatch');
+}
+assert.ok(wrappers.normalizeDesktopWrapperTool('desktop_window', {
+  action: 'sequence', steps: sequenceSteps,
+}).error, 'a sequence needs a window token');
+
+async function runBatch(steps, failAt = 0) {
+  const calls = [];
+  const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (tool, args) => {
+    assert.equal(tool, 'desktop_window');
+    assert.equal(args.window_token, token);
+    if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: [{ name: 'First', role: 'Edit' }] }) };
+    calls.push(wrappers.normalizeDesktopWrapperTool(tool, args).name);
+    return { result: calls.length === failAt ? 'Verification: failed' : 'Verification: confirmed' };
+  });
+  return { ...outcome, calls };
+}
+const ordered = await runBatch(sequenceSteps);
+assert.match(ordered.result, /^3\/3 steps/);
+assert.deepEqual(ordered.calls, ['desktop_window_type', 'desktop_window_press_key', 'desktop_window_type']);
+for (const [second, reason] of [
+  [{ ...sequenceSteps[1], expect: { element_name: 'Missing' } }, /expect mismatch/],
+  [{ action: 'invoke', element_name: 'Place order' }, /step 2 needs approval/],
+  [{ ...sequenceSteps[1], final_action_approval_id: 'never-forward' }, /step 2 needs approval/],
+]) {
+  const stopped = await runBatch([sequenceSteps[0], second, sequenceSteps[2]]);
+  assert.match(stopped.result, reason);
+  assert.deepEqual(stopped.calls, ['desktop_window_type']);
+}
+assert.deepEqual((await runBatch(sequenceSteps, 1)).calls, ['desktop_window_type']);
+
 const invoke = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'invoke', state_id: 's1', element_id: 'e1',
 });
@@ -99,11 +145,16 @@ const ordinaryWindowScreenshot = wrappers.normalizeDesktopWrapperTool('desktop_w
   action: 'screenshot', window_token: token, region: [0, 0, 0, 0],
 });
 assert.equal(ordinaryWindowScreenshot.args.region, undefined, 'zero-filled optional crop must be omitted');
-assert.equal(ordinaryWindowScreenshot.args.skip_ocr, true, 'model-facing vision screenshots must skip OCR by default');
+const ocrPolicy = await load('dist/gateway/desktop/ocr-policy.js');
+assert.equal(ordinaryWindowScreenshot.args.skip_ocr, undefined, 'ordinary captures defer to the routed vision policy');
+if (!process.env.PROMETHEUS_DESKTOP_OCR) {
+  assert.equal(ocrPolicy.shouldSkipDesktopOcr(ordinaryWindowScreenshot.args.skip_ocr, () => true), true);
+  assert.equal(ocrPolicy.shouldSkipDesktopOcr(ordinaryWindowScreenshot.args.skip_ocr, () => false), false);
+}
 const ocrWindowScreenshot = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'screenshot', window_token: token, ocr: true,
 });
-assert.equal(ocrWindowScreenshot.args.skip_ocr, true, 'model-facing screenshots must stay on the vision fast path');
+assert.equal(ocrWindowScreenshot.args.skip_ocr, false, 'explicit OCR must override the vision default');
 assert.equal(ocrWindowScreenshot.args.ocr, undefined, 'wrapper-only OCR option must not leak to the compatibility handler');
 const fastAutoClick = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'click', window_token: token, x: 10, y: 10, verify: 'auto', dispatch: 'foreground', focus_first: false,

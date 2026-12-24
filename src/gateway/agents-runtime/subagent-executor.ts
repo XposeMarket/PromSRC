@@ -123,7 +123,7 @@ export function normalizeScheduleToolContextRefs(value: any, existing: any[] = [
 }
 import { browserVisionScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
 import '../desktop-tools';
-import { normalizeDesktopWrapperTool } from '../desktop-wrappers';
+import { normalizeDesktopWrapperTool, runDesktopWindowSequence } from '../desktop-wrappers';
 import { isDesktopCancellationError } from '../desktop-cancellation';
 import '../delivery-router';
 import '../delivery-screenshot.js';
@@ -1963,6 +1963,18 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   const desktopWrapper = normalizeDesktopWrapperTool(name, args);
   if (desktopWrapper) {
     if (desktopWrapper.error) return { name, args, result: desktopWrapper.error, error: true };
+    if (desktopWrapper.name === 'desktop_window_sequence') {
+      if (process.platform !== 'win32') {
+        const { getPlatformUnsupportedMessage } = await import('../desktop/state');
+        return { name, args, error: true, result: getPlatformUnsupportedMessage('desktop automation') };
+      }
+      const parent = deps.abortSignal;
+      const outcome = await runDesktopWindowSequence(desktopWrapper.args, (tool, input, signal) =>
+        executeTool(tool, input, workspacePath, { ...deps, abortSignal: {
+          signal, get aborted() { return signal.aborted || !!parent?.aborted; },
+        } }, sessionId), parent?.signal);
+      return { name, args, ...outcome };
+    }
     name = desktopWrapper.name;
     args = desktopWrapper.args;
   }
