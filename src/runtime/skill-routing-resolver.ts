@@ -123,6 +123,21 @@ function isDefinitionalMention(message: string): boolean {
   return DEFINITIONAL_START_RE.test(definitionalHead(message));
 }
 
+// A standalone refusal is not a request to invoke even a named skill. Leave
+// mixed requests to normal routing rather than hiding a separate positive task.
+function isStandaloneRefusal(message: string): boolean {
+  const text = String(message || '').trim().replace(/’/g, "'").replace(/^please,?\s+/i, '')
+    .replace(/[.!]+$/, '').replace(/\.\s+(?:stop|just acknowledge)$/i, '');
+  const refusal = /^(?:(?:do not|don't|dont|never)(?=\s+(?:use|run|load|invoke|apply|build|debug|deploy|publish|create|generate|send|make|execute)\b)|ignore my (?:earlier|previous) request to|i changed my mind about|(?:i'm )?not asking (?:you )?to)\s+(.+)$/i.exec(text);
+  if (!refusal) return false;
+  const task = refusal[1];
+  // A named skill must be the direct object, not a condition or a second command.
+  if (/\$|\bskill:/i.test(task)) return /^(?:(?:use|using|run|load|invoke|apply)\s+)?(?:the\s+)?(?:\$|skill:)[\w-]+(?:\s+skill)?(?:\s+(?:yet|now|please))?$/i.test(task);
+  if (/[,;:!?()–—]|\.\s|\s-\s|\b(?:but|instead|then|and|just|rather|however|except|so|without|unless|until|while|when|only|not|other than)\b/i.test(task)) return false;
+  return !/\s(?:use|using|run|load|invoke|apply|review|check|please)\b/i.test(task)
+    && !/^(?:forget|skip|stop|avoid|refuse|fail|ignore|cancel)\b/i.test(task);
+}
+
 export function getSkillRoutingMode(): SkillRoutingMode {
   const value = String(process.env.PROMETHEUS_SKILL_ROUTING_MODE || 'active').trim().toLowerCase();
   return value === 'legacy' || value === 'shadow' || value === 'active' ? value : 'active';
@@ -139,7 +154,8 @@ export function resolveSkillRuntimeRouting(input: {
   const excludedIds = normalizeIds(input.excludedSkillIds);
   const forcedIds = normalizeIds(input.forcedSkillIds);
   const byId = new Map(input.skills.filter(isAvailable).map((skill) => [skill.id.toLowerCase(), skill]));
-  const ranked = input.rankedMatches.filter((match) => byId.has(match.id.toLowerCase()) && !excludedIds.has(match.id.toLowerCase()));
+  const refused = isStandaloneRefusal(input.message);
+  const ranked = refused ? [] : input.rankedMatches.filter((match) => byId.has(match.id.toLowerCase()) && !excludedIds.has(match.id.toLowerCase()));
   const candidates: SkillRoutingCandidate[] = [];
   const candidateIds = new Set<string>();
   const excluded: Array<{ id: string; reason: string }> = Array.from(excludedIds).map((id) => ({ id, reason: 'explicitly_excluded' }));
@@ -182,7 +198,7 @@ export function resolveSkillRuntimeRouting(input: {
   // Only specialized workflows warrant a catalog lookup. Every actionable task
   // used to qualify, which turned ordinary builds into skill_list + skill_read
   // rounds (16 skill reads across 7 benchmark tasks for gpt-6-luna, Nov 30 2026).
-  const discoveryRecommended = candidates.length === 0
+  const discoveryRecommended = !refused && candidates.length === 0
     && isSpecializedWorkflowRequest(input.message);
   return {
     version: 2,
