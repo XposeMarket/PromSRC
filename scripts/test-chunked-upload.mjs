@@ -197,7 +197,9 @@ async function claimChecks(a, b) {
     window.__pmMobileResumeUpload();
     await new Promise((r) => setTimeout(r, 700));
     const early = window.sent.length;
-    await new Promise((r) => setTimeout(r, 2500));
+    // A busy machine can be slow to get here; nothing but the retry can send it.
+    for (let i = 0; i < 150 && !window.sent.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 500));
     return [early, window.sent.length];
   });
   assert.deepEqual(sends, [0, 1], 'sent once, without a reload, after the old claim expired');
