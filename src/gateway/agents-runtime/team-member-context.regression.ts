@@ -112,7 +112,8 @@ async function main(): Promise<void> {
     }
     console.log('team-member-context regression: ok');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    // A locked temp file must not hide the real failure.
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); } catch {}
   }
 }
 
