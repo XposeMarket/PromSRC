@@ -128,8 +128,11 @@ try {
 } finally {
   await browser.close();
   server.close();
-  rmSync(workspace, { recursive: true, force: true });
+  cleanUp(workspace);
 }
+
+// Never let a busy temp folder hide the real failure.
+function cleanUp(dir) { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (error) { console.warn('cleanup:', error.message); } }
 
 async function receiverChecks() {
   const dir = mkdtempSync(join(tmpdir(), 'prom-chunk-receiver-'));
@@ -143,8 +146,8 @@ async function receiverChecks() {
     assert.deepEqual(await send(restarted, 'up_restart_test_0001', 'clip.mov', 'hello'), first);
     assert.deepEqual(names(), ['clip.mov']);
     // Different uploads finishing together under one name both survive.
-    const both = await Promise.all(Array.from({ length: 6 }, (_, i) => send(receiveUploadChunk, `up_collision_test_${i}`, 'same.txt', `body ${i}`)));
-    assert.equal(new Set(both.map((r) => r.body.absPath)).size, 6);
+    const both = await Promise.all(Array.from({ length: 40 }, (_, i) => send(receiveUploadChunk, `up_collision_test_${i}`, 'same.txt', `body ${i}`)));
+    assert.equal(new Set(both.map((r) => r.body.absPath)).size, 40);
     both.forEach((r, i) => assert.equal(readFileSync(r.body.absPath, 'utf8'), `body ${i}`));
     // One id is one file.
     await send(receiveUploadChunk, 'up_metadata_test_001', 'a.bin', 'abc', { total: 9 });
@@ -162,7 +165,7 @@ async function receiverChecks() {
     const old = new Date(Date.now() - 2 * 3_600_000);
     for (const ext of ['part', 'json']) utimesSync(join(dir, 'uploads', '.partial', `up_budget_test_00001.${ext}`), old, old);
     assert.equal((await send(receiveUploadChunk, 'up_budget_test_00004', 'z.bin', 'abc', { total: 60 }, 100)).status, 200);
-  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { cleanUp(dir); }
 }
 
 // The phone's saved-send module in two tabs of one browser profile.

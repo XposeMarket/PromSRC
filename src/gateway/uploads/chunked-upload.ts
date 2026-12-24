@@ -42,7 +42,14 @@ async function readRecord(file: string): Promise<UploadRecord | null> {
 
 async function writeRecord(file: string, record: UploadRecord): Promise<void> {
   await fs.promises.writeFile(`${file}.tmp`, JSON.stringify(record));
-  await fs.promises.rename(`${file}.tmp`, file);
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await fs.promises.rename(`${file}.tmp`, file); }
+    catch (error: any) {
+      // Windows refuses to replace a file while another upload's room check reads it.
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+    }
+  }
 }
 
 /** Drop day-old leftovers, then idle uploads until `needed` fits. Returns whether it does. */
