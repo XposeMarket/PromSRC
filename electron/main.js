@@ -4999,6 +4999,10 @@ const protectedAccess = require('./protected-access').createProtectedAccess({ Br
   }
 });
 
+const loginStartup = require('./login-startup').createLoginStartup({
+  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: !!configuredUserDataDir,
+});
+
 async function startNativeBrowserRpcServer() {
   if (nativeBrowserRpcServer) return nativeBrowserRpcPort;
   nativeBrowserRpcServer = http.createServer((req, res) => {
@@ -5322,10 +5326,6 @@ async function runNativeOperation(pathName, payload, run) {
     try { await clearNativeOperationDialog(dialogScope); } finally { nativeOperationGate.end(payload.opId); }
   }
 }
-
-const loginStartup = require('./login-startup').createLoginStartup({
-  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: !!configuredUserDataDir,
-});
 
 async function routeNativeBrowserRpc(pathName, payload) {
   // Not tab operations: never wake, select, or navigate the user's active view.
