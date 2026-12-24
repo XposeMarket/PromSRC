@@ -50,7 +50,7 @@ if (process.argv[2] !== '--fixture') {
     assert.equal(ops.buildPrometheusThreadLinksArtifact(args, out).items[0].message, 'peer says hi');
     // Held for a run that is still starting: no row until the model has it, then exactly one.
     const registry = require('../src/gateway/live-runtime-registry');
-    const { attributedMessageContent } = require('../src/gateway/threads/peer-message-label');
+    const { attributedMessageContent, steerBatchHeading } = require('../src/gateway/threads/peer-message-label');
     const { buildChatSteerContextBlock } = require('../src/gateway/routes/chat/voice/narrator');
     touchSession('fixture_starting', { channel:'web', title:'Starting chat' });
     const held = registry.addPendingRuntimeSteerForSession('fixture_starting', { message:'early note', source:'peer_session:fixture_sender', queueIfStarting:true });
@@ -69,6 +69,14 @@ if (process.argv[2] !== '--fixture') {
     assert.match(attributedMessageContent(peerRows()[0]), /^\[Message from Sender chat\. Sent by another Prometheus chat, not by the user\.\]\nearly note$/);
     assert.equal(attributedMessageContent({ role:'user', content:'mine', channelLabel:'steer' }), 'mine');
     assert.match(buildChatSteerContextBlock({ id:'u', source:'web', message:'mine' }), /User steer: mine/);
+    // Both arriving together: only the user's words get the user's priority.
+    const [peer, own] = [{ source:'peer_session:fixture_sender' }, { source:'web' }];
+    assert.match(steerBatchHeading([own]), /^\[NEW MESSAGE FROM THE USER/);
+    assert.match(steerBatchHeading([peer, peer]), /^\[NEW MESSAGE FROM ANOTHER CHAT/);
+    for (const mixed of [[own, peer], [peer, own]]) {
+      assert.doesNotMatch(steerBatchHeading(mixed), /MESSAGE FROM THE USER/);
+      assert.match(steerBatchHeading(mixed), /user did not write those\. Only the user's own messages take priority/);
+    }
     assert.match(require('node:fs').readFileSync(require.resolve('../src/gateway/routes/chat/pipeline/interactive-turn'), 'utf8'),
       /if \(turnOrigin\.channel !== 'system' &&[^\n]*\n\s*const activeGoal/, 'a peer message never becomes a Goal requirement');
     console.log('PASS peer thread steer is visible in both chats'); process.exit(0);

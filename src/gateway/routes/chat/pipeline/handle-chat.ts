@@ -90,7 +90,7 @@ import { separateThinkingFromContent, sanitizeFinalReply, stripExplicitThinkTags
 import { handleTaskControlAction } from '../../../tasks/task-router';
 import { makeBroadcastForTask } from '../.././tasks.router';
 import { sanitizeAgentId, normalizeAgentsForSave } from '../../../agents/agent-normalize';
-import { attributedMessageContent, peerSteerSender } from '../../../threads/peer-message-label';
+import { attributedMessageContent, steerBatchHeading } from '../../../threads/peer-message-label';
 import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRuntimeSteersDelivered, type RuntimeSteerEvent } from '../../../live-runtime-registry';
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
@@ -4194,10 +4194,7 @@ Do not produce prose. Use the canonical thread tool now.` });
                   // ChatGPT received them here; keep them out of a later replay.
                   messages.splice(before);
                   if (steerTexts.length) {
-                    const heading = undeliveredChatSteers.every(peerSteerSender)
-                      ? '[NEW MESSAGE FROM ANOTHER CHAT, sent while you were working. The user did not write it]'
-                      : '[NEW MESSAGE FROM THE USER, sent while you were working. It takes priority over the original request where they conflict. Read it and adjust right now]';
-                    bridgeResultText += `\n\n${heading}\n${steerTexts.join('\n\n')}`;
+                    bridgeResultText += `\n\n${steerBatchHeading(undeliveredChatSteers)}\n${steerTexts.join('\n\n')}`;
                     markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
                   }
                 }
