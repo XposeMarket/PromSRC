@@ -1,4 +1,5 @@
 import { shouldChunkUpload } from '../features/chat/core/chunked-upload.js';
+import { noteUploadQueueId } from './mobile-upload-progress.js';
 
 const ROUTE = '/api/chat/mobile-queue';
 const RECEIPT_KEY = 'pm.mobile.last-unconfirmed-queue-receipt';
@@ -166,6 +167,7 @@ export function createMobileDurableQueue({ panel, target, pinFetch, report, esca
       if (attempt.invalidated || (guard && !guard())) throw new Error('The draft changed or you left this chat. Nothing new was queued.');
       // Keep only an opaque lookup ID and draft fingerprint across reloads, never payload or media.
       saveRetry({ key: queueKey, id: attempt.id, fingerprint }, attempt.id);
+      await noteUploadQueueId(value.gatewayId, value.sessionId, attempt.id);
       const receipt = await fetch(ROUTE, { method: 'POST', body: JSON.stringify(attempt.payload) });
       if (receipt?.id !== attempt.id || !Array.isArray(receipt.items)) throw new Error('The gateway did not confirm this message. Retry the same draft.');
       pending = null;

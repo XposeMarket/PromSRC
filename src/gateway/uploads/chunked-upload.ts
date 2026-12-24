@@ -148,8 +148,9 @@ async function writeChunk(workspacePath: string, id: string, input: Record<strin
 }
 
 export async function receiveUploadChunk(workspacePath: string, input: Record<string, unknown>, budget = MAX_UNFINISHED_BYTES): Promise<ChunkUploadResult> {
-  const id = String(input?.uploadId || '');
-  if (!/^[A-Za-z0-9_-]{16,80}$/.test(id)) return refuse(400, 'Invalid upload id.');
+  // One spelling per upload: Windows and macOS treat ids that differ only by case as the same file.
+  const id = String(input?.uploadId || '').toLowerCase();
+  if (!/^[a-z0-9_-]{16,80}$/.test(id)) return refuse(400, 'Invalid upload id.');
   // A retry can overlap a slow first attempt. Never append for one upload twice at once.
   return inOrder(id, () => writeChunk(workspacePath, id, input, budget));
 }

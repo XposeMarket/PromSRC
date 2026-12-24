@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { chromium, devices } from 'playwright';
 import express from 'express';
@@ -49,7 +50,7 @@ app.use(express.json());
 registerMobileRoutes(app, { requireSafeSessionParam: (_req, _res, next) => next(),
   pruneMainChatStreams: () => {}, reconcileMainChatTurn: () => ({ active: false }), storageAwareStatus: () => 500 });
 app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body class="pm-mobile-active"><p>Mobile chat queue fixture</p><textarea id="draft" aria-label="Draft"></textarea><div id="queue" class="pm-mobile-queued-prompts" hidden></div><script type="module">
-import { createMobileDurableQueue } from '/client.js';
+import { createMobileDurableQueue } from '/mobile/mobile-durable-queue.js';
 window.sessionId = '${sid}';
 const pinFetch = () => async (path, init) => {
   const response = await fetch(path, { ...init, headers: { 'Content-Type': 'application/json', 'X-Pairing-Token': ${JSON.stringify(deviceToken)} } });
@@ -73,8 +74,7 @@ draft.addEventListener('input', () => {
 await window.queue.refresh();
 window.fixtureReady=true;
 </script></body></html>`));
-app.get('/client.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/mobile/mobile-durable-queue.js', import.meta.url), 'utf8')));
-app.get('/features/chat/core/chunked-upload.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/features/chat/core/chunked-upload.js', import.meta.url), 'utf8')));
+app.use(['/mobile', '/features'], (req, res, next) => express.static(fileURLToPath(new URL(`../web-ui/src${req.baseUrl}/`, import.meta.url)))(req, res, next));
 app.get('/fixture.css', (_req, res) => res.type('css').send(readFileSync(new URL('../web-ui/src/styles/mobile.css', import.meta.url), 'utf8')));
 const start = registerMobileMainChatQueue(app, {
   isBusy: id => mainChatTurnCoordinator.isActive(id),

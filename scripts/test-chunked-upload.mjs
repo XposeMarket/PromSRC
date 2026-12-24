@@ -145,6 +145,14 @@ async function receiverChecks() {
     assert.notEqual(restarted, receiveUploadChunk, 'a fresh module has no memory of the upload');
     assert.deepEqual(await send(restarted, 'up_restart_test_0001', 'clip.mov', 'hello'), first);
     assert.deepEqual(names(), ['clip.mov']);
+    // Ids that differ only by case are one upload, even when their pieces race.
+    const ids = ['UP_case_test_000001', 'up_CASE_test_000001'];
+    await send(receiveUploadChunk, ids[0], 'case.bin', 'abc', { total: 9 });
+    const raced = await Promise.all(ids.map((uploadId) => send(receiveUploadChunk, uploadId, 'case.bin', 'def', { total: 9, offset: 3 })));
+    assert.deepEqual(raced.map((r) => [r.status, r.body.received]), [[200, 6], [409, 6]]);
+    const cased = await send(receiveUploadChunk, ids[1], 'case.bin', 'ghi', { total: 9, offset: 6 });
+    assert.equal(readFileSync(cased.body.absPath, 'utf8'), 'abcdefghi');
+    rmSync(cased.body.absPath);
     // Different uploads finishing together under one name both survive.
     const both = await Promise.all(Array.from({ length: 40 }, (_, i) => send(receiveUploadChunk, `up_collision_test_${i}`, 'same.txt', `body ${i}`)));
     assert.equal(new Set(both.map((r) => r.body.absPath)).size, 40);
@@ -166,6 +174,51 @@ async function receiverChecks() {
     for (const ext of ['part', 'json']) utimesSync(join(dir, 'uploads', '.partial', `up_budget_test_00001.${ext}`), old, old);
     assert.equal((await send(receiveUploadChunk, 'up_budget_test_00004', 'z.bin', 'abc', { total: 60 }, 100)).status, 200);
   } finally { cleanUp(dir); }
+}
+
+// Without Web Locks: a dead page's claim ends by itself, and a page that lost its claim stops.
+async function claimChecks(a, b) {
+  const claim = (tab, value) => tab.evaluate((next) => new Promise((resolve, reject) => {
+    const open = indexedDB.open('pm-unsent-uploads', 1);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('sends', 'readwrite');
+      const store = tx.objectStore('sends');
+      const read = store.get('claim:["g","s"]');
+      if (next) store.put({ owner: next, until: Date.now() + (next === 'dead page' ? 1500 : 45000) }, 'claim:["g","s"]');
+      tx.oncomplete = () => { open.result.close(); resolve(read.result?.owner); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }), value);
+  await a.evaluate(async () => { await window.save('req-3'); await window.m.releaseUploadSend('g', 's'); });
+  await claim(a, 'dead page');
+  const sends = await b.evaluate(async () => {
+    window.sent.length = 0;
+    window.__pmMobileResumeUpload = () => void window.resume(false);
+    window.__pmMobileResumeUpload();
+    await new Promise((r) => setTimeout(r, 700));
+    const early = window.sent.length;
+    await new Promise((r) => setTimeout(r, 2500));
+    return [early, window.sent.length];
+  });
+  assert.deepEqual(sends, [0, 1], 'sent once, without a reload, after the old claim expired');
+  // Another copy took over while this one was suspended.
+  await a.evaluate(() => window.save('req-4'));
+  await claim(b, 'other page');
+  const lost = await a.evaluate(async () => {
+    const uploads = window.m.createMobileUploads({ send: async () => [{}], isShown: () => false, setStatus() {}, pin: () => async () => ({}) });
+    const result = await uploads.start('s', [{ name: 'v.mov', file: new File([new Uint8Array(4 << 20)], 'v.mov') }], 'g');
+    await window.m.forgetUploadSend('g', 's');
+    return result;
+  });
+  assert.deepEqual(lost, { results: [], stopped: true }, 'the old owner does not send');
+  assert.equal(await claim(b), 'other page', 'and cannot remove the new claim');
+  await claim(b, 'dead page');
+  assert.deepEqual(await b.evaluate(async () => {
+    window.sent.length = 0;
+    await new Promise((r) => setTimeout(r, 1700));
+    await window.resume(false);
+    return window.sent;
+  }), ['req-4'], 'the saved send is still there for its owner');
 }
 
 // The phone's saved-send module in two tabs of one browser profile.
@@ -200,6 +253,30 @@ async function recoveryChecks() {
     await b.evaluate(() => window.resume(true));
     await b.evaluate(() => window.resume(false));
     assert.deepEqual(await sent(), [], label);
+    // The gateway queued it and the phone closed before forgetting the saved copy: ask, never queue twice.
+    // Not queued yet: it goes out again.
+    const recover = (queued) => a.evaluate(async (inQueue) => {
+      const m = window.m;
+      await window.save('');
+      await m.noteUploadQueueId('g', 's', 'mq_saved');
+      await m.releaseUploadSend('g', 's');
+      const asked = [];
+      window.__pmMobileActiveGatewayId = 'g';
+      window.ws = { readyState: 1 };
+      m.createMobileUploads({ send: async () => [], isShown: () => false, setStatus() {}, pin: () => async (path) => { asked.push(path); return { id: inQueue ? 'mq_saved' : undefined, items: [] }; } });
+      let sends = 0;
+      const detach = m.attachUploadRecovery({ page: document.body, gatewayId: () => 'g', sessionId: () => 's', thread: () => [], showStatus() {}, send: async () => { sends += 1; await window.save(''); await m.forgetUploadSend('g', 's'); } });
+      await new Promise((r) => setTimeout(r, 600));
+      window.__pmMobileResumeUpload();
+      await new Promise((r) => setTimeout(r, 300));
+      detach();
+      return { sends, asked };
+    }, queued);
+    const wasQueued = await recover(true);
+    assert.equal(wasQueued.sends, 0, label);
+    assert.deepEqual(wasQueued.asked, ['/api/chat/mobile-queue?sessionId=s&receiptId=mq_saved'], label);
+    assert.equal((await recover(false)).sends, 1, label);
+    if (!locks) await claimChecks(a, b);
     await context.close();
   }
   const page = await browser.newPage();

@@ -73,23 +73,60 @@ function savedSends(mode, act) {
 // Browsers without Web Locks: a claim in the same database, renewed while the
 // owner lives and free again soon after it dies.
 const CLAIM_MS = 45_000;
+let claimRetry;
 async function claimWithoutLocks(key) {
   const id = `claim:${key}`;
   const owner = newUploadId();
-  const take = () => new Promise((resolve, reject) => {
-    let mine = false;
-    savedSends('readwrite', (store) => {
+  // Read and change the claim in one transaction. `change` returns whether it applied.
+  const update = (change) => {
+    let applied = false;
+    return savedSends('readwrite', (store) => {
       const read = store.get(id);
-      read.onsuccess = () => {
-        mine = !read.result || read.result.owner === owner || read.result.until < Date.now();
-        if (mine) store.put({ owner, until: Date.now() + CLAIM_MS }, id);
-      };
+      read.onsuccess = () => { applied = change(read.result, store); };
       return read;
-    }).then(() => resolve(mine), reject);
-  });
-  if (!await take().catch(() => false)) return false;
-  const renew = setInterval(() => { void take().catch(() => {}); }, CLAIM_MS / 3);
-  held.set(key, { release() { clearInterval(renew); void savedSends('readwrite', (store) => store.delete(id)).catch(() => {}); } });
+    }).then(() => applied);
+  };
+  const write = (store) => { store.put({ owner, until: Date.now() + CLAIM_MS }, id); return true; };
+  let busyUntil = 0;
+  const claimed = await update((claim, store) => {
+    if (claim && claim.until >= Date.now()) { busyUntil = claim.until; return false; }
+    return write(store);
+  }).catch(() => false);
+  if (!claimed) {
+    // A reload leaves the old page's claim behind. Look again as soon as it can expire.
+    if (busyUntil) {
+      clearTimeout(claimRetry);
+      claimRetry = setTimeout(() => window.__pmMobileResumeUpload?.(), busyUntil - Date.now() + 250);
+    }
+    return false;
+  }
+  // False once another copy took over while this one was suspended; a storage error is not that.
+  const renew = () => update((claim, store) => claim?.owner === owner && write(store)).catch(() => true);
+  const timer = setInterval(async () => {
+    if (await renew() || held.get(key) !== entry) return;
+    held.delete(key);
+    clearInterval(timer);
+    active.get(JSON.parse(key)[1])?.controller.abort();
+  }, CLAIM_MS / 3);
+  const entry = {
+    renew,
+    release() {
+      clearInterval(timer);
+      return update((claim, store) => claim?.owner === owner && !!store.delete(id)).catch(() => {});
+    },
+  };
+  held.set(key, entry);
+  return true;
+}
+
+/** False when another copy of the app took this chat's unfinished send over. */
+async function stillOwned(sessionId) {
+  for (const [key, owner] of held) {
+    if (JSON.parse(key)[1] !== sessionId || !owner.renew || await owner.renew()) continue;
+    if (held.get(key) === owner) held.delete(key);
+    void owner.release();
+    return false;
+  }
   return true;
 }
 
@@ -114,12 +151,19 @@ export async function rememberUploadSend({ gatewayId, sessionId, message, files,
   const send = { message, options, clientRequestId, at: Date.now(), files: files.map((f) => ({ ...f })) };
   // Copying a large video takes a moment; the upload does not wait for it.
   held.get(key).saved = saved ? Promise.resolve(true)
-    : savedSends('readwrite', (store) => store.put(send, key)).then(() => true, () => false);
+    : savedSends('readwrite', (store) => { store.delete(queueKey(key)); return store.put(send, key); }).then(() => true, () => false);
+}
+
+const queueKey = (key) => `queue:${key}`;
+/** Keep the gateway queue id with a saved send before posting it, so a crash after the gateway answers cannot queue it twice. */
+export async function noteUploadQueueId(gatewayId, sessionId, queueId) {
+  const key = sendKey(gatewayId, sessionId);
+  if (await held.get(key)?.saved) await savedSends('readwrite', (store) => store.put(queueId, queueKey(key)));
 }
 
 async function dropSaved(key) {
   try { localStorage.removeItem(RESUMES_KEY + key); } catch { /* storage may be disabled */ }
-  await savedSends('readwrite', (store) => store.delete(key)).catch(() => {});
+  await savedSends('readwrite', (store) => { store.delete(queueKey(key)); return store.delete(key); }).catch(() => {});
 }
 
 /** The gateway has the send, or the user stopped it. */
@@ -128,9 +172,10 @@ export async function forgetUploadSend(gatewayId, sessionId) {
   const owner = held.get(key);
   if (!owner?.saved) return;
   await owner.saved;
+  if (held.get(key) !== owner) return; // another copy took it over
   await dropSaved(key);
   if (held.get(key) === owner) held.delete(key);
-  owner.release();
+  await owner.release();
 }
 
 /** Hand an unfinished send to the next page for this chat. False if it was not saved. */
@@ -138,8 +183,9 @@ export async function releaseUploadSend(gatewayId, sessionId) {
   const key = sendKey(gatewayId, sessionId);
   const owner = held.get(key);
   if (!await owner?.saved) return false;
+  if (held.get(key) !== owner) return false;
   held.delete(key);
-  owner.release();
+  await owner.release();
   return true;
 }
 
@@ -216,7 +262,12 @@ export function attachUploadRecovery({ page, gatewayId, sessionId, thread, send,
       if (stale >= 0) rows.splice(stale, 1);
       return send(saved.message, { ...saved.options, attachments: saved.files, resumedUpload: true, clientRequestId: saved.clientRequestId });
     }, async (saved) => {
-      if (!saved.clientRequestId) return false; // queued sends carry their own receipt
+      if (saved.queueId) {
+        const queue = await uploadFetchFor(gateway)(`/api/chat/mobile-queue?sessionId=${encodeURIComponent(sid)}&receiptId=${encodeURIComponent(saved.queueId)}`);
+        if (!Array.isArray(queue?.items)) throw new Error('Could not check whether the message was queued.');
+        if (queue.id === saved.queueId) return true;
+      }
+      if (!saved.clientRequestId) return false;
       const latest = await uploadFetchFor(gateway)(`/api/sessions/${encodeURIComponent(sid)}/history-page?limit=100`);
       if (!Array.isArray(latest?.items)) throw new Error('Could not check whether the message arrived.');
       return latest.items.some((row) => row?.clientRequestId === saved.clientRequestId);
@@ -243,6 +294,7 @@ export async function resumeUploadSend(gatewayId, sessionId, send, wasAccepted =
     // Read only once this copy owns it: another tab may have just finished it.
     const saved = await savedSends('readonly', (store) => store.get(key)).catch(() => null);
     if (!saved || active.has(sessionId)) return;
+    saved.queueId = await savedSends('readonly', (store) => store.get(queueKey(key)));
     if (await wasAccepted(saved)) { await dropSaved(key); return; }
     // A file that keeps crashing the app must not reopen it into the same crash.
     const resumes = Number(localStorage.getItem(RESUMES_KEY + key) || 0) + 1;
@@ -251,7 +303,7 @@ export async function resumeUploadSend(gatewayId, sessionId, send, wasAccepted =
     await send(saved);
   } finally {
     // Never started (gateway offline): let the next connection try again.
-    if (held.get(key) === owner && !owner.saved) { held.delete(key); owner.release(); }
+    if (held.get(key) === owner && !owner.saved) { held.delete(key); await owner.release(); }
   }
 }
 
@@ -273,7 +325,7 @@ export function createMobileUploads({ send, isShown, setStatus, pin, fetch }) {
           else globalThis.__pmMobileShowUpload?.(sessionId, entry.text);
         },
       });
-      return { results, stopped: false };
+      return await stillOwned(sessionId) ? { results, stopped: false } : { results: [], stopped: true };
     } catch (error) {
       if (!options.controller.signal.aborted) throw error;
       return { results: [], stopped: true };
