@@ -113,7 +113,7 @@ Target lookup:
 - DOM cloning and mutation observation in `canonical-desktop-composer.js`
 - Question logic duplicated between desktop and mobile pages
 - Desktop/mobile tool trace grouping duplicated in page owners
-- The broad mobile renderer context boundary
+- The context object passed to the mobile voice runtimes and voice page
 
 Remove a seam only after every caller has migrated and its behavior has regression coverage.
 
