@@ -85,7 +85,7 @@ const BUILT_IN_RULES: PricingRule[] = [
   { provider: /^anthropic$/i, model: /haiku-5|haiku-5\.5/i, input: 0.10, output: 0.50, cacheRead: 0.01, cacheWrite: 0.125 },
   { provider: /^anthropic$/i, model: /haiku/i, input: 1.00, output: 5.00, cacheRead: 0.10, cacheWrite: 1.25 },
 
-  { provider: /^xai$/i, model: /^(grok-build-0\.1|grok-code-fast)/i, input: 1.00, output: 2.00, cacheRead: 0.20 },
+  { provider: /^xai$/i, model: /^grok-build-0\.1/i, input: 1.00, output: 2.00, cacheRead: 0.20 },
   { provider: /^xai$/i, model: /^grok-4\.5/i, input: 2.00, output: 6.00, cacheRead: 0.20 },
   { provider: /^xai$/i, model: /^grok-4\.6/i, input: 2.00, output: 6.00, cacheRead: 0.20 },
   { provider: /^xai$/i, model: /^grok-4\.7/i, input: 2.00, output: 6.00, cacheRead: 0.20 },

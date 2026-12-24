@@ -119,7 +119,7 @@ function getKnownProviderModelInfo(providerId: string, modelName: string): Parti
     if (/^grok-composer/i.test(name)) {
       return { contextWindowTokens: 200_000, tokenizer: 'openai' };
     }
-    if (/^(grok-build-0\.1|grok-code-fast(?:-1)?(?:-\d{4})?)$/i.test(name)) {
+    if (/^grok-build-0\.1$/i.test(name)) {
       return { contextWindowTokens: 256_000, tokenizer: 'openai' };
     }
     if (/^grok-4\.5(?:-latest)?$/i.test(name)) {

@@ -8,7 +8,10 @@ import {
   resolveAgentWorkspace,
 } from '../../../../config/config';
 import { compactVoiceText, friendlyVoiceToolName } from './context';
-
+import { getProviderStaticModels } from '../../../../providers/provider-registry';
+import { ANTHROPIC_MODELS } from '../../../../providers/anthropic-adapter';
+import { GEMINI_MODELS } from '../../../../providers/gemini-adapter';
+import { CHATGPT_ACCOUNT_CURRENT_CODEX_MODEL } from '../../../../providers/openai-codex-adapter';
 
 export function persistVoiceAgentVisibleTurn(sessionId: string, transcript: string, voiceReply: string, action: string, eventId: string, processEntries: any[], richArtifacts: any[] = []): string {
   const rawSid = String(sessionId || '').trim();
@@ -125,20 +128,32 @@ export function buildFastRouteSpokenReply(toolName: string, toolResult: any): st
   }
 }
 
-export function getVoiceAgentSynthModel(): string | undefined {
+interface VoiceSynthConfig {
+  llm?: { provider?: string };
+  voice?: { agent?: { synth_model?: string } };
+  agent_model_defaults?: { voice_agent_synth?: string; switch_model_low?: string };
+}
+
+export function getVoiceAgentSynthModel(config?: VoiceSynthConfig): string | undefined {
   try {
-    const raw = (getConfig() as any).getConfig() as any;
-    const configured = String(raw?.voice?.agent?.synth_model || raw?.agent_model_defaults?.voice_agent_synth || '').trim();
+    const raw = config ?? (getConfig().getConfig() as VoiceSynthConfig);
+    const defaults = raw?.agent_model_defaults;
+    const configured = raw?.voice?.agent?.synth_model?.trim() || defaults?.voice_agent_synth?.trim();
     if (configured) return configured;
-    const active: string = String(raw?.llm?.provider || 'ollama').trim();
-    const miniDefaults: Record<string, string> = {
-      openai: 'gpt-4o-mini',
-      openai_codex: 'gpt-4o-mini',
-      anthropic: 'claude-haiku-4-5-20251001',
-      gemini: 'gemini-2.0-flash-lite',
-      xai: 'grok-3-mini-fast',
-    };
-    return miniDefaults[active];
+    const active = raw?.llm?.provider?.trim() || 'ollama';
+    const fast = defaults?.switch_model_low?.trim();
+    if (fast?.startsWith(`${active}/`)) {
+      const model = fast.slice(active.length + 1).trim();
+      if (model) return model;
+    }
+    switch (active) {
+      case 'openai_codex': return CHATGPT_ACCOUNT_CURRENT_CODEX_MODEL;
+      case 'openai': return getProviderStaticModels(active).find(id => id.endsWith('-luna'));
+      case 'anthropic': return ANTHROPIC_MODELS.find(id => id.startsWith('claude-haiku-'));
+      case 'gemini': return GEMINI_MODELS.find(id => id.endsWith('-flash-lite'));
+      case 'xai': return getProviderStaticModels(active)[0];
+      default: return undefined;
+    }
   } catch {
     return undefined;
   }
