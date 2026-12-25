@@ -91,6 +91,7 @@ import {
 import { addSessionAllowedPath, addPersistentAllowedPath } from '../path-permissions';
 import { appendAuditEntry } from '../audit-log';
 import { requireGatewayAuth as sharedRequireGatewayAuth } from '../gateway-auth';
+import { getDesktopStartup, setDesktopStartup } from '../desktop-startup';
 import { listProviderDescriptors, listProviderSecretFieldPaths } from '../../providers/provider-registry.js';
 import { listCredentialedModelProviderIds, PROVIDER_OAUTH_VAULT_KEYS, providerAccountVaultKey, providerOAuthVaultKey } from '../../providers/usage-awareness';
 import { broadcastWS, getLastMainSessionId } from '../comms/broadcaster';
@@ -728,6 +729,23 @@ router.get('/api/settings/features', (_req, res) => {
   res.json({
     creativeEditorEnabled: cfg?.creative_editor?.enabled === true,
   });
+});
+
+router.get('/api/settings/startup', requireGatewayAuth, async (_req, res) => {
+  try {
+    res.json({ success: true, startup: await getDesktopStartup() });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/api/settings/startup', requireGatewayAuth, async (req, res) => {
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ success: false, error: 'enabled must be true or false.' });
+  try {
+    res.json({ success: true, startup: await setDesktopStartup(req.body.enabled) });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err.message });
+  }
 });
 
 router.post('/api/settings/context-window', async (req, res) => {

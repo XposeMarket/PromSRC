@@ -5,7 +5,10 @@ import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
 import { type ToolResult } from './../tool-builder';
 import { resolvePrometheusRoot } from './../../runtime/distribution.js';
-import { getBgAgentResults, getCreativeAssets, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, hasProvidedArg } from './subagent-executor';
+import { getBgAgentResults } from './team-tool-support';
+import { getCreativeAssets } from './creative-tool-support';
+import { FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES } from './file-tool-limits';
+import { hasProvidedArg } from './tool-call-support';
 
 
 export function normalizeTypeScriptModule(mod: any): typeof import('typescript') {
@@ -913,6 +916,11 @@ export function normalizeExternalAppWrapperTool(name: string, rawArgs: any): { n
   delete args.action;
   const target = map[action];
   if (!target) return { name, args: rawArgs, error: `Unsupported ${name} action "${action}".` };
+  // The x_posts schema advertises `ids`; x_api_get_posts reads `post_ids`.
+  if (target === 'x_api_get_posts' && args.post_ids == null && args.ids != null) {
+    args.post_ids = args.ids;
+    delete args.ids;
+  }
   return { name: target, args: name === 'vercel_ops' ? normalizeVercelWrapperArgs(action, args) : args };
 }
 
