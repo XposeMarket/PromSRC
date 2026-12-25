@@ -71,6 +71,8 @@ Persistent subagent identity/configuration is not the same store as task run sta
 
 `thread-ops.ts` separates active-session steering from sending into an idle/settled peer. Queued detached turns include owner/target identity and are drained on startup; session wake/notification and thread supervision handle follow-through. Never direct a peer operation at the current owner session. For a running target, steer instead of enqueueing a second send; reopen a settled target before sending when needed. See [generated tools](generated/tools.md) for the current peer operation vocabulary.
 
+A steer into a running chat is delivered by `applyChatSteer` (wired through `setThreadSteerDelivery`), so it is saved and broadcast in the target chat with the label from `peer-message-label.ts`. It passes `notifyWaiters: false`: another chat never answers the user's pending question or approval. The `thread_links` card in the sending chat carries the message text.
+
 ## Config & knobs
 
 - Persistent agent provider/model and reasoning live in the agent definition (`SubagentDefinition` in `subagent-manager.ts`) or global `llm`/`models` config, resolved in `src/agents/model-routing.ts`.

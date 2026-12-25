@@ -8,6 +8,7 @@ import { COMPACT_BUSY, isCompactCommand, manualCompactions } from '../../../chat
 import { getConfig } from '../../../../config/config';
 import { captureModelUsageLogCursor, readModelUsageEventsForSession, readModelUsageEventsSince } from '../../../../providers/model-usage';
 import { getSession, addMessage, getHistory, recordWorkingContextPacket, persistToolLog, getWorkspace, getSessionExternalAgent, type TurnOrigin } from '../../../session';
+import { peerMessageLabel } from '../../../threads/peer-message-label';
 import { externalAgentRefusal, runExternalAgentTurn } from '../../../external-agents/turn-runner';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../../../durable-chat-trace';
 import { type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
@@ -352,6 +353,7 @@ export async function runInteractiveTurn(
     channel: turnOrigin.channel,
     channelLabel: turnOrigin.label || turnOrigin.channel,
     origin: turnOrigin,
+    ...(turnOrigin.source === 'peer_session' && turnOrigin.chatId ? { workflowLabel: peerMessageLabel(turnOrigin.chatId) } : {}),
     ...(isTimerTurn ? { channel: 'system' as const, channelLabel: 'timer' } : {}),
     ...(isGoalContinuationTurn ? { channel: 'system' as const, channelLabel: 'goal' } : {}),
     ...(Array.isArray(attachmentPreviews) && attachmentPreviews.length ? { attachmentPreviews } : {}),

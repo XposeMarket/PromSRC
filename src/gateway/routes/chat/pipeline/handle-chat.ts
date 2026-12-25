@@ -91,6 +91,7 @@ import { separateThinkingFromContent, sanitizeFinalReply, stripExplicitThinkTags
 import { handleTaskControlAction } from '../../../tasks/task-router';
 import { makeBroadcastForTask } from '../.././tasks.router';
 import { sanitizeAgentId, normalizeAgentsForSave } from '../../../agents/agent-normalize';
+import { attributedMessageContent, steerBatchHeading } from '../../../threads/peer-message-label';
 import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRuntimeSteersDelivered, type RuntimeSteerEvent } from '../../../live-runtime-registry';
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
@@ -2798,7 +2799,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
   }
 
   for (const msg of history) {
-    messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: msg.content });
+    messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: attributedMessageContent(msg) });
   }
   const creativeReferenceVisionMessage = buildCreativeReferenceVisionMessage();
   if (creativeReferenceVisionMessage) {
@@ -4195,7 +4196,7 @@ Do not produce prose. Use the canonical thread tool now.` });
                   // ChatGPT received them here; keep them out of a later replay.
                   messages.splice(before);
                   if (steerTexts.length) {
-                    bridgeResultText += `\n\n[NEW MESSAGE FROM THE USER, sent while you were working. It takes priority over the original request where they conflict. Read it and adjust right now]\n${steerTexts.join('\n\n')}`;
+                    bridgeResultText += `\n\n${steerBatchHeading(undeliveredChatSteers)}\n${steerTexts.join('\n\n')}`;
                     markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
                   }
                 }

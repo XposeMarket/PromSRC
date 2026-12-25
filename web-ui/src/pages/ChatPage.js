@@ -61,6 +61,7 @@ import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComp
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
 import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
+import { threadLinkItems } from '../features/chat/core/thread-link-items.js';
 import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
@@ -11956,25 +11957,14 @@ function renderGoalCompletionReport(report) {
 }
 
 function renderThreadLinkArtifacts(msg) {
-  const artifacts = Array.isArray(msg?.richArtifacts)
-    ? msg.richArtifacts.filter((artifact) => artifact?.type === 'thread_links')
-    : [];
-  if (!artifacts.length) return '';
-  const items = artifacts.flatMap((artifact) => Array.isArray(artifact?.items) ? artifact.items : [])
-    .filter((item) => String(item?.sessionId || '').trim());
+  const items = threadLinkItems(msg);
   if (!items.length) return '';
-  const seen = new Set();
-  const cards = items.filter((item) => {
-    const sessionId = String(item.sessionId || '').trim();
-    if (seen.has(sessionId)) return false;
-    seen.add(sessionId);
-    return true;
-  }).map((item) => {
+  const cards = items.map((item) => {
     const sessionId = String(item.sessionId || '').trim();
     const label = String(item.label || 'Thread touched').trim();
     const title = String(item.title || 'Prometheus thread').trim();
-    const detail = String(item.subtitle || item.status || '').trim();
-    return `<button type="button" class="thread-link-card" data-thread-session="${escHtml(sessionId)}" onclick="openPrometheusThreadLink(this.dataset.threadSession)" aria-label="Open Prometheus thread ${escHtml(title)}">
+    const detail = String(item.message || item.subtitle || item.status || '').trim();
+    return `<button type="button" class="thread-link-card${item.message ? ' has-message' : ''}" data-thread-session="${escHtml(sessionId)}" onclick="openPrometheusThreadLink(this.dataset.threadSession)" aria-label="Open Prometheus thread ${escHtml(title)}">
       <span class="thread-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7.5 18.25 4 20l.85-3.75A8 8 0 1 1 7.5 18.25Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <span class="thread-link-copy"><span class="thread-link-label">${escHtml(label)}</span><strong>${escHtml(title)}</strong>${detail ? `<small>${escHtml(detail)}</small>` : ''}</span>
       <span class="thread-link-open">Open thread <span aria-hidden="true">›</span></span>
@@ -14592,7 +14582,7 @@ function workflowTransitionLabel(msg) {
   if (/^chat_steer_/i.test(groupId)) {
     const part = String(msg?.workflowPart || '');
     if (part === 'before_interruption') return 'Tool stream before steer';
-    if (part === 'interruption') return 'Message sent as steer';
+    if (part === 'interruption') return String(msg.workflowLabel || '').trim() || 'Message sent as steer';
     if (part === 'interruption_response') return 'Response after steer';
   }
   return String(msg?.workflowLabel || '').trim();
@@ -46748,6 +46738,7 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
         origin: raw.origin && typeof raw.origin === 'object' ? raw.origin : undefined,
         ...(clientRequestId ? { clientRequestId } : {}),
         ...(raw.messageId ? { messageId: String(raw.messageId) } : {}),
+        ...(raw.workflowLabel ? { workflowLabel: raw.workflowLabel } : {}),
         ...(raw.workflowGroupId ? { workflowGroupId: raw.workflowGroupId, workflowPart: raw.workflowPart } : {}),
         ...(raw.workflowStreamId ? { workflowStreamId: raw.workflowStreamId, workflowBoundarySeq: raw.workflowBoundarySeq } : {}),
         attachmentPreviews: Array.isArray(raw.attachmentPreviews)
