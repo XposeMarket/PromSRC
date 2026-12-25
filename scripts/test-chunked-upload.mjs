@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -145,9 +146,10 @@ async function receiverChecks() {
   try {
     // The last response is lost and the gateway restarts: a new process gives the same answer.
     const first = await send(receiveUploadChunk, 'up_restart_test_0001', 'clip.mov', 'hello');
-    const { receiveUploadChunk: restarted } = await import('../src/gateway/uploads/chunked-upload.ts?restarted');
-    assert.notEqual(restarted, receiveUploadChunk, 'a fresh module has no memory of the upload');
-    assert.deepEqual(await send(restarted, 'up_restart_test_0001', 'clip.mov', 'hello'), first);
+    const restarted = async (...args) => JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+      `const { receiveUploadChunk } = await import(${JSON.stringify(new URL('../src/gateway/uploads/chunked-upload.ts', import.meta.url).href)}); console.log(JSON.stringify(await receiveUploadChunk(...JSON.parse(process.argv[1]))));`,
+      JSON.stringify(args)], { encoding: 'utf8', cwd: new URL('..', import.meta.url) }).trim().split('\n').at(-1));
+    assert.deepEqual(await send(restarted, 'up_restart_test_0001', 'clip.mov', 'hello'), JSON.parse(JSON.stringify(first)));
     assert.deepEqual(names(), ['clip.mov']);
     // Ids that differ only by case are one upload, even when their pieces race.
     const ids = ['UP_case_test_000001', 'up_CASE_test_000001'];
