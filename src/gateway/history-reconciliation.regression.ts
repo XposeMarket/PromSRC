@@ -164,6 +164,33 @@ console.log('history reconciliation desktop snapshot regression passed');
 }
 
 {
+  // A phone that missed a stream chunk saves a copy with a hole in it. It must
+  // not become a second reply, and one saved earlier is dropped.
+  const answer = Array.from({ length: 60 }, (_, i) => `Line ${i}: a different sentence of the final answer.`).join('\n');
+  const holed = answer.slice(0, 900) + answer.slice(1300, 2000);
+  const prompt = { role: 'user', content: 'Explain', timestamp: 1_000, clientRequestId: 'holed' };
+  const row = (content: string, extra: any = {}) => ({
+    role: 'assistant', content, body: { text: content }, timestamp: 1_010, workEndedAt: 5_000, _clientRequestId: 'holed', ...extra,
+  });
+  const bound = { timestamp: 5_000, clientRequestId: 'holed', taskTurnRuntimeId: 'run', taskTurnStreamId: 'stream' };
+  for (const final of [row(answer, { timestamp: 5_000 }), row(answer, bound)]) {
+    for (const [stored, sent] of [[[prompt, final], row(holed)], [[prompt, final, row(holed)], row(holed)], [[prompt, final, row(holed)], row(answer)]] as any[]) {
+      for (const preserveAllExisting of [true, false]) {
+        const merged = mergeHistoryWithExistingMessageMetadata(stored, [prompt, sent], { preserveAllExisting });
+        assert.deepEqual(merged.map((m: any) => m.content), ['Explain', answer]);
+        assert.equal(merged[1].body.text, answer);
+        assert.equal(merged[1].taskTurnRuntimeId, (final as any).taskTurnRuntimeId, 'the task run stays attached');
+      }
+    }
+  }
+  const count = (copy: any) => mergeHistoryWithExistingMessageMetadata([prompt, row(answer, bound)], [prompt, copy], { preserveAllExisting: true }).length;
+  assert.equal(count(row(holed, { workEndedAt: 4_000 })), 3, 'another part of the turn is kept');
+  assert.equal(count(row(holed, { workflowPart: 'before_interruption', messageId: 'steer:before' })), 3, 'a steer segment is kept');
+  assert.equal(count(row(`${holed} And something the answer never said, kept as its own reply.`)), 3, 'different text is kept');
+  console.log('history reconciliation damaged-copy regression passed');
+}
+
+{
   // A whole turn displaced to the top of the chat moves back to its time slot,
   // and nothing is dropped.
   const min = 60_000;

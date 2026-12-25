@@ -1,3 +1,5 @@
+import { readerScroll } from './reader-scroll.js';
+
 function now() {
   return globalThis.performance?.now?.() ?? Date.now();
 }
@@ -99,7 +101,7 @@ function sameRenderSignature(current, next) {
 function restoreScroll(root, scroller, snapshot, followBottom) {
   if (!scroller || !snapshot) return;
   if (followBottom || snapshot.nearBottom) {
-    scroller.scrollTop = scroller.scrollHeight;
+    if (!readerScroll(scroller).active()) scroller.scrollTop = scroller.scrollHeight;
     return;
   }
   const anchor = snapshot.anchorKey
@@ -108,7 +110,8 @@ function restoreScroll(root, scroller, snapshot, followBottom) {
   if (anchor?.getBoundingClientRect) {
     const scrollerTop = Number(scroller.getBoundingClientRect?.().top || 0);
     const nextOffset = Number(anchor.getBoundingClientRect().top || 0) - scrollerTop;
-    scroller.scrollTop += nextOffset - Number(snapshot.anchorOffset || 0);
+    const drift = nextOffset - Number(snapshot.anchorOffset || 0);
+    if (Math.abs(drift) >= 1) scroller.scrollTop += drift;
   } else {
     scroller.scrollTop = Math.max(0, scroller.scrollHeight - Number(scroller.clientHeight || 0) - Number(snapshot.distanceFromBottom || 0));
   }
@@ -333,6 +336,8 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
   root.__promTimelineRestoreRevision = restoreRevision;
   globalThis.requestAnimationFrame?.(() => {
     if (root.__promTimelineRestoreRevision !== restoreRevision) return;
+    // The snapshot is a frame old: replaying it would undo a scroll in progress.
+    if (readerScroll(scroller)?.active()) return;
     restoreScroll(root, scroller, options.scrollState, options.followBottom === true);
   });
   const stats = Object.freeze({ created, updated, removed, reused, adopted, total: ordered.length, durationMs: Number((now() - startedAt).toFixed(3)) });

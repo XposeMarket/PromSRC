@@ -208,6 +208,38 @@ function sameAssistantReply(candidate: any, serverMessage: any): boolean {
   return !ta || !tb || Math.abs(ta - tb) < 30 * 60_000;
 }
 
+const DAMAGED_COPY_MIN_CHARS = 200;
+const DAMAGED_COPY_PIECE_CHARS = 32;
+
+/** `text` is `answer` with one or more pieces missing: only long runs of it, in order. */
+function isAnswerWithMissingPieces(text: string, answer: string): boolean {
+  if (text.length < DAMAGED_COPY_MIN_CHARS || text.length >= answer.length) return false;
+  for (let at = 0, from = 0; at < text.length;) {
+    const found = answer.indexOf(text.slice(at, at + DAMAGED_COPY_PIECE_CHARS), from);
+    if (found < 0) return false;
+    let length = 0;
+    while (at + length < text.length && text[at + length] === answer[found + length]) length += 1;
+    at += length;
+    from = found + length;
+  }
+  return true;
+}
+
+/**
+ * A phone that missed part of the stream can save its damaged copy of a reply.
+ * Same request, same end time and nothing but pieces of the saved answer: it is
+ * that answer. Rows with their own identity (steer segments, deliveries) never match.
+ */
+function savedAnswerOfDamagedCopy(rows: any[], copy: any): any | null {
+  const endedAt = Number(copy?.workEndedAt || 0);
+  const requestId = requestIdOf(copy);
+  if (turnRole(copy) !== 'assistant' || !requestId || !endedAt || copy.messageId || copy.messageKind
+    || copy.workflowPart || copy.taskTurnRuntimeId) return null;
+  return rows.find((row) => row !== copy && turnRole(row) === 'assistant' && requestIdOf(row) === requestId
+    && Number(row.workEndedAt || 0) === endedAt && !row.messageKind && !row.workflowPart
+    && isAnswerWithMissingPieces(String(copy.content || ''), String(row.content || ''))) || null;
+}
+
 function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   if (!prior || typeof prior !== 'object' || !raw || typeof raw !== 'object') return raw;
   const next: any = { ...raw };
@@ -397,13 +429,17 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
   incomingHistory: any[],
   options: { preserveAllExisting?: boolean; preferIncomingContent?: boolean; preferIncomingTrace?: boolean } = {},
 ): any[] {
+  const saved = Array.isArray(existingHistory) ? existingHistory : [];
+  // An explicit transcript repair may shorten a reply on purpose.
+  const existing = options.preferIncomingContent ? saved : saved.filter((row) => !savedAnswerOfDamagedCopy(saved, row));
   // Only the gateway may attach a task run to a chat row. Discard even plausible client copies.
   const incoming = Array.isArray(incomingHistory) ? incomingHistory.map(row => {
-    if (!row || typeof row !== 'object' || !('taskTurnRuntimeId' in row || 'taskTurnStreamId' in row)) return row;
+    if (!row || typeof row !== 'object') return row;
     const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = row;
-    return clean;
+    const answer = options.preferIncomingContent ? null : savedAnswerOfDamagedCopy(existing, clean);
+    if (answer) return { ...clean, content: answer.content, ...(clean.body && typeof clean.body === 'object' ? { body: { ...clean.body, text: answer.content } } : {}) };
+    return 'taskTurnRuntimeId' in row || 'taskTurnStreamId' in row ? clean : row;
   }) : [];
-  const existing = Array.isArray(existingHistory) ? existingHistory : [];
   if (!incoming.length) return options.preserveAllExisting ? [...existing] : incoming;
   const preserve = options.preserveAllExisting === true;
   const base: any[] = [];
