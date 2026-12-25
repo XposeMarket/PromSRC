@@ -244,7 +244,7 @@ export function standaloneSubagentWorkspace(layout: PrometheusLayout, agentId: s
 }
 
 export function teamRoot(layout: PrometheusLayout, teamId: string): string {
-  return path.join(layout.workspace.teams, sanitizeStorageId(teamId, 'team'));
+  return path.join(layout.workspace.standaloneSubagents, sanitizeStorageId(teamId, 'team'));
 }
 
 export function teamSharedWorkspace(layout: PrometheusLayout, teamId: string): string {
