@@ -2,18 +2,24 @@ import { getAgentById } from '../../../config/config';
 import {
   appendJournal,
   createTask,
+  listTaskSummaries,
+  loadTask,
   setTaskStepRunning,
   updateTaskStatus,
+  type TaskRecord,
 } from '../../tasks/task-store';
 import { bindTaskRunToSession, getTaskRunBinding } from '../../tasks/task-run-mirror';
 import {
   appendTeamChat,
+  getManagedTeam,
   listManagedTeams,
 } from '../../teams/managed-teams';
 import {
   parseTeamMemberDirectSessionId,
   parseTeamMemberRoomSessionId,
 } from '../../teams/team-member-room';
+import { getRuntimeActorContext } from '../../runtime-actor';
+import { resolveTaskForSession } from '../session-ownership';
 import type { ExecuteToolDeps } from '../subagent-executor';
 
 export type TeamNoteContext = {
@@ -23,6 +29,7 @@ export type TeamNoteContext = {
   conversationMode: 'manager' | 'member_room' | 'member_direct' | 'dispatch';
 };
 
+/** The team, role and author behind a session, or null outside a team. The only copy: every team tool uses it. */
 export function inferTeamNoteContext(sessionId: string): TeamNoteContext | null {
   const sid = String(sessionId || '');
   if (sid.startsWith('team_coord_')) {
@@ -57,9 +64,32 @@ export function inferTeamNoteContext(sessionId: string): TeamNoteContext | null 
     const idx = stripped.lastIndexOf('_');
     const agentId = idx > 0 ? stripped.slice(0, idx) : stripped;
     const team = listManagedTeams().find((t: any) => Array.isArray(t.subagentIds) && t.subagentIds.includes(agentId));
-    return team ? { teamId: team.id, authorType: 'subagent', authorId: agentId, conversationMode: 'dispatch' } : null;
+    if (team) return { teamId: team.id, authorType: 'subagent', authorId: agentId, conversationMode: 'dispatch' };
   }
-  return null;
+  // A resumed member runs as task_<id>, which names no team. The runner binds the
+  // member's identity to that session before each round, so read it from there.
+  const actor = getRuntimeActorContext(sid);
+  if (!actor?.teamId || !actor.agentId) return null;
+  if (actor.kind === 'manager') {
+    return { teamId: actor.teamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' };
+  }
+  const isMember = getManagedTeam(actor.teamId)?.subagentIds?.includes(actor.agentId);
+  return isMember
+    ? { teamId: actor.teamId, authorType: 'subagent', authorId: actor.agentId, conversationMode: 'dispatch' }
+    : null;
+}
+
+/** The running task to pause when a member waits for its manager. */
+export function findMemberTaskToPause(sessionId: string): TaskRecord | null {
+  if (sessionId.startsWith('task_')) {
+    // The record keeps the session it was created from, so match on the task id.
+    const task = resolveTaskForSession(sessionId);
+    return task && ['running', 'queued'].includes(task.status) ? task : null;
+  }
+  const summary = listTaskSummaries({ status: ['running', 'queued'] })
+    .filter((t) => t.sessionId === sessionId)
+    .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0))[0];
+  return summary ? loadTask(summary.id) : null;
 }
 
 export function appendAndBroadcastTeamChat(
@@ -138,6 +168,8 @@ export function maybeStartTeamStatusTaskMirror(
   blockedReason: string,
 ): string | undefined {
   if (getTaskRunBinding(sessionId)?.taskId) return undefined;
+  // A resumed member already has its own task card.
+  if (sessionId.startsWith('task_')) return undefined;
   if (!shouldStartTeamStatusTaskMirror(phase, currentTask, blockedReason)) return undefined;
 
   const taskText = String(currentTask || blockedReason || 'Team member work').trim();

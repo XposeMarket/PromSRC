@@ -47,6 +47,17 @@ export function normalizeWebFetchBatchUrls(raw: unknown): string[] {
   return out;
 }
 
+/** Options all three search tools advertise, so none of them can drop one. */
+function sharedSearchOptions(args: any) {
+  const num = (value: unknown) => (value != null ? Number(value) : undefined);
+  return {
+    max_results: num(args.max_results),
+    fetch_top_k: num(args.fetch_top_k),
+    fetch_max_chars: num(args.fetch_max_chars),
+    provider_timeout_ms: num(args.provider_timeout_ms),
+  };
+}
+
 function extractXStatusId(raw: any): string | null {
   const text = String(raw || '').trim();
   const match = text.match(/\/status\/(\d+)/i);
@@ -140,32 +151,26 @@ export const webMediaCapabilityExecutor: CapabilityExecutor = {
       case 'web_search': {
         const result = await webSearch(args.query || (Array.isArray(args.queries) ? String(args.queries[0] || '') : ''), {
           queries: Array.isArray(args.queries) ? args.queries.map((q: unknown) => String(q || '')) : undefined,
-          max_results: args.max_results != null ? Number(args.max_results) : undefined,
+          ...sharedSearchOptions(args),
           multi_engine: typeof args.multi_engine === 'boolean' ? args.multi_engine : undefined,
           provider: args.provider != null ? String(args.provider).toLowerCase() as any : undefined,
-          fetch_top_k: args.fetch_top_k != null ? Number(args.fetch_top_k) : undefined,
-          fetch_max_chars: args.fetch_max_chars != null ? Number(args.fetch_max_chars) : undefined,
         });
         return { name, args, result, error: false };
       }
 
       case 'web_search_single': {
         const result = await webSearch(args.query || '', {
-          max_results: args.max_results != null ? Number(args.max_results) : undefined,
+          ...sharedSearchOptions(args),
           multi_engine: false,
           provider: args.provider != null ? String(args.provider).toLowerCase() as any : undefined,
-          fetch_top_k: args.fetch_top_k != null ? Number(args.fetch_top_k) : undefined,
-          fetch_max_chars: args.fetch_max_chars != null ? Number(args.fetch_max_chars) : undefined,
         });
         return { name, args, result, error: false };
       }
 
       case 'web_search_multi': {
         const result = await webSearch(args.query || '', {
-          max_results: args.max_results != null ? Number(args.max_results) : undefined,
+          ...sharedSearchOptions(args),
           provider: 'multi' as any,
-          fetch_top_k: args.fetch_top_k != null ? Number(args.fetch_top_k) : undefined,
-          fetch_max_chars: args.fetch_max_chars != null ? Number(args.fetch_max_chars) : undefined,
         });
         return { name, args, result, error: false };
       }

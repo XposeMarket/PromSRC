@@ -3743,7 +3743,7 @@
       </label>
       <div id="settings-tabstrip" class="settings-tabstrip">
         <div class="settings-nav-group-label">Personal</div>
-        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and imports" data-settings-search="general system appearance chat messages busy queue steer account onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
+        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and imports" data-settings-search="general system appearance chat messages busy queue steer account startup boot reboot restart sign in login onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
         <button id="settings-tab-appearance" class="settings-tab-item" data-settings-hint="Theme, contrast and backgrounds" data-settings-search="appearance themes theme colors background embers opacity customize contrast accessibility" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
         <button type="button" id="settings-tab-chat" class="settings-tab-item" data-settings-hint="Queue, steer and settle inactive chats" data-settings-search="general chat composer messages busy queue steer send auto settle archive inactive" onclick="setSettingsTab('chat')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Chat &amp; composer</span></button>
         <button type="button" id="settings-tab-notifications" class="settings-tab-item" data-settings-hint="Reply alerts, summaries and links" data-settings-search="notifications alerts channel summary link mobile desktop reply" onclick="setSettingsTab('notifications')"><span class="settings-nav-icon" data-settings-nav-icon="bell" aria-hidden="true"></span><span>Notifications</span></button>
@@ -3837,6 +3837,19 @@
                 <a class="settings-inline-link" href="https://prometheusaiagent.vercel.app/dashboard" target="_blank">Open dashboard <span aria-hidden="true">↗</span></a>
                 <button class="settings-danger-button" onclick="window.prometheusLogout && window.prometheusLogout()">Sign out</button>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section" data-sk-instant>
+          <div class="settings-section-heading"><h2>Startup</h2></div>
+          <div class="settings-section-panel">
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <div class="settings-row-label">Start Prometheus when you sign in</div>
+                <div id="settings-startup-status" class="settings-row-description" role="status"></div>
+              </div>
+              <button id="settings-startup-toggle" class="appearance-switch" type="button" role="switch" aria-checked="false" aria-label="Start Prometheus when you sign in" aria-describedby="settings-startup-status" onclick="toggleDesktopStartup()" disabled><span class="appearance-switch-thumb"></span></button>
             </div>
           </div>
         </section>

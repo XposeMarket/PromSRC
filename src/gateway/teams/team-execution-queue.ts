@@ -8,6 +8,8 @@
  * becomes visible queued work instead of a burst of model executions.
  */
 
+import { envInt } from '../../runtime/env-number';
+
 export type TeamExecutionQueueErrorCode = 'TEAM_EXECUTION_QUEUE_FULL';
 
 export class TeamExecutionQueueError extends Error {
@@ -25,13 +27,6 @@ interface QueueEntry<T> {
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (error: unknown) => void;
   onStarted?: () => void;
-}
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed)
-    ? Math.max(min, Math.min(max, Math.floor(parsed)))
-    : fallback;
 }
 
 export interface TeamExecutionQueueSnapshot {

@@ -4,7 +4,8 @@ import { buildObsoleteBrandBlockMessage, containsObsoleteProductBrand } from './
 import { linkTelegramSession } from './../../comms/broadcaster';
 import { deliverToTargets, readAttachmentBuffer } from './../../delivery-router';
 import { executeDeliverySendScreenshot } from './../../delivery-screenshot.js';
-import { collectDeliveryFilePaths, buildPresentedFileArtifact } from './../subagent-executor';
+import { collectDeliveryFilePaths } from '../wrapper-normalizers';
+import { buildPresentedFileArtifact } from '../tool-call-support';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleDeliveryToolContext extends ReturnType<typeof createWorkspaceHelpers> {

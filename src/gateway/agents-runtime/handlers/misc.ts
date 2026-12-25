@@ -6,7 +6,6 @@ import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
-import { executeAnalyzeVideo } from './../../../tools/media-analysis';
 import { listWorkspaceHistory, restoreWorkspaceCheckpoint, restoreWorkspaceSnapshot } from './../../../workspace-history';
 import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { getProcessSupervisor } from './../../process/supervisor';
@@ -23,8 +22,11 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
-import { appendEntityEvent, listEntities, readEntity, writeEntity } from './../../business/entity-store';
-import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, devServerProcesses, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
+import { devServerProcesses } from '../tool-call-support';
+import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
+import { rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs } from '../wrapper-normalizers';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleMiscToolContext extends ReturnType<typeof createWorkspaceHelpers> {
@@ -36,7 +38,7 @@ export interface handleMiscToolContext extends ReturnType<typeof createWorkspace
  __dirname: string;
 }
 export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
- let { name, args, workspacePath, deps, sessionId, __dirname, _isProposalSession, hasPrometheusSourceShape, candidateProjectRootsFromAllowedWorkspaces, resolveProjectRootForSourceAccess, PROM_ROOT_ALLOWED_ROOT_FILES, PROM_ROOT_ALLOWED_DIRECTORIES, PROM_ROOT_DENIED_TOP_LEVEL, normalizePromPath, isPromDeniedPath, isPromAllowedPath, promAllowlistSummary, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, writeToolResultOverflow, maybeSpoolToolOutput, renderNumberedRead, validateSyntaxFileResult, normalizeFindTextForRecovery, tokenSetForRecovery, countCommonTokensForRecovery, renderCandidateSnippetForRecovery, applyTolerantFindReplace, lineNumberAtOffset, formatPostEditContext, buildTextNotFoundRecovery, scorePathSuggestion, buildPathNotFoundRecovery, buildLineOutOfRangeRecovery, recoverWorkspacePathError, renderDirectoryEntries, normalizePathForPermissionCompare, isPathInsideForPermissions, getRuntimeDiagnosticsReadRoots, resolveAllowedWorkspacePath, resolveFilePath, resolveWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, resolveWorkspaceDirectory, quoteArg, truncateText, isSkippableWorkspaceEntry, walkFiles, countDirectoryFiles, extractPatchTargetPaths, validatePatchTargetPaths, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, getLineAndCharacterFromPos, buildCodeOutlineForFile, collectCodeSymbols, mutationScope, normalizeScopePath, isWithinAllowedDir, enforceMutationScope, resolveProposalExecutionTask, isDevSrcSelfEditProposalSession, isDevSourceWriteApprovedSession, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, getRunCommandAllowedRoots, extractAbsolutePathsFromCommand, boundaryRank, uniqueStrings, mergeCommandBoundary, envPath, userProfileRoots, isInsideUserProfile, commandBoundaryFromPatterns, applyCommandPathBoundary, analyzeRunCommandBoundary, stableToolArgsForPermission, getShellApprovalMode, maybeBlockShellTokenPolicy, normalizeUrlOrigin, buildScopedToolPermissionCandidate } = ctx;
+ let { name, args, workspacePath, deps, sessionId, __dirname, resolveProjectRootForSourceAccess, isPromAllowedPath, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, maybeSpoolToolOutput, renderNumberedRead, buildTextNotFoundRecovery, buildPathNotFoundRecovery, renderDirectoryEntries, resolveAllowedWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, quoteArg, truncateText, walkFiles, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, collectCodeSymbols, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, analyzeRunCommandBoundary, maybeBlockShellTokenPolicy } = ctx;
  switch (name) {
 
       case 'declare_plan': {
@@ -1118,103 +1120,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         };
       }
 
-      case 'list_entities': {
-        try {
-          const rows = listEntities(workspacePath, args?.type);
-          return { name, args, result: JSON.stringify({ count: rows.length, entities: rows }, null, 2), error: false };
-        } catch (err: any) {
-          return { name, args, result: `list_entities failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'read_entity': {
-        try {
-          const entity = readEntity(workspacePath, args?.type, args?.id);
-          return { name, args, result: JSON.stringify(entity.summary, null, 2) + `\n\n${entity.content}`, error: false };
-        } catch (err: any) {
-          return { name, args, result: `read_entity failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'write_entity': {
-        try {
-          const out = writeEntity(workspacePath, args?.type, args?.id, args?.content);
-          return {
-            name,
-            args,
-            result: `${out.created ? 'Created' : 'Updated'} entity ${out.summary.type}/${out.summary.id} at ${out.summary.path}`,
-            error: false,
-          };
-        } catch (err: any) {
-          return { name, args, result: `write_entity failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'append_entity_event': {
-        try {
-          const out = appendEntityEvent(workspacePath, args?.type, args?.id, args?.event, {
-            displayName: args?.display_name || args?.displayName,
-            source: args?.source,
-            confidence: args?.confidence,
-          });
-          return {
-            name,
-            args,
-            result: `${out.created ? 'Created' : 'Updated'} entity ${out.summary.type}/${out.summary.id} at ${out.summary.path}\n${out.appended}`,
-            error: false,
-          };
-        } catch (err: any) {
-          return { name, args, result: `append_entity_event failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-	      case 'clone_repo': {
-	        const { executeCloneRepo } = await import('./../../../tools/repo-tools.js');
-	        const toolResult = await executeCloneRepo({
-	          repo: String(args.repo || ''),
-	          dest: args.dest != null ? String(args.dest) : undefined,
-	          ref: args.ref != null ? String(args.ref) : undefined,
-	          branch: args.branch != null ? String(args.branch) : undefined,
-	          depth: args.depth != null ? Number(args.depth) : undefined,
-	          paths: Array.isArray(args.paths) ? args.paths.map((p: any) => String(p)) : (args.paths != null ? String(args.paths) : undefined),
-	          overwrite: args.overwrite === true,
-	        });
-	        return {
-	          name,
-	          args,
-	          result: toolResult.success
-	            ? JSON.stringify(toolResult.data || { message: toolResult.stdout || 'clone_repo complete' }, null, 2)
-	            : `ERROR: ${toolResult.error || 'clone_repo failed'}`,
-	          error: toolResult.success !== true,
-	        };
-	      }
-
-      case 'video_analyze_imported_video': {
-        const toolResult = await executeAnalyzeVideo({
-          file_path: String(args.file_path || ''),
-          prompt: args.prompt != null ? String(args.prompt) : undefined,
-          sample_count: args.sample_count != null ? Number(args.sample_count) : undefined,
-          output_dir: args.output_dir != null ? String(args.output_dir) : undefined,
-          extract_audio: args.extract_audio !== false,
-          transcribe: args.transcribe !== false,
-          signal: deps.abortSignal?.signal,
-          onProgress: (progress) => deps.sendSSE?.('tool_progress', {
-            action: name, name, message: progress.message, phase: progress.phase,
-            current: progress.current, total: progress.total,
-            ratio: progress.total ? Number(progress.current || 0) / progress.total : undefined,
-            show_pill: true,
-          }),
-        });
-        return {
-          name,
-          args,
-          result: toolResult.success
-            ? JSON.stringify(toolResult.data || { message: toolResult.stdout || 'video_analyze_imported_video complete' }, null, 2)
-            : `ERROR: ${toolResult.error || 'video_analyze_imported_video failed'}`,
-          error: toolResult.success !== true,
-        };
-      }
-
       case 'open_pr': {
         try {
           const cmd = [
@@ -1718,16 +1623,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (!ok && getProcessSupervisor().isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down; it takes no input from here. Use process_status or process_wait.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         return { name, args, result: ok ? `Submitted input to ${runId}` : `Could not write to ${runId}`, error: !ok };
       }
-
-	  case 'task_control': {
-	        const out = await deps.handleTaskControlAction(sessionId, args);
-	        return {
-	          name,
-          args,
-          result: JSON.stringify(out, null, 2),
-          error: out.success !== true,
-	        };
-	      }
 
       case 'switch_model': {
         const tier = String(args.tier || '').trim().toLowerCase();

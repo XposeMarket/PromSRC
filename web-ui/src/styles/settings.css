@@ -2308,6 +2308,11 @@
   transition: background .16s ease, box-shadow .16s ease;
 }
 
+#settings-modal .appearance-switch:disabled {
+  cursor: not-allowed;
+  opacity: .42;
+}
+
 #settings-modal .appearance-switch.is-on {
   background: var(--brand);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 24%, transparent);
@@ -2362,6 +2367,7 @@
   }
 
   /* Switch rows stay label-left / switch-right, like iOS Settings. */
+  #settings-modal .settings-row:has(> .appearance-switch),
   #settings-modal .appearance-control-row:has(> .appearance-switch) {
     flex-direction: row;
     align-items: center;

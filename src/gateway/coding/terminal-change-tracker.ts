@@ -6,7 +6,7 @@ import path from 'path';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { snapshotPayload } from '../../workspace-history-pack';
-import { createWorkspaceSnapshot, toSnapshotRef, type WorkspaceSnapshotRef, type WorkspaceSnapshotRecord } from '../../workspace-history';
+import { createWorkspaceSnapshot, toSnapshotRef, type WorkspaceSnapshotRef, type WorkspaceSnapshotRecord, SNAPSHOT_EXCLUDED_DIRECTORIES } from '../../workspace-history';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 
 export type TerminalWorkspaceChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
@@ -78,28 +78,6 @@ const MAX_REPORTED_CHANGES = 200;
 // mtime/clock slack when deciding whether a file outside a truncated baseline
 // was created by the command.
 const TRUNCATED_ADD_MTIME_SLACK_MS = 2000;
-
-// These directories are either generated, dependency-owned, or Prometheus's
-// own history. Scanning them makes terminal tracking expensive and produces
-// noise without helping a coding turn understand its edits.
-const EXCLUDED_DIRECTORY_NAMES = new Set([
-  '.git',
-  '.prometheus',
-  'audit',
-  'node_modules',
-  '.next',
-  'dist',
-  'build',
-  'coverage',
-  '.cache',
-  '.turbo',
-  '.vite',
-  'out',
-  'target',
-  'tmp',
-  'temp',
-  '__pycache__',
-]);
 const EXCLUDED_FILE_NAMES = new Set(['tool_audit.log']);
 
 function compareKey(value: string): string {
@@ -124,7 +102,7 @@ function displayPath(workspacePath: string, absolutePath: string): string {
 }
 
 function excludedPath(relativePath: string): boolean {
-  return normalizeRelative(relativePath).split('/').some((part) => EXCLUDED_DIRECTORY_NAMES.has(part.toLowerCase()));
+  return normalizeRelative(relativePath).split('/').some((part) => SNAPSHOT_EXCLUDED_DIRECTORIES.has(part.toLowerCase()));
 }
 
 function excludedFilePath(relativePath: string): boolean {
@@ -403,7 +381,7 @@ function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: s
     for (const entry of entries) {
       if (truncated) return;
       if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory() && EXCLUDED_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+      if (entry.isDirectory() && SNAPSHOT_EXCLUDED_DIRECTORIES.has(entry.name.toLowerCase())) continue;
       if (entry.isDirectory() && !relativeDirectory && isUnderRoots(entry.name, excludeRootDirs)) continue;
       const relative = normalizeRelative(path.join(relativeDirectory, entry.name));
       if (excludedFilePath(relative)) continue;

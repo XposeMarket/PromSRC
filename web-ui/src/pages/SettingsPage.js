@@ -386,6 +386,38 @@ function setQuickThinkingEffort(level) {
   addProcessEntry('info', `Thinking effort set to ${quickThinkingEffort} (UI preference).`);
 }
 
+// Opening at sign-in. Read and changed through the gateway, so a paired phone
+// controls the computer Prometheus runs on, not the phone.
+function renderDesktopStartup({ supported = false, enabled = false, reason = '' } = {}) {
+  const toggle = document.getElementById('settings-startup-toggle');
+  const status = document.getElementById('settings-startup-status');
+  if (!toggle || !status) return;
+  toggle.disabled = !supported;
+  toggle.classList.toggle('is-on', enabled);
+  toggle.setAttribute('aria-checked', String(enabled));
+  status.textContent = reason || 'Opens Prometheus after the computer restarts and you sign in.';
+}
+
+async function loadDesktopStartup() {
+  try {
+    renderDesktopStartup((await api('/api/settings/startup')).startup);
+  } catch (error) {
+    renderDesktopStartup({ reason: error?.message || 'Could not read the startup setting.' });
+  }
+}
+
+async function toggleDesktopStartup() {
+  const toggle = document.getElementById('settings-startup-toggle');
+  if (!toggle || toggle.disabled) return;
+  const enabled = toggle.getAttribute('aria-checked') === 'true';
+  toggle.disabled = true;
+  try {
+    renderDesktopStartup((await api('/api/settings/startup', { method: 'POST', body: JSON.stringify({ enabled: !enabled }) })).startup);
+  } catch (error) {
+    renderDesktopStartup({ supported: true, enabled, reason: error?.message || 'Could not change the startup setting.' });
+  }
+}
+
 let _desktopUpdaterState = { supported: false, autoUpdateEnabled: true, updateChannel: 'stable', status: 'unsupported' };
 let _desktopUpdaterEventsBound = false;
 
@@ -627,6 +659,7 @@ function setSettingsTab(tab) {
         panel.style.display = gridTabs.includes(t) ? 'block' : 'block';
         if (t === 'appearance' && typeof window.renderAppearanceSettings === 'function') window.renderAppearanceSettings();
         if (t === 'system') {
+          pendingLoads.push(loadDesktopStartup());
           pendingLoads.push(loadDesktopUpdateSettings());
           pendingLoads.push(loadAgentsImportsPage());
         }
@@ -7494,6 +7527,7 @@ window.sendSelectedChannelTest = sendSelectedChannelTest;
 window.setAgentForm = setAgentForm;
 window.setButtonBusy = setButtonBusy;
 window.toggleDesktopAutoUpdate = toggleDesktopAutoUpdate;
+window.toggleDesktopStartup = toggleDesktopStartup;
 window.setDesktopUpdateChannel = setDesktopUpdateChannel;
 window.toggleChromeProfileImportPanel = toggleChromeProfileImportPanel;
 window.setChromeSigninSync = setChromeSigninSync;

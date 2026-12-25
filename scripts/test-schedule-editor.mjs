@@ -152,7 +152,7 @@ assert.match(router, /if \(!Array\.isArray\(value\)\) throw scheduleInputError\(
 assert.match(router, /Each context reference needs a title and some text\./);
 assert.match(router, /const safe = \/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\) \|\| existingById\.has\(rawId\);/);
 assert.equal((router.match(/checkScheduleTimezone\(timezone\);/g) || []).length, 2, 'POST and PUT check the timezone first');
-assert.match(read('src/gateway/agents-runtime/subagent-executor.ts'), /const id = rawId\.trim\(\) \? rawId : `ref_/);
+assert.match(read('src/gateway/scheduling/schedule-admin-tools.ts'), /const id = rawId\.trim\(\) \? rawId : `ref_/);
 assert.equal((router.match(/\{ sanitizeIds: true \}/g) || []).length, 2, 'POST and PUT /api/schedules sanitize ref ids');
 assert.match(router, /function readScheduleSpecInput\(body: any\)/);
 assert.match(router, /throw scheduleInputError\('The schedule is empty/);

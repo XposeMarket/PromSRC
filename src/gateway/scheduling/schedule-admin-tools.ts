@@ -21,6 +21,7 @@ import { ensureScheduleRuntimeForAgent } from './schedule-agent';
 import { normalizeScheduleSpec } from './schedule-pattern';
 import { findArchivedScheduledJob } from './schedule-archive';
 import { listThreadSupervisions } from '../threads/thread-supervision';
+import { normalizeScheduleSkillIds } from './schedule-normalize';
 
 export interface SchedulerAdminResult {
   success: boolean;
@@ -82,14 +83,6 @@ function clampLimit(raw: any, fallback = 10, max = 200): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(max, Math.max(1, Math.floor(n)));
-}
-
-function normalizeScheduleSkillIds(value: any): string[] {
-  return Array.from(new Set(
-    (Array.isArray(value) ? value : [])
-      .map((id: any) => String(id || '').trim())
-      .filter(Boolean)
-  ));
 }
 
 function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
