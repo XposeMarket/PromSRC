@@ -238,6 +238,10 @@ body.pm-mobile-active .pm-page.pm-task-live-above-question > .pm-task-live-dock 
 .pm-task-live-dock.is-inline { position:static; inset:auto; bottom:auto; z-index:auto; display:block; width:min(100%, 300px); pointer-events:auto; }
 .pm-task-live-dock.is-inline .pm-task-live-card { display:flex; flex-direction:column; align-items:stretch; gap:10px; padding:10px; border-radius:18px; border:0; background:var(--prom-surface); }
 .pm-task-live-head { display:flex; align-items:center; gap:9px; min-width:0; }
+.pm-task-live-dock button.pm-task-live-head { width:100%; padding:0; border:0; background:none; text-align:left; -webkit-tap-highlight-color:transparent; }
+.pm-task-live-chevron { flex:none; width:18px; height:18px; margin-left:auto; margin-right:4px; opacity:.6; transition:transform .16s ease; }
+.pm-task-live-head[aria-expanded='true'] .pm-task-live-chevron { transform:rotate(180deg); }
+@media(prefers-reduced-motion:reduce){.pm-task-live-chevron {transition:none;}}
 .pm-task-live-icon { flex:none; width:32px; height:32px; border-radius:50%; display:grid; place-items:center; color:var(--prom-accent); background:color-mix(in srgb, var(--prom-accent) 16%, transparent); }
 .pm-task-live-icon svg { width:18px; height:18px; }
 .pm-task-live-head > div { display:flex; flex-direction:column; min-width:0; }

@@ -404,6 +404,7 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'system_diagnostics',
   'problem_reports',
+  'startup_setting',
   'gateway_restart',
 ]);
 

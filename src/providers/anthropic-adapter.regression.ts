@@ -6,7 +6,11 @@ import { PROMPT_CACHE_MARKER, type ChatMessage } from './LLMProvider';
 import { checksThinkingPrefix } from './anthropic-tool-continuation';
 import { getReasoningCapability } from './reasoning-capabilities';
 
-for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+import { mock } from 'node:test';
+import { getConfig } from '../config/config';
+
+const models56 = ['claude-opus-5-6', 'claude-sonnet-5-6'];
+for (const model of models56) {
   const capability = getReasoningCapability('anthropic', model);
   assert.equal(capability.defaultEffort, 'medium');
   assert.equal(capability.thinkingMode, 'adaptive');
@@ -60,8 +64,10 @@ const text = [
 async function main() {
   const originalFetch = globalThis.fetch;
   const requests: any[] = [];
+  let lastHeaders = new Headers();
   let nextResponse: () => Response;
   globalThis.fetch = async (_url, init) => {
+    lastHeaders = new Headers(init?.headers);
     requests.push(JSON.parse(String(init?.body)));
     return nextResponse();
   };
@@ -135,10 +141,10 @@ async function main() {
     const expandedRound = await adapter.chat(signedHistory, signedModel, { tools: expanded, think: 'high' });
     const second = requests.at(-1);
     assert.deepEqual(second.messages.find((m: any) => m.role === 'assistant').content, signedBlocks);
-    assert.deepEqual(second.tools, initial.tools);
+    const withoutMarkers = (value: any) => JSON.parse(JSON.stringify(value, (key, val) => key === 'cache_control' ? undefined : val));
+    assert.deepEqual(second.tools, withoutMarkers(initial.tools), 'same definitions; the tools breakpoint moves to the messages');
     assert.deepEqual(second.system, initial.system);
     assert.ok(second.messages.at(-1).content.some((b: any) => b.type === 'tool_addition' && b.tool.definition.name === 'inspect'));
-    const withoutMarkers = (value: any) => JSON.parse(JSON.stringify(value, (key, val) => key === 'cache_control' ? undefined : val));
     assert.deepEqual(withoutMarkers(second.messages.slice(0, initial.messages.length)), withoutMarkers(initial.messages));
     signedHistory.push(structuredClone(expandedRound.message), { role: 'tool', content: 'inspected', tool_call_id: 'b' });
     await adapter.chat(signedHistory, signedModel, { tools, think: 'high' });
@@ -209,6 +215,32 @@ async function main() {
     const nonstream = await adapter.chat(messages, 'claude-fable-5-1');
     assert.equal(nonstream.stopReason, 'end_turn');
     assert.equal(nonstream.message.content, 'Complete');
+
+    const config = getConfig();
+    const raw = config.getConfig();
+    const settings = { extended_thinking: false, reasoning_effort: '' };
+    const stub = mock.method(config, 'getConfig', () => ({ ...raw, llm: { ...raw.llm, providers: { anthropic: settings } } }));
+    try {
+      for (const model of models56) {
+        for (const think of [false, 'none', undefined, 'high'] as const) {
+          settings.extended_thinking = think !== undefined;
+          await adapter.chat(messages, model, { think });
+          const body = requests.at(-1);
+          assert.ok(lastHeaders.get('anthropic-beta')?.split(',').includes('thinking-binding-controls-2026-08-01'), `${model} think=${think}`);
+          assert.equal(body.thinking.type, 'adaptive');
+          assert.equal(body.thinking.block_binding.prefix_mismatch_behavior, 'drop_block');
+          assert.equal(body.output_config.effort, think === 'high' ? 'high' : 'low');
+        }
+        settings.reasoning_effort = 'medium';
+        await adapter.chat(messages, model, { think: false });
+        assert.equal(requests.at(-1).output_config.effort, 'medium');
+        settings.reasoning_effort = '';
+      }
+      await adapter.chat(messages, 'claude-opus-5-5', { think: false });
+      assert.equal(requests.at(-1).thinking, undefined);
+    } finally {
+      stub.mock.restore();
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
