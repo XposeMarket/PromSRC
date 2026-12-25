@@ -54,9 +54,9 @@ async function main(argv) {
   let shards = 0;
   for (const job of jobs.filter((candidate) => candidate.name.startsWith('regressions'))) {
     const annotations = await api(`${job.check_run_url}/annotations?per_page=100`);
-    const note = annotations.find((annotation) => String(annotation.title || '').startsWith(TIMINGS_TITLE));
-    if (!note) { console.warn(`no timings annotation on "${job.name}" (${job.conclusion})`); continue; }
-    Object.assign(timings, JSON.parse(note.message));
+    const notes = annotations.filter((annotation) => String(annotation.title || '').startsWith(TIMINGS_TITLE));
+    if (!notes.length) { console.warn(`no timings annotation on "${job.name}" (${job.conclusion})`); continue; }
+    for (const note of notes) Object.assign(timings, JSON.parse(note.message));
     shards++;
   }
   if (!shards) throw new Error(`run ${runId} has no regression timing annotations`);

@@ -30,6 +30,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { activateToolCategory, addMessage, clearHistory, clearSessionMutationScope, persistToolLog, setSessionMutationScope, setWorkspace } from '../session';
 import { formatToolObservationsForContext, persistToolResultsAsObservations } from '../tool-observations';
+import { MEMORY_ROUTING_GUIDE } from '../memory/memory-routing';
 import { isKnownProviderId } from '../../providers/provider-registry.js';
 import { isPublicDistributionBuild } from '../../runtime/distribution.js';
 import {
@@ -2791,10 +2792,9 @@ Memory routing rule:
 - Route those to existing-skill or new-skill candidates; Curator owns clustering, overlap review, and any later approved mutation
 - This is important: skill learning should improve skills, not pollute durable memory
 
-For new items that pass, use memory(action="write", file="...", category="...", content="..."). Choose the destination:
-- file="user" for user identity, preferences, projects, communication style, and workflow rules
-- file="soul" for Prometheus behavior rules, tool policies, and operating constraints
-- file="memory" for durable long-term context and decisions
+For new items that pass, use memory(action="write", file="...", category="...", content="..."). file="user" is USER.md, file="soul" is SOUL.md and file="memory" is MEMORY.md. Choose the destination:
+${MEMORY_ROUTING_GUIDE}
+This run cannot edit a project's AGENTS.md or notes. Leave a fact that only matters in one project out of memory and list it as deferred, with the project name, under "Memory Updates Applied".
 - Be surgical and record each write in the dream output under "Memory Updates Applied"
 
 PHASE 7 - PROPOSALS

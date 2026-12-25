@@ -5,7 +5,7 @@ import { isPrivateTurnRow, linkedTurnMessages } from './task-turn-link';
 type Kind = 'request'|'steer'|'restart'|'answer'|'commentary'|'summary'|'tool'|'progress'|'result'|'error';
 type Row = {id:string; kind:Kind; text:string; call?:string};
 type Run = {id:string; sourceKind?:string; runtimeId?:string; sessionId?:string; status?:string; resumedFromRuntimeId?:string;
-  originPrompt?:string; originalAssignment?:string; finalSummary?:string; journal?:readonly {type:string; content:string}[]; activity?:readonly {name:string; kind:string}[]};
+  originPrompt?:string; originalAssignment?:string; finalSummary?:string; journal?:readonly {type:string; content:string}[]; activity?:readonly {name:string; kind:string}[]; backgroundAgent?:{id:string}};
 const hash = (s:string) => createHash('sha256').update(s).digest('hex').slice(0,24);
 const action = (s:unknown) => typeof s === 'string' && /^[\w.-]{1,100}$/.test(s) ? s : 'Tool';
 const hidden = (x:any) => isPrivateTurnRow(x) || [x,x?.extra].some(v => v?.private || v?.hidden || v?.internal
@@ -29,7 +29,9 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
   function trace(entry:any) {
     const extra = entry?.extra;
     if (!entry || hidden(entry) || hidden(extra)) return;
-    if (entry.type === 'think' && extra?.visibility === 'user' && extra.reasoningKind === 'summary') add('summary',entry.text);
+    // Background agents mark public summaries 'summary' and save narration between tools as preambles.
+    if (task.backgroundAgent && entry.type === 'preamble') add('commentary',entry.text);
+    if (entry.type === 'think' && (extra?.visibility === 'user' || (task.backgroundAgent && extra?.visibility === 'summary')) && extra.reasoningKind === 'summary') add('summary',entry.text);
     if (entry.type === 'tool') add('tool',action(extra?.action || extra?.toolName),extra?.toolCallId);
     if (entry.type === 'progress' && !extra?.args && !extra?.input) add('progress',entry.text,extra?.toolCallId);
     if (entry.type === 'result' || entry.type === 'error') add(entry.type,entry.type === 'error' ? 'Tool failed' : 'Tool completed',extra?.toolCallId);
@@ -49,7 +51,26 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
       add('answer',task.finalSummary);
     }
   }
+  /** One run inside the agent's own session: assignment, steers and trace in time order, then the answer. */
+  function collectAgent(id:string) {
+    const run = history.find(m => m?.role === 'assistant' && m.backgroundAgentId === id);
+    if (!run || hidden(run)) return false;
+    const prompt = task.originPrompt || '';
+    // Later rounds share this session and can repeat earlier words, so only the first round reads its full text back.
+    const first = history.find(m => m?.role === 'assistant' && m.backgroundAgentId) === run;
+    const opener = first && history.slice(0,history.indexOf(run)).find(m => m?.role === 'user' && !hidden(m) && prompt && String(m.content || '').startsWith(prompt));
+    add('request',opener ? opener.content : prompt);
+    const steers = history.filter(m => m?.role === 'user' && m.messageKind === 'background_agent_steer' && m.backgroundAgentId === id && !hidden(m));
+    for (const entry of run.liveTraceEntries || []) {
+      while (steers.length && Number(steers[0].timestamp) <= Number(entry?.time)) add('steer',steers.shift().content);
+      trace(entry);
+    }
+    for (const steer of steers) add('steer',steer.content);
+    if (!run.streaming) add('answer',run.content);
+    return true;
+  }
   function collect() {
+    if (task.backgroundAgent) return collectAgent(task.backgroundAgent.id);
     if (task.sourceKind !== 'planned_chat' || !task.sessionId) return false;
     const chain = [task], seen = new Set([task.runtimeId]);
     while (chain[0].resumedFromRuntimeId) {
