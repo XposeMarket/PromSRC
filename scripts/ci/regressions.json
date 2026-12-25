@@ -952,6 +952,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify a regression is only skipped when it passed on main with identical inputs",
+      "run": "node scripts/test-ci-passes.mjs",
+      "seconds": 12
+    },
+    {
       "name": "Verify CI regression runner, shard plan and required verify gate",
       "run": "npm run test:ci-runner",
       "seconds": 2

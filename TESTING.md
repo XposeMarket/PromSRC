@@ -12,7 +12,7 @@ Every pull request and every push to `main` runs
 `.github/workflows/pr-regression.yml` on `ubuntu-24.04` with Node 22. The
 regression list lives in `scripts/ci/regressions.json`; the `regressions` job
 runs it as five parallel shards through `scripts/ci/run-regressions.mjs`
-(about 2-3 minutes end to end), and each shard reports every failing
+(about 1-3 minutes end to end), and each shard reports every failing
 regression in one run instead of stopping at the first. Installed
 dependencies and the Playwright browser are cached by lockfile and Playwright
 version, and shards that build the backend restore the previous incremental
@@ -50,6 +50,22 @@ Between them the shards run:
 
 `storage-layout-contract.yml` additionally pins the on-disk data layout.
 
+### When a pull request skips a regression
+
+Every push to `main` runs the whole list and records, for each command, the files it read,
+the folders it listed and the paths it looked for (`scripts/ci/passes/`). A pull request
+skips a command only when all of those are unchanged since that pass, and its npm script,
+`package-lock.json`, `package.json` (other than scripts), `tsconfig.json`, Node version,
+runner image, the CI runner and the workflow are too. A command that uses something that
+cannot be observed (git, a shell tool, a bundler) depends on every file. No record, an
+unreadable one or one older than a week means the regression runs. The backend
+and web builds run again when any file they read changed, so the type-check always runs on it. Each shard's log lists what
+it reused and why the rest ran.
+
+Only pushes to `main` store a record; GitHub does not let a pull request write a cache that
+`main` or another pull request reads. Releases run everything. To run everything on a pull
+request, add the label `full-ci` and push, or start the workflow on its branch by hand.
+
 ### Adding a test to CI, and running CI locally
 
 Append an entry to `scripts/ci/regressions.json`: `name`, `run` (one command,
@@ -85,7 +101,7 @@ ignores. An empty selection means the selector found no matching regression.
 `scripts/pr-finish.ps1` runs `check:file-budgets` and `--related` on the PR's changed
 files before the push (gates `file-budgets` and `ci-related`), so a budget breach or a
 sibling test that the change breaks fails locally instead of as a red required `verify`
-check. It is a superset heuristic, not a dependency graph: CI still runs the whole suite.
+check. It is a superset heuristic, not a dependency graph: CI still decides over the whole list.
 
 Each shard publishes its per-regression timings as a "Regression timings"
 annotation (plus a table in the job summary). When the shards drift out of
