@@ -141,10 +141,10 @@ async function main() {
     const expandedRound = await adapter.chat(signedHistory, signedModel, { tools: expanded, think: 'high' });
     const second = requests.at(-1);
     assert.deepEqual(second.messages.find((m: any) => m.role === 'assistant').content, signedBlocks);
-    assert.deepEqual(second.tools, initial.tools);
+    const withoutMarkers = (value: any) => JSON.parse(JSON.stringify(value, (key, val) => key === 'cache_control' ? undefined : val));
+    assert.deepEqual(second.tools, withoutMarkers(initial.tools), 'same definitions; the tools breakpoint moves to the messages');
     assert.deepEqual(second.system, initial.system);
     assert.ok(second.messages.at(-1).content.some((b: any) => b.type === 'tool_addition' && b.tool.definition.name === 'inspect'));
-    const withoutMarkers = (value: any) => JSON.parse(JSON.stringify(value, (key, val) => key === 'cache_control' ? undefined : val));
     assert.deepEqual(withoutMarkers(second.messages.slice(0, initial.messages.length)), withoutMarkers(initial.messages));
     signedHistory.push(structuredClone(expandedRound.message), { role: 'tool', content: 'inspected', tool_call_id: 'b' });
     await adapter.chat(signedHistory, signedModel, { tools, think: 'high' });
