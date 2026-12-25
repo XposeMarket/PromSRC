@@ -64,6 +64,10 @@ import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
 export interface ChatSteerInternalOptions {
   kind?: RuntimeSteerEvent['kind'];
   contextSummary?: string;
+  /** Already in the runtime's inbox: only save and show it. */
+  acceptedEvent?: RuntimeSteerEvent;
+  requiresWorkerResponse?: boolean;
+  responseMode?: RuntimeSteerEvent['responseMode'];
   channel?: 'web' | 'mobile' | 'system';
   channelLabel?: string;
   workflowLabel?: string;
@@ -115,7 +119,7 @@ export function applyChatSteer(
     if (!activeRuntime?.id) {
       return { status: 409, body: { ok: false, success: false, error: 'No active steerable chat turn for this session.' } };
     }
-    const steer = addPendingRuntimeSteer(activeRuntime.id, {
+    const steer: ReturnType<typeof addPendingRuntimeSteer> = internal.acceptedEvent ? { ok: true, event: internal.acceptedEvent } : addPendingRuntimeSteer(activeRuntime.id, {
       ...(internal.pinRecipient ? { recipientRuntimeId: activeRuntime.id } : {}),
       sessionId,
       message,
@@ -125,6 +129,8 @@ export function applyChatSteer(
       attachmentPreviews: steerAttachmentPreviews,
       ...(internal.kind ? { kind: internal.kind } : {}),
       ...(internal.contextSummary ? { contextSummary: internal.contextSummary } : {}),
+      ...(internal.requiresWorkerResponse ? { requiresWorkerResponse: true } : {}),
+      ...(internal.responseMode ? { responseMode: internal.responseMode } : {}),
     });
     if (!steer.ok || !steer.event) {
       return { status: 409, body: { ok: false, success: false, error: steer.error || 'Could not queue steer event.' } };
@@ -238,7 +244,11 @@ export function applyChatSteer(
       workflowStreamId: durableSteer?.workflowStreamId,
       timestamp: durableSteer?.timestamp,
       clientSteerId: clientSteerId || undefined,
-      displayMessage: String(durableSteer?.content || '').slice(0, 500),
+      channel: durableSteer?.channel,
+      channelLabel: durableSteer?.channelLabel,
+      workflowLabel: durableSteer?.workflowLabel,
+      // This is the row other devices render, so it must match the saved text.
+      displayMessage: String(durableSteer?.content || ''),
       message: message.slice(0, 500),
       attachments: steerAttachments,
       attachmentPreviews: steerAttachmentPreviews,
