@@ -180,6 +180,65 @@ async function main(): Promise<void> {
     assert.equal(timersFor('writer_one').find((timer) => timer.id === target.id)?.status, 'pending');
     assert.equal(store.cancelMainChatTimer(target.id)?.status, 'cancelled');
   }
+
+  // 8. A store too busy to record a delivered timer is retried, and nothing is delivered twice.
+  {
+    const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+    const { createMainChatTimer } = require('../timers/timer-create') as typeof import('../timers/timer-create');
+    const busy = () => {
+      const holder = new Database(path.join(getConfig().getConfigDir(), 'timers', 'timers.lock.sqlite'));
+      holder.exec('BEGIN IMMEDIATE');
+      return holder;
+    };
+    const due = (sessionId: string) => createMainChatTimer({ sessionId, instruction: sessionId, dueAt: new Date(Date.now() - 1000) }).id;
+    const status = (sessionId: string) => timersFor(sessionId)[0].status;
+    let holder: ReturnType<typeof busy> | null = null;
+    let steers = 0;
+    let delivered: (ids: string[]) => void = () => {};
+    const own: string[] = [];
+    const steering = new MainChatTimerRunner({
+      runInteractiveTurn: async (_message: string, sessionId: string) => { own.push(sessionId); holder = busy(); return { type: 'final', text: 'ok' }; },
+      hasSteerableTurn: (sessionId) => sessionId !== 'chat_own',
+      isRuntimeActive: () => true,
+      onSteersDelivered: (listener) => { delivered = listener; return () => {}; },
+      steerActiveTurn: ({ sessionId }) => {
+        steers += 1;
+        if (sessionId === 'chat_refused' && steers === 1) { holder = busy(); return { ok: false }; }
+        return { ok: true, eventId: `event_${steers}`, runtimeId: 'r' };
+      },
+      broadcast: () => {},
+    });
+    steering.subscribeSteerReads();
+    for (const timer of store.getDueMainChatTimers()) store.cancelMainChatTimer(timer.id); // left by the cases above
+    // The turn ended first, and handing the timer back finds the store busy.
+    due('chat_refused');
+    await steering.tick();
+    assert.equal(status('chat_refused'), 'running');
+    holder!.close();
+    await steering.tick();
+    assert.equal(steers, 2, 'the timer is due again and reaches the next turn');
+    // Delivered, but the store is busy: saved later without a tick, as on a draining gateway.
+    holder = busy();
+    delivered(['event_2']);
+    assert.equal(status('chat_refused'), 'running');
+    holder.close();
+    await waitFor(() => status('chat_refused') === 'completed', 'the delivered timer to be recorded');
+    // A finished turn stays finished, not failed.
+    due('chat_own');
+    await steering.tick();
+    await waitFor(() => holder!.open, 'the turn to run');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    holder!.close();
+    await waitFor(() => status('chat_own') === 'completed', 'the finished turn to be recorded');
+    await steering.tick();
+    assert.deepEqual([steers, own], [2, ['chat_own']]);
+    // A retry must not undo a change made since.
+    const id = due('chat_moved');
+    store.claimMainChatTimerForRun(id, 'then');
+    store.updateMainChatTimer(id, { status: 'pending', firedAt: undefined });
+    assert.equal(store.updateMainChatTimer(id, { status: 'completed' }, { ifRunningSince: 'then' })?.status, 'pending');
+    steering.dispose();
+  }
 }
 
 function writeTimers(name: string): void {
@@ -187,7 +246,7 @@ function writeTimers(name: string): void {
   for (let i = 0; i < 60; i += 1) createMainChatTimer({ sessionId: `writer_${name}`, instruction: `${i}`, dueAt: new Date(Date.now() + 3_600_000) });
 }
 
-const watchdog = setTimeout(() => { console.error('Timed out before the exit wake regression completed'); process.exit(1); }, 60_000);
+const watchdog = setTimeout(() => { console.error('Timed out before the exit wake regression completed'); process.exit(1); }, 180_000);
 (writer ? Promise.resolve().then(() => writeTimers(writer)) : main())
   .then(() => { clearTimeout(watchdog); console.log('PASS waits return for messages, exits wake their chat once, wakes cancel and survive a restart'); process.exit(0); })
   .catch((error) => { console.error(error); process.exit(1); });

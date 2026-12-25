@@ -273,8 +273,11 @@ export function claimMainChatTimerForRun(id: string, firedAt: string = new Date(
   }, { onlyIfWaiting: true });
 }
 
-/** `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled. */
-export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean } = {}): MainChatTimer | null {
+/**
+ * `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled.
+ * `ifRunningSince`: unchanged unless this firing still runs, so a late retry cannot undo a newer change.
+ */
+export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean; ifRunningSince?: string } = {}): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
   return mutateTimerStore((store, save) => {
@@ -282,6 +285,7 @@ export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, o
     if (idx < 0) return null;
     const current = store.timers[idx];
     if (options.onlyIfWaiting && current.status !== 'pending' && current.status !== 'due_waiting') return null;
+    if (options.ifRunningSince && (current.status !== 'running' || current.firedAt !== options.ifRunningSince)) return current;
     // A settling async timer turn must not undo an owner's cancellation.
     if (current.status === 'cancelled' && patch.status && patch.status !== 'cancelled') return current;
     store.timers[idx] = {
