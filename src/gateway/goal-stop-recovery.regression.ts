@@ -26,7 +26,8 @@ try {
   const { handleMainChatGoalCommand, finalizeMainChatGoalCrashRecovery, canAutomaticallyResumeMainChatGoal } = await import('./main-chat-goals');
   const { registerLiveRuntime, finishLiveRuntime } = await import('./live-runtime-registry');
   const { MainChatTimerRunner } = await import('./timers/timer-runner');
-  const { createMainChatTimer, listMainChatTimers, updateMainChatTimer } = await import('./timers/timer-store');
+  const { listMainChatTimers, updateMainChatTimer } = await import('./timers/timer-store');
+  const { createMainChatTimer } = await import('./timers/timer-create');
   // Isolation guard, checked BEFORE the first goal/session write: the store
   // session.ts captured at import must be exactly <temp config dir>/sessions.
   // Exact comparison (not startsWith) so a sibling like <tmp>-other fails, and

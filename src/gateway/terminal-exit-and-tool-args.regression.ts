@@ -3,7 +3,7 @@ import assert from 'assert';
 import { spawnSync } from 'child_process';
 import { applyRequiredArgAliases, resolveToolCallArgs } from './tool-search.js';
 import { buildWindowsPowerShellWrapper } from './process/supervisor.js';
-import { coerceBatchFileList, normalizeWorkspacePatchsetArgs } from './agents-runtime/subagent-executor.js';
+import { coerceBatchFileList, normalizeWorkspacePatchsetArgs } from './agents-runtime/wrapper-normalizers.js';
 import { executeApplyWorkspacePatchset } from '../tools/files.js';
 
 async function main() {
