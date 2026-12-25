@@ -83,6 +83,13 @@ export interface MainChatTimerRunnerDeps {
   /** Push a reminder to the user's devices. Best effort. */
   pushReminder?: (timer: MainChatTimer, text: string) => void | Promise<void>;
   broadcast?: (payload: any) => void;
+  /** Each pass: follow the commands that saved command-exit wakes are waiting on. */
+  syncExitWakes?: () => void;
+}
+
+/** A command-exit wake was set by Prometheus, so it must not claim the user asked for it. */
+function timerRequestText(timer: MainChatTimer): string {
+  return timer.origin?.processRunId ? timer.instruction : `User asked earlier: ${timer.instruction}`;
 }
 
 interface SteeredTimer {
@@ -212,11 +219,13 @@ export class MainChatTimerRunner {
   private readonly postReminder: (sessionId: string, message: TimerReminderMessage) => void;
   private readonly pushReminder: (timer: MainChatTimer, text: string) => void | Promise<void>;
   private readonly broadcast: (payload: any) => void;
+  private readonly syncExitWakes: () => void;
 
   constructor(deps: MainChatTimerRunnerDeps) {
     this.runInteractiveTurn = deps.runInteractiveTurn;
     this.tickMs = Math.max(1000, Math.floor(Number(deps.tickMs) || 5000));
     this.broadcast = deps.broadcast || broadcastWS;
+    this.syncExitWakes = deps.syncExitWakes || (() => {});
     this.deliveryDeps = { telegramChannel: deps.telegramChannel, broadcastWS: this.broadcast };
     this.hasSteerableTurn = deps.hasSteerableTurn || defaultHasSteerableTurn;
     this.steerActiveTurn = deps.steerActiveTurn || null;
@@ -277,6 +286,7 @@ export class MainChatTimerRunner {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive?.()) return;
       } catch { /* queue unavailable in isolated tests */ }
+      try { this.syncExitWakes(); } catch (err: any) { console.warn('[TimerRunner] command wake sync failed:', err?.message || err); }
       this.reconcileSteeredTimers();
       this.startQueuedFallback();
       for (const timer of getDueMainChatTimers()) {
@@ -327,7 +337,7 @@ export class MainChatTimerRunner {
     if (resume) Promise.resolve().then(() => this.pushReminder(timer, 'Usage available. Resuming your chat.')).catch(() => {});
     const firedUserMessage = resume ? 'Continue from the usage pause.' : [
       '[Timer fired]',
-      `User asked earlier: ${timer.instruction}`,
+      timerRequestText(timer),
       `Timer label: ${timer.label}`,
       `Timer id: ${timer.id}`,
       `Scheduled for: ${timer.dueAt}`,
@@ -423,7 +433,8 @@ export class MainChatTimerRunner {
     // needs the timer's own reply text. Those keep the separate-turn path.
     const steer = this.steerActiveTurn;
     if (!steer) return false;
-    if (timer.origin?.goalId) return false;
+    // A command-exit wake only informs the turn, so a running goal turn reads it too.
+    if (timer.origin?.goalId && !timer.origin.processRunId) return false;
     if (timer.delivery?.telegram === true || timer.delivery?.voiceIfActive === true || timer.delivery?.voice_if_active === true) return false;
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 
@@ -435,7 +446,7 @@ export class MainChatTimerRunner {
     try {
       result = steer({
         sessionId: timer.sessionId,
-        message: `User asked earlier: ${timer.instruction}`,
+        message: timerRequestText(timer),
         displayMessage: `⏰ Timer: ${clip(timer.label, 160)}`,
         contextSummary: `Timer "${clip(timer.label, 120)}" (${timer.id}), scheduled for ${timer.dueAt}, fired at ${firedAt}.`,
         clientRequestId: `timer_fired:${timer.id}`,

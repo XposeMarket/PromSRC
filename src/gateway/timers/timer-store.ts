@@ -4,6 +4,11 @@ import { getConfig } from '../../config/config';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from '../state-file-quarantine';
 import { isPidAlive } from '../runtime/recovery-claims';
 
+/** Cron, task, agent and team sessions. A timer turn cannot run in these. */
+export function isAutomatedSessionId(sessionId: unknown): boolean {
+  return /^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(String(sessionId || '').trim());
+}
+
 export type MainChatTimerStatus = 'pending' | 'due_waiting' | 'running' | 'completed' | 'cancelled' | 'failed';
 
 /**

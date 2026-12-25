@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// Real commands through workspace_run, with an isolated data dir.
+delete process.env.PROMETHEUS_RUNTIME_DIR;
+delete process.env.PROMETHEUS_STORAGE_LAYOUT;
+delete process.env.PROMETHEUS_APP_DATA_DIR;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-exit-wake-'));
+const workspace = path.join(root, 'workspace');
+fs.mkdirSync(workspace);
+process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = workspace;
+
+async function waitFor(test: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!test()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function main(): Promise<void> {
+  // require(): tsx import() would give this file separate registry and store instances.
+  const { getConfig } = require('../../config/config') as typeof import('../../config/config');
+  getConfig().getConfig().tools = { permissions: { shell: { approval_mode: 'lite' } } } as any;
+  const { executeTool } = require('../chat/chat-helpers') as typeof import('../chat/chat-helpers');
+  const registry = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
+  const store = require('../timers/timer-store') as typeof import('../timers/timer-store');
+  const { MainChatTimerRunner } = require('../timers/timer-runner') as typeof import('../timers/timer-runner');
+  const { syncProcessExitWakes } = require('./exit-wake') as typeof import('./exit-wake');
+
+  // Runs until its release file appears, then exits with the given code.
+  fs.writeFileSync(path.join(workspace, 'job.cjs'), [
+    "const [file, code] = process.argv.slice(2);",
+    "console.log('job output');",
+    "const poll = setInterval(() => { if (require('node:fs').existsSync(file)) { clearInterval(poll); process.exitCode = Number(code); } }, 25);",
+  ].join('\n'));
+  const run = (args: Record<string, unknown>, sessionId: string) => executeTool('workspace_run', args, workspace, {}, sessionId);
+  const start = async (file: string, code: number, sessionId: string, extra = {}) => {
+    const started = await run({ action: 'start', command: `node job.cjs ${file} ${code}`, ...extra }, sessionId);
+    assert.equal(started.error, false, started.result);
+    return { runId: String(started.extra?.runId), result: started.result };
+  };
+  const release = (file: string) => fs.writeFileSync(path.join(workspace, file), '');
+  const timersFor = (sessionId: string) => store.listMainChatTimers({ sessionId, includeDone: true });
+
+  // 1. A message ends a wait at once and leaves the command running.
+  {
+    const sessionId = 'chat_wait';
+    const { runId } = await start('a', 0, sessionId);
+    const runtimeId = registry.registerLiveRuntime({ kind: 'main_chat', label: 'test', sessionId });
+    const other = registry.registerLiveRuntime({ kind: 'main_chat', label: 'other', sessionId: 'chat_other' });
+    let returned = false;
+    const waiting = run({ action: 'wait', runId, timeout_ms: 1_800_000 }, sessionId).then((result) => { returned = true; return result; });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    registry.addPendingRuntimeSteer(other, { sessionId: 'chat_other', message: 'not for this chat' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(returned, false, 'a message in another chat must not end this wait');
+    registry.addPendingRuntimeSteer(runtimeId, { sessionId, message: 'change of plan' });
+    const result = await waiting;
+    assert.equal(result.extra?.interrupted, true, result.result);
+    assert.equal(result.extra?.stillRunning, true);
+    // Unread message, sent before the wait began: return at once too.
+    const second = await run({ action: 'wait', runId, timeout_ms: 1_800_000 }, sessionId);
+    assert.equal(second.extra?.interrupted, true, second.result);
+    // Once read, waiting works normally again.
+    registry.consumePendingRuntimeSteersForSession(sessionId, 16, runtimeId);
+    release('a');
+    const done = await run({ action: 'wait', runId, timeout_ms: 10_000 }, sessionId);
+    assert.equal(done.error, false, done.result);
+    assert.match(done.result, /job output/);
+    registry.finishLiveRuntime(runtimeId);
+    registry.finishLiveRuntime(other);
+  }
+
+  // 2. A foreground run yields for a message instead of holding the turn.
+  {
+    const sessionId = 'chat_run';
+    const runtimeId = registry.registerLiveRuntime({ kind: 'main_chat', label: 'test', sessionId });
+    registry.addPendingRuntimeSteer(runtimeId, { sessionId, message: 'hello' });
+    const result = await run({ action: 'run', command: 'node job.cjs b 0', yield_time_ms: 60_000 }, sessionId);
+    assert.equal(result.extra?.stillRunning, true, result.result);
+    assert.match(result.result, /returned early for a new message/);
+    release('b');
+    registry.finishLiveRuntime(runtimeId);
+  }
+
+  // 3. wake_on_exit: the wake is not due until the command exits, then runs one turn.
+  const turns: string[] = [];
+  const runner = new MainChatTimerRunner({
+    runInteractiveTurn: async (message: string) => { turns.push(message); return { type: 'final', text: 'ok' }; },
+    hasSteerableTurn: () => false,
+    broadcast: () => {},
+    syncExitWakes: syncProcessExitWakes,
+  });
+  {
+    const { runId, result } = await start('c', 7, 'chat_wake', { wake_on_exit: true });
+    assert.match(result, /will wake when/);
+    await run({ action: 'wait', runId, wake_on_exit: true }, 'chat_wake');
+    assert.equal(timersFor('chat_wake').length, 1, 'asking twice keeps one wake');
+    await runner.tick();
+    assert.equal(turns.length, 0, 'the command is still running');
+    release('c');
+    await waitFor(() => store.getDueMainChatTimers().length === 1, 'the wake to become due');
+    await runner.tick();
+    await waitFor(() => timersFor('chat_wake')[0].status === 'completed', 'the wake turn');
+    assert.equal(turns.length, 1);
+    assert.match(turns[0], /exit 7/);
+    assert.ok(turns[0].includes(runId));
+    assert.ok(!turns[0].includes('User asked earlier'));
+    assert.ok(!turns[0].includes('job output'), 'command output must not arrive as a user message');
+  }
+
+  // 4. Reading the result, or killing the command, drops the wake.
+  {
+    const read = await start('d', 0, 'chat_read', { wake_on_exit: true });
+    release('d');
+    await run({ action: 'wait', runId: read.runId, timeout_ms: 10_000 }, 'chat_read');
+    assert.equal(timersFor('chat_read')[0].status, 'cancelled');
+    const killed = await start('e', 0, 'chat_kill', { wake_on_exit: true });
+    await run({ action: 'kill', runId: killed.runId }, 'chat_kill');
+    assert.equal(timersFor('chat_kill')[0].status, 'cancelled');
+  }
+
+  // 5. After a restart, a saved wake is picked up again from the timer store.
+  {
+    const { runId } = await start('f', 0, 'chat_restart');
+    const { createMainChatTimer } = require('../timers/timer-create') as typeof import('../timers/timer-create');
+    createMainChatTimer({ sessionId: 'chat_restart', instruction: 'saved wake', dueAt: new Date(Date.now() + 3_600_000), origin: { processRunId: runId } });
+    release('f');
+    await runner.tick();
+    await waitFor(() => store.getDueMainChatTimers().length === 1, 'the saved wake to become due');
+  }
+
+  // 6. Automated sessions are refused, and a start still succeeds.
+  {
+    const { runId, result } = await start('g', 0, 'task_1', { wake_on_exit: true });
+    assert.match(result, /wake was not set/);
+    const refused = await run({ action: 'wait', runId, wake_on_exit: true }, 'task_1');
+    assert.equal(refused.error, true);
+    assert.equal(timersFor('task_1').length, 0);
+    release('g');
+    await run({ action: 'wait', runId, timeout_ms: 10_000 }, 'task_1');
+  }
+  runner.dispose();
+}
+
+const watchdog = setTimeout(() => { console.error('Timed out before the exit wake regression completed'); process.exit(1); }, 60_000);
+main()
+  .then(() => { clearTimeout(watchdog); console.log('PASS waits return for messages, exits wake their chat once, wakes cancel and survive a restart'); process.exit(0); })
+  .catch((error) => { console.error(error); process.exit(1); });
