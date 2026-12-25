@@ -70,4 +70,3 @@ assert.match(mobileCss, /\.pm-q-input:focus/, 'question fields must retain a vis
 assert.match(mobileCss, /@keyframes pm-mobile-question-step-exit/, 'question step transitions must define an exit motion');
 
 console.log('Mobile question composer contract passed.');
-// timing probe
