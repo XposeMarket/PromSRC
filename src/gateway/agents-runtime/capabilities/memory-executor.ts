@@ -27,6 +27,7 @@ import {
 } from '../../memory-index/memory-recall.js';
 import { consolidateMemory, listMemoryClaims, reviewMemoryClaim } from '../../memory/consolidation/runner';
 import { isBusinessContextEnabled, setBusinessContextEnabled } from '../../session';
+import { profileWriteNote } from '../../memory/memory-routing';
 import { appendTeamMemoryEvent } from '../../teams/team-workspace';
 import type { CapabilityExecutionContext, CapabilityExecutor } from './types';
 import { ensureRuntimeActorMemory, getRuntimeActorContext } from '../../runtime-actor.js';
@@ -446,6 +447,11 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           error: true,
         };
       }
+      // USER.md loads into every chat, so it is never the silent default for a new fact. Agents only have MEMORY.md.
+      const actorKind = getRuntimeActorContext(String(sessionId || ''))?.kind;
+      if (action === 'write' && !String(args?.file ?? '').trim() && actorKind !== 'agent' && actorKind !== 'manager') {
+        return { name, args, result: 'memory(action="write"): file is required. "user": about the user or rules for most chats. "memory": decisions, history and lessons. "soul": how you behave. Rules for one project go in its folder\'s AGENTS.md or the project notes instead.', error: true };
+      }
       const delegated = await memoryCapabilityExecutor.execute({ ...ctx, name: delegateName });
       const result = delegated.result.replace(new RegExp(`^${delegateName}`), `memory(action="${action}")`);
       return { ...delegated, name, args, result };
@@ -586,7 +592,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           ? ` Possible duplicates: ${write.nearDuplicates.map((dup) => `[m:${dup.id || '?'}] (${dup.category}) ${dup.text}`).join('; ')}. If one of these is the same fact, call memory update with its id instead, or delete it.`
           : '';
         const quarantine = write.flaggedAsUntrusted ? ' Flagged as untrusted instruction-like content; retained but excluded from recall.' : '';
-        return { name, args, result: `Written to ${scope} ${filename} [${category}] id m:${write.id}: ${content}.${supersededNote}${duplicates}${quarantine}`, error: false };
+        return { name, args, result: `Written to ${scope} ${filename} [${category}] id m:${write.id}: ${content}.${supersededNote}${duplicates}${quarantine}${scope === 'main' && !write.flaggedAsUntrusted ? profileWriteNote(filename, write.content, write.id, sessionId) : ''}`, error: false };
       }
 
       case 'memory_update': {

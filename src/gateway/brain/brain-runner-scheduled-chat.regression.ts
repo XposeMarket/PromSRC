@@ -65,6 +65,8 @@ async function main(): Promise<void> {
     assert.doesNotMatch(dream[0], /\bEdit (?:USER|SOUL|MEMORY)\.md/i, 'Dream must not direct raw edits to managed memory files');
     assert.match(dream[0], /memory\(action="write"/, 'new durable facts must use the unified memory writer');
     for (const file of ['user', 'soul', 'memory']) assert.ok(dream[0].includes(`file="${file}"`), `route new facts to ${file}`);
+    const { MEMORY_ROUTING_GUIDE } = await import('../memory/memory-routing');
+    assert.ok(dream[0].includes(MEMORY_ROUTING_GUIDE), 'the rendered Dream prompt carries the shared routing rule');
     assert.match(cleanup[0], /second Brain Dream pass: the memory solidifier and skill curator critic/);
     assert.doesNotMatch(cleanup[0], /BRAIN DREAM - Nightly Synthesis \+ Execution/);
     assert.equal(thought[7], 'cron');

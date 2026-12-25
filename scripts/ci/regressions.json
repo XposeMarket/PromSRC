@@ -312,6 +312,11 @@
       "seconds": 9
     },
     {
+      "name": "Verify durable facts are routed to the right file and profile writes report misplaced or oversized memory",
+      "run": "npx tsx src/gateway/memory/memory-routing.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify memory write integrity (file enum, one-line bullets, CRLF section writes)",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/memory-write-integrity.regression.ts",
       "seconds": 25
