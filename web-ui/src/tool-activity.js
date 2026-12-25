@@ -1541,7 +1541,8 @@ export function renderToolActivityEntry(entry, escapeHtml) {
   const esc = typeof escapeHtml === 'function'
     ? escapeHtml
     : (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-  const label = String(activityText(activity) || entry.text);
+  const liveMcp = activity.action?.startsWith('mcp__') && !activity.resultAttached && activity.kind !== 'result' && activity.progress;
+  const label = String(activityText(activity) || entry.text) + (liveMcp ? ` · ${activity.progress}` : '');
   const toolIconHtml = renderToolActivityIcon(activity, esc);
   // The badge and disclosure must describe the same rows. Markup edits are
   // expanded for readability, so counting the raw one-line replacement here

@@ -36,6 +36,7 @@ import * as path from 'path';
 import { getWorkspace } from '../session';
 import { hookBus } from '../hooks';
 import { updateResumeContext, type TaskStatus } from '../tasks/task-store';
+import { reopenFailedProposal } from '../proposals/proposal-store';
 import { getErrorAudit } from '../../security/error-audit';
 import { handleTaskRecoveryMessage, isImmutableCompletedAgentTask, steerTask } from '../tasks/task-router';
 import { buildTaskPauseSnapshot, formatTaskPauseSnapshot } from '../tasks/task-recovery';
@@ -966,6 +967,7 @@ router.post('/api/bg-tasks/:id/restart', (req, res) => {
     approvedAction: 'rerun',
   };
   saveTask(task);
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   appendJournal(task.id, { type: 'resume', content: 'Failed task restarted with previous-run context.' });
   launchTaskRunner(task.id);
   res.json({ success: true });
@@ -1092,6 +1094,7 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
   });
 
   // Requeue and relaunch
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   updateTaskStatus(task.id, 'queued', { pauseReason: undefined });
   const runner = new BackgroundTaskRunner(task.id, _handleChat, _makeBroadcastForTask(task.id), _telegramChannel);
   runner.start().catch((err: any) => console.error(`[ErrorResponse] Task ${task.id} resume error:`, err.message));

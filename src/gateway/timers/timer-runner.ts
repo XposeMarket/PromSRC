@@ -109,6 +109,16 @@ function defaultHasSteerableTurn(sessionId: string): boolean {
   ));
 }
 
+/** This chat's turn still runs in a previous gateway process; a second turn here would overlap it. */
+function chatRunsOnPreviousGateway(sessionId: string): boolean {
+  return listLiveRuntimes().some((runtime) => (
+    isSteerableChatRuntimeKind(runtime.kind)
+    && String(runtime.sessionId || '') === sessionId
+    && Number(runtime.remoteHostPid || 0) > 0
+    && !hasTerminalRuntimeCheckpoint(runtime)
+  ));
+}
+
 /** Body for applyChatSteer (src/gateway/routes/chat/steer.ts) when a timer fires mid-turn. */
 export function timerChatSteerBody(request: TimerSteerRequest): Record<string, any> {
   return {
@@ -275,6 +285,7 @@ export class MainChatTimerRunner {
           await this.fireReminder(timer);
           continue;
         }
+        if (chatRunsOnPreviousGateway(timer.sessionId)) continue; // stays due until that turn ends
         if (timer.origin?.usagePause) {
           if (this.runningTimerId || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;

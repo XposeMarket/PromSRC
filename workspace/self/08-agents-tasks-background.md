@@ -61,6 +61,7 @@ A successful worker can take a new turn via `background_ops(action:"follow_up", 
 2. `task-runner.ts` creates an ID and task record, normalizes join policy, category list, timeout and overrides; a completion callback wakes the originating session. Spawn receipts are persisted for later continuity.
 3. `BackgroundTaskRunner` resolves worker provider/model, opens its background session/runtime, executes the prompt with the explicitly provisioned tool lane, captures trace/result/errors and records terminal state.
 4. `steer` queues a follow-up into an active worker; it does not create a new task. `wait` observes a set; `join` collects one result and applies the join policy/merge behavior. Check a fresh status after an ambiguous timeout.
+5. A pause cuts the current reply off, so an empty answer after a pause request is not a failure. A task that pauses itself with a note becomes `awaiting_user_input`. For proposal tasks, resuming reopens the task's own failed proposal, and `reconcileFinishedProposals()` (`proposal-store.ts`, at startup and hourly) closes proposals whose task already ended.
 
 ### Persistence and model routing
 

@@ -7,7 +7,7 @@
 //          handleTaskControlAction, renderTaskCandidatesForHuman, tryHandleBlockedTaskFollowup
 
 import path from 'path';
-import { loadProposal } from '../proposals/proposal-store';
+import { loadProposal, reopenFailedProposal } from '../proposals/proposal-store';
 import { describeTaskRoute, proposalRoute } from './task-route';
 import {
   loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal,
@@ -1197,7 +1197,13 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
       // afterwards would restore the paused status and erase the resume entry.
       task.selfHealAttempts = 0;
       task.resynthAttempts = 0;
+      task.pendingClarificationQuestion = undefined;
+      if (task.status === 'failed') {
+        task.completedAt = undefined;
+        task.finalSummary = undefined;
+      }
       saveTask(task);
+      reopenFailedProposal(execution?.proposalId, task.id);
       updateTaskStatus(task.id, 'queued');
       appendJournal(task.id, { type: 'resume', content: `task_control resume${note ? `: ${note.slice(0, 220)}` : ''}` });
       if (note) {
@@ -1255,6 +1261,7 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
       task.resumeContext.messages = [previousFailureMessage];
     }
     saveTask(task);
+    reopenFailedProposal(execution?.proposalId, task.id);
     appendJournal(task.id, { type: 'status_push', content: `task_control rerun${note ? `: ${note.slice(0, 220)}` : ''}` });
     launchBackgroundTaskRunner(task.id);
     const refreshed = loadTask(task.id) || task;
@@ -1301,7 +1308,13 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
     if (BackgroundTaskRunner.isRunning(task.id)) {
       BackgroundTaskRunner.requestPause(task.id);
     }
-    updateTaskStatus(task.id, 'paused', { pauseReason: 'user_pause' });
+    // A task that pauses itself with a note is waiting on the user, so show it under Needs you.
+    const asksUser = sessionId === `task_${task.id}` && !!note;
+    if (asksUser) {
+      task.pendingClarificationQuestion = note.slice(0, 2000);
+      saveTask(task);
+    }
+    updateTaskStatus(task.id, 'paused', { pauseReason: asksUser ? 'awaiting_user_input' : 'user_pause' });
     appendJournal(task.id, { type: 'pause', content: `task_control ${action}${note ? `: ${note.slice(0, 220)}` : ''}` });
     const refreshed = loadTask(task.id) || task;
     return {
