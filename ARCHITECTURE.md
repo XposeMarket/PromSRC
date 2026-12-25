@@ -97,6 +97,9 @@ from coming back into `dist/`.
 | Add an OpenAI image model | `src/image-generation/openai-image-models.ts` |
 | Add a numeric environment setting | `envInt` in `src/runtime/env-number.ts` |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
+| Change mobile chat UI | `web-ui/src/mobile/chat/`, by feature file (same map) |
+| Change desktop chat UI | `web-ui/src/pages/chat/`, by feature folder (map: `web-ui/src/features/chat/OWNERSHIP.md`) |
+| Change a Settings panel | `web-ui/src/pages/settings/`, one file per tab or provider |
 | Create or cancel a chat timer | `src/gateway/timers/timer-create.ts` (create, reads the chat), `timer-store.ts` (list, update, cancel; never imports sessions) |
 | Reach the running scheduler | `src/gateway/scheduling/cron-scheduler-instance.ts`, not `cron-scheduler.ts` |
 | Add an import between backend modules | `npx tsx src/import-cycles.regression.ts` fails on a new runtime import cycle and lists the four that remain |
@@ -124,18 +127,20 @@ holds the enforced numbers (`npm run check:file-budgets`).
 - The budget checker ratchets: a recorded size more than the slack above a
   file's real size, or an exemption for a file that is no longer oversized,
   fails CI, so shrinking a file always tightens its allowance.
-- The web UI holds the largest files in the repo: `web-ui/src/pages/ChatPage.js`
-  is ~48.7k lines, `styles/mobile.css` ~19k, `mobile/mobile-pages.js` ~12.6k and
-  `mobile/mobile-chat-page-runtime.js` ~9.3k; 18 web UI files are over 3,000
-  lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
+- The desktop chat page is split by feature: `web-ui/src/pages/ChatPage.js` is
+  startup wiring and the code lives in `web-ui/src/pages/chat/` (map:
+  `web-ui/src/features/chat/OWNERSHIP.md`). Mobile chat follows the same shape:
+  `web-ui/src/mobile/mobile-pages.js` is the route entry and the code lives in
+  `web-ui/src/mobile/chat/`. The largest web UI files left are `styles/mobile.css`
+  ~19k lines and `mobile/mobile-chat-page-runtime.js` ~9.5k; 15 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
   holds reviewed LF-byte ceilings for six legacy surfaces and fails any other
   web UI module over 472,009 bytes (roughly 9,500 lines). Since 2026-11-20 the
   line budget also covers web UI source (`webUi` block in
-  `scripts/file-budgets.json`; vendored and minified files excluded): all 18
+  `scripts/file-budgets.json`; vendored and minified files excluded): all 16
   oversized files are recorded at their current size, a new UI file over 3,000
   lines fails, and the ratchet forces an allowance down after a file shrinks,
-  which the byte ceilings do not do on their own. Splitting `ChatPage.js` by
-  feature is the next target.
+  which the byte ceilings do not do on their own. `scripts/check-web-ui-names.mjs` fails on
+  undefined names, missing exports and writes to imported bindings.
 
 These are tracked work, not hidden assumptions.
 

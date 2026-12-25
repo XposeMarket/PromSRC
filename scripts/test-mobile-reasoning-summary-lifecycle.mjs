@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 import { chatProgressVisibility } from '../web-ui/src/features/chat/trace-visibility.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const source = fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8');
+const source = readPageSource('web-ui/src/mobile/mobile-pages.js');
 const renderer = fs.readFileSync('web-ui/src/mobile/mobile-chat-renderer-runtime.js', 'utf8');
 const mobileCss = fs.readFileSync('web-ui/src/styles/mobile.css', 'utf8');
 const generatedMobileCss = fs.readFileSync('generated/public-web-ui/static/styles/mobile.css', 'utf8');

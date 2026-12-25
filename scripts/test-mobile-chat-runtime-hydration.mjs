@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { createMobileChatPageRenderer } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { importWithStubs } from './lib/page-source.cjs';
 
 const expectedStop = new Error('hydration regression reached post-runtime setup');
 const receiptLedger = { has: () => false, add: () => {} };
@@ -31,7 +31,7 @@ const context = {
   },
 };
 
-const renderChatPage = createMobileChatPageRenderer(() => context);
+const { renderChatPage } = await importWithStubs(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), context, ['./', '../']);
 await assert.rejects(
   renderChatPage({}, { navigate() {} }),
   (error) => error === expectedStop,

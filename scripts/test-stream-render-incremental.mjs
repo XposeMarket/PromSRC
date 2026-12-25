@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
-const source = fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const source = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
 const scheduler = source.slice(source.indexOf('const streamingChatFrames ='), source.indexOf('function syncAssistantWorkTimer()'));
 assert.ok(scheduler.startsWith('const streamingChatFrames ='), 'extract the production scheduler');
 const frames = [];

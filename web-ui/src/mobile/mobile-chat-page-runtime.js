@@ -29,6 +29,8 @@ import { createReconnectStatusController as mkReconnect, createRestartContinuity
 import { isMobileQuestionOnlyRow as isQuestionOnly } from './mobile-question-rows.js';
 import { isMobileDeliveryRow } from './mobile-thread-order.js';
 import { resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
+import { observeComposerPlacement, resolveMobileKeyboardComposerTop } from './chat/composer/placement.js';
+import { canRecoverMobileStreamingTurn } from './mobile-chat-recovery-state.js';
 import { createMobileChatCamera } from './mobile-chat-camera.js';
 import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
 import { createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
@@ -39,403 +41,164 @@ import { attachNativePicker } from './mobile-native-picker.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
 import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-hold-menu.js';
+import { persistBackgroundAgentWork } from '../background-agent-work.js';
+import { presentChatError } from '../chat-error-presentation.js';
+import { beginFinalResponse } from '../chat-final-response.js';
+import { mergeSlashCommandSkillIds } from '../chat-slash-commands.js';
+import { applyToolActivityEvent, loadToolActivityFeature } from '../features/chat/optional/tool-activity-runtime.js';
+import { captureKeyedScrollState } from '../features/chat/timeline/keyed-dom.js';
+import { setInnerHTMLPreservingVisuals } from '../utils.js';
+import { wsEventBus } from '../ws.js';
+import { _adoptMobileActiveRunState, _clearMobileActiveRun, _readMobileActiveRun, _rememberMobileActiveRun } from './chat/active-run.js';
+import { _wireMobileProcessRunActions } from './chat/approval-copy.js';
+import {
+  _installMobileApprovalBridge, _mobileBackgroundSpawnIdFromSessionId, _reconcileMobilePendingApprovals,
+  _upsertMobilePendingApproval,
+} from './chat/approvals.js';
+import { notifyMobileModelChanged } from './chat/completion-toasts.js';
+import {
+  _pmClearSelectedComposerSkills, _pmClearSkillExclusions, _pmEnsureSkillTriggerCacheLoaded, _pmGetExcludedSkillIds,
+  _pmHideSkillTriggerPill, _pmNormalizeSelectedComposerSkillRefs, _pmNormalizeSelectedSkillIds, _pmRenderSkillTriggerPill,
+  assignPmSkillCacheReady as setPmSkillCacheReady, _pmSkillCacheReady as sharedPmSkillCacheReady,
+  pmSelectedComposerSkillIds as sharedPmSelectedComposerSkillIds, pmSelectedComposerSkills as sharedPmSelectedComposerSkills,
+} from './chat/composer/skill-picker.js';
+import {
+  _pmClearActiveSlashCommand, _pmGetComposerValue, _pmHandleSlashInput, _pmHideSlashPopover, _pmRefreshSlashChrome,
+  _pmRenderSlashPopover, _pmReplaceSkillComposerWithSelection, _pmSelectSlashCommand, _pmSkillComposerState,
+  _pmSkillComposerSuggestions, _pmSlashCommandSuggestions, _pmUpdateComposerRichPreview,
+  assignPmActiveSlashCommand as setPmActiveSlashCommand, assignPmSkillComposerSelectionIndex as setPmSkillComposerSelectionIndex,
+  assignPmSlashCommandSelectionIndex as setPmSlashCommandSelectionIndex, pmActiveSlashCommand as sharedPmActiveSlashCommand,
+  pmSkillComposerSelectionIndex as sharedPmSkillComposerSelectionIndex,
+  pmSlashCommandSelectionIndex as sharedPmSlashCommandSelectionIndex,
+} from './chat/composer/slash-commands.js';
+import { _rememberMobileSessionGoal, _renderMobileGoalPill } from './chat/goals.js';
+import { _dedupeMobileUserTurns, _mergeMobileUserTurnDetails, _mobileUserTurnsRepresentSameSend } from './chat/history/dedupe.js';
+import {
+  _clearMobileLiveRunForSession, _findLatestAssistantTurn, _findMobileCompletedTurn, _mergeMobileRichArtifacts,
+  _mergeMobileSessionThreadWithLocal, _mobileAssistantHasVisibleAnswer, _mobileHistoryHasCompletedTurnSince,
+  _mobileHistoryHasProtectedLocalContinuity, _mobileHistoryPageIsPartial, _rememberMobileCompletedAssistantTurn,
+} from './chat/history/merge.js';
+import {
+  _attachMobilePromptVariantsToUserMessage, _cloneMobileMessageForBranch, _ensureMobilePromptVariantsForEdit,
+  _getMobilePromptVariantActiveIndex, _makeMobileUserMessage, _saveActiveMobilePromptVariant,
+} from './chat/history/prompt-variants.js';
+import {
+  _findMobileVoiceWorkerHandoffByText, _isMobileAssistantMessage, _isMobileGoalStartAcknowledgementText,
+  _isMobileHiddenTranscriptMessage, _isMobileVoiceAgentWorkerHandoff, _mapServerHistoryToMobile, _mobileHistoryForServer,
+  _mobileHistoryHasGatewayRestartContinuity, _reindexMobileThread, _sanitizeMobileAttachmentPreviewForServer,
+  _stripMobileInternalUploadContext,
+} from './chat/history/server-mapping.js';
+import { markMobileLifecycle } from './chat/lifecycle.js';
+import { PM_MOBILE_BROWSE_CACHE_TTL_MS, pmMobileBrowseCache } from './chat/messages/browse-files.js';
+import { _mobileMessageCopyText, mobileMarkdownToPlainText as _mobileCopyPlain, _pmShowSkillReferencePopover } from './chat/messages/markdown.js';
+import { _mergeMobileMediaIntoMessage, _mergeMobileProductCarouselIntoMessage, _mobileMediaKind, _mobileMediaUrl } from './chat/messages/media.js';
+import { _wireMobileChatEnhancements } from './chat/messages/message-actions.js';
+import { _handleMobileEmailComposerAction } from './chat/messages/rich-artifacts.js';
+import { _mobileAssistantWorkStartedAt } from './chat/messages/work-timer.js';
+import { _refreshMobileChatPushButton, _toggleMobileChatPushNotifications } from './chat/push.js';
+import {
+  _ensureMobileQuestionController, _getPendingQuestionForSession, _mobileQuestionRememberDraft, _normalizeMobileQuestion,
+  _submitMobileQuestionFromComposer, _upsertMobileQuestion,
+} from './chat/questions.js';
+import {
+  _applyMobileBackgroundSpawnStatus, _applyMobileMainPlanProgress, _buildMobileFileContextNote,
+  _clearMobileBackgroundSpawnDockForSession, _clearMobileToolProgress, _collectMediaFromToolEvent, _commitMobileTranscriptCache,
+  _completeMobileBackgroundSpawnLane, _flushThreadRender, _formatBytes, _hydrateMobileBackgroundSpawnLane,
+  _installMobileTimestampReveal, _loadMobileNewChatGlance, _mobileBackgroundSpawnId, _mobileBackgroundSpawnLanes,
+  _mobileBackgroundSpawnWorkRecord, _mobileChatRendererInvoke, _mobileChatScrollSnapshot, _mobileChatScrollTarget,
+  _mobileSideThreadNearBottom, _normalizeMobileFile, _patchLatestMobileStreamingMessage, _patchMobileThreadMessage,
+  _pushMobileBackgroundSpawnEvent, _pushMobileStreamProcessEntry, _reconcileMobileBackgroundAgentSideThread,
+  _recoverMobileBackgroundSpawnDock, _renderChatAttachmentPreviews, _renderMobileAgentChatBubble,
+  _renderMobileBackgroundSpawnDock, _renderMobileMainPlanDock, _renderMobileToolProgressDock, _renderThread,
+  _restoreMobileChatScroll, _restoreMobileVoiceWorkgroupsForSession, _scheduleMobileStreamingPatch, _scheduleThreadRender,
+  _scrollChat, _setMobileToolProgress, _syncMobileWorkTimer, _uploadMobileChatAttachments, loadMobileChatRendererRuntime,
+  _renderChatMessageHtml as sharedRenderChatMessageHtml, mobileChatRendererRuntime as sharedMobileChatRendererRuntime,
+} from './chat/renderer-bridge.js';
+import {
+  _clearMobileDraftSessionState, _ensureDurableMobileVoiceSession, _isMobileChatSessionVisibleToUser, _readMobileLastChatContext,
+  _readMobileLastChatSession, _rememberMobileLastChatSession, _saveMobileLastChatContext, _startMobileNewChat,
+} from './chat/session-drafts.js';
+import {
+  _buildMobileSideChatBoundaryMessage, _generateMobileSideChatId, _getMobileSideChatLinksForParent, _loadMobileSideChatLinks,
+  _makeMobileSideChatTitle, _saveMobileSideChatLinks,
+} from './chat/side-chats.js';
+import {
+  PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE, __pmChat, _activeMobileThread, _getMobileQueuedPrompts, _markMobileSessionRunning,
+  _mobileTimelineEntries, _newMobileClientRequestId, _nowTime, mobileChatRuntimeAdapter, mobileStreamRenderScheduler,
+  mobileTimelineController, assignReceipts as setReceipts, receipts as sharedReceipts,
+} from './chat/state.js';
+import { _setMobileChatSteerContinuationTurn, _renderMobileQueuedPromptsPanel, _settleMobileChatSteerWorkflow } from './chat/steer.js';
+import { _loadMobileThreadCache, _saveMobileThreadCache, _scheduleMobileThreadCacheSave } from './chat/thread-cache.js';
+import {
+  _ackMobileAbort, _clearRecoveredMobileChatError, _coalesceMobileChatError, _findMobileExpectedAbortTurn,
+  _isMobileRuntimeAbortEvent, _recordMobileChatError,
+} from './chat/trace/errors.js';
+import {
+  _appendMobileCompactionTrace, _appendMobileLiveTrace, _appendMobileVisionTrace, _appendMobileVisualStreamToken,
+  _applyMobileToolActivity, _clearMobileVisualStreamTimer, _closeMobileTraceThoughts, _finishMobileVisualStreamText,
+  _flushMobilePendingThinkingBurst, _flushMobileTraceThoughtProbe, _mobileVisionPreviewKey, _handleMobileCleanThought,
+  _handleMobileReasoningSummaryDelta, _handleMobileThinkingDelta, _isMobileTransientReasoningTraceEntry,
+  _isMobileUserVisibleReasoningTraceEntry, _maybeFlushMobileThinkingBeforeEvent, _mergeMobileLiveTraceIntoProcess,
+  _mergeMobileWorkflowTraceFromProcessEntries, _moveMobileWorkflowBubbleBeforeTool, _setMobileLiveProgressNarration,
+  _shouldRouteMobileTokenToLiveTrace,
+} from './chat/trace/live-trace.js';
+import {
+  _appendMobileProcess, _appendMobileUserProcess, _attachVoiceAgentProcessEntriesToMobileTurn,
+  _filterMobileProcessEntriesForActiveRun, _isMobileReasoningSummaryTraceEntry, _mergeMobileProcessEntries, _mobileToolLabel,
+  _mobileToolResultLabel, _normalizeMobileProcessEntry, _normalizeMobileRecoveredTraceEntry, _safeJsonPreview,
+  _mobileCompactionStatusFromText, mobileCompactionEventAction,
+} from './chat/trace/process-entries.js';
+import {
+  _applyVoiceInterruptionToMobileChat, _awaitMobileRealtimeCameraOperation, _cleanVoiceSpeechText,
+  _exitMobileVoiceRoomForFreshChat, _findMobileRecoverableAssistantTurn, _flushMobileRealtimeAgentPendingImages,
+  _installMobileCameraPinchZoom, _isIosSafariBrowser, _isMobileRealtimeAgentMode, _loadDurableMobileVoiceRoom,
+  _mobileRealtimeAgentDisableAlwaysListening, _mobileRealtimeProviderLabel, _mobileStreamTargetTurn, _outputProviderForMode,
+  _persistMobileThreadSnapshot, _requestMobileVoiceMicFromGesture, _sendMobileRealtimeAgentCameraSnapshot,
+  _sendMobileRealtimeAgentCreateResponseFlag, _setMobileRealtimeCameraRuntime, _stageMobileRealtimeAgentImage,
+  _startMobileRealtimeLiveCameraVision, _stopMobileRealtimeAgentContextRefreshLoop, _stopMobileRealtimeLiveCameraVision,
+  _summarizeMobileXaiVisionImages, _ttsSpeak, _ttsStop, _unlockVoiceAudio, _voiceDebug,
+} from './chat/voice/runtime-bridge.js';
+import { PM_CHAT_VOICE_ICON_SRC, __pmRealtimeAgent, __pmVoice } from './chat/voice/state.js';
+import {
+  MOBILE_CHAT_SESSION_ID, createMobileChatSession, createMobileChatSessionId, createMobileProject, createMobileProjectChatSession,
+  invalidateMobileChatSessionCache, loadGatewayStatus, loadMobileBackgroundStatus, loadMobileBackgroundStatuses,
+  loadMobileBackgroundStreamReplay, loadMobileChatRunStatus, loadMobileChatSession, loadMobileChatStreamReplay,
+  loadMobileCommandModels, loadMobileQuestions, loadMobileStopTargets, loadMobileWorkspaceFiles, markMobileChatSessionRead,
+  markMobileEditRerunReset, mobileGatewayFetch, pinMobileGatewayFetch, reconcileMobileChatTurn, requestMobileUpdate,
+  restartMobileGateway, runMobileScreenshotCommand, sendMobileBackgroundSteer, stopMobileMainChat, stopMobileRuntime, streamChat,
+  updateMobileChatSessionHistory,
+} from './mobile-api.js';
+import { renderMobileContextChip, wireMobileContextWindow } from './mobile-context-window.js';
+import { pmToast } from './mobile-feedback.js';
+import {
+  MOBILE_GATEWAY_STATUS, bindMobileSessionTarget, getActiveGatewayId, getGateway, getMobileSessionTarget, getPairingPayload,
+  isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
+  resolveMobileSessionGateway, setActiveGatewayId, setMobileActiveGatewayTarget, setPendingGatewayPair, targetNamespacedId,
+} from './mobile-gateway-catalog.js';
+import { applyMobileDraftModelRouteToSession, attachMobileButtonHaptic, pmHaptic } from './mobile-model-badge.js';
+import { renderVoicePage } from './mobile-pages.js';
+import {
+  ICONS, isMobileChatPinned, toggleMobileChatPin, refreshMobileDrawerSessions, escapeHtml, invalidateMobileDrawerSessions,
+  renderMobileHeader, wireHeaderActions,
+} from './mobile-shell.js';
+import { ensureMobileChatStyles } from './mobile-style-owners.js';
 
 
 
 export { mobileReplayFrameAfterSteer };
 
-export function observeComposerPlacement(view, page, place) {
-  const viewport = view.visualViewport;
-  let frame = null;
-  const schedule = () => {
-    if (frame !== null) return;
-    frame = view.requestAnimationFrame(() => {
-      frame = null;
-      place();
-    });
-  };
-  const resize = view.ResizeObserver && new view.ResizeObserver(schedule);
-  const changes = view.MutationObserver && new view.MutationObserver(schedule);
-  for (const el of page.querySelectorAll('#pm-new-chat-context-dock, #pm-chat-mode-launcher, #pm-composer')) {
-    resize?.observe(el);
-    changes?.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'] });
-  }
-  view.addEventListener('resize', schedule);
-  viewport?.addEventListener?.('resize', schedule);
-  schedule();
-  return () => {
-    view.removeEventListener('resize', schedule);
-    viewport?.removeEventListener?.('resize', schedule);
-    resize?.disconnect();
-    changes?.disconnect();
-    if (frame !== null) view.cancelAnimationFrame(frame);
-  };
-}
-
-export function resolveMobileKeyboardComposerTop({
-  layoutHeight,
-  visualHeight,
-  visualTop,
-  viewportMode,
-  visualBottomAnchor,
-  bottom,
-  composerHeight,
-} = {}) {
-  const resolvedLayoutHeight = Math.max(0, Number(layoutHeight || 0));
-  const resolvedVisualHeight = Math.max(0, Number(visualHeight || resolvedLayoutHeight));
-  const liveVisualBottom = Math.max(0, Number(visualTop || 0)) + resolvedVisualHeight;
-  // iOS pans while typing. Follow the live keyboard edge, falling back to the opening snapshot.
-  const lockedVisualBottom = Math.max(0, Number(visualBottomAnchor || 0));
-  const viewportBottom = viewportMode === 'visual'
-    ? (liveVisualBottom || lockedVisualBottom)
-    : resolvedLayoutHeight;
-  return Math.max(0, Math.round(
-    viewportBottom
-    - Math.max(4, Math.round(Number(bottom) || 4))
-    - Math.max(0, Number(composerHeight || 0)),
-  ));
-}
-
-function mobileCompactionEventAction(evt) {
-  return String(evt?.action || evt?.name || evt?.toolName || evt?.extra?.action || evt?.extra?.toolName || '').trim().toLowerCase();
-}
-
-function mobileCompactionStatusFromText(value) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  if (/^(?:context|thread) compacted\b/.test(text)) return 'compacted';
-  if (/^(?:context|thread) compaction (?:failed|error)\b/.test(text)) return 'failed';
-  if (/^(?:context|thread) compaction skipped\b/.test(text)) return 'skipped';
-  if (/^(?:compacting context|compacting (?:the )?thread|preparing context compaction)\b/.test(text)) return 'compacting';
-  return '';
-}
-
-export function canRecoverMobileStreamingTurn(turn, clientRequestId) {
-  if (turn?.streaming !== true) return false;
-  const expected = String(clientRequestId || '').trim();
-  const owned = String(turn._clientRequestId || '').trim();
-  return !expected || !owned || expected === owned || turn._pmAdmissionPending === true;
-}
-
-/**
- * Owns the mobile chat route renderer and its route-local orchestration.
- *
- * The page module supplies a lazy context snapshot so this extracted route
- * retains live access to the page's shared mobile services and caches.
- */
-export function createMobileChatPageRenderer(resolveContext = () => ({})) {
-  return async function renderChatPage(page, { navigate, sessionId = null, voiceRoomTranscript = false }) {
-    let {
-      ICONS,
-      isMobileChatPinned,
-      toggleMobileChatPin,
-      refreshMobileDrawerSessions,
-      MOBILE_CHAT_SESSION_ID,
-      MOBILE_GATEWAY_STATUS,
-      PM_CHAT_VOICE_ICON_SRC,
-      PM_MOBILE_BROWSE_CACHE_TTL_MS,
-      PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
-      __pmChat,
-      __pmRealtimeAgent,
-      __pmVoice,
-      _ackMobileAbort,
-      _activeMobileThread,
-      _adoptMobileActiveRunState,
-      _appendMobileCompactionTrace,
-      _appendMobileLiveTrace,
-      _appendMobileProcess,
-      _appendMobileUserProcess,
-      _appendMobileVisionTrace,
-      _appendMobileVisualStreamToken,
-      _applyMobileBackgroundSpawnStatus,
-      _applyMobileMainPlanProgress,
-      _applyMobileToolActivity,
-      _applyVoiceInterruptionToMobileChat,
-      _attachMobilePromptVariantsToUserMessage,
-      _attachVoiceAgentProcessEntriesToMobileTurn,
-      _awaitMobileRealtimeCameraOperation,
-      _buildMobileFileContextNote,
-      _buildMobileSideChatBoundaryMessage,
-      _cleanVoiceSpeechText,
-      _clearMobileActiveRun,
-      _clearMobileBackgroundSpawnDockForSession,
-      _clearMobileDraftSessionState,
-      _clearMobileLiveRunForSession,
-      _clearMobileToolProgress,
-      _clearMobileVisualStreamTimer,
-      _clearRecoveredMobileChatError,
-      _cloneMobileMessageForBranch,
-      _closeMobileTraceThoughts,
-      _coalesceMobileChatError,
-      _collectMediaFromToolEvent,
-      _commitMobileTranscriptCache,
-      _completeMobileBackgroundSpawnLane,
-      _dedupeMobileUserTurns,
-      _ensureDurableMobileVoiceSession,
-      _ensureMobilePromptVariantsForEdit,
-      _ensureMobileQuestionController,
-      _exitMobileVoiceRoomForFreshChat,
-      _filterMobileProcessEntriesForActiveRun,
-      _findLatestAssistantTurn,
-      _findMobileCompletedTurn,
-      _findMobileExpectedAbortTurn,
-      _findMobileRecoverableAssistantTurn,
-      _findMobileVoiceWorkerHandoffByText,
-      _finishMobileVisualStreamText,
-      _flushMobilePendingThinkingBurst,
-      _flushMobileRealtimeAgentPendingImages,
-      _flushMobileTraceThoughtProbe,
-      _flushThreadRender,
-      _formatBytes,
-      _mobileVisionPreviewKey,
-      _setMobileChatSteerContinuationTurn,
-      _generateMobileSideChatId,
-      _getMobilePromptVariantActiveIndex,
-      _getMobileQueuedPrompts,
-      _getMobileSideChatLinksForParent,
-      _getPendingQuestionForSession,
-      _handleMobileCleanThought,
-      _handleMobileEmailComposerAction,
-      _handleMobileReasoningSummaryDelta,
-      _handleMobileThinkingDelta,
-      _hydrateMobileBackgroundSpawnLane,
-      _installMobileApprovalBridge,
-      _installMobileCameraPinchZoom,
-      _installMobileTimestampReveal,
-      _isIosSafariBrowser,
-      _isMobileAssistantMessage,
-      _isMobileChatSessionVisibleToUser,
-      _isMobileGoalStartAcknowledgementText,
-      _isMobileHiddenTranscriptMessage,
-      _isMobileRealtimeAgentMode,
-      _isMobileReasoningSummaryTraceEntry,
-      _isMobileRuntimeAbortEvent,
-      _isMobileTransientReasoningTraceEntry,
-      _isMobileUserVisibleReasoningTraceEntry,
-      _isMobileVoiceAgentWorkerHandoff,
-      _loadDurableMobileVoiceRoom,
-      _loadMobileNewChatGlance,
-      _loadMobileSideChatLinks,
-      _loadMobileThreadCache,
-      _makeMobileSideChatTitle,
-      _makeMobileUserMessage,
-      _mapServerHistoryToMobile,
-      _markMobileSessionRunning,
-      _maybeFlushMobileThinkingBeforeEvent,
-      _mergeMobileLiveTraceIntoProcess,
-      _mergeMobileMediaIntoMessage,
-      _mergeMobileProcessEntries,
-      _mergeMobileProductCarouselIntoMessage,
-      _mergeMobileRichArtifacts,
-      _mergeMobileSessionThreadWithLocal,
-      _mergeMobileUserTurnDetails,
-      _mergeMobileWorkflowTraceFromProcessEntries,
-      _mobileAssistantHasVisibleAnswer,
-      _mobileAssistantWorkStartedAt,
-      _mobileBackgroundSpawnId,
-      _mobileBackgroundSpawnIdFromSessionId,
-      _mobileBackgroundSpawnLanes,
-      _mobileBackgroundSpawnWorkRecord,
-      _mobileChatRendererInvoke,
-      _mobileChatScrollSnapshot,
-      _mobileChatScrollTarget,
-      _mobileHistoryForServer,
-      _mobileHistoryHasCompletedTurnSince,
-      _mobileHistoryHasGatewayRestartContinuity,
-      _mobileHistoryHasProtectedLocalContinuity,
-      _mobileHistoryPageIsPartial,
-      _mobileMediaKind,
-      _mobileMediaUrl,
-      _mobileMessageCopyText,
-      _mobileCopyPlain,
-      _mobileQuestionRememberDraft,
-      _mobileRealtimeAgentDisableAlwaysListening,
-      _mobileRealtimeProviderLabel,
-      _mobileSideThreadNearBottom,
-      _mobileStreamTargetTurn,
-      _mobileTimelineEntries,
-      _mobileToolLabel,
-      _mobileToolResultLabel,
-      _mobileUserTurnsRepresentSameSend,
-      _moveMobileWorkflowBubbleBeforeTool,
-      _newMobileClientRequestId,
-      _normalizeMobileFile,
-      _normalizeMobileProcessEntry,
-      _normalizeMobileQuestion,
-      _normalizeMobileRecoveredTraceEntry,
-      _nowTime,
-      _outputProviderForMode,
-      _patchLatestMobileStreamingMessage,
-      _patchMobileThreadMessage,
-      _persistMobileThreadSnapshot,
-      _pmClearActiveSlashCommand,
-      _pmClearSelectedComposerSkills,
-      _pmClearSkillExclusions,
-      _pmEnsureSkillTriggerCacheLoaded,
-      _pmGetComposerValue,
-      _pmGetExcludedSkillIds,
-      _pmHandleSlashInput,
-      _pmHideSkillTriggerPill,
-      _pmHideSlashPopover,
-      _pmNormalizeSelectedComposerSkillRefs,
-      _pmNormalizeSelectedSkillIds,
-      _pmRefreshSlashChrome,
-      _pmRenderSkillTriggerPill,
-      _pmRenderSlashPopover,
-      _pmReplaceSkillComposerWithSelection,
-      _pmSelectSlashCommand,
-      _pmShowSkillReferencePopover,
-      _pmSkillCacheReady,
-      setPmSkillCacheReady,
-      _pmSkillComposerState,
-      _pmSkillComposerSuggestions,
-      _pmSlashCommandSuggestions,
-      _pmUpdateComposerRichPreview,
-      _pushMobileBackgroundSpawnEvent,
-      _pushMobileStreamProcessEntry,
-      _readMobileActiveRun,
-      _readMobileLastChatContext,
-      _readMobileLastChatSession,
-      _reconcileMobileBackgroundAgentSideThread,
-      _reconcileMobilePendingApprovals,
-      _recordMobileChatError,
-      _recoverMobileBackgroundSpawnDock,
-      _refreshMobileChatPushButton,
-      _reindexMobileThread,
-      _rememberMobileActiveRun,
-      _rememberMobileCompletedAssistantTurn,
-      _rememberMobileLastChatSession,
-      _rememberMobileSessionGoal,
-      _renderChatAttachmentPreviews,
-      _renderChatMessageHtml,
-      _renderMobileAgentChatBubble,
-      _renderMobileBackgroundSpawnDock,
-      _renderMobileGoalPill,
-      _renderMobileMainPlanDock,
-      _renderMobileQueuedPromptsPanel,
-      _renderMobileToolProgressDock,
-      _renderThread,
-      _requestMobileVoiceMicFromGesture,
-      _restoreMobileChatScroll,
-      _restoreMobileVoiceWorkgroupsForSession,
-      _safeJsonPreview,
-      _sanitizeMobileAttachmentPreviewForServer,
-      _saveActiveMobilePromptVariant,
-      _saveMobileLastChatContext,
-      _saveMobileSideChatLinks,
-      _saveMobileThreadCache,
-      _scheduleMobileStreamingPatch,
-      _scheduleMobileThreadCacheSave,
-      _scheduleThreadRender,
-      _scrollChat,
-      _sendMobileRealtimeAgentCameraSnapshot,
-      _sendMobileRealtimeAgentCreateResponseFlag,
-      _setMobileLiveProgressNarration,
-      _setMobileRealtimeCameraRuntime,
-      _setMobileToolProgress,
-      _settleMobileChatSteerWorkflow,
-      _shouldRouteMobileTokenToLiveTrace,
-      _stageMobileRealtimeAgentImage,
-      _startMobileNewChat,
-      _startMobileRealtimeLiveCameraVision,
-      _stopMobileRealtimeAgentContextRefreshLoop,
-      _stopMobileRealtimeLiveCameraVision,
-      _stripMobileInternalUploadContext,
-      _submitMobileQuestionFromComposer,
-      _summarizeMobileXaiVisionImages,
-      _syncMobileWorkTimer,
-      _toggleMobileChatPushNotifications,
-      _ttsSpeak,
-      _ttsStop,
-      _unlockVoiceAudio,
-      _uploadMobileChatAttachments,
-      _upsertMobilePendingApproval,
-      _upsertMobileQuestion,
-      _voiceDebug,
-      _wireMobileChatEnhancements,
-      _wireMobileProcessRunActions,
-      applyMobileDraftModelRouteToSession,
-      applyToolActivityEvent,
-      attachMobileButtonHaptic,
-      beginFinalResponse,
-      bindMobileSessionTarget,
-      captureKeyedScrollState,
-      createMobileChatSession,
-      createMobileChatSessionId,
-      createMobileProject,
-      createMobileProjectChatSession,
-      ensureMobileChatStyles,
-      escapeHtml,
-      getActiveGatewayId,
-      getGateway,
-      getMobileSessionTarget,
-      getPairingPayload,
-      invalidateMobileChatSessionCache,
-      invalidateMobileDrawerSessions,
-      isCurrentGateway,
-      gatewayDisplayName, loadGatewayCatalog,
-      loadGatewayStatus,
-      loadMobileBackgroundStatus,
-      loadMobileBackgroundStatuses,
-      loadMobileBackgroundStreamReplay,
-      loadMobileChatRendererRuntime,
-      loadMobileChatRunStatus,
-      loadMobileChatSession,
-      loadMobileChatStreamReplay,
-      loadMobileCommandModels,
-      loadMobileQuestions,
-      loadMobileStopTargets,
-      loadMobileWorkspaceFiles,
-      loadToolActivityFeature,
-      markMobileChatSessionRead,
-      markMobileEditRerunReset,
-      markMobileLifecycle,
-      mergeSlashCommandSkillIds,
-      mobileChatRendererRuntime,
-      mobileChatRuntimeAdapter,
-      mobileGatewayFetch,
-      pinMobileGatewayFetch,
-      mobileStreamRenderScheduler,
-      mobileTimelineController,
-      notifyMobileModelChanged,
-      onGatewayCatalogChanged,
-      parseTargetNamespacedId,
-      persistBackgroundAgentWork,
-      pmActiveSlashCommand,
-      setPmActiveSlashCommand,
-      pmHaptic,
-      pmMobileBrowseCache,
-      pmSelectedComposerSkillIds,
-      pmSelectedComposerSkills,
-      pmSkillComposerSelectionIndex,
-      setPmSkillComposerSelectionIndex,
-      pmSlashCommandSelectionIndex,
-      setPmSlashCommandSelectionIndex,
-      pmToast,
-      presentChatError,
-      probeGateway,
-      receipts,
-      setReceipts,
-      reconcileMobileChatTurn,
-      renderMobileContextChip, wireMobileContextWindow,
-      renderMobileHeader,
-      renderVoicePage,
-      requestMobileUpdate,
-      resolveMobileSessionGateway,
-      restartMobileGateway,
-      runMobileScreenshotCommand,
-      sendMobileBackgroundSteer,
-      setActiveGatewayId,
-      setInnerHTMLPreservingVisuals,
-      setMobileActiveGatewayTarget,
-      setPendingGatewayPair,
-      stopMobileMainChat,
-      stopMobileRuntime,
-      streamChat,
-      targetNamespacedId,
-      updateMobileChatSessionHistory,
-      wireHeaderActions,
-      wsEventBus,
-    } = resolveContext() || {};
+// Mounts the mobile chat route: page layout, composer events, sending and recovery.
+export async function renderChatPage(page, { navigate, sessionId = null, voiceRoomTranscript = false }) {
+    // Copied at mount, as before: later changes to the shared values do not reach this page.
+    let _pmSkillCacheReady = sharedPmSkillCacheReady;
+    let _renderChatMessageHtml = sharedRenderChatMessageHtml;
+    let mobileChatRendererRuntime = sharedMobileChatRendererRuntime;
+    let pmActiveSlashCommand = sharedPmActiveSlashCommand;
+    let pmSelectedComposerSkillIds = sharedPmSelectedComposerSkillIds;
+    let pmSelectedComposerSkills = sharedPmSelectedComposerSkills;
+    let pmSkillComposerSelectionIndex = sharedPmSkillComposerSelectionIndex;
+    let pmSlashCommandSelectionIndex = sharedPmSlashCommandSelectionIndex;
+    let receipts = sharedReceipts;
   // A remount (iOS refresh/bfcache) can leave an old history request in flight.
   // Session id is not ownership: a stale response must not repaint this page.
   const mobilePageInstanceToken = `mobile_page_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -6507,7 +6270,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         case 'info':
         case 'ui_preflight':
           if (evt.message) {
-            const compactionStatus = mobileCompactionStatusFromText(evt.message);
+            const compactionStatus = _mobileCompactionStatusFromText(evt.message);
             if (compactionStatus) _appendMobileCompactionTrace(replayState, compactionStatus, evt.summary || '', evt);
             else entries.push({ type: 'info', text: String(evt.message), extra: evt });
           }
@@ -9571,7 +9334,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   };
 
   if (form && input) markMobileLifecycle('composerInteractive');
-}
 }
 
 // Restore the composer model label to the chat's real route after a

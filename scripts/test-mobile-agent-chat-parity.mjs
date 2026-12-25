@@ -1,12 +1,12 @@
 // Regression checks: mobile subagent + team chat routes match main mobile chat.
 // Source-level assertions (no browser). Each spec section has a positive and,
 // where meaningful, a negative check so the opt-in path cannot leak elsewhere.
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 
 const router = read('web-ui/src/mobile/mobile-router.js');
 const teams = read('web-ui/src/mobile/mobile-teams-pages.js');

@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { applyMobileMainPlanProgress, finalizeMobileMainPlan } from '../web-ui/src/mobile/mobile-plan-finalize.js';
 import { parseHTML } from 'linkedom';
+import { importWithStubs } from './lib/page-source.cjs';
 
 const { window } = parseHTML('<!doctype html><html><body></body></html>');
 globalThis.window = window;
 globalThis.document = window.document;
 globalThis.localStorage = window.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-const { createMobileChatRendererRuntime } = await import('../web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 
 // Exercise the actual renderer boundary, not only the extracted reducer.
 const chat = { activeSessionId: 'paused' };
 const normalizeStatus = (status) => status === 'active' ? 'in_progress' : status;
-const renderer = createMobileChatRendererRuntime({ __pmChat: chat, __pmRealtimeAgent: {}, wsEventBus: { on() {} }, _mobileGoalStepStatus: normalizeStatus });
+const renderer = (await importWithStubs(new URL('../web-ui/src/mobile/mobile-chat-renderer-runtime.js', import.meta.url), { __pmChat: chat, __pmRealtimeAgent: {}, wsEventBus: { on() {} }, _mobileGoalStepStatus: normalizeStatus }, ['./chat/', './mobile-shell.js', './mobile-model-badge.js', './mobile-feedback.js'])).createMobileChatRendererRuntime();
 const paused = { source: 'declared', reason: 'usage_limit_paused', items: [{ label: ' Keep step ', status: 'active' }, { text: 'Next', status: 'pending' }] };
 const state = renderer._applyMobileMainPlanProgress(paused);
 assert.equal(state, chat.mainPlanProgress.paused);

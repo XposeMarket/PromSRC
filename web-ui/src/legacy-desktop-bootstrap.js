@@ -187,7 +187,7 @@ function connectWS() {
         loadSessionApprovals();
       }
       // Always bump the nav badge regardless of session origin
-      if (typeof checkPendingProposalsBadge === 'function') checkPendingProposalsBadge();
+      window.checkPendingProposalsBadge?.();
     });
   }
   _waitForEventBus();
@@ -221,15 +221,12 @@ Object.assign(window, {
   openSearchSession,
   openSettledSession,
   queueSessionHoverPreview,
-  refreshJobDetail,
   refreshAll,
   renderImportedSourceLogo,
   renderImportedSourceMeta,
-  renderJobDetail,
   renderSessionsList,
   renameChatSession,
   saveChatSessionTitle,
-  selectJob,
   setActiveChatModelRoute,
   setAnthropicBudget,
   setAnthropicThinking,
@@ -3477,88 +3474,6 @@ document.addEventListener('click', (e) => {
   });
 });
 
-// ---- Select job ----
-async function selectJob(jobId) {
-  selectedJobId = jobId;
-  setMode('chat');
-  renderJobsList(allJobs);
-  await refreshJobDetail(jobId);
-  clearInterval(pollInterval);
-  pollInterval = setInterval(async () => {
-    const job = allJobs.find(j => j.id === jobId);
-    if (job && ['planning', 'executing', 'verifying'].includes(job.status)) {
-      await refreshJobDetail(jobId);
-    } else {
-      clearInterval(pollInterval);
-    }
-  }, 2000);
-}
-
-async function refreshJobDetail(jobId) {
-  try {
-    const data = await api(`/api/jobs/${jobId}`);
-    renderJobDetail(data);
-  } catch {}
-}
-
-function renderJobDetail(data) {
-  const { job, tasks, artifacts, state } = data;
-  const content = document.getElementById('main-content');
-  const isRunning = ['planning','executing','verifying'].includes(job.status);
-
-  content.innerHTML = `
-    <div class="job-detail-title">${escHtml(job.title)}</div>
-    <div class="job-detail-meta">
-      <span class="badge badge-${job.status}">${isRunning ? '<span class="spinner"></span>' : ''}${job.status}</span>
-      <span>ID: ${job.id.slice(0, 12)}...</span>
-      <span>${timeAgo(job.created_at)}</span>
-    </div>
-
-    ${state ? `
-    <div class="section-title">Mission</div>
-    <div style="color:var(--muted);font-size:12px;line-height:1.7;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:12px;margin-bottom:16px">
-      ${escHtml(state.mission)}
-    </div>` : ''}
-
-    ${tasks && tasks.length > 0 ? `
-    <div class="section-title">Tasks (${tasks.length})</div>
-    ${tasks.map(t => `
-      <div class="task-card">
-        <div class="task-card-header">
-          <span class="task-card-title">${escHtml(t.title)}</span>
-          <span class="badge badge-${t.status}">${t.status}</span>
-        </div>
-        <div class="task-card-desc">${escHtml(t.description || '')}</div>
-        ${t.acceptance_criteria && t.acceptance_criteria.length > 0 ? `
-        <div class="task-criteria">
-          ${t.acceptance_criteria.map(c => `<div class="task-criteria-item">${escHtml(c)}</div>`).join('')}
-        </div>` : ''}
-      </div>
-    `).join('')}` : `
-    <div class="section-title">Tasks</div>
-    <div style="color:var(--muted);font-size:12px;padding:20px 0">
-      ${isRunning ? '<span class="spinner pulsing"></span> Planning tasks...' : 'No tasks'}
-    </div>`}
-
-    ${artifacts && artifacts.length > 0 ? `
-    <div class="section-title" style="margin-top:16px">Artifacts (${artifacts.length})</div>
-    ${artifacts.map(a => `
-      <div class="task-card">
-        <div class="task-card-header">
-          <span class="task-card-title">${escHtml(a.path || a.type)}</span>
-          <span class="badge badge-completed">${a.type}</span>
-        </div>
-        ${a.content ? `<div class="task-card-desc" style="margin-top:6px">${escHtml(a.content.slice(0, 200))}${a.content.length > 200 ? '...' : ''}</div>` : ''}
-      </div>
-    `).join('')}` : ''}
-
-    <div id="log-panel">${logLines.map(l => `<div class="log-line ${l.type}">${l.text}</div>`).join('')}</div>
-  `;
-
-  const lp = document.getElementById('log-panel');
-  if (lp) lp.scrollTop = lp.scrollHeight;
-}
-
 // ---- Stats ----
 function updateStats(jobs) {
   const totalEl = document.getElementById('r-total');
@@ -3718,8 +3633,8 @@ async function resolveSessionApproval(id, action, endpoint, bodyStr) {
     await api(endpoint, { method, body });
     // Refresh both right-column panel and proposals page
     loadSessionApprovals();
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     addProcessEntry('info', `${action === 'approve' ? '✓ Approved' : '✗ Denied'}: ${id}`);
   } catch(e) {
     showToast('Error', e.message || 'Could not resolve action', 'error');
@@ -3899,7 +3814,7 @@ async function amdProviderChange(slotId) {
     let models = [];
     if (prov === 'openai') {
       models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean);
-      if (!models.length) { try { await refreshOpenAIModels(true); } catch {} models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean); }
+      if (!models.length) { try { await window.refreshOpenAIModels?.(true); } catch {} models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean); }
       if (!models.length) models = [...(AMD_STATIC_MODELS.openai)];
     } else if (prov === 'openai_codex') {
       models = Array.from(document.getElementById('settings-codex-model')?.options || []).map(o => o.value).filter(Boolean);
@@ -4643,19 +4558,6 @@ window.addEventListener('DOMContentLoaded', () => {
 // --- Integrations Tab ---------------------------------------------------------
 // ═══ Integrations (Webhooks + MCP) — EXTRACTED to SettingsPage.js ═══
 
-
-// ---------------------------------------------------------------------------
-// ERROR RESPONSE SYSTEM — Full JavaScript Implementation
-// Handles: show/hide panel, option selection, input rendering,
-// credential entry, form submission, WS event binding
-// ---------------------------------------------------------------------------
-
-// State
-let _errTaskId = null;
-let _errTemplate = null;
-let _errSelectedAction = null;
-let _errCategory = null;
-let _errBackdrop = null;
 
 // Error Response Panel — EXTRACTED to src/pages/TasksPage.js (F3d)
 

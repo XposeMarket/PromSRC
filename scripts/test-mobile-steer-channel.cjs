@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readPageSource } = require('./lib/page-source.cjs');
 if (process.argv[2] !== '--fixture') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-phone-steer-'));
   try {
@@ -15,7 +16,7 @@ if (process.argv[2] !== '--fixture') {
   const { applyChatSteer } = require('../src/gateway/routes/chat/steer');
   const { getSession } = require('../src/gateway/session');
   const voiceSource = file => {
-    const match = fs.readFileSync(file,'utf8').match(/JSON\.stringify\(\{ sessionId, message, source: '([^']*realtime_agent_steer)' \}\)/);
+    const match = readPageSource(file).match(/JSON\.stringify\(\{ sessionId, message, source: '([^']*realtime_agent_steer)' \}\)/);
     assert.ok(match, file); return match[1];
   };
   for (const [i,[source,expected]] of [[voiceSource('web-ui/src/mobile/mobile-voice-realtime-runtime.js'),'mobile'],[voiceSource('web-ui/src/pages/ChatPage.js'),'web'],['mobile_queue_button','mobile'],['mobile_unknown','web']].entries()) {

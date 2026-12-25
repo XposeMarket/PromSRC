@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 // ── Mobile restart-spanning turn: the final answer must survive the merge ────
 //
@@ -22,7 +22,7 @@ import path from 'node:path';
 // removed without failing.
 
 const pagesPath = path.join(__dirname, '..', '..', 'web-ui', 'src', 'mobile', 'mobile-pages.js');
-const source = readFileSync(pagesPath, 'utf8');
+const source = readPageSource(pagesPath);
 
 // Guard 1: the supersede predicate exists and is derived from both sides.
 assert.ok(

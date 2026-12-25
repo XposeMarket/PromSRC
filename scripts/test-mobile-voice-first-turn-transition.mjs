@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createMobileChatMessageRenderer } from '../web-ui/src/mobile/mobile-chat-message-renderer.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const pages = [
-  fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8'),
+  readPageSource('web-ui/src/mobile/mobile-pages.js'),
   fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8'),
 ].join('\n');
 const voicePage = fs.readFileSync('web-ui/src/mobile/mobile-voice-page.js', 'utf8');
@@ -50,9 +51,9 @@ assert.match(
   'the chat renderer runtime must pass the lyric renderer through its extracted ownership boundary',
 );
 assert.match(
-  pages,
-  /"_renderMobileVoiceLyrics": \{ enumerable: true, get: \(\) => _renderMobileVoiceLyrics \}/,
-  'the parent mobile runtime must inject its lyric renderer into the extracted Chat owner',
+  chatRendererRuntime,
+  /import \{[^}]*\b_renderMobileVoiceLyrics\b[^}]*\} from '\.\/chat\/worker-deck\.js';/,
+  'the Chat owner must import the lyric renderer',
 );
 const rendererContext = new Proxy({
   ICONS: {},

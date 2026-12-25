@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { applyToolActivityEvent, coalesceToolActivityEntries, renderToolActivityEntry } from '../web-ui/src/tool-activity.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const pages = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+const pages = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
 const runtime = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), 'utf8');
 const context = vm.createContext({
   _isMobileReasoningSummaryTraceEntry: () => false,

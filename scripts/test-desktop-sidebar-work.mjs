@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-const source = name => readFileSync(new URL(`../web-ui/src/${name}.js`, import.meta.url), 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const source = name => readPageSource(new URL(`../web-ui/src/${name}.js`, import.meta.url));
 const projects = source('pages/ProjectsPage');
 const shell = source('legacy-desktop-bootstrap');
 function section(text, from, to) {
@@ -57,7 +57,7 @@ const chat = source('pages/ChatPage');
 let now = 0, attempts = 0, duration = 3500, valid = true;
 const boot = vm.createContext({performance:{now:()=>now}, setTimeout(resolve,ms){now+=ms;resolve();},
   async fetchJsonWithTimeout(url,limit){attempts++;now+=Math.min(duration,limit);return duration<=limit && valid ? {sessions:[{id:'fresh'}]} : null;}});
-vm.runInContext(section(chat,'async function fetchChatSessionSummariesWithRetry()', 'function normalizeBrowserAddressInput('),boot);
+vm.runInContext(section(chat,'async function fetchChatSessionSummariesWithRetry()', 'const LEGACY_HEARTBEAT_RUN_ID_RE'),boot);
 assert.equal((await boot.fetchChatSessionSummariesWithRetry()).sessions[0].id,'fresh');
 assert.equal(attempts,1); assert.equal(now,3500);
 for (const delay of [10,30000]) {
@@ -71,7 +71,7 @@ Object.assign(boot,{window:{_sessionListRefreshTimer:7},desktopSessionOpenGenera
   generateSessionId:()=>'draft',setDraftChatSession(){},syncActiveChat(){},mergeServerSessionSummaries(){merged++;},
   setInterval(fn,ms){assert.equal(ms,45000);poll=fn;return 8;},clearInterval(id){assert.equal(id,7);cleared++;},
   fetchChatSessionSummariesWithRetry:()=>new Promise(resolve=>{finish=resolve;})});
-vm.runInContext(section(chat,'async function loadChatSessions()', 'function getActiveMainChatGoal('),boot);
+vm.runInContext(section(chat,'async function loadChatSessions()', 'window.loadChatSessions = loadChatSessions;'),boot);
 const loading=boot.loadChatSessions(); boot.desktopSessionOpenGeneration++; boot.window.activeChatSessionId='manual';
 finish(null); await loading; assert.equal(cleared,1); valid=true; duration=3500; await poll();
 assert.equal(merged,1); assert.equal(boot.window.activeChatSessionId,'manual');

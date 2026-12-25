@@ -2,7 +2,7 @@
 // Behavioral checks for the shared ownership helpers plus wiring contracts on
 // both surfaces (desktop ChatPage/send runtime, mobile page/renderer runtime).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const storage = new Map();
 globalThis.localStorage = {
@@ -168,7 +168,7 @@ assert.equal(parentOwnedFileChanges(ownerRounds), null, 'as a legacy parent row 
 }
 
 // 10. Wiring: no surface merges worker lanes into the parent or rewrites history on late done.
-const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const read = (file) => readPageSource(new URL(`../${file}`, import.meta.url));
 const desktop = read('web-ui/src/pages/ChatPage.js');
 const desktopSend = read('web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js');
 const mobilePage = read('web-ui/src/mobile/mobile-chat-page-runtime.js');

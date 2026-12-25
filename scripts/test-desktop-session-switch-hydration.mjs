@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import { readPageSource } from './lib/page-source.cjs';
 
-const source = fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
-const generated = fs.readFileSync(new URL('../generated/public-web-ui/static/pages/ChatPage.js', import.meta.url), 'utf8');
+const source = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
+const generated = readPageSource(new URL('../generated/public-web-ui/static/pages/ChatPage.js', import.meta.url));
 
 for (const text of [source, generated]) {
   assert.match(text, /const desktopSessionLoadStates = new Map\(\)/,

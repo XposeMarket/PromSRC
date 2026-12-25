@@ -5,16 +5,16 @@
 // time and the live turn painted twice (above and below the first prompt).
 // Usage: node scripts/test-mobile-reconnect-live-row-identity.regression.mjs [--ref=origin/main]
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
 const FILE = 'web-ui/src/mobile/mobile-pages.js';
 const refArg = process.argv.find((arg) => arg.startsWith('--ref='));
 const text = refArg
   ? execFileSync('git', ['show', `${refArg.slice(6)}:${FILE}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  : fs.readFileSync(FILE, 'utf8');
+  : readPageSource(FILE);
 const sf = ts.createSourceFile('mobile-pages.js', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const fns = sf.statements
   .filter((s) => ts.isFunctionDeclaration(s) && s.name)

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const modulePath = path.join(root, 'web-ui/src/components/agent-pets.js');
@@ -53,7 +54,7 @@ assert.ok(picker.includes('data-agent-pet-choice="kit" aria-pressed="true"'), 'e
 assert.ok(picker.includes('data-agent-pet-choice="" aria-pressed="false"'), 'auto is not selected when a pet is explicit');
 
 // 7. Stylesheet exists and styles the sprite root.
-const css = fs.readFileSync(cssPath, 'utf8');
+const css = readPageSource(cssPath);
 assert.ok(css.includes('.agent-pet'), 'agent-pets.css styles .agent-pet');
 
 // 8. Wiring: every shipped surface imports the shared module (no robot/house/emoji avatars left).
@@ -68,11 +69,11 @@ const surfaces = [
   'web-ui/src/mobile/mobile-pages.js',
 ];
 for (const rel of surfaces) {
-  const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const src = readPageSource(path.join(root, rel));
   assert.match(src, /components\/agent-pets\.js/, `${rel} imports the shared pet module`);
 }
 for (const rel of ['web-ui/src/pages/SubagentsPage.js', 'web-ui/src/pages/TeamsPage.js']) {
-  const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const src = readPageSource(path.join(root, rel));
   assert.doesNotMatch(src, /drawAgentSVG|drawHouseSVG|AGENT_EMOJIS/, `${rel} has no robot/house avatar code left`);
 }
 
@@ -80,7 +81,7 @@ for (const rel of ['web-ui/src/pages/SubagentsPage.js', 'web-ui/src/pages/TeamsP
 // (catches helpers deleted alongside the old avatar code, which node --check cannot see).
 const helperCall = /\b((?:get|render|draw|resolve|remember)\w*(?:Agent|Subagent|Pet|Team)\w*)\s*\(/g;
 for (const rel of surfaces) {
-  const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const src = readPageSource(path.join(root, rel));
   const called = new Set([...src.matchAll(helperCall)].map(m => m[1]));
   for (const name of called) {
     const defined = new RegExp(`(?:function\\s+${name}\\b|(?:const|let|var)\\s+${name}\\s*=|\\b${name}\\s*:\\s*(?:async\\s*)?(?:function|\\()|import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}|\\.${name}\\s*\\(|\\b${name}\\s*\\([^)]*\\)\\s*\\{)`).test(src);
@@ -96,7 +97,7 @@ const toolDef = fs.readFileSync(path.join(root, 'src/gateway/tools/defs/agent-te
 assert.match(toolDef, /pet: \{ type: 'string'/, 'agent_update advertises a pet param');
 // Every normalizeAgentDefinition copy must carry pet, or /api/agents saves silently drop it.
 for (const rel of ['src/gateway/agents/agent-normalize.ts', 'src/gateway/routes/channels.router.ts']) {
-  const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const src = readPageSource(path.join(root, rel));
   const body = src.slice(src.indexOf('function normalizeAgentDefinition'));
   assert.match(body.slice(0, 2500), /raw\?\.pet !== undefined/, `${rel} normalizeAgentDefinition keeps pet`);
 }

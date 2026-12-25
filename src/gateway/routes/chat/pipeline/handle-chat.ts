@@ -20,7 +20,7 @@ import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat
 import { shouldRecordWorkerBatchTiming } from '../../../chat/worker-batch-timing';
 import { goalReminderForTool } from '../../../chat/goal-reminder';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from '../../../chat/model-response-recovery';
-import { presentProviderCallFailure, usageCutoffNotice } from '../../../chat/provider-error-presentation';
+import { presentProviderCallFailure, usageCutoffNotice, cutoffTiming } from '../../../chat/provider-error-presentation';
 import { attemptModelDigest, buildDeterministicTurnDigest, describeTurnCutoffCause } from '../../../chat/degraded-turn-finish';
 import { fitToolDefinitionsToBudget } from '../../../tools/schema-compaction';
 import { currentTrace, recordTurnActivity, recordSpan, runInTrace, withSpan } from '../../../observability/turn-trace';
@@ -4457,7 +4457,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         return {
           type: 'chat',
           terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
-          ...(usageNotice ? { usageLimitPaused: true } : {}),
+          ...(usageNotice ? { usageLimitPaused: true, usageResetAt: cutoffTiming(err).reset } : {}),
           text: usageNotice ?? (preservedToolResults && !abortSignal?.aborted
             ? await finishDegradedTurn('provider_failure', String(err?.message || err).slice(0, 140), lastPartialText,
               isUsageLimitError(err) || [401, 403, 429].includes(Number(err?.status || err?.statusCode || err?.response?.status))

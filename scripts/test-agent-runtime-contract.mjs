@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readExecutorSource } from './lib/executor-source.mjs';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve('.');
 const tools = await import(pathToFileURL(path.join(root, 'dist/gateway/tools/defs/agent-team-schedule.js')).href);
@@ -192,7 +193,7 @@ const serverSource = fs.readFileSync(path.join(root, 'src/gateway/server-v2.ts')
 assert.match(serverSource, /if \(!isTaskRouterInitialized\(\)\)/);
 assert.match(serverSource, /setStandaloneSubagentCompletionTurn/);
 
-const settingsSource = fs.readFileSync(path.join(root, 'web-ui/src/pages/SettingsPage.js'), 'utf8');
+const settingsSource = readPageSource(path.join(root, 'web-ui/src/pages/SettingsPage.js'));
 assert.match(settingsSource, /providerId !== 'openai_codex'/);
 assert.match(settingsSource, /ensureAmdReasoningControls/);
 assert.match(settingsSource, /getAgentReasoningDefaultsFromForm/);

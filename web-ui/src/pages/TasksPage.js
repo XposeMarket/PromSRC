@@ -25,7 +25,7 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  * Dependencies: api() from api.js, escHtml/showToast/showConfirm/bgtToast from utils.js
  */
 
-import { api } from '../api.js';
+import { api, ENDPOINTS } from '../api.js';
 import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
@@ -1570,6 +1570,12 @@ function updateManagerStatusBar(text, color) {
 
 
 // ─── Error Response Panel ──────────────────────────────────────
+
+let _errTaskId = null;
+let _errTemplate = null;
+let _errSelectedAction = null;
+let _errCategory = null;
+let _errBackdrop = null;
 
 function _getOrCreateErrorBackdrop() {
   if (_errBackdrop) return _errBackdrop;

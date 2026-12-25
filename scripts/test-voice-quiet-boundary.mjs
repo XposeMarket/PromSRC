@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
-const read = path => fs.readFileSync('web-ui/src/' + path,'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read = path => readPageSource('web-ui/src/' + path);
 const {observeSpeech} = await import('data:text/javascript;base64,'+Buffer.from(read('voice/chat-work.js')).toString('base64'));
 const {wakeRemainder} = await import('data:text/javascript;base64,'+Buffer.from(read('voice/quiet-wake.js')).toString('base64'));
 for (const [input,phrase,result] of [['I promise','Prom',null],['impromptu','prom',null],['Hey, PROM!','prom',''],['private words. Hey Prom, Find NQ!','hey prom','Find NQ!'],['cafe\u0301: sí','Café','sí'],['hello','','' || null],['Prom, wait time for a train','Prom','wait time for a train'],['Prom, hold on','Prom','hold on'],['Prom, stop talking','Prom','stop talking'],['Prom, cancel the task','Prom','cancel the task']]) assert.equal(wakeRemainder(input,phrase),result);

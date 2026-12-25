@@ -2,14 +2,14 @@
 // N4 (pending record revert after bind failure). Synthetic fixtures only: no real config, vault or runtime.
 import assert from 'node:assert/strict';
 import express from 'express';
-import fs from 'fs';
 import path from 'path';
 import { router as connectionsV2Router } from '../src/gateway/routes/connections-v2.router';
 import { publicConnectionValue } from '../src/connections/serialize-public';
 import { ConnectionOrchestrator } from '../src/connections/orchestrator';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
-const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel: string) => readPageSource(path.join(root, rel));
 const clone = (value: any) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
 // N1: real express mount order. Connections router at '/', then dummy routers that must stay unchanged.

@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isPlannedMainChatRestartRuntime } from './runtime-recovery';
 import type { LiveRuntimeSnapshot } from './live-runtime-registry';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 function runtime(overrides: Record<string, any>): LiveRuntimeSnapshot {
   return {
@@ -177,10 +178,7 @@ function assertCrashCheckpointStaysVisible(): void {
 }
 
 function assertShippedFoldKeepsFallback(): void {
-  const source = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'web-ui', 'src', 'pages', 'ChatPage.js'),
-    'utf-8',
-  );
+  const source = readPageSource(path.join(__dirname, '..', '..', 'web-ui', 'src', 'pages', 'ChatPage.js'));
   const start = source.indexOf('function foldDesktopGatewayRestartCheckpoints');
   assert.ok(start > 0, 'foldDesktopGatewayRestartCheckpoints must exist');
   const bodyEnd = source.indexOf('\nfunction ', start + 10);

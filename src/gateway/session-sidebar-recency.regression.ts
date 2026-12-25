@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 /**
  * Pinned (and regular) chats order by latest activity. A drag rank holds only
@@ -226,7 +227,7 @@ async function main(): Promise<void> {
 
     // Desktop and mobile use the same rank; mobile no longer freezes pins locally.
     const repo = path.resolve(__dirname, '..', '..');
-    const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf-8');
+    const read = (rel: string) => readPageSource(path.join(repo, rel));
     const mobile = read('web-ui/src/mobile/mobile-shell.js');
     assert.match(mobile, /function _drawerSessionRank\(session\)[\s\S]{0,400}Math\.max\(order, activity\)/);
     assert.match(mobile, /pinnedSessions\.sort\(function\(a, b\) \{[\s\S]{0,300}_drawerSessionRank\(b\) - _drawerSessionRank\(a\)/);

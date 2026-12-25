@@ -5,9 +5,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const read = (file) => readPageSource(path.join(root, file));
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-goal-restart-'));
 process.env.PROMETHEUS_DATA_DIR = path.join(testRoot, 'data');
 process.env.PROMETHEUS_WORKSPACE_DIR = path.join(testRoot, 'workspace');
@@ -160,7 +161,7 @@ try {
     'without a checkpoint the newest open declared plan must win');
 
   sessions.flushSession(sessionId);
-  const durable = JSON.parse(fs.readFileSync(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`), 'utf8'));
+  const durable = JSON.parse(readPageSource(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`)));
   assert.equal(durable.mainChatGoal.restartCheckpoint.planId, originalPlan.id, 'flushed session must durably retain plan identity');
   assert.equal(durable.mainChatGoal.restartCheckpoint.activeStepIndex, 1, 'flushed session must durably retain active step');
   assert.equal(durable.mainChatGoal.turnPlans[0].steps[1].status, 'in_progress', 'flushed session must durably retain step state');

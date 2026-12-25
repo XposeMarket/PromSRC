@@ -10,10 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lf = (text) => String(text).replace(/\r\n/g, '\n');
-const read = (rel) => lf(fs.readFileSync(path.join(root, rel), 'utf8'));
+const read = (rel) => lf(readPageSource(path.join(root, rel)));
 
 const linkSrc = read('web-ui/src/workspace-file-links.js');
 const tmp = path.join(os.tmpdir(), `workspace-file-links-${process.pid}.mjs`);
@@ -107,7 +108,7 @@ assert.match(pages, /window\.__promOpenWorkspaceFile = \(path, name\) => _openMo
 // Generated public UI must mirror source when present.
 for (const rel of ['workspace-file-links.js', 'utils.js', 'mobile/mobile-shell.js', 'mobile/mobile-pages.js']) {
   const gen = path.join(root, 'generated/public-web-ui/static', rel);
-  if (fs.existsSync(gen)) assert.equal(lf(fs.readFileSync(gen, 'utf8')), read(`web-ui/src/${rel}`), `generated ${rel} must mirror source`);
+  if (fs.existsSync(gen)) assert.equal(lf(readPageSource(gen)), read(`web-ui/src/${rel}`), `generated ${rel} must mirror source`);
 }
 
 console.log('test-mobile-file-viewer-auth: PASS');

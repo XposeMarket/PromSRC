@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const source = read('web-ui/src/prom-bot.js');
 const generated = read('generated/public-web-ui/static/prom-bot.js');
 const performanceSource = read('web-ui/src/performance.js');

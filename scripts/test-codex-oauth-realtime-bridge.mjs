@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (relativePath) => readFileSync(path.join(root, relativePath), 'utf8');
+const read = (relativePath) => readPageSource(path.join(root, relativePath));
 const require = createRequire(import.meta.url);
 
 const bridge = read('src/gateway/realtime/codex-app-server-bridge.ts');

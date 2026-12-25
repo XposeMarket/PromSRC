@@ -633,6 +633,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify web UI name check and split page reader",
+      "run": "node scripts/test-web-ui-names.mjs",
+      "seconds": 5
+    },
+    {
       "name": "Verify web UI architecture guardrails",
       "run": "node scripts/test-web-ui-architecture-guardrails.mjs",
       "seconds": 1

@@ -3,9 +3,9 @@
 // `/api/canvas/download?path=` URLs with no gateway origin or pairing token, so
 // the request 401'd. Raul, 2026-11-28 (uploads/IMG_2423.png).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 globalThis.window = globalThis.window || {};
 const { mobileCardImageSources, mobileCardImageOnError } = await import(
@@ -62,7 +62,7 @@ run(img);
 assert.equal(img.hidden, true, 'second failure hides instead of looping');
 
 // the mobile renderers use the helper, not bare routes
-const pages = fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8');
+const pages = readPageSource('web-ui/src/mobile/mobile-pages.js');
 for (const fn of ['_renderMobileProductCarousel', '_renderMobileSources']) {
   const start = pages.indexOf(`function ${fn}(`);
   assert.ok(start > 0, fn);

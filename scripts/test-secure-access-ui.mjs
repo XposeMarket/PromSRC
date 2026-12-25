@@ -1,15 +1,15 @@
 // Secure-access UI tests: isolated fixtures only (fake fetch, dummy canaries).
 // Run: node scripts/test-secure-access-ui.mjs
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import { webcrypto } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseHTML } from 'linkedom';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 const CANARY = 'CANARY-pw-7f3a9e!';
 
 // ---- static guardrails -------------------------------------------------

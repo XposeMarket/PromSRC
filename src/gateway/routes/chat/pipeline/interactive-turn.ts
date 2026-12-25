@@ -88,7 +88,7 @@ export async function runInteractiveTurn(
 	  attachments?: Array<{ base64: string; mimeType: string; name: string }>,
     attachmentPreviews?: any[],
     modelOverride?: string,
-    flags?: { syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; goalOwner?: { id: string; goal: string }; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; requestedWorkspace?: string; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
+    flags?: { usagePauseId?: string; syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; goalOwner?: { id: string; goal: string }; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; requestedWorkspace?: string; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
     turnOriginInput?: TurnOrigin,
     requestMeta?: { clientRequestId?: string; spokenRoute?: TurnRouteSnapshot },
     /** Optional token-stream sink forwarded to handleChat (see callerOnToken there). */
@@ -205,6 +205,11 @@ export async function runInteractiveTurn(
       return { type: 'chat', text };
     }
     throw error;
+  }
+  if (flags?.usagePauseId) {
+    const pause = getSession(sessionId).history.at(-1)?.usagePause;
+    if (!pause || pause.left || pause.id !== flags.usagePauseId || pause.model !== turnRouteSnapshot.model ||
+        pause.account !== turnRouteSnapshot.accountId || pause.provider !== turnRouteSnapshot.providerId) throw new Error('Usage pause no longer current');
   }
   if (admittedChatModelRoute) sendSSE('chat_model_route', { ...admittedChatModelRoute, sessionId });
   const isSubagentChatSession = /^subagent_chat_/i.test(String(sessionId || ''));
@@ -1073,6 +1078,10 @@ export async function runInteractiveTurn(
       ...threadSupervisionMessageIdentity,
       ...(!latestChatSteer && assistantRequestIdentity.clientRequestId?.startsWith('spoken:') ? { messageId: `assistant:${assistantRequestIdentity.clientRequestId}` } : {}),
       content: result.text,
+      ...(result.usageLimitPaused && !flags?.goalOwner && !isSubagentChatSession && !modelOverride && !flags?.toolFilter ? {
+        usagePause: { id: require('node:crypto').randomUUID(), provider: turnRouteSnapshot.providerId,
+          model: turnRouteSnapshot.model, account: turnRouteSnapshot.accountId, reset: result.usageResetAt },
+      } : {}),
       timestamp: Date.now(),
       workStartedAt: turnWorkStartedAt,
       workEndedAt: assistantWorkEndedAt,
