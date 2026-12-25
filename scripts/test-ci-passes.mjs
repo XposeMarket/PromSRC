@@ -32,8 +32,8 @@ const ok = (name) => console.log(`ok ${++checks} - ${name}`);
 try {
   fs.mkdirSync(root);
   git('init', '-q');
-  put('.gitignore', 'dist/\nnode_modules/\n');
-  const pkg = { name: 'fixture', version: '1.0.0', type: 'module', scripts: { t: 'node test/text.mjs', pack: 'npm pack --dry-run' } };
+  put('.gitignore', 'dist/\ngenerated/\nnode_modules/\n');
+  const pkg = { name: 'fixture', version: '1.0.0', type: 'module', scripts: { t: 'node test/text.mjs', pack: 'npm pack --dry-run', 'sync:web-ui': 'node scripts/prepare-public-build.js' } };
   put('package.json', JSON.stringify(pkg));
   put('package-lock.json', '{}');
   put('tsconfig.json', '{}');
@@ -41,6 +41,11 @@ try {
   put('src/b.ts', 'other');
   put('src/dep.mjs', 'export const v = 1;');
   put('docs/x.md', 'x');
+  put('scripts/prepare-public-build.js', '1');
+  put('scripts/clean-dist.js', '1');
+  put('web-ui/src/x.js', '1');
+  put('generated/public-web-ui/static/x.js', '1');
+  put('test/web.mjs', "import fs from 'node:fs'; fs.readFileSync('generated/public-web-ui/static/x.js');");
   put('scripts/ci/run-regressions.mjs', '1');
   put('.github/workflows/pr-regression.yml', '1');
   put('test/text.mjs', "import fs from 'node:fs'; if (!fs.readFileSync('src/a.ts', 'utf8').includes('safe')) process.exit(1);");
@@ -75,6 +80,11 @@ try {
     ['node test/shell.mjs', 'anything, after a shell tool', () => put('docs/x.md', 'y')],
     ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ ...pkg, scripts: { t: 'exit 1' } }))],
     ['node test/dist.mjs', 'the source behind build output', () => put('src/a.ts', 'broken'), { built: ['backend'] }],
+    ['node test/dist.mjs', 'a script the backend build may use', () => put('scripts/clean-dist.js', '2'), { built: ['backend'] }],
+    ['node test/web.mjs', 'the source of a generated web file', () => put('web-ui/src/x.js', '2'), { built: ['web-ui'] }],
+    ['node test/web.mjs', 'the script that generates it', () => put('scripts/prepare-public-build.js', '2'), { built: ['web-ui'] }],
+    ['node test/web.mjs', 'an npm hook on the web build', () => put('package.json', JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, 'postsync:web-ui': 'node x.mjs' } })), { built: ['web-ui'] }],
+    ['node test/import.mjs', 'a package.json that changes how a file loads', () => put('src/package.json', '{"type":"commonjs"}')],
     ['node test/installed.mjs', 'the source of an installed copy', () => put('src/a.ts', 'broken')],
     ['npm run pack', 'the names npm packs', () => put('src/new.ts', '')],
     ['node test/text.mjs', 'the lockfile', () => put('package-lock.json', '{"a":1}')],
@@ -155,6 +165,8 @@ try {
   assert.equal(runner.if, undefined, 'the shard always reports its regressions');
   assert.match(runner.run, /github\.event_name == 'push' && format\('--record /);
   ok('main alone writes the record, and pull requests alone read it');
+  const storage = yaml.load(fs.readFileSync(path.join(repo, '.github/workflows/storage-layout-contract.yml'), 'utf8')).jobs['storage-layout'].steps;
+  assert.match(storage.find((step) => /tsc --noEmit/.test(step.run || '')).run, /\|\| code=\$\?/, 'bash -e must not end the background type-check before it reports a failure');
   assert.ok(loadManifest().regressions.some((entry) => String(entry.run).includes('test-ci-passes')), 'this test is in the suite');
   console.log(`PASS: ${checks} pass-reuse checks`);
 } finally {
