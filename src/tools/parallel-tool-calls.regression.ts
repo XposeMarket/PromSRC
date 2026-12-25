@@ -21,6 +21,28 @@ async function main(): Promise<void> {
   assert.equal(getParallelToolCallLimit(1), 2, 'the executor must keep a useful minimum width');
   assert.equal(getParallelToolCallLimit(20), 8, 'the executor must cap untrusted batch width');
 
+  // Literal runs (search, or program with argv) overlap with other reads like the same command string does.
+  // Unused forms arrive as "", [] and {text:""} from strict-schema providers.
+  const literal = (args: Record<string, unknown>) => canExecuteToolCallsInParallel([
+    { id: 'one', name: 'read_file', args: { path: 'a.ts' } },
+    { id: 'two', name: 'workspace_run', args: { action: 'run', command: '', program: '', argv: [], search: { text: '' }, ...args } },
+  ]);
+  for (const args of [
+    { search: { text: 'one|two; rm', directory: 'path with spaces', regex: true } },
+    { program: 'rg', argv: ['-n', 'one|two', 'src'] },
+    { program: 'git.exe', argv: ['status', '--short'] },
+    { command: 'git status --short' },
+    { program: 'node', argv: ['build.mjs'], parallel_safe: true, parallel_key: 'a' },
+  ]) assert.equal(literal(args), !('parallel_key' in args), JSON.stringify(args));
+  for (const args of [
+    {}, { program: 'node', argv: ['build.mjs'] }, { program: 'git', argv: ['push'] }, { program: 'git', argv: ['diff', '--output=x'] },
+    { program: 'rg', argv: ['--pre', 'helper', 'a', '.'] }, { program: 'rg', argv: ['--hostname-bin=x', 'a', '.'] }, { program: 'rg', argv: [1] },
+    { search: { text: 'a' }, elevated: true }, { search: { text: 'a' }, pty: true }, { search: { text: 'a' }, action: 'start' },
+  ]) assert.equal(literal(args), false, JSON.stringify(args));
+  const node = (key: string) => ({ name: 'workspace_run', args: { action: 'run', program: 'node', argv: [`${key}.mjs`], parallel_safe: true, parallel_key: key } });
+  assert.equal(canExecuteToolCallsInParallel([node('a'), node('b')]), true, 'declared independent literal runs overlap');
+  assert.equal(canExecuteToolCallsInParallel([node('a'), node('a')]), false);
+
   const independentReads = [
     { id: 'read-1', name: 'read_file', args: { path: 'a.ts' } },
     { id: 'search-1', name: 'grep_files', args: { pattern: 'TODO' } },

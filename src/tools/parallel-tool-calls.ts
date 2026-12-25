@@ -122,6 +122,25 @@ function toolArgs(call: ParallelToolCall): Record<string, unknown> {
 /** Default yield for a workspace_run run before it returns "[still running]". */
 export const DEFAULT_RUN_YIELD_MS = 30_000;
 
+/**
+ * The program and arguments of a literal run (program/argv or search), or null.
+ * Strict-schema providers send unused forms as "", [] or {text:""}: those do not count.
+ */
+function literalWords(args: Record<string, unknown>): string[] | null {
+  if (String(args.command || '').trim()) return null;
+  const search = args.search as { text?: unknown } | null | undefined;
+  if (String(search?.text || '').trim()) return ['rg']; // compiled to rg -e <text> -- <directory>
+  const program = String(args.program || '').trim().toLowerCase().replace(/\.exe$/, '');
+  const argv = args.argv ?? [];
+  return program && Array.isArray(argv) && argv.every((arg) => typeof arg === 'string') ? [program, ...argv] : null;
+}
+
+function literalRunIsReadOnly(words: string[]): boolean {
+  if (words[0] === 'rg') return rgArgsAreReadOnly(words);
+  if (words[0] === 'git') return gitCommandIsReadOnly(words);
+  return words[0] === 'node' && words.length === 2 && words[1] === '--version';
+}
+
 function shellOperation(call: ParallelToolCall): { kind: 'run' | 'start' | 'wait' | 'other'; resource: string; readOnly?: boolean } | null {
   const name = String(call?.name || '').trim();
   if (name !== 'workspace_run' && name !== 'terminal') return null;
@@ -134,7 +153,9 @@ function shellOperation(call: ParallelToolCall): { kind: 'run' | 'start' | 'wait
   if (action !== 'run' && action !== 'start') return { kind: 'other', resource: '' };
   const command = String(args.command || '').trim();
   const flagged = args.elevated === true || args.pty === true || args.stdin === true || args.visible === true;
-  if (action === 'run' && !flagged && command && isReadOnlyShellCommand(command, String(args.shell || 'auto'))) {
+  const literal = action === 'run' ? literalWords(args) : null;
+  if (action === 'run' && !flagged && (literal ? literalRunIsReadOnly(literal)
+    : command && isReadOnlyShellCommand(command, String(args.shell || 'auto')))) {
     // Unique per call: identical read-only probes must not collide on resource.
     // Stable per call when the provider gave an id; counter only as a fallback.
     const callId = String(call?.id || '').trim();
@@ -142,7 +163,7 @@ function shellOperation(call: ParallelToolCall): { kind: 'run' | 'start' | 'wait
     return { kind: 'run', resource: callId ? `readonly:id:${callId}` : `readonly:n:${readOnlyShellRunSequence}`, readOnly: true };
   }
   const resource = String(args.parallel_key || '').trim().toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (args.parallel_safe !== true || !resource || !String(args.command || '').trim()
+  if (args.parallel_safe !== true || !resource || (!command && !literal)
     || args.elevated === true || args.pty === true || args.stdin === true || args.visible === true) {
     return { kind: 'other', resource: '' };
   }
