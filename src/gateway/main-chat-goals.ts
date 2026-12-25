@@ -23,6 +23,7 @@ import {
 } from './session';
 import type { ModelUsageEvent } from '../providers/model-usage';
 import { cancelMainChatGoalTimers } from './timers/timer-store';
+import { listLiveRuntimes } from './live-runtime-registry';
 
 export function stopMainChatGoalByUser(sessionId: string, reason = 'user-stopped'): MainChatGoalState | null {
   const next = updateMainChatGoal(sessionId, goal => goal && !['done', 'cleared'].includes(goal.status) ? {
@@ -1387,13 +1388,17 @@ export function recordActiveMainChatGoalsInterruptedForRestart(
   reason = 'gateway_restart',
 ): string[] {
   const checkpointed: string[] = [];
+  // A goal turn still running on a previous gateway is not interrupted by this restart.
+  const hostedElsewhere = new Set(listLiveRuntimes()
+    .filter((runtime) => Number(runtime.remoteHostPid || 0) > 0 && runtime.status === 'running')
+    .map((runtime) => String(runtime.sessionId || '')));
   // Shutdown only needs currently active goals. The summary index already
   // carries each current goal; loading up to 250 historical session files here
   // adds restart latency without contributing resumable work.
   for (const record of listMainChatGoalRecords({ includeHistory: false })) {
     if ((record as any)?.current === false || String(record?.status || '') !== 'active') continue;
     const sessionId = String(record?.sessionId || '').trim();
-    if (!sessionId) continue;
+    if (!sessionId || hostedElsewhere.has(sessionId)) continue;
     const next = recordMainChatGoalInterruptedForRestart(sessionId, reason);
     if (next?.status === 'restarting' && next.restartCheckpoint) {
       // gracefulRestart flushed the initiating session before shutdown began.

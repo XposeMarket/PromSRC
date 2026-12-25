@@ -60,6 +60,24 @@ Cascading restarts work: a replacement that restarts while a host is still
 draining hands its own runtimes to the next gateway, which re-adopts every live
 host from the manifests.
 
+## Queued restarts
+
+`gateway_restart` on a busy gateway queues the restart until the gateway is
+quiet. After 15 minutes without a quiet moment
+(`PROMETHEUS_RESTART_QUIET_WAIT_MS`, `0` waits for quiet forever) it runs as a
+warm handoff, but only if that carries every running turn. When it cannot (see
+below), the restart stays queued and nothing is interrupted; scheduled,
+heartbeat, Brain and timer runs stay held until it runs or is cancelled.
+
+- A queued restart interrupts no turn, not even one that called
+  `gateway_restart`. Each requesting chat gets one follow-up turn instead, held
+  back while that chat's turn still runs on the old gateway.
+- The request stays on disk until the restart is accepted. A failed attempt is
+  retried after another full wait if the gateway is still busy; a request
+  cancelled during the attempt stays cancelled.
+- A turn on a draining gateway that asks for a restart has the request queued on
+  the replacement.
+
 ## When the legacy restart is still used
 
 `planGatewayHandoff` falls back to interrupt-and-exit when:
@@ -99,8 +117,9 @@ host from the manifests.
   tool and is bounded by the drain deadline.
 - The host's turns may still call `send_telegram` etc. directly; only
   *polling* moves to the replacement.
-- A restart requested from a draining host is rejected with a clear error; the
-  replacement must issue it.
+- A restart requested from a draining host is passed to the replacement. Without
+  a launcher channel, or if the replacement does not answer within 5 seconds, it
+  fails with a clear error and must be requested from the replacement.
 
 ## Tests
 
