@@ -427,11 +427,11 @@ export async function main(argv) {
   if (args.shard) {
     const { index, count } = parseShard(args.shard);
     const shard = planShards(manifest, count)[index - 1];
-    // --print-setups lets the workflow prepare per-shard caches (e.g. the incremental backend build)
-    // only where a regression needs them, before any regression runs.
     entries = shard.entries;
     label = `shard ${index}/${count}`;
     const plan = skipPassed();
+    // --print-setups lets the workflow prepare per-shard caches (e.g. the incremental backend build)
+    // only where a regression needs them, before any regression runs.
     if (args['print-setups']) {
       // "none": nothing to run and nothing to build, so the workflow can skip installing.
       console.log(plan ? (plan.setups.join(',') || (entries.length ? '' : 'none')) : shard.setups.join(','));
