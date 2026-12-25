@@ -18,7 +18,6 @@ const VERSION = 1;
 const MAX_AGE_MS = 7 * 86_400_000; // dates, certificates and outside services drift
 const sha = (value) => createHash('sha1').update(value).digest('hex');
 const slash = (p) => p.replace(/\\/g, '/');
-const IGNORED_NAMES = new Set(['node_modules', 'dist', 'generated', '.git', '.pr', '.prometheus']);
 
 /** Git blob id of the file as it is on disk, line endings normalized like core.autocrlf. */
 export function blobId(file, { raw = false } = {}) {
@@ -70,9 +69,10 @@ export function snapshot(root) {
   const names = (prefix) => cached(`N${prefix}`, () => sha([...files.keys()].filter((rel) => rel.startsWith(`${prefix}/`)).sort().join('\n')));
   return {
     root, files, scripts, tree, names, packageName: pkg.name,
-    file: (rel) => files.get(rel) ?? cached(`F${rel}`, () => blobId(path.join(root, rel))),
-    kind: (rel) => (files.has(rel) ? 'file' : cached(`K${rel}`, () => { try { return fs.statSync(path.join(root, rel)).isDirectory() ? 'dir' : 'file'; } catch { return 'absent'; } })),
-    list: (rel) => cached(`D${rel}`, () => { if (children(rel)) return sha([...children(rel)].sort().join('\n')); try { return sha(fs.readdirSync(path.join(root, rel)).filter((name) => !IGNORED_NAMES.has(name)).sort().join('\n')); } catch { return 'absent'; } }),
+    // Only what a fresh checkout has: a path git ignores is state left by an earlier run, so it is absent.
+    file: (rel) => files.get(rel) ?? (children(rel) ? 'dir' : 'absent'),
+    kind: (rel) => (files.has(rel) ? 'file' : children(rel) ? 'dir' : 'absent'),
+    list: (rel) => cached(`D${rel}`, () => (children(rel) ? sha([...children(rel)].sort().join('\n')) : 'absent')),
     env: sha(JSON.stringify([VERSION, process.version, process.platform, process.arch, process.env.ImageOS, files.get('package-lock.json'), files.get('tsconfig.json'), packageFields, tree('scripts/ci/passes'), files.get('scripts/ci/run-regressions.mjs'), files.get('.github/workflows/pr-regression.yml')])),
   };
 }
@@ -133,9 +133,9 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
     }
     if (`${lower}/` === rootKey) { if (kind === 'D' || kind === 'T') inputs[kind].add(''); return true; }
     if (!lower.startsWith(rootKey)) {
-      // Outside the checkout: programs, dependencies and temp files are not inputs; user files are.
+      // Outside the checkout: programs, dependencies and temp files and app data are not inputs; other user files are.
       if (temps.some((t) => lower.startsWith(t)) || /\/node_modules(?:\/|$)|\/program files|\/windows\/|\/appdata\/(?:local|roaming\/npm)\/|\/\.npm|\/nul$|^\/\/|\/scripts\/ci\/passes\//.test(lower)) return true;
-      if (kind === 'R' && /^(?:[a-z]:\/users|\/home|\/etc)\//.test(lower)) inputs.O.add(full);
+      if (kind === 'R' && /^(?:[a-z]:\/users|\/home|\/etc)\//.test(lower) && !/\/\.prometheus\//.test(lower)) inputs.O.add(full);
       return true;
     }
     let rel = full.slice(rootKey.length).replace(/\/+$/, '');
