@@ -25,7 +25,7 @@ on:
       - 'scripts/test-storage-layout-electron-contract.mjs'
       - '.github/workflows/storage-layout-contract.yml'
   push:
-    branches: [main]
+    branches: [main, exp/ci-95-main]
     paths:
       - 'src/runtime/storage-layout.ts'
       - 'src/runtime/storage-layout.regression.ts'

@@ -135,7 +135,7 @@ try {
   assert.equal(readers.length, 1);
   assert.ok(uses(readers[0], 'actions/cache/restore'));
   assert.match(readers[0].if, /^github\.event_name == 'pull_request' && !inputs\.ref && !contains\(/);
-  const onMain = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  const onMain = "github.event_name == 'push' && github.ref == 'refs/heads/exp/ci-95-main'";
   assert.equal(steps.find((step) => uses(step, 'actions/upload-artifact')).if, onMain);
   assert.equal(jobs['store-passes'].if, onMain);
   assert.deepEqual([].concat(jobs['store-passes'].needs), ['regressions'], 'only a fully green push is stored');
