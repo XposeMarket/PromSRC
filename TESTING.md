@@ -58,8 +58,8 @@ skips a command only when all of those are unchanged since that pass, and its np
 `package-lock.json`, `package.json` (other than scripts), `tsconfig.json`, Node version,
 runner image, the CI runner and the workflow are too. A command that uses something that
 cannot be observed (git, a shell tool, a bundler) depends on every file. No record, an
-unreadable one or one older than a week means the regression runs. A changed `src/` or
-`web-ui/` is always built, so the type-check always runs on it. Each shard's log lists what
+unreadable one or one older than a week means the regression runs. The backend
+and web builds run again when any file they read changed, so the type-check always runs on it. Each shard's log lists what
 it reused and why the rest ran.
 
 Only pushes to `main` store a record; GitHub does not let a pull request write a cache that
