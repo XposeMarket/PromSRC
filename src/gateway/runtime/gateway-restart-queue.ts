@@ -453,7 +453,11 @@ export function scheduleQueuedRestartContinuations(
   const queued = new Map<string, PendingWakeup>();
   for (const wake of readPendingWakeups()) queued.set(wake.key, wake);
   for (const job of jobs) {
-    if (!queued.has(job.key)) queued.set(job.key, { key: job.key, sessionId: job.sessionId, instruction: job.instruction, createdAt: now, attempts: 0 });
+    // Keep only the newest request per chat, or a retry after a failed timer delivers both.
+    const keys = [...queued.keys()];
+    if (keys.some((key) => restartFollowUpCovers(key, job.key))) continue;
+    for (const key of keys) if (restartFollowUpCovers(job.key, key)) queued.delete(key);
+    queued.set(job.key, { key: job.key, sessionId: job.sessionId, instruction: job.instruction, createdAt: now, attempts: 0 });
   }
   if (!queued.size) return 0;
   let created = 0;

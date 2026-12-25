@@ -183,6 +183,29 @@ for (const order of [['runner', 'boot'], ['boot', 'runner']]) {
   assert.equal(readPendingGatewayRestart(), null);
 }
 
+// 6b2b. The newer request's timer keeps failing: only that request stays pending, and it is delivered once.
+{
+  timers.length = 0;
+  queueGatewayRestart({ ctx: baseCtx as any, requester: asks(1, 'verify A') });
+  const attempt = readPendingGatewayRestart()!;
+  const captured: any = { ...baseCtx, queuedRestart: { id: attempt.id, requestedAt: 0, requesters: attempt.requesters } };
+  queueGatewayRestart({ ctx: baseCtx as any, requester: asks(2, 'verify B') });
+  fs.writeFileSync(file, JSON.stringify({ ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1 }));
+  setGatewayRestartQueueStateDir(() => dir);
+  let failures = 2;
+  const flaky = { ...versioned, createTimer: (input: any) => {
+    if (/verify B/.test(input.instruction) && failures-- > 0) throw new Error('timer store busy');
+    return timerDeps.createTimer(input);
+  } };
+  scheduleQueuedRestartContinuations(null, flaky);
+  scheduleQueuedRestartContinuations(captured, flaky);
+  assert.equal(timers.length, 0, 'the older request is not delivered on its own');
+  scheduleQueuedRestartContinuations(null, flaky);
+  assert.equal(timers.length, 1);
+  assert.match(timers[0].instruction, /verify B/);
+  assert.deepEqual(readPendingWakeups(), []);
+}
+
 // 6b3. A request that reaches the new gateway before its boot pass keeps the previous gateway's requesters.
 for (const ranAsQueued of [undefined, true]) {
   timers.length = 0;
