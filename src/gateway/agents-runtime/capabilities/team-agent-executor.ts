@@ -146,6 +146,7 @@ const VALID_AGENT_MODEL_TYPES = [
   'coordinator',
   'background_spawn',
   'goal_compactor',
+  'goal_verifier',
 ];
 
 function resolveGatewayAddress(): { host: string; port: number } {
@@ -1745,8 +1746,8 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
             if (!VALID_AGENT_MODEL_TYPES.includes(agentType)) {
               return { name, args, result: `ERROR: Invalid agent_type "${agentType}". Valid values: ${VALID_AGENT_MODEL_TYPES.join(', ')}`, error: true };
             }
-            const isGoalSupportRoute = agentType === 'goal_compactor';
-            const goalPrefix = 'compaction';
+            const isGoalSupportRoute = agentType === 'goal_compactor' || agentType === 'goal_verifier';
+            const goalPrefix = agentType === 'goal_verifier' ? 'verifier' : 'compaction';
             const endpoint = isGoalSupportRoute ? '/api/settings/session' : '/api/settings/agent-model-defaults';
             const payload = isGoalSupportRoute
               ? { mainChatGoals: {
@@ -1805,6 +1806,12 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
                 model: cfg.session?.mainChatGoals?.compactionModel || null,
                 reasoning_effort: cfg.session?.mainChatGoals?.compactionReasoning || null,
                 fallback: 'current_primary',
+              },
+              verifier: {
+                enabled: cfg.session?.mainChatGoals?.completionVerificationEnabled !== false,
+                model: cfg.session?.mainChatGoals?.verifierModel || null,
+                reasoning_effort: cfg.session?.mainChatGoals?.verifierReasoning || null,
+                fallback: 'chat_model',
               },
             },
             individual_agent_overrides: agents,

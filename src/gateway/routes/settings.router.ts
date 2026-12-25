@@ -666,6 +666,7 @@ router.delete('/api/installed-apps/aliases', async (req, res) => {
 });
 
 // ─── Model / Ollama Settings API ──────────────────────────────────────────────────
+import { MAIN_CHAT_GOAL_ROUTING_DEFAULTS, mergeMainChatGoalRouting } from './settings-goal-routing';
 
 function getSessionDefaults() {
   return {
@@ -680,29 +681,7 @@ function getSessionDefaults() {
     rollingCompactionModel: '',
     autoSettleAfterDays: 0,
     autoSettleAfterMs: 0,
-    mainChatGoals: {
-      compactionModel: '',
-      compactionReasoning: '',
-    },
-  };
-}
-
-function normalizeAuxReasoning(value: unknown): string {
-  const effort = String(value || '').trim().toLowerCase();
-  if (effort === 'none' || effort === 'minimal') return 'low';
-  return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort) ? effort : '';
-}
-
-function mergeMainChatGoalRouting(incoming: any, existing: any): Record<string, any> {
-  const source = incoming && typeof incoming === 'object' ? incoming : {};
-  const current = existing && typeof existing === 'object' ? existing : {};
-  const currentWithoutLegacyJudge = { ...current };
-  delete currentWithoutLegacyJudge.judgeModel;
-  delete currentWithoutLegacyJudge.judgeReasoning;
-  return {
-    ...currentWithoutLegacyJudge,
-    compactionModel: String(source.compactionModel ?? current.compactionModel ?? '').trim(),
-    compactionReasoning: normalizeAuxReasoning(source.compactionReasoning ?? current.compactionReasoning),
+    mainChatGoals: { ...MAIN_CHAT_GOAL_ROUTING_DEFAULTS },
   };
 }
 
