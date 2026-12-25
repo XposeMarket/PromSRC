@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { getLastAssistantModel, normalizeSessionModelRef, SESSION_LAST_MODEL_VERSION } from './session-last-model';
+import { getLastAssistantModel, normalizeSessionModelRef, SESSION_LAST_MODEL_VERSION, withPendingSessionModel } from './session-last-model';
 import { mergeHistoryWithExistingMessageMetadata } from './history-reconciliation';
 import { slimSessionList } from './routes/perf-projections';
 
@@ -61,6 +61,22 @@ const merged = mergeHistoryWithExistingMessageMetadata(
 assert.deepEqual(getLastAssistantModel(merged), { providerId: 'anthropic', model: 'claude-opus-5-5' },
   'mobile history sync preserves turnProviderUsage on the merged assistant row');
 console.log('PASS lastModel survives mobile history sync (processEntries fallback + merge preserves usage)');
+
+// A new chat shows its provider logo while the first reply is still running.
+const turnModel = { providerId: 'anthropic', model: 'claude-opus-5-6' };
+const pending = (row: any) => (withPendingSessionModel(row, () => turnModel) as any)?.lastModel;
+assert.deepEqual(pending({ id: 'mobile_new', channel: 'mobile', lastModel: null }), turnModel, 'new chat uses the model its first turn runs on');
+assert.deepEqual(pending({ id: 'a', channel: 'web', lastModel: { providerId: 'xai', model: 'grok-4.3' } }), { providerId: 'xai', model: 'grok-4.3' }, 'answered chat keeps its own model');
+assert.equal(pending({ id: 'a', channel: 'web', lastModel: null, lastAssistantAt: 5 }), null, 'old chat with an unknown model never takes the default');
+for (const row of [
+  { id: 'cron_1', channel: 'system' }, { id: 'subagent_chat_x', channel: 'web' }, { id: 'voice_room_1', channel: 'voice_room' },
+  { id: 'i', channel: 'web', externalImport: {} }, { id: 'e', channel: 'web', externalAgent: {} },
+]) assert.equal(pending(row), undefined, `${row.id} does not run on the Main Chat route`);
+assert.equal(withPendingSessionModel(null, () => turnModel), null);
+assert.equal((withPendingSessionModel({ id: 'a', channel: 'web' }, () => { throw new Error('bad config'); }) as any).lastModel, undefined, 'a route error never breaks the list');
+for (const file of ['chat/sessions.ts', 'pairing.router.ts', 'projects.router.ts']) {
+  assert.match(readFileSync(path.join(__dirname, 'routes', file), 'utf8'), /withPendingChatModel\(/, `${file} rows carry the pending model`);
+}
 
 // Desktop sidebar parity: the priority-chat provider logo must read the same server
 // lastModel as mobile before falling back to the configured (global) provider.

@@ -2,6 +2,7 @@ import { getConfig } from '../../config/config';
 import { isKnownProviderId } from '../../providers/provider-registry.js';
 import { normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
 import { getChatModelRoute, setChatModelRoute, type ChatModelRoute } from '../session';
+import { withPendingSessionModel } from '../session-last-model';
 import { captureTurnRouteSnapshot, type ResolvedTurnRouteSource, type TurnRouteSnapshot } from './turn-route-snapshot';
 
 export type ChatModelRouteState = {
@@ -61,6 +62,11 @@ export function resolveChatModelRouteSource(sessionId: string): { source: Resolv
     state.error = `The saved account "${override.accountId}" is unavailable for this chat. Reconnect it, choose another account, or use Main Chat default.`;
   }
   return { source, state };
+}
+
+/** Chat list row whose provider logo is right before the first reply arrives. */
+export function withPendingChatModel<T>(row: T): T {
+  return withPendingSessionModel(row, (sessionId) => resolveChatModelRouteSource(sessionId).state.effective);
 }
 
 export function captureChatTurnRouteSnapshot(sessionId: string): { snapshot: TurnRouteSnapshot; state: ChatModelRouteState } {

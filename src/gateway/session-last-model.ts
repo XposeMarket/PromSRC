@@ -24,6 +24,27 @@ export function normalizeSessionModelRef(input: unknown): SessionModelRef | null
   return providerId || model ? { providerId, model } : null;
 }
 
+const PENDING_MODEL_CHANNELS = new Set(['web', 'mobile', 'terminal', 'telegram', 'discord', 'whatsapp']);
+
+/**
+ * A chat with no reply yet has no lastModel, so list rows show the model its
+ * first turn uses. Never applied once a reply exists: an old chat whose model is
+ * unknown must not take the current default's logo. Automations, agent chats,
+ * imports, external agents and voice rooms do not run on the Main Chat route.
+ */
+export function withPendingSessionModel<T>(row: T, resolveModel: (sessionId: string) => SessionModelRef): T {
+  const session = row as any;
+  const id = String(session?.id || '');
+  if (!id || session.lastModel || session.lastAssistantAt || session.externalImport || session.externalAgent
+    || !PENDING_MODEL_CHANNELS.has(session.channel) || /^subagent_chat_/i.test(id)) return row;
+  try {
+    const lastModel = normalizeSessionModelRef(resolveModel(id));
+    return lastModel?.providerId ? { ...session, lastModel } : row;
+  } catch {
+    return row;
+  }
+}
+
 /** Newest model stream event recorded in an assistant row's process trace. */
 function modelFromProcessEntries(entries: unknown): SessionModelRef | null {
   if (!Array.isArray(entries)) return null;
