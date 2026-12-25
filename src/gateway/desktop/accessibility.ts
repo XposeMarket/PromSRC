@@ -79,6 +79,7 @@ import {
   isDesktopCancellationError,
   throwIfDesktopCancelled,
 } from '../desktop-cancellation.js';
+import { buildUiActionIntent } from '../final-action-gate.js';
 import { captureAllMonitorBuffers, resolveDesktopCaptureBackend, desktopFailure, windowIdForHandle, parseWindowId, createDesktopWindowToken, parseDesktopWindowToken, appIdForProcess, appIdForWindow, launchIdentityForWindow, toDesktopWindowState, desktopListWindowStates, resolveCanonicalWindow } from './window-core.js';
 import type { DesktopContextGathered, DesktopCaptureBackend, DesktopWindowState, DesktopFailureCode, DesktopAppState, DesktopWindowTokenParts, DesktopWindowSelector } from './window-core.js';
 import { execFileAsync, parseDesktopScreenshotToolArgs, parseDesktopPointerMonitorArgs, sessions, sessionHistory, DESKTOP_PACKET_TTL_MS, DESKTOP_SESSION_CACHE_LIMIT, DESKTOP_SCREENSHOT_FRESH_MS, desktopPacketIndex, desktopActionVersion, desktopWindowGenerations, DESKTOP_CONTEXT_CACHE_MS, desktopContextCache, markDesktopPerformance, DESKTOP_WINDOW_FRAME_CACHE_MS, desktopWindowFrameCache, desktopWindowGenerationKey, getDesktopWindowGeneration, getDesktopWindowGenerationByKey, markDesktopWindowChanged, makeDesktopScreenshotId, pruneDesktopPacketIndex, registerDesktopPacket, pruneDesktopSessionCaches, markDesktopStateChanged, validateDesktopPacketGeneration, desktopPacketAgeMs, describeFreshScreenshotRequirement, describeStaleScreenshotRequirement, describeDesktopWindowBounds, pointInsideDesktopWindow, sameDesktopWindowHandle, _activeRecordingName, _recordingBuffer, _recordingStartTime, _macros, _macroRecord, clampInt, OCR_CHILD_SCRIPT, PLATFORM, getPlatformUnsupportedMessage, DELEGATE_TO_BACKEND, ensureWindows, getDesktopPlatformStatus, captureScreenshotMacOS, captureScreenshotLinux, psSingleQuote, runPowerShell, desktopPowerShellWarmupScheduled, scheduleDesktopPowerShellWarmup, win32HelperAtLeast, runPowerShellSpawned, parseJsonMaybe, normalizeWindows, PS_WINAPI_HEADER, PS_INPUTAPI_HEADER, PS_DPI_AWARE_HEADER } from './state.js';
@@ -546,6 +547,7 @@ export function renderDesktopAccessibilityPage(
           role: node.role,
           name: node.name,
           automation_id: node.automationId,
+          runtime_id: node.runtimeId,
           class_name: node.className,
           enabled: node.enabled,
           focused: node.focused,
@@ -803,6 +805,40 @@ export function selectDesktopAccessibilityTarget(
 }
 
 
+/**
+ * Every label a person would read on the resolved control: its own name and id,
+ * the button/row that contains it, and text inside it. Text areas and layout
+ * containers contribute only their own name, never the content they hold.
+ */
+export function desktopAccessibilityTargetIntent(nodes: DesktopAccessibilityNode[], target: DesktopAccessibilityNode): string {
+  const labels = [target.name, target.automationId];
+  const byIndex = new Map(nodes.map((node) => [node.index, node]));
+  const seen = new Set([target.index]);
+  const isControl = (role: string) => /button|link|item|checkbox/i.test(role);
+  // A label inside a button clicks that button, so its sibling labels count too.
+  let control = isControl(target.role) ? target : undefined;
+  for (let up = target.parentIndex; up != null && !seen.has(up);) {
+    seen.add(up);
+    const parent = byIndex.get(up);
+    if (!parent) break;
+    if (isControl(parent.role)) {
+      labels.push(parent.name, parent.automationId);
+      control ??= parent;
+    }
+    up = parent.parentIndex;
+  }
+  if (control || !/^(window|pane|document|edit|list|tree|table|datagrid|group|tab|menu|menubar|toolbar)$/i.test(target.role)) {
+    const inside = new Set([(control || target).index]);
+    for (const node of nodes) {
+      if (node.parentIndex == null || !inside.has(node.parentIndex)) continue;
+      inside.add(node.index);
+      labels.push(node.name);
+    }
+  }
+  return buildUiActionIntent(labels);
+}
+
+
 /** Atomic semantic helper: capture, locate, act, and return a compact result in one call. */
 export async function desktopAccessibilityFindAndAct(input: {
   selector: DesktopWindowSelector;
@@ -814,6 +850,7 @@ export async function desktopAccessibilityFindAndAct(input: {
   value?: string;
   signal?: AbortSignal;
   sessionId?: string;
+  guardTarget?: (intent: string) => string | undefined;
 }): Promise<string> {
   const captured = await captureDesktopAccessibilitySnapshot(input.selector, 8, 800, input.signal, input.sessionId);
   if (!captured.ok) return captured.result;
@@ -821,6 +858,8 @@ export async function desktopAccessibilityFindAndAct(input: {
   const selected = selectDesktopAccessibilityTarget(snapshot.nodes, input);
   if (!selected.ok) return selected.result;
   const target = selected.target;
+  const refusal = input.guardTarget?.(desktopAccessibilityTargetIntent(snapshot.nodes, target));
+  if (refusal) return `ERROR: ${refusal}`;
   if (input.action === 'invoke' && !target.patterns.includes('invoke')) {
     const bounds = target.bounds;
     if (bounds && bounds.width > 0 && bounds.height > 0) {
@@ -844,6 +883,8 @@ export async function desktopAccessibilityAction(input: {
   signal?: AbortSignal;
   /** Calling session; must match the session that captured state_id. */
   sessionId?: string;
+  /** Sequence-only: refuse consequential controls by their real labels. */
+  guardTarget?: (intent: string) => string | undefined;
 }): Promise<string> {
   throwIfDesktopCancelled(input.signal);
   const stateId = String(input.state_id || '').trim();
@@ -860,6 +901,9 @@ export async function desktopAccessibilityAction(input: {
   if (action === 'set_value' && input.value == null) {
     return desktopFailure('INVALID_ARGUMENT', 'set_value requires value.', { element_id: elementId });
   }
+
+  const refusal = input.guardTarget?.(desktopAccessibilityTargetIntent(state.nodes, node));
+  if (refusal) return `ERROR: ${refusal}`;
 
   const live = await resolveCanonicalWindow({ window_token: state.windowToken });
   if (!live.ok) return desktopFailure(live.code, live.message, { state_id: stateId, window_token: state.windowToken });
