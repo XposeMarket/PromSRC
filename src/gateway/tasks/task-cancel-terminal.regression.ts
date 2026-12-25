@@ -99,6 +99,61 @@ async function main() {
   assert.equal(runPauseAfter.status, 'paused', 'running pause ends paused');
   assert.equal(runPauseAfter.pauseReason, 'user_pause', 'running pause stays resumable');
 
+  // 6b) A pause cuts the reply off, so the round ends empty. That used to mark the task and
+  //     its proposal failed. A task that pauses itself with a note is asking the user.
+  const proposals: typeof import('../proposals/proposal-store') = require('../proposals/proposal-store');
+  const runEmpty = async (title: string, control: (id: string) => Promise<unknown>) => {
+    const proposal = proposals.createProposal({ type: 'general', priority: 'medium', title, summary: 's', details: 'd', affectedFiles: [], requiresBuild: false } as any);
+    proposals.approveProposal(proposal.id);
+    const task = makeTask(title);
+    task.sessionId = `proposal_${proposal.id}`;
+    task.proposalExecution = { proposalId: proposal.id, mode: 'action', buildRequired: false } as any;
+    taskStore.saveTask(task);
+    proposals.markProposalExecuting(proposal.id, task.id);
+    const runner = new BackgroundTaskRunner(task.id, (async () => { await control(task.id); return { type: 'text', text: '' } as any; }) as any, () => {}, null);
+    (runner as any)._preparePauseRecoveryMessage = async () => '';
+    (runner as any)._deliverToChannel = async () => {};
+    await runner.start();
+    return { task: taskStore.loadTask(task.id)!, proposal: () => proposals.loadProposal(proposal.id)! };
+  };
+  const asked = await runEmpty('asks the user', (id) => router.handleTaskControlAction(`task_${id}`, { action: 'pause', task_id: id, note: 'Lock the plan before I build.' }));
+  assert.equal(asked.task.status, 'awaiting_user_input');
+  assert.equal(asked.task.pendingClarificationQuestion, 'Lock the plan before I build.');
+  assert.equal(asked.proposal().status, 'executing', 'a paused proposal is not failed');
+  const userPaused = await runEmpty('user pause', (id) => router.handleTaskControlAction('another_chat', { action: 'pause', task_id: id, note: 'hold on' }));
+  assert.equal(userPaused.task.status, 'paused');
+  assert.equal(userPaused.task.pauseReason, 'user_pause');
+  const cancelled = await runEmpty('cancelled empty', (id) => router.handleTaskControlAction('another_chat', { action: 'cancel', task_id: id, confirm: true, note: 'no' }));
+  assert.equal(cancelled.task.status, 'failed');
+  assert.equal(cancelled.task.finalSummary, 'Cancelled via task_control: no');
+  assert.equal(cancelled.proposal().status, 'failed');
+  proposals.reopenFailedProposal(cancelled.proposal().id, 'someone_else');
+  assert.equal(cancelled.proposal().status, 'failed', 'only its own task reopens a proposal');
+  proposals.reopenFailedProposal(cancelled.proposal().id, cancelled.task.id);
+  assert.equal(cancelled.proposal().status, 'executing');
+  // The Restart button on desktop and mobile goes through HTTP and reopens only its own proposal.
+  const tasksRouter: typeof import('../routes/tasks.router') = require('../routes/tasks.router');
+  let finishRun!: () => void;
+  const running = new Promise<void>((resolve) => { finishRun = resolve; });
+  tasksRouter.initTasksRouter({ handleChat: async () => { await running; return { type: 'text', text: '' }; }, makeBroadcastForTask: () => () => {}, telegramChannel: null } as any);
+  const restartRoute = (tasksRouter.router as any).stack.find((layer: any) => layer.route?.path === '/api/bg-tasks/:id/restart').route.stack.at(-1).handle;
+  const restart = (id: string) => { let body: any; restartRoute({ params: { id }, body: {} }, { status() { return this; }, json(value: any) { body = value; } }); return body; };
+  const owned = await runEmpty('restart over http', async () => {});
+  assert.equal(owned.proposal().status, 'failed');
+  const stranger = makeTask('unrelated task');
+  stranger.proposalExecution = { proposalId: owned.proposal().id, mode: 'action', buildRequired: false } as any;
+  taskStore.saveTask(stranger);
+  taskStore.updateTaskStatus(stranger.id, 'failed');
+  assert.equal(restart(stranger.id).success, true);
+  assert.equal(owned.proposal().status, 'failed', 'another task cannot reopen it');
+  assert.equal(restart(owned.task.id).success, true);
+  assert.equal(owned.proposal().status, 'executing');
+  proposals.markProposalExecuted(owned.proposal().id, 'done after restart');
+  assert.equal(owned.proposal().status, 'executed');
+  for (const id of [stranger.id, owned.task.id]) await router.handleTaskControlAction('another_chat', { action: 'cancel', task_id: id, confirm: true });
+  finishRun();
+  assert.equal((await runEmpty('really empty', async () => {})).proposal().status, 'failed', 'a genuinely empty reply still fails');
+
   // 7) No automatic resurrection. A cancelled task is `failed`, so (like any failed task)
   //    findBlockedTaskForSession may surface it as blocked/attention context. That lookup
   //    is read-only: the task stays failed with no runner until the user explicitly
