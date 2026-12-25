@@ -999,6 +999,16 @@
       "seconds": 2
     },
     {
+      "name": "Verify rg path expansion and literal Windows commands",
+      "run": "npx tsx src/gateway/process/literal-command.regression.ts",
+      "seconds": 2
+    },
+    {
+      "name": "Verify agent-failure eval graders",
+      "run": "node evals/failures/selftest.mjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify run_js returns the last expression value for multi-statement scripts",
       "run": "npx tsx src/gateway/browser/run-js-script-value.regression.ts",
       "seconds": 1

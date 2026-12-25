@@ -45,7 +45,7 @@ export function summarize(rows) {
   }
   return result;
 }
-export async function runTurn({ gateway, sessionId, message, timeoutMs, api, fetchImpl = fetch, pollMs = 500 }) {
+export async function runTurn({ gateway, sessionId, message, timeoutMs, api, fetchImpl = fetch, pollMs = 500, onEvent }) {
   const controller = new AbortController();
   let error = '', text = '', traceId = '', doneSeen = false, polling = false, pollError = '';
   const toolResults = [];
@@ -69,6 +69,9 @@ export async function runTurn({ gateway, sessionId, message, timeoutMs, api, fet
     if (!res.ok || !res.body) throw new Error(`chat_http_${res.status}`);
     traceId = res.headers.get('x-prometheus-trace-id') || '';
     const parser = sseParser(ev => {
+      // A caller can watch the stream and end the turn early by returning a reason.
+      const stopReason = onEvent?.(ev);
+      if (stopReason) abort(stopReason);
       if (ev.type === 'tool_result') toolResults.push({ name: String(ev.action || ev.name || ''), error: ev.error === true });
       if (ev.type === 'token') text += String(ev.text || '');
       if (ev.type === 'done') { doneSeen = true; text = String(ev.reply || ev.text || text); }

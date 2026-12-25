@@ -388,7 +388,11 @@ export function isWorkspacePrometheusSourceCopyPath(rawPath: unknown): boolean {
 export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, workspacePath = ''): { name: string; args: any; error?: string } | null {
   if (!/^workspace_(read|edit|run|git|safety|code_nav)$/.test(name)) return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
-  const action = String(args.action || '').trim().toLowerCase();
+  let action = String(args.action || '').trim().toLowerCase();
+  // A command with no action can only mean run. Anything naming an existing process stays an error:
+  // wait and kill are not interchangeable.
+  if (!action && args.action == null && name === 'workspace_run' && !args.runId && !args.process_id
+    && [args.command, args.program, args.search?.text].some((v) => typeof v === 'string' && v.trim())) action = 'run';
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
 

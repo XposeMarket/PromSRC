@@ -31,7 +31,7 @@ import { normalizeManifestToolCategory } from '../../../../runtime/tool-category
 import { getWorkspaceToolMode } from '../../../../runtime/workspace-tool-mode';
 import { buildOperatingInstructions } from '../../../../runtime/operating-instructions';
 import { buildExecutionModeRules, buildResponseStyleRule } from '../../../../runtime/role-instructions';
-import { digestCanonicalToolArgs, digestPollResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs } from '../../../chat/tool-loop-identity';
+import { digestCanonicalToolArgs, digestPollResult, digestRepeatResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs, REPEAT_PROGRESS_LIMIT, repeatsCountByResult } from '../../../chat/tool-loop-identity';
 import { assembleCacheAwareSystemPrompt } from '../../../prompt-cache';
 import { runWithContextBuildPermit } from '../../../chat/context-build-limiter';
 import { getConfig } from '../../../../config/config';
@@ -1973,7 +1973,8 @@ export async function handleChatUntraced(
   const seenToolCalls = new Map<string, number>();
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
-    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args);
+    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args)
+    || loopContinueAllowed.has(`${name}:${hashArgs(args)}`);
   // Only list_files is safe to replay from cache — read_file must always re-execute
   // because a write tool (replace_lines, edit, write_file, etc.) may have changed
   // the file between the first read and the verification read.
@@ -2009,16 +2010,30 @@ export async function handleChatUntraced(
   const recentToolCalls: Array<{ name: string; argsDigest: string }> = [];
   const hashArgs = (args: any): string => digestCanonicalToolArgs(args);
   const pollStaleCounts = new Map<string, number>();
-  const pollLastResultDigest = new Map<string, string>();
-  const notePollResult = (toolName: string, args: any, resultText: unknown): void => {
-    if (!isPollingToolCall(toolName, args)) return;
-    const sig = `${toolName}:${hashArgs(args)}`;
-    const digest = digestPollResult(resultText);
-    if (pollLastResultDigest.get(sig) === digest) {
-      pollStaleCounts.set(sig, (pollStaleCounts.get(sig) ?? 0) + 1);
-    } else {
-      pollLastResultDigest.set(sig, digest);
-      pollStaleCounts.set(sig, 0);
+  const lastResultDigest = new Map<string, string>();
+  const repeatRuns = new Map<string, number>();
+  const forgetLoopCalls = (toolName: string, argsDigest: string): void => {
+    for (let i = recentToolCalls.length - 1; i >= 0; i--) {
+      if (recentToolCalls[i].name === toolName && recentToolCalls[i].argsDigest === argsDigest) recentToolCalls.splice(i, 1);
+    }
+  };
+  const noteRepeatableResult = (toolName: string, args: any, resultText: unknown): void => {
+    const polling = isPollingToolCall(toolName, args);
+    if (!polling && !repeatsCountByResult(toolName, args)) return;
+    const argsDigest = hashArgs(args);
+    const sig = `${toolName}:${argsDigest}`;
+    const digest = polling ? digestPollResult(resultText) : digestRepeatResult(resultText);
+    const changed = lastResultDigest.get(sig) !== digest;
+    lastResultDigest.set(sig, digest);
+    const runs = (repeatRuns.get(sig) ?? 0) + 1;
+    repeatRuns.set(sig, runs);
+    if (polling) {
+      pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
+    } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
+      // This call is the first with the new result; earlier repeats no longer count.
+      seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
+      forgetLoopCalls(toolName, argsDigest);
+      recordLoopCall(recentToolCalls, toolName, argsDigest);
     }
   };
   // Read-only evaluation against `recent` (the live window or a preflight copy).
@@ -5461,12 +5476,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           loopGateToolActive = false;
           loopWarnNudged.delete(targetSig);
           loopBlockNudged.delete(targetSig);
-          const argsDigest = hashArgs(targetArgs);
-          for (let i = recentToolCalls.length - 1; i >= 0; i--) {
-            if (recentToolCalls[i]?.name === targetToolName && recentToolCalls[i]?.argsDigest === argsDigest) {
-              recentToolCalls.splice(i, 1);
-            }
-          }
+          forgetLoopCalls(targetToolName, hashArgs(targetArgs));
         }
         const gateResult: ToolResult = makeInstrumentedToolResult(toolName, toolArgs, resultText, !ok);
         allToolResults.push(gateResult);
@@ -5698,7 +5708,7 @@ Do not produce prose. Use the canonical thread tool now.` });
             tool_call_id: toolCallId || undefined,
             content: toolName === 'declare_plan'
               ? 'Plan already declared for this turn. Do not call declare_plan again. Continue the current incomplete step, then call complete_plan_step with concrete evidence when that step is actually done.'
-              : `Already ran this exact call ${callCount} times. Use the previous result and move on.`,
+              : `Not run: this exact call already ran ${repeatRuns.get(`${toolName}:${hashArgs(toolArgs)}`) ?? 'several'} times. Use the previous result, or if the task really needs it again, call tool_loop_continue with the same tool_name and args, then retry.`,
           });
           continue;
         }
@@ -6158,7 +6168,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 	      const preObservationContext = await captureObservationPreContext(toolName, toolArgs);
 	      if (!parallelToolResults.has(call)) await runLazyParallelGroupFor(call);
 	      const toolResult = parallelToolResults.get(call) || await executeToolWithTelemetry(toolName, toolArgs, toolCallId);
-      notePollResult(toolName, toolArgs, toolResult?.result);
+      noteRepeatableResult(toolName, toolArgs, toolResult?.result);
       if (canReplayReadOnlyCall(toolName)) cachedReadOnlyToolResults.set(callKey, toolResult);
       // After any write tool, invalidate cached reads for that file so a
       // subsequent read_file gets fresh content instead of the stale cached version.
