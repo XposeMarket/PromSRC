@@ -67,8 +67,9 @@ export function snapshot(root) {
     for (const [rel, id] of [...files].sort((a, b) => (a[0] < b[0] ? -1 : 1))) if (!prefix || rel === prefix || rel.startsWith(`${prefix}/`)) hash.update(`${rel}\0${id}\0`);
     return hash.digest('hex');
   });
+  const names = (prefix) => cached(`N${prefix}`, () => sha([...files.keys()].filter((rel) => rel.startsWith(`${prefix}/`)).sort().join('\n')));
   return {
-    root, files, scripts, tree,
+    root, files, scripts, tree, names, packageName: pkg.name,
     file: (rel) => files.get(rel) ?? cached(`F${rel}`, () => blobId(path.join(root, rel))),
     kind: (rel) => (files.has(rel) ? 'file' : cached(`K${rel}`, () => { try { return fs.statSync(path.join(root, rel)).isDirectory() ? 'dir' : 'file'; } catch { return 'absent'; } })),
     list: (rel) => cached(`D${rel}`, () => { if (children(rel)) return sha([...children(rel)].sort().join('\n')); try { return sha(fs.readdirSync(path.join(root, rel)).filter((name) => !IGNORED_NAMES.has(name)).sort().join('\n')); } catch { return 'absent'; } }),
@@ -115,15 +116,21 @@ function onlyNode(args) {
  * nobody rebuilt may have read an old one, so it says nothing about today's sources.
  */
 export function readObservation(dir, snap, { fresh = [] } = {}) {
-  const inputs = { F: new Set(), K: new Set(), D: new Set(), T: new Set(), O: new Set() };
+  const inputs = { F: new Set(), K: new Set(), D: new Set(), T: new Set(), O: new Set(), N: new Set() };
   const programs = [];
   let started = false;
   const rootKey = `${slash(snap.root).toLowerCase()}/`;
   const temps = [os.tmpdir(), fs.realpathSync.native(os.tmpdir()), dir].map((p) => `${slash(p).toLowerCase()}/`);
   const byLower = new Map([...snap.files.keys()].map((rel) => [rel.toLowerCase(), rel]));
   const add = (kind, file) => {
-    const full = slash(file);
-    const lower = full.toLowerCase();
+    let full = slash(file);
+    let lower = full.toLowerCase();
+    // A packed and installed copy of this repository: its files are this checkout's files.
+    const installed = snap.packageName && !lower.startsWith(rootKey) ? lower.lastIndexOf(`/node_modules/${snap.packageName.toLowerCase()}/`) : -1;
+    if (installed >= 0) {
+      full = `${slash(snap.root)}/${full.slice(installed + `/node_modules/${snap.packageName}/`.length)}`;
+      lower = full.toLowerCase();
+    }
     if (`${lower}/` === rootKey) { if (kind === 'D' || kind === 'T') inputs[kind].add(''); return true; }
     if (!lower.startsWith(rootKey)) {
       // Outside the checkout: programs, dependencies and temp files are not inputs; user files are.
@@ -135,6 +142,12 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
     rel = byLower.get(rel.toLowerCase()) ?? rel;
     if (/(?:^|\/)node_modules(?:\/|$)|^\.pr(?:\/|$)|^\.prometheus(?:\/|$)/.test(rel)) return true; // dependencies are in env; the rest is runtime state left by earlier runs
     if (/^\.git(?:\/|$)/.test(rel)) return false; // repository state, not content
+    if (kind === 'N' || kind === 'M') { // npm: names only
+      if (/^dist(?:\/|$)/.test(rel)) inputs.N.add('src');
+      else if (/^generated\/public-web-ui(?:\/|$)/.test(rel)) inputs.N.add('web-ui');
+      else inputs[kind === 'M' ? 'D' : 'K'].add(rel);
+      return true;
+    }
     if (kind === 'S') { const now = snap.kind(rel); if (now !== 'file') { inputs.K.add(rel); return true; } kind = 'R'; }
     const compiled = /^dist\/(.+?)(?:\.d)?\.(?:js|ts)(?:\.map)?$/.exec(rel);
     if (/^dist(?:\/|$)/.test(rel)) { if (!fresh.includes('backend')) return false; inputs.F.add('scripts/build-backend.mjs'); }
@@ -173,15 +186,16 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
   const why = new Set();
   for (const [file, args, cwd] of programs) {
     const words = `${file} ${args.join(' ')}`;
-    const name = path.basename(slash(file).split(/\s(?=[^/]*$)/)[0] || file).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '').split(' ')[0];
+    const line = !args.length && /\s/.test(file.trim()); // execSync: a whole shell line
+    const name = line ? 'sh' : path.basename(slash(file)).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
     if (HARMLESS.test(name)) continue;
     if (/esbuild/.test(file) && args.some((a) => a.startsWith('--service'))) { if (mentions(/esbuild\)?\.(?:build|buildSync|context)\b|(?:from|require\(|import\()\s*['"]esbuild['"]/)) why.add('esbuild'); continue; }
     if (BROWSER.test(file)) { if (mentions(/file:\/\/|pathToFileURL\([^)]*\.html/, /playwright|chromium|webkit/)) why.add('browser reads files'); continue; }
     const nested = /(?:^|[\s"&|;/\\])(git|rg|powershell|pwsh|python3?|tar|electron|curl|ffmpeg|cscript|wscript)(?:\.exe)?(?=$|[\s"])/i.exec(words)?.[1]?.toLowerCase();
     if (!nested && NODE_ONLY.test(name) && !/^(?:cmd|sh|bash)$/.test(name)) continue;
-    if (!nested && /^(?:cmd|sh|bash)$/.test(name) && onlyNode(args)) continue;
+    if (!nested && /^(?:cmd|sh|bash)$/.test(name) && onlyNode(line ? [file] : args)) continue;
     const inside = `${slash(cwd || snap.root).toLowerCase()}/`.startsWith(rootKey) || slash(words).toLowerCase().includes(rootKey);
-    if (inside) why.add(nested || name);
+    if (inside) why.add(nested || `${name}: ${words.slice(0, 50)}`);
   }
   if (why.size) inputs.T.add('');
   return { inputs, why: [...why] };
@@ -193,10 +207,11 @@ function describe(inputs, snap) {
   for (const rel of [...inputs.K].sort()) out[`K${rel}`] = snap.kind(rel);
   for (const rel of [...inputs.D].sort()) out[`D${rel}`] = snap.list(rel);
   for (const rel of [...inputs.T].sort()) out[`T${rel}`] = snap.tree(rel);
+  for (const rel of [...inputs.N].sort()) out[`N${rel}`] = snap.names(rel);
   for (const file of [...inputs.O].sort()) out[`O${file}`] = blobId(file);
   return out;
 }
-const current = (key, snap) => (key[0] === 'F' ? snap.file(key.slice(1)) : key[0] === 'K' ? snap.kind(key.slice(1)) : key[0] === 'D' ? snap.list(key.slice(1)) : key[0] === 'T' ? snap.tree(key.slice(1)) : key[0] === 'O' ? blobId(key.slice(1)) : null);
+const current = (key, snap) => (key[0] === 'F' ? snap.file(key.slice(1)) : key[0] === 'K' ? snap.kind(key.slice(1)) : key[0] === 'D' ? snap.list(key.slice(1)) : key[0] === 'T' ? snap.tree(key.slice(1)) : key[0] === 'N' ? snap.names(key.slice(1)) : key[0] === 'O' ? blobId(key.slice(1)) : null);
 
 /** Environment that makes a command observable, and the directory its logs land in. */
 export function observedEnv(env = process.env) {
@@ -234,6 +249,7 @@ export function recorder(root) {
     },
     write(file) {
       const builds = Object.fromEntries(Object.entries(BUILD_INPUTS).map(([name, inputs]) => [name, inputs.map((rel) => snap.tree(rel))]));
+      const odd = Object.values(passes).filter((p) => p.why.length || 'T' in p.inputs).map((p) => `${p.seconds.toFixed(0)}s ${p.command.slice(0, 60)} [${p.why}]`); for (let i = 0; i < odd.length; i += 35) console.log(`::notice title=Whole tree::${odd.slice(i, i + 35).join('%0A')}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify({ at: Date.now(), env: snap.env, builds, passes }));
       return Object.keys(passes).length;
