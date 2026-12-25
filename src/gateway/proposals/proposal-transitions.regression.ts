@@ -108,6 +108,20 @@ async function run(): Promise<void> {
   // ── proposals whose work ended are closed, live ones are left alone ─────────
   const { createTask, updateTaskStatus } = await import('../tasks/task-store.js');
   const sweep: Record<string, string> = {};
+  // A record that exists but cannot be read is not a deleted task: its proposal stays open.
+  const unreadable = make();
+  approveProposal(unreadable.id);
+  const lockedTask = createTask({ title: 'locked', prompt: 'locked', sessionId: 'sweep_locked', channel: 'web', plan: [] } as any);
+  updateTaskStatus(lockedTask.id, 'running');
+  markProposalExecuting(unreadable.id, lockedTask.id);
+  const recordName = fs.readdirSync(root, { recursive: true }).map(String).find((file) => path.basename(file) === `${lockedTask.id}.json`);
+  assert.ok(recordName, 'task record found on disk');
+  const recordPath = path.join(root, recordName);
+  const record = fs.readFileSync(recordPath, 'utf8');
+  fs.writeFileSync(recordPath, record.slice(0, 40));
+  assert.equal(store.reconcileFinishedProposals(() => true, Date.now() + 2 * 3_600_000), 0, 'an unreadable task is not a deleted task');
+  assert.equal(statusOf(unreadable.id), 'executing');
+  fs.writeFileSync(recordPath, record);
   for (const kind of ['running', 'paused', 'complete', 'failed', 'missing', 'unstarted', 'review']) {
     const p = make();
     approveProposal(p.id);

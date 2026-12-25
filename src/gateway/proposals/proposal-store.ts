@@ -870,7 +870,7 @@ export function reopenFailedProposal(id: string | undefined, taskId: string): vo
  * `startsTask` tells an abandoned handoff from an approval that never runs anything.
  */
 export function reconcileFinishedProposals(startsTask: (proposal: Proposal) => boolean, now = Date.now()): number {
-  const { loadTask } = require('../tasks/task-store.js') as typeof import('../tasks/task-store.js');
+  const { loadTask, isTaskDeleted } = require('../tasks/task-store.js') as typeof import('../tasks/task-store.js');
   let closed = 0;
   for (const p of listProposals(['approved', 'executing', 'repairing'])) {
     // Leave fresh handoffs alone; the runner may be about to write the same change.
@@ -878,7 +878,10 @@ export function reconcileFinishedProposals(startsTask: (proposal: Proposal) => b
     let after: Proposal | null = p;
     if (p.executorTaskId) {
       const task = loadTask(p.executorTaskId);
-      if (!task) after = markProposalFailed(p.id, 'Closed automatically: its task no longer exists.');
+      if (!task) {
+        // An unreadable record may belong to a running task; the next sweep looks again.
+        if (isTaskDeleted(p.executorTaskId)) after = markProposalFailed(p.id, 'Closed automatically: its task no longer exists.');
+      }
       else if (task.status === 'complete') after = markProposalExecuted(p.id, task.finalSummary || 'Task complete.');
       else if (task.status === 'failed') after = markProposalFailed(p.id, task.finalSummary || 'Task failed.');
     } else if (startsTask(p) && now - (p.decidedAt || p.updatedAt) > AUTOMATED_PROPOSAL_MAX_AGE_DAYS * 86_400_000) {
