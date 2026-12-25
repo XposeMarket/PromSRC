@@ -47,13 +47,13 @@ function renderClock(a) {
 }
 
 // ── video ──────────────────────────────────────────────────────────────────
-export function youTubeId(url) {
+export function youTubeIdRenamed(url) {
   const m = String(url || '').match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
   return m ? m[1] : '';
 }
 
 function videoTile(v, big) {
-  const yt = youTubeId(v.url);
+  const yt = youTubeIdRenamed(v.url);
   const thumb = v.thumbnail || (yt ? `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` : '');
   const play = yt ? `data-pc-act="video-play" data-yt="${esc(yt)}"` : `data-pc-act="open" data-url="${esc(safeUrl(v.url))}"`;
   return `<div class="pc-video-tile ${big ? 'big' : ''}"><button type="button" class="pc-video-thumb" ${play} aria-label="Play ${esc(v.title || 'video')}">${img(thumb, v.title)}<span class="pc-play">${ICON.play}</span>${v.duration ? `<span class="pc-badge">${esc(v.duration)}</span>` : ''}</button><div class="pc-video-meta"><a class="pc-link-title" href="${esc(safeUrl(v.url))}" target="_blank" rel="noopener noreferrer">${esc(v.title || v.url)}</a><div class="pc-muted">${esc([v.creator || v.publisher || hostOf(v.url), v.age].filter(Boolean).join(' · '))}</div></div></div>`;
