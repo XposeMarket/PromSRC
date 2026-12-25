@@ -35,8 +35,11 @@ if (dir && !globalThis.__promObserve) {
   };
   const note = (kind, p) => {
     const file = abs(p);
-    // npm reads package.json to find the script; the script text itself is part of the pass key.
-    if (file && !(isNpm && /[\\/]package\.json$/i.test(file))) log(kind, file);
+    if (!file) return;
+    if (!isNpm || /[\\/](?:package-lock\.json|npm-shrinkwrap\.json|\.npmignore|\.gitignore|\.npmrc)$/i.test(file)) return log(kind, file);
+    // npm reads package.json to find the script; the script text itself is part of the pass key. What it
+    // packs decides nothing by content, only by name: the installed copy's readers are observed instead.
+    if (!/[\\/]package\.json$/i.test(file)) log(kind === 'D' || kind === 'T' ? 'M' : 'N', file);
   };
   const wrap = (owner, name, kind) => {
     const original = owner[name];
