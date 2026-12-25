@@ -406,6 +406,7 @@ export interface Session {
   contextStartMessageId?: string;
   contextSummaryUpdatedAt?: number;
   /** Bounded safe handoffs from recent tool-using or interrupted turns. */
+  compactionTail?: Array<{ role: string; content: string; tool_calls?: unknown[]; tool_name?: string; tool_call_id?: string }>;
   workingContextPackets?: TurnContextPacket[];
   tags?: string[];
   userTurnCounter?: number;
@@ -2459,6 +2460,8 @@ export function recordSessionCompaction(
   summaryText: string,
   baseMessageCount: number,
   extra?: Record<string, any>,
+  coveredPackets?: TurnContextPacket[],
+  tail: NonNullable<Session['compactionTail']> = [],
 ): void {
   const session = getSession(sessionId);
   const cleanSummary = String(summaryText || '').trim();
@@ -2476,7 +2479,11 @@ export function recordSessionCompaction(
   // The rolling summary is now the handoff for everything before the
   // checkpoint. Do not replay working packets from the pre-compaction era
   // alongside the new active transcript.
-  session.workingContextPackets = [];
+  session.workingContextPackets = coveredPackets
+    ? session.workingContextPackets?.filter(packet => !coveredPackets.includes(packet)) : [];
+  // Keep only model-visible fields for interrupted-turn recovery, never private thinking or provider replay.
+  session.compactionTail = tail.length ? tail.map(({ role, content, tool_calls, tool_name, tool_call_id }) =>
+    scrubPersistedData({ role, content, tool_calls, tool_name, tool_call_id })) : undefined;
   // Reconcile persisted pressure immediately after compaction so diagnostics
   // and the next preflight reflect the new active context rather than the old peak.
   session.contextTokenEstimate = estimateActiveContextTokens(session);
@@ -2768,6 +2775,8 @@ export function getSession(id: string): Session {
         contextTokenEstimate: Number.isFinite(Number(data.contextTokenEstimate))
           ? Number(data.contextTokenEstimate)
           : undefined,
+        compactionTail: Array.isArray(data.compactionTail) && data.compactionTail.every((row: ChatMessage) =>
+          ['assistant', 'tool', 'user'].includes(row?.role) && typeof row.content === 'string') ? data.compactionTail : undefined,
         latestContextSummary: typeof data.latestContextSummary === 'string'
           ? data.latestContextSummary
           : undefined,
@@ -2986,6 +2995,7 @@ export function addMessage(id: string, msg: ChatMessage, options: AddMessageOpti
 
   if (!deferredForCompaction && !deferredForMemoryFlush) {
     session.history.push(storedMsg);
+    if (storedMsg.role === 'assistant' && storedMsg.workEndedAt && !('interruptionCheckpoint' in storedMsg && storedMsg.interruptionCheckpoint)) session.compactionTail = undefined;
     if (storedMsg.role === 'user') {
       const nextTurn = Math.max(0, Math.floor(Number(session.userTurnCounter) || 0)) + 1;
       session.userTurnCounter = nextTurn;
@@ -3412,6 +3422,7 @@ export function clearHistory(id: string): void {
   session.pendingCompaction = false;
   session.pendingMemoryFlush = false;
   session.contextTokenEstimate = 0;
+  session.compactionTail = undefined;
   session.latestContextSummary = undefined;
   session.contextStartIndex = 0;
   session.contextStartMessageId = undefined;
@@ -3497,6 +3508,7 @@ export function replaceHistory(
     session.contextStartMessageId = previousContextStartMessageId;
     session.contextSummaryUpdatedAt = previousSummaryUpdatedAt;
   } else {
+    session.compactionTail = undefined;
     session.latestContextSummary = undefined;
     session.contextStartIndex = 0;
     session.contextStartMessageId = undefined;

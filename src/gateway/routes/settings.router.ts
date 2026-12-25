@@ -770,6 +770,8 @@ router.get('/api/settings/session', async (_req, res) => {
       effectiveCompactionThreshold: contextBudget.compactionTriggerTokens / contextProfile.contextWindowTokens,
       memoryFlushThreshold: toBoundedFloat(cfg.memoryFlushThreshold, 0.5, 0.98, d.memoryFlushThreshold),
       compactionMinMessages: toBoundedInt(cfg.compactionMinMessages ?? cfg.rollingCompactionMessageCount, 2, 120, d.compactionMinMessages),
+      backgroundCompaction: cfg.backgroundCompaction === true,
+      backgroundCompactionRatio: toBoundedFloat(cfg.backgroundCompactionRatio, 0.5, 0.95, 0.75),
       rollingCompactionEnabled: cfg.rollingCompactionEnabled !== false,
       rollingCompactionMessageCount: toBoundedInt(cfg.rollingCompactionMessageCount, 10, 120, d.rollingCompactionMessageCount),
       rollingCompactionToolTurns: toBoundedInt(cfg.rollingCompactionToolTurns, 1, 12, d.rollingCompactionToolTurns),
@@ -785,6 +787,14 @@ router.get('/api/settings/session', async (_req, res) => {
   });
 });
 
+import { cancelPreparation } from '../context/background-compaction';
+function backgroundSettings(body: Record<string, unknown>, existing: Record<string, unknown>) {
+  return {
+    backgroundCompaction: (body.backgroundCompaction ?? existing.backgroundCompaction) === true,
+    backgroundCompactionRatio: toBoundedFloat(body.backgroundCompactionRatio ?? existing.backgroundCompactionRatio, 0.5, 0.95, 0.75),
+  };
+}
+
 router.post('/api/settings/session', async (req, res) => {
   try {
     const cm = getConfig();
@@ -797,6 +807,7 @@ router.post('/api/settings/session', async (req, res) => {
       ...existing,
       maxMessages: toBoundedInt(body.maxMessages ?? existing.maxMessages, 20, 500, d.maxMessages),
       compactionThreshold: resolveCompactionThreshold(body.compactionThreshold ?? existing.compactionThreshold, body.compactionThresholdMode ?? existing.compactionThresholdMode),
+      ...backgroundSettings(body, existing),
       compactionThresholdMode: body.compactionThresholdMode ?? existing.compactionThresholdMode,
       memoryFlushThreshold: toBoundedFloat(body.memoryFlushThreshold ?? existing.memoryFlushThreshold, 0.5, 0.98, d.memoryFlushThreshold),
       compactionMinMessages: toBoundedInt(
@@ -852,6 +863,7 @@ router.post('/api/settings/session', async (req, res) => {
       cm.updateConfig({ session: nextSession } as any);
     }
 
+    if (!nextSession.backgroundCompaction) cancelPreparation();
     res.json({ success: true, session: nextSession, autoSettle: getAutoSettleClientSettings(), autoSettleRun });
   } catch (err: any) {
     if (err instanceof AutoSettleSettingsError) {
@@ -2519,6 +2531,7 @@ router.post('/api/settings/bulk', async (req, res) => {
         ...existing,
         maxMessages: toBoundedInt(s.maxMessages ?? existing.maxMessages, 20, 500, d.maxMessages),
         compactionThreshold: resolveCompactionThreshold(s.compactionThreshold ?? existing.compactionThreshold, s.compactionThresholdMode ?? existing.compactionThresholdMode),
+        ...backgroundSettings(s, existing),
         compactionThresholdMode: s.compactionThresholdMode ?? existing.compactionThresholdMode,
         memoryFlushThreshold: toBoundedFloat(s.memoryFlushThreshold ?? existing.memoryFlushThreshold, 0.5, 0.98, d.memoryFlushThreshold),
         compactionMinMessages: toBoundedInt(s.compactionMinMessages ?? existing.compactionMinMessages ?? s.rollingCompactionMessageCount ?? existing.rollingCompactionMessageCount, 2, 120, d.compactionMinMessages),
@@ -2557,6 +2570,7 @@ router.post('/api/settings/bulk', async (req, res) => {
     }
 
     configManager.updateConfig(updates as any);
+    if (updates.session?.backgroundCompaction === false) cancelPreparation();
     let autoSettleRun: any = null;
     if (autoSettleUpdate?.applyExisting && autoSettleUpdate.immediateCutoffAt !== null) {
       autoSettleRun = await runAutoSettleSweep({
