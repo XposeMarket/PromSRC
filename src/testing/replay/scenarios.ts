@@ -12,6 +12,8 @@
  * the model (ScriptedProvider) and side-effect tools (stubs) are fake.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ReplayTurnInput, ReplayTurnRun } from './harness';
 import { lastToolResultText, toolMessagesIn, type ScriptStep } from './scripted-provider';
 
@@ -24,6 +26,7 @@ export interface ReplayScenario {
   check(run: ReplayTurnRun): void;
 }
 
+const NEXT_JOB = { name: 'workspace_run', args: { action: 'run', command: 'node next.js' } };
 const resultsOf = (run: ReplayTurnRun) => (Array.isArray(run.result?.toolResults) ? run.result.toolResults : []);
 
 /**
@@ -584,6 +587,89 @@ export const scenarios: ReplayScenario[] = [
       assert.ok(run.provider.requests.length <= 30, `turn made ${run.provider.requests.length} model calls`);
       assert.equal(run.error, null);
       assert.match(String(run.result?.text), /Turn cut off: the model kept requesting calls that were not run/);
+    },
+  },
+  {
+    id: 'literal-search-for-a-list-says-what-it-found',
+    kind: 'contract',
+    contract: 'Searching "a|b" without regex never reports "nothing found" while a line contains a or b; exact text still wins.',
+    input: {
+      message: 'Which file sets the delay?',
+      toolFilter: ['workspace_read'],
+      script: [
+        () => {
+          const dir = path.join(String(process.env.PROMETHEUS_WORKSPACE_DIR), 'list-search');
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, 'a.txt'), 'spawnDelay = 3\nother\n');
+          fs.writeFileSync(path.join(dir, 'b.txt'), 'type Mode = on|off\noff\n');
+          const search = (target: string, pattern: string) => ({ name: 'workspace_read', args: { action: 'grep', path: target, pattern } });
+          return { toolCalls: [search('list-search', 'spawnDelay|comboWindow'), search('list-search/a.txt', 'spawnDelay|comboWindow'), search('list-search', 'on|off'), search('list-search', 'gone|missing'), { name: 'workspace_read', args: { action: 'grep', path: 'list-search', pattern: 'spawnDelay|x', literal: true } }, search('list-search', '[a-z]+$|spawnDelay')] };
+        },
+        { text: 'a.txt' },
+      ],
+    },
+    check(run) {
+      const [folder, file, exact, none, literal, brackets] = resultsOf(run).map((entry: any) => JSON.parse(entry.result));
+      for (const found of [folder, file]) {
+        assert.deepEqual(found.matches.map((match: any) => match.line), [1]);
+        assert.match(found.search_note, /any one of the alternatives/);
+      }
+      assert.deepEqual(exact.matches.map((match: any) => match.text), ['type Mode = on|off'], 'the exact text matched, so alternatives are not used');
+      assert.equal(exact.search_note, undefined);
+      assert.equal(none.match_count_observed, 0);
+      assert.equal(none.search_note, undefined);
+      assert.equal(literal.match_count_observed, 0, 'literal:true is taken at its word');
+      assert.deepEqual(brackets.matches.map((match: any) => match.line), [1], 'alternatives are plain text, never a pattern to run');
+    },
+  },
+  {
+    id: 'repeat-with-new-results-keeps-running',
+    kind: 'contract',
+    contract: 'Repeating one command is work while each run returns something new, such as the next job in a queue.',
+    input: {
+      message: 'Work through the queue',
+      toolFilter: ['workspace_run'],
+      tools: { workspace_run: (_args, i) => ({ result: `node next.js\n[exit 0] run=run_${(i + 10).toString(16)}aa\nJOB ${i + 1}` }) },
+      script: [...Array.from({ length: 12 }, () => ({ toolCalls: [NEXT_JOB] })), { text: 'Queue empty.' }],
+    },
+    check(run) {
+      assert.equal(run.dispatched.length, 12, `ran ${run.dispatched.length} of 12`);
+      assert.equal(run.result?.text, 'Queue empty.');
+    },
+  },
+  {
+    id: 'repeat-with-new-results-still-has-a-limit',
+    kind: 'contract',
+    contract: 'A command that returns something new forever, such as a fresh id each time, is still held after a fixed number of runs.',
+    input: {
+      message: 'Create the record',
+      toolFilter: ['workspace_run'],
+      tools: { workspace_run: (_args, i) => ({ result: `[exit 0]\ncreated record ${1000 + i}` }) },
+      script: [...Array.from({ length: 40 }, () => ({ toolCalls: [NEXT_JOB] })), { text: 'Stopped.' }],
+    },
+    check(run) {
+      assert.ok(run.dispatched.length >= 20 && run.dispatched.length <= 25, `ran ${run.dispatched.length} times`);
+    },
+  },
+  {
+    id: 'repeat-with-the-same-result-needs-an-acknowledgement',
+    kind: 'contract',
+    contract: 'A command that keeps returning the same result is held, and tool_loop_continue really lets it run again.',
+    input: {
+      message: 'Check the server',
+      toolFilter: ['workspace_run'],
+      // Only the run id and the timing differ, so nothing new was learned.
+      tools: { workspace_run: (_args, i) => ({ result: `[exit 0] run=run_${(i + 10).toString(16)}aa elapsed_ms=${i * 7} {"elapsed_ms":${i * 9}}\nstill down after ${i}s` }) },
+      script: [
+        ...Array.from({ length: 7 }, () => ({ toolCalls: [NEXT_JOB] })),
+        { toolCalls: [{ name: 'tool_loop_continue', args: { tool_name: NEXT_JOB.name, args: NEXT_JOB.args, reason: 'The user asked to keep checking.' } }] },
+        { toolCalls: [NEXT_JOB] },
+        { text: 'Checked.' },
+      ],
+    },
+    check(run) {
+      assert.match(lastToolResultText(run.provider.requests[7]), /already ran .*tool_loop_continue/);
+      assert.equal(run.dispatched.length, 6, `ran ${run.dispatched.length}: five, then one more after the acknowledgement`);
     },
   },
   {

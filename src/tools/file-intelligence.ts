@@ -62,7 +62,7 @@ export type GrepMatchRecord = {
 
 /** Large grep results default to a readable, bounded line listing. */
 export function formatGrepToolResult(
-  payload: { matches?: GrepMatchRecord[]; path_matches?: unknown[]; match_count?: number; match_count_observed?: number; returned_count?: number; truncated_count?: number; truncated_count_observed?: number; no_match_hints?: string[]; offset?: number; has_more?: boolean; next_offset?: number; total_exact?: boolean },
+  payload: { matches?: GrepMatchRecord[]; path_matches?: unknown[]; match_count?: number; match_count_observed?: number; returned_count?: number; truncated_count?: number; truncated_count_observed?: number; no_match_hints?: string[]; search_note?: string; offset?: number; has_more?: boolean; next_offset?: number; total_exact?: boolean },
   requestedFormat?: unknown,
 ): string {
   const format = String(requestedFormat || 'auto').toLowerCase();
@@ -84,6 +84,7 @@ export function formatGrepToolResult(
     ? ` More matches exist: pass offset=${payload.next_offset ?? offset + shown} to see the next page.`
     : '';
   const lines = [`${header}${omittedNote}.${nextHint} Use format:"json" for detailed read hints.`];
+  if (payload.search_note) lines.push(payload.search_note);
   for (const match of matches) {
     const path = String(match.path || match.file || '').replace(/\r?\n/g, ' ');
     const line = Number(match.line_number || match.line || 0);
@@ -196,6 +197,18 @@ export function createSearchMatcher(pattern: string, opts: { regex?: boolean; li
     mode: useRegex ? 'regex' : 'literal',
     caseInsensitive: opts.caseInsensitive === true,
   };
+}
+
+/**
+ * "a|b" searched literally finds nothing, and agents report that as "not found". When the exact text
+ * has no match, callers search again with this and say so. Null when the pattern is not a list.
+ */
+export function alternativesMatcher(exact: SearchMatcher): { matcher: SearchMatcher; note: string } | null {
+  if (exact.mode !== 'literal') return null;
+  const parts = exact.pattern.split('|').map((part) => part.replace(/\\$/, '').trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const matcher = createSearchMatcher(parts.map(escapeRegExp).join('|'), { regex: true, caseInsensitive: exact.caseInsensitive });
+  return { matcher, note: 'No searched line contains this exact text, so these are matches for any one of the alternatives separated by "|". Each one is matched literally; pass regex:true for a real pattern.' };
 }
 
 export function detectLanguage(filePath: string): string {
