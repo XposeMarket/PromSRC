@@ -231,3 +231,5 @@ module.exports = {
   findSourceModifiedAfter,
   releaseBuildLock,
 };
+
+module.exports.completeBuild = () => false;
