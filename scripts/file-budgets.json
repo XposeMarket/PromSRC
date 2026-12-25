@@ -8,14 +8,13 @@
     "src/gateway/desktop-tools.ts": 100
   },
   "largeFiles": {
-    "src/gateway/routes/canvas.router.ts": 8405,
+    "src/gateway/routes/canvas.router.ts": 5809,
     "src/gateway/comms/telegram-channel.ts": 7393,
     "src/gateway/routes/chat/pipeline/handle-chat.ts": 6462,
     "src/gateway/browser-tools.ts": 4898,
     "src/gateway/session.ts": 4648,
     "src/tools/web.ts": 3804,
     "src/gateway/terminal-ui.ts": 3785,
-    "src/gateway/agents-runtime/subagent-executor.ts": 3573,
     "src/gateway/creative/generative-pipeline.ts": 3536,
     "src/gateway/tools/defs/creative-tools.ts": 3513,
     "src/gateway/tasks/background-task-runner.ts": 3495,
@@ -32,12 +31,9 @@
       "web-ui/vendor/"
     ],
     "largeFiles": {
-      "web-ui/src/pages/ChatPage.js": 48469,
       "web-ui/src/styles/mobile.css": 19077,
-      "web-ui/src/mobile/mobile-pages.js": 12734,
       "web-ui/src/mobile/mobile-chat-page-runtime.js": 9554,
       "web-ui/src/styles/components.css": 9533,
-      "web-ui/src/pages/SettingsPage.js": 7678,
       "web-ui/src/mobile/mobile-voice-realtime-runtime.js": 7025,
       "web-ui/src/pages/TeamsPage.js": 6380,
       "web-ui/index.html": 5957,
@@ -65,7 +61,15 @@
         "src/gateway/agents-runtime/subagent-executor.ts",
         "src/gateway/agents-runtime/handlers/",
         "src/gateway/agents-runtime/workspace-helpers.ts",
-        "src/gateway/agents-runtime/wrapper-normalizers.ts"
+        "src/gateway/agents-runtime/wrapper-normalizers.ts",
+        "src/gateway/agents-runtime/agent-run-view.ts",
+        "src/gateway/agents-runtime/creative-tool-support.ts",
+        "src/gateway/agents-runtime/dev-edit-instructions.ts",
+        "src/gateway/agents-runtime/execute-tool-again.ts",
+        "src/gateway/agents-runtime/file-tool-limits.ts",
+        "src/gateway/agents-runtime/session-ownership.ts",
+        "src/gateway/agents-runtime/team-tool-support.ts",
+        "src/gateway/agents-runtime/tool-call-support.ts"
       ],
       "max": 675
     }

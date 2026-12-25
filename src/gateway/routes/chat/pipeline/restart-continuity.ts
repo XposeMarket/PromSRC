@@ -12,6 +12,7 @@ import { isMobileQueueRequestId } from '../../../chat/mobile-main-chat-queue';
 import { broadcastWS, setModelBusy } from '../../../comms/broadcaster';
 import { registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint, listLiveRuntimes, listInterruptedRuntimes, stripInheritedRecoveryMarks, markDurableRuntimeRecovered } from '../../../live-runtime-registry';
 import { retriggerDeferredMainChatRuntime } from '../../../runtime-recovery';
+import { continueMainChatGoalAfterUserTurn } from './goal-runner';
 import type { InterruptedMainChatRuntime } from '../../chat.router';
 
 interface RestartContinuityDependencies {
@@ -364,6 +365,7 @@ export function retriggerInterruptedMainChat(runtime: InterruptedMainChatRuntime
     finishLiveRuntime(runtimeId);
     mainChatTurnCoordinator.release(admissionLease);
     setModelBusy(false);
+    if (!abortSignal.aborted) continueMainChatGoalAfterUserTurn(sessionId);
   });
 
   console.log(`[RuntimeRecovery] Automatically retriggered interrupted main-chat turn for ${sessionId} (old=${runtime.id}, new=${runtimeId}).`);

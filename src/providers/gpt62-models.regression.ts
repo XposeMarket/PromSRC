@@ -5,6 +5,7 @@ import { CODEX_MODELS } from './openai-codex-adapter.js';
 import { getReasoningCapability, normalizeReasoningEffort, requiresOpenAIResponses, supportsFastSpeed } from './reasoning-capabilities.js';
 import { resolveModelPricing, estimateModelUsageCost } from './model-pricing.js';
 import { resolveModelContextProfile } from '../gateway/context/model-context.js';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 for (const [model, input, output, cacheRead, cacheWrite] of [
   ['gpt-6.3-astra', 8, 40, 0.4, 10],
@@ -13,7 +14,7 @@ for (const [model, input, output, cacheRead, cacheWrite] of [
 ] as const) {
   assert.ok(CODEX_MODELS.includes(model));
   for (const provider of ['openai', 'openai_codex']) {
-    const manifest = JSON.parse(fs.readFileSync(`src/extensions/bundled/providers/${provider}/prometheus.extension.json`, 'utf8'));
+    const manifest = JSON.parse(readPageSource(`src/extensions/bundled/providers/${provider}/prometheus.extension.json`));
     assert.ok(manifest.runtime.options.staticModels.includes(model), `${provider} offline catalog`);
     assert.equal(resolveTaskModelRef({ executorProvider: model }, { defaultProvider: () => 'anthropic' })?.providerId, 'openai_codex');
     const capability = getReasoningCapability(provider, model);
@@ -38,7 +39,7 @@ for (const [model, input, output, cacheRead, cacheWrite] of [
     assert.equal(long.inputCostMicros, (272001 - 100) * input * 2);
   }
   for (const file of ['pages/SettingsPage.js', 'mobile/mobile-settings.js', 'mobile/mobile-model-badge.js', 'components/agent-model-picker.js', 'legacy-desktop-bootstrap.js']) {
-    assert.ok(fs.readFileSync(`web-ui/src/${file}`, 'utf8').includes(`'${model}'`), file);
+    assert.ok(readPageSource(`web-ui/src/${file}`).includes(`'${model}'`), file);
   }
 }
 assert.ok(CODEX_MODELS.includes('gpt-6-astra'), 'preserve previous models');

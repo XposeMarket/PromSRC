@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const paths = {
   base: 'web-ui/src/styles/base.css',
@@ -21,7 +21,7 @@ const paths = {
   generatedSourceContext: 'generated/public-web-ui/static/source-panel-context.js',
 };
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const sourceBase = read(paths.base);
 const sourceComponents = read(paths.components);
 const sourceChat = read(paths.chat);

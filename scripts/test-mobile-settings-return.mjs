@@ -8,6 +8,7 @@ import {
   normalizeRequestedSettingsTab,
   resolveMobileSettingsReturnUrl,
 } from '../web-ui/src/settings-return.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 // Regression: #mobile/settings/saved-access must land on Security (which hosts
 // #settings-secure-access-host), not fall back to General in the inline shim.
@@ -117,7 +118,7 @@ console.log('mobile Settings return contract passed');
 // First-paint and close ordering are safety contracts: modal stays covering
 // the desktop document until navigation commits, including the lazy shim.
 const { readFileSync } = await import('node:fs');
-const source = (name) => readFileSync(new URL(`../web-ui/${name}`, import.meta.url), 'utf8');
+const source = (name) => readPageSource(new URL(`../web-ui/${name}`, import.meta.url));
 const index = source('index.html');
 assert.ok(index.indexOf("classList.add('mobile-settings-handoff')") < index.indexOf('<body'));
 assert.match(index, /html\.mobile-settings-handoff body > :not\(#settings-modal\)/);

@@ -2,12 +2,12 @@
 // ChatPage.js is a classic global script, so we extract top-level function sources
 // by name, evaluate them with small stubs, and assert on the rendered markup.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const src = fs.readFileSync(path.join(here, '..', 'web-ui', 'src', 'pages', 'ChatPage.js'), 'utf8');
+const src = readPageSource(path.join(here, '..', 'web-ui', 'src', 'pages', 'ChatPage.js'));
 
 function extractFn(name) {
   const marker = `\nfunction ${name}(`;

@@ -22,11 +22,14 @@ import {
   desktopAccessibilityAction,
   desktopGetAccessibilityState,
   desktopAccessibilityFindAndAct,
+  desktopAccessibilityTargetIntent,
   type DesktopAccessibilityNode,
   type DesktopAccessibilitySnapshot,
 } from './accessibility';
 import { createDesktopWindowToken, windowIdForHandle } from './window-core';
-import { markDesktopWindowChanged, getDesktopWindowGeneration } from './state';
+import { markDesktopWindowChanged, getDesktopWindowGeneration, registerDesktopPacket } from './state';
+import { desktopWindowClick } from './window-mid';
+import { classifyFinalActionTarget } from '../final-action-gate';
 
 const W = { handle: 111, pid: 5001, processStartTime: 1_725_000_000_001, title: 'Target', left: 0, top: 0, width: 800, height: 600 } as any;
 const W2 = { handle: 222, pid: 5002, processStartTime: 1_725_000_000_002, title: 'Other', left: 0, top: 0, width: 800, height: 600 } as any;
@@ -264,7 +267,45 @@ await test('source contract: find_and_act works in memory; executor forwards sta
   assert.ok(actionCase.includes('enforceFinalActionGate'), 'approval gate still present');
 });
 
+await test('sequence target guard reads the resolved control, not the selector', async () => {
+  const text = (index: number, parentIndex: number, name: string) => node(index, { parentIndex, role: 'Text', name, automationId: '', patterns: [] });
+  const nodes = [
+    node(0, { role: 'Window', name: 'Shop', patterns: [] }),
+    node(1, { name: 'Place order', automationId: 'btn7' }),
+    node(2, { name: '', automationId: 'btn8' }), text(3, 2, 'Place order'), text(4, 2, 'Total'),
+    node(5, { name: 'Place order', automationId: 'btn9', patterns: [] }), text(6, 5, 'Today'),
+    node(7, { role: 'Document', name: 'Notes', patterns: [] }), text(8, 7, 'Place order'),
+    node(9, { name: 'Next' }),
+    node(10, { name: '', automationId: 'btn10', patterns: [] }), text(11, 10, 'Place order'), text(12, 10, 'Tomorrow'),
+  ];
+  const level = (target: DesktopAccessibilityNode) => classifyFinalActionTarget({ surface: 'desktop', toolName: 'desktop_window_click', intent: desktopAccessibilityTargetIntent(nodes, target) }).level;
+  const pick = (input: any) => {
+    const selected = selectDesktopAccessibilityTarget(nodes, { action: 'invoke', ...input });
+    assert.ok(selected.ok);
+    return level(selected.target);
+  };
+  assert.equal(pick({ automation_id: 'btn7' }), 'protected', 'opaque automation id');
+  assert.equal(pick({ name: 'otal', match_mode: 'contains' }), 'protected', 'neutral child promoted to an unnamed order button');
+  assert.equal(pick({ name: 'Today' }), 'protected', 'click fallback inside an order button');
+  assert.equal(pick({ name: 'Tomorrow' }), 'protected', 'sibling label inside an unnamed button');
+  assert.equal(pick({ name: 'Next' }), 'ordinary');
+  assert.equal(level(nodes[7]), 'ordinary', 'document text does not make its editor a final action');
+
+  seed('uia_state_guard', { generation: getDesktopWindowGeneration(W).accessibility }).nodes.splice(0, 250, ...nodes);
+  const refused = await desktopAccessibilityAction({ state_id: 'uia_state_guard', element_id: 'uia_test_2', action: 'invoke', sessionId: 'sess-a',
+    guardTarget: (intent) => (/place order/i.test(intent) ? 'needs approval' : undefined) });
+  assert.equal(refused, 'ERROR: needs approval');
+  assert.ok(desktopAccessibilitySnapshots.has('uia_state_guard'), 'nothing was invoked');
+});
+
 if (process.platform === 'win32') {
+  await test('a fresh screenshot cannot vouch for a window that failed its live identity check', async () => {
+    registerDesktopPacket('sess-a', { screenshotId: 'ds_stale', capturedAt: Date.now(), width: 400, height: 300, targetWindow: { ...W, isActive: true }, activeWindow: { ...W, isActive: true }, windowGeneration: getDesktopWindowGeneration(W).visual } as any);
+    // NaN coordinates: even a regression here could never reach the mouse.
+    const out = await desktopWindowClick({ window_token: tokenW }, { x: NaN, y: NaN, screenshot_id: 'ds_stale' }, { dispatch: 'foreground' }, 'sess-a');
+    assert.ok(isError(out, 'STALE_WINDOW'), out);
+  });
+
   await test('desktopGetAccessibilityState with an unresolvable state_id fails closed (no recapture)', async () => {
     seed('uia_state_live_fake', { generation: getDesktopWindowGeneration(W).accessibility });
     const out = await desktopGetAccessibilityState({}, 7, 500, undefined, { stateId: 'uia_state_live_fake', cursor: 100, sessionId: 'sess-a' });

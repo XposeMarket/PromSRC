@@ -39,9 +39,9 @@ for(let cycle=1;cycle<=2;cycle++){
 }
 const pending=other.startRecognition(rec);rec.abort();await pending;await flush();assert.equal(rec.starts,2);assert.equal(holders,0);
 v.save({deviceId:'other-device'},null);const bad=v.capture({audio:true});await flush();resolve(stream);await assert.rejects(bad,/unavailable/);await flush();assert.equal(holders,0);
-const {readFileSync}=await import('node:fs');
+const {readPageSource}=(await import('./lib/page-source.cjs')).default;
 for(const [file,starts,captures] of [['pages/ChatPage',4,5],['pages/SubagentsPage',1,0],['prom-bot-collab',1,0],['prom-bot-collab-hardening',1,0],['mobile/mobile-chat-page-runtime',1,0],['mobile/mobile-teams-pages',1,0],['mobile/mobile-voice-page',1,1],['mobile/mobile-voice-runtime',0,1],['mobile/mobile-voice-realtime-runtime',0,1]]){
-  const source=readFileSync(new URL(`../web-ui/src/${file}.js`,import.meta.url),'utf8');
+  const source=readPageSource(new URL(`../web-ui/src/${file}.js`,import.meta.url));
   assert.equal(source.match(/voiceInput\.startRecognition\(/g)?.length||0,starts,file);
   assert.equal(source.match(/voiceInput\.capture\(/g)?.length||0,captures,file);
   const direct=source.match(/mediaDevices\.getUserMedia\([\s\S]*?\);/g)||[];

@@ -17,7 +17,7 @@ import { validateCronExpression, validateScheduleTimezone } from '../../scheduli
 import { normalizeScheduleSpec } from '../../scheduling/schedule-pattern';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
+  isAutomatedSessionId,
   getMainChatTimerMode,
   listMainChatTimers,
   parseMainChatTimerModeArg,
@@ -25,6 +25,7 @@ import {
   withMainChatTimerMode,
   MAIN_CHAT_TIMER_MODE_ERROR as TIMER_MODE_ERROR,
 } from '../../timers/timer-store';
+import { createMainChatTimer } from '../../timers/timer-create';
 import {
   cancelInternalWatch,
   createInternalWatch,
@@ -47,6 +48,7 @@ import { checkScheduleReasoning } from '../../scheduling/schedule-reasoning';
 import { systemDiagnosticsTool } from '../../diagnostics/system-diagnostics';
 import { createDiagnosticPacket, getDiagnosticPacket, listDiagnosticPackets, updateDiagnosticPacketStatus } from '../../diagnostics/diagnostic-packet-store';
 import { addProblemReport, clearProblemReports, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports } from '../../diagnostics/problem-reports';
+import { getDesktopStartup, setDesktopStartup } from '../../desktop-startup';
 import { isRegisteredToolName } from '../../tool-builder';
 import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../../threads/thread-ops';
 import { executePrometheusRequestOps } from '../../requests/request-ops';
@@ -82,6 +84,7 @@ const AUTOMATION_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'report_tool_problem',
   'problem_reports',
+  'startup_setting',
 ]);
 
 /** Map a background_<id> worker session back to the main chat that spawned it. */
@@ -90,7 +93,7 @@ export function resolveBackgroundTimerOwnerSession(sessionId: string): string | 
   if (!match) return null;
   const record = listBackgroundStatuses().find((status) => status.id === match[1]);
   const owner = String(record?.spawnerSessionId || '').trim();
-  if (!owner || /^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(owner)) return null;
+  if (!owner || isAutomatedSessionId(owner)) return null;
   return owner;
 }
 
@@ -166,8 +169,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         // that spawned the agent. Cron, task, team and other automated
         // sessions stay blocked.
         const timerOwnerSession = resolveBackgroundTimerOwnerSession(String(sessionId || ''));
-        const mainChatOnly = !!timerOwnerSession
-          || !/^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(String(sessionId || ''));
+        const mainChatOnly = !!timerOwnerSession || !isAutomatedSessionId(sessionId);
         if (!mainChatOnly) {
           return {
             name,
@@ -1097,6 +1099,17 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           return { name, args, result: `Unsupported problem_reports action: ${action}`, error: true };
         } catch (err: any) {
           return { name, args, result: `problem_reports error: ${err.message}`, error: true };
+        }
+      }
+
+      case 'startup_setting': {
+        try {
+          const action = String(args.action || '');
+          if (action !== 'get' && action !== 'set') return { name, args, result: 'startup_setting action must be get or set.', error: true };
+          const startup = action === 'set' ? await setDesktopStartup(args.enabled) : await getDesktopStartup();
+          return { name, args, result: JSON.stringify(startup), error: false };
+        } catch (err: any) {
+          return { name, args, result: `startup_setting error: ${err.message}`, error: true };
         }
       }
 

@@ -31,7 +31,7 @@ import {
   type CoordinatorConversationOptions,
   type CoordinatorConversationResult,
 } from './team-coordinator';
-import { getCronSchedulerInstance } from '../scheduling/cron-scheduler';
+import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance';
 import { claimAgentForTeamWorkspace } from './team-workspace';
 
 // Backward-compat no-op (server-v2.ts calls this)

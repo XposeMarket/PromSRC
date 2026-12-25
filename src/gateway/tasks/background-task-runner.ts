@@ -117,9 +117,14 @@ import {
 } from '../live-runtime-registry';
 import { notifyTaskWebPush } from '../notifications/task-events';
 import { updateVoiceWorkgroupWorkerStatus } from '../voice/voice-workgroup-store';
+import { splitExecutorProviderRef } from './executor-provider-ref';
 
 // ─── Globals ──────────────────────────────────────────────────────────────────
 const pauseRequests = new Set<string>();
+
+function isWaitingForAnswer(taskId: string): boolean {
+  return loadTask(taskId)?.status === 'awaiting_user_input';
+}
 const activeRunners = new Set<string>();
 const taskAbortSignals = new Map<string, { aborted: boolean }>();  // Per-task abort signals for immediate pause
 
@@ -239,21 +244,6 @@ function buildSubagentToolFilter(agentId: string | undefined): string[] | undefi
   // Subagents inherit the main runtime tool system (core + automatic category
   // activation). Only an explicit allowed_tools list narrows it (minimal agent).
   return resolveAgentToolFilter(agentId);
-}
-
-function splitExecutorProviderRef(ref?: string): { modelOverride?: string; providerOverride?: string } {
-  const raw = String(ref || '').trim();
-  if (!raw) return {};
-  const slashIdx = raw.indexOf('/');
-  if (slashIdx > 0) {
-    const providerOverride = raw.slice(0, slashIdx).trim();
-    const modelOverride = raw.slice(slashIdx + 1).trim();
-    return {
-      providerOverride: providerOverride || undefined,
-      modelOverride: modelOverride || undefined,
-    };
-  }
-  return { modelOverride: raw };
 }
 
 function delay(ms: number): Promise<void> {
@@ -1720,6 +1710,9 @@ export class BackgroundTaskRunner {
       if (pauseRequests.has(task.id)) {
         return { ok: false, reason: 'Task paused by request.', detail: 'A pause request interrupted the running task.' };
       }
+      if (attempt > 0 && isWaitingForAnswer(task.id)) {
+        return { ok: false, reason: 'Task is waiting for an answer.', detail: 'The task asked a question before this attempt failed.' };
+      }
       if (abortSignal.aborted) {
         // A prior round timeout uses this flag to stop the in-flight handleChat.
         // Do not let that stale abort poison the next retry/round.
@@ -1783,6 +1776,10 @@ export class BackgroundTaskRunner {
         );
         const normalizedAttemptResult = normalizeProposalExecutorResponse(rawAttemptResult);
         if (!normalizedAttemptResult.ok) {
+          // A pause or cancel cuts the reply off, so an empty answer is expected here.
+          if (pauseRequests.has(task.id)) {
+            return { ok: false, reason: 'Task paused by request.', detail: 'A pause request interrupted the running task.' };
+          }
           const detail = compactProposalError(normalizedAttemptResult.error, 'Executor returned an invalid response.');
           appendJournal(task.id, { type: 'error', content: detail });
           return {
@@ -2436,6 +2433,11 @@ export class BackgroundTaskRunner {
       if (pauseRequests.has(taskId)) {
         // A terminal cancel (failed) already returned above; this exit only handles real pauses.
         const pauseReason = task.pauseReason || 'user_pause';
+        if (pauseReason === 'awaiting_user_input' && task.pendingClarificationQuestion) {
+          await this._pauseForClarification(task, task.pendingClarificationQuestion);
+          flushSession(sessionId);
+          return;
+        }
         const scheduleId = task.pausedByScheduleId;
         this._persistResumeContextSnapshot(
           taskId,
@@ -2639,7 +2641,20 @@ export class BackgroundTaskRunner {
 	        liveTask.executorReasoningEffort,
       );
 
+      // A tool (talk_to_manager and friends) already paused the task on a question.
+      // That pause wins over a later error or question-shaped text in the same round,
+      // or the answer could no longer find and resume this task.
+      if (isWaitingForAnswer(taskId)) {
+        const lastText = roundOutcome.ok ? String(roundOutcome.result.text || '') : roundOutcome.detail;
+        this._persistResumeContextSnapshot(taskId, sessionId, 'aborted', lastText, 'awaiting_user_input');
+        this._broadcast('task_paused', { taskId, reason: 'awaiting_user_input' });
+        flushSession(sessionId);
+        return;
+      }
+
       if (!roundOutcome.ok) {
+        // The top of the loop records a pause or cancel under its own status.
+        if (pauseRequests.has(taskId)) continue;
         if (roundOutcome.terminal && isProposalLikeSourceSessionId(sourceSessionId)) {
           const failure = compactProposalError(
             `${roundOutcome.reason} ${roundOutcome.detail}`,
@@ -2708,6 +2723,7 @@ export class BackgroundTaskRunner {
           return;
         }
         const pauseReason = t2?.pauseReason || 'user_pause';
+        if (pauseReason === 'awaiting_user_input') continue;
         updateTaskStatus(taskId, 'paused', { pauseReason });
         appendJournal(taskId, { type: 'pause', content: 'Paused by user request.' });
         this._broadcast('task_paused', { taskId, reason: pauseReason });

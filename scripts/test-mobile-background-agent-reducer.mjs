@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
+import { importWithStubs } from './lib/page-source.cjs';
 import {
   findBackgroundAgentWork,
   persistBackgroundAgentWork,
@@ -23,7 +24,6 @@ globalThis.CustomEvent ||= class CustomEvent {
   constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
 };
 
-const { createMobileChatRendererRuntime } = await import('../web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 
 const sessionId = 'mobile_test_session';
 const chat = {
@@ -35,7 +35,7 @@ const chat = {
   threads: { [sessionId]: [] },
 };
 const noop = () => {};
-const runtime = createMobileChatRendererRuntime({
+const runtime = (await importWithStubs(new URL('../web-ui/src/mobile/mobile-chat-renderer-runtime.js', import.meta.url), {
   __pmChat: chat,
   __pmVoice: {},
   MOBILE_CHAT_SESSION_ID: 'mobile_default',
@@ -167,7 +167,7 @@ const runtime = createMobileChatRendererRuntime({
   appendFinalResponseDelta: (existing, chunk) => `${existing || ''}${chunk || ''}`,
   beginFinalResponse: (message) => { message.finalResponseStarted = true; },
   reconcileFinalResponse: (_live, canonical) => String(canonical || ''),
-});
+}, ['./chat/', './mobile-shell.js', './mobile-model-badge.js', './mobile-feedback.js'])).createMobileChatRendererRuntime();
 
 const id = 'bg_reducer_fixture';
 const event = (eventType, seq, data = {}) => ({

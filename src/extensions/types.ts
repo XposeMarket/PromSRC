@@ -1,6 +1,8 @@
 import type { PluginPermissions } from './permission-manifest.js';
 import type { PromptSignalConfig } from '../runtime/prompt-signal-matcher.js';
 import type { ApiPluginSpec } from './api-plugin/api-spec.js';
+import { type ConnectionAdapterKind } from '../connections/types';
+export type { ConnectionAdapterKind as ExtensionConnectionAdapter } from '../connections/types';
 
 export type ExtensionKind = 'provider' | 'connector' | 'mcp_preset' | 'integration';
 export type ExtensionTrustLevel = 'core' | 'bundled' | 'local' | 'third_party' | 'marketplace';
@@ -19,15 +21,9 @@ export type ExtensionSetupAuthType =
   | 'browser_session'
   | 'none';
 
-export type ExtensionConnectionAdapter =
-  | 'oauth-pkce' | 'connector-oauth' | 'oauth-device-code' | 'oauth-manual-callback'
-  | 'api-key' | 'setup-token' | 'browser-session' | 'cli-login'
-  | 'mcp-oauth' | 'mcp-stdio' | 'mcp-http' | 'local-resource'
-  | 'custom-http' | 'openai-compatible-model' | 'external-admin-approval' | 'composite';
-
 export type ExtensionConnectionStrategy = {
   id: string;
-  adapter: ExtensionConnectionAdapter | string;
+  adapter: ConnectionAdapterKind | string;
   priority?: number;
   capabilities?: string[];
   readOnlyDefault?: boolean;

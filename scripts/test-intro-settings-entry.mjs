@@ -19,10 +19,11 @@ import {
   resolveMobileSettingsReturnUrl,
   settingsHandoffParentUrl,
 } from '../web-ui/src/settings-return.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const webRoot = path.join(root, 'web-ui');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 
 // 1. Return/redirect guards and the handoff history entry.
 for (const bad of ['https://attacker.example/', '//evil.example/x', 'javascript:alert(1)', '#desktop/chat', '/settings', 'mobile/chat']) {

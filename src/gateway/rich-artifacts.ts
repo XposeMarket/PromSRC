@@ -293,6 +293,8 @@ export interface ThreadLinkArtifactItem {
   label?: string;
   subtitle?: string;
   status?: string;
+  /** Text sent to the thread by a send or steer. */
+  message?: string;
 }
 
 export interface ThreadLinksArtifact extends BaseRichArtifact {

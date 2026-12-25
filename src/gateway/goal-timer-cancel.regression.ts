@@ -24,7 +24,8 @@ async function main(): Promise<void> {
     const { getMainChatGoal, setMainChatGoal, updateMainChatGoal, flushSession, getSessionStorageDirectory } = await import('./session');
     const { handleMainChatGoalCommand } = await import('./main-chat-goals');
     const { registerLiveRuntime, finishLiveRuntime } = await import('./live-runtime-registry');
-    const { createMainChatTimer, listMainChatTimers } = await import('./timers/timer-store');
+    const { listMainChatTimers } = await import('./timers/timer-store');
+    const { createMainChatTimer } = await import('./timers/timer-create');
     // Isolation guard, checked BEFORE the first goal/session write: exact
     // equality with <temp config dir>/sessions (not startsWith, which accepts
     // a sibling like <tmp>-other, and not session.ts's cwd fallback).

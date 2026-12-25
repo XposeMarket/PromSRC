@@ -137,7 +137,7 @@ async function fixChecks(): Promise<void> {
     }
   }
 
-  // Finding 4: update by id archives other same-section bullets that conflict with the new text; the kept id stays.
+  // Update by id changes only that bullet. A possible contradiction is reported by id and stays in the file.
   {
     const ws = mkWorkspace();
     try {
@@ -147,10 +147,11 @@ async function fixChecks(): Promise<void> {
       assert.equal(upd.error, false, upd.result);
       const after = fs.readFileSync(memPath, 'utf8');
       assert.match(after, /- Car payment is 853 dollars a month \[\d{4}-\d{2}-\d{2}\] <!-- m:caraa -->/, 'A keeps its id with the new text');
-      assert.doesNotMatch(after, /1273/, 'conflicting bullet B leaves the source file');
+      assert.match(after, /1273 dollars a month \[2026-10-02\] <!-- m:carbb -->/, 'conflicting bullet B is untouched');
+      assert.match(upd.result, /\[m:carbb\][^;]*1273/, 'conflicting bullet B is reported by id');
       const archive = fs.readFileSync(path.join(ws, 'memory-archive', 'MEMORY.archive.md'), 'utf8');
-      assert.match(archive, /1273 dollars/, 'conflicting bullet B is archived');
-      assert.match(archive, /m:carbb/, 'the archived bullet keeps its id');
+      assert.match(archive, /800 dollars/, 'the replaced text is archived');
+      assert.doesNotMatch(archive, /1273/, 'nothing else is archived');
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
     }

@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { chromium } from 'playwright';
-const chat = fs.readFileSync('web-ui/src/pages/ChatPage.js', 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const chat = readPageSource('web-ui/src/pages/ChatPage.js');
 const extract = name => { const start = chat.indexOf(`function ${name}(`); assert.ok(start >= 0); return chat.slice(start, chat.indexOf('\n}', start) + 2); };
 let state, question = false;
 const ctx = {
@@ -39,7 +40,7 @@ try {
     if(file.startsWith(path.resolve('web-ui')+path.sep)&&fs.existsSync(file))return route.fulfill({path:file});
     return route.fulfill({status:404,body:''});
   });
-  await page.goto('http://desktop-fixture.test/index.html');
+  await page.goto('http://desktop-fixture.test/fixture');
   // Real desktop stylesheet cascade, isolated fixture: no gateway/model requests.
   await page.setContent(`<link rel="stylesheet" href="http://desktop-fixture.test/src/styles/desktop-entry.css"><div id="chat-view"><div id="chat-messages" class="is-streaming"><div class="msg-shell user"><div class="msg user"><div class="msg-body">Bring back the thinking dots, please.</div></div></div>${dots}</div></div>`);
   await page.waitForTimeout(500);

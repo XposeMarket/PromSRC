@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { detectToolCategories } from './prompt-context';
-import { isWorkspacePrometheusSourceCopyPath } from './agents-runtime/subagent-executor';
+import { isWorkspacePrometheusSourceCopyPath } from './agents-runtime/wrapper-normalizers';
 
 function has(message: string, category: string): boolean {
   return detectToolCategories(message).has(category);

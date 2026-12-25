@@ -16,7 +16,8 @@
  */
 
 export const ROUND_TOOL_GRACE_MS = 30_000;
-export const ROUND_TOOL_WINDOW_CAP_MS = 20 * 60_000;
+/** Covers the longest process_wait (MAX_PROCESS_WAIT_MS). */
+export const ROUND_TOOL_WINDOW_CAP_MS = 30 * 60_000;
 /** Bound assumed for a tool call that declares none (the usual default command/tool timeout). */
 export const UNDECLARED_TOOL_BOUND_MS = 120_000;
 export const MIN_ROUND_BASE_MS = 10_000;

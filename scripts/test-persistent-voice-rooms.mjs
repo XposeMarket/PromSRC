@@ -1,10 +1,10 @@
 ﻿import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const read = (file) => readPageSource(path.join(root, file));
 
 const session = read('src/gateway/session.ts');
 const chatRouter = readChatRouterSource();

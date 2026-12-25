@@ -5988,7 +5988,7 @@ function handleTeamWsEvent(msg) {
     bgtToast(`🔍 New Proposal`, (msg.title || 'New proposal') + (msg.priority ? ` [${msg.priority}]` : ''));
     const badge = document.getElementById('proposals-badge');
     if (badge) { badge.style.display = 'inline-block'; badge.textContent = '+'; }
-    if (currentMode === 'proposals') loadProposals();
+    if (currentMode === 'proposals') window.loadProposals?.();
     // Always refresh the right-column approval panel — shows in current chat session
     loadSessionApprovals();
   }
@@ -6001,7 +6001,7 @@ function handleTeamWsEvent(msg) {
     if (activeTeamId) upsertTeamChatApproval(activeTeamId, msg.approval || msg);
   }
   if (msg.type === 'proposal_approved') {
-    if (currentMode === 'proposals') loadProposals();
+    if (currentMode === 'proposals') window.loadProposals?.();
   }
   if (msg.type === 'approval_approved') {
     if (currentMode === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
@@ -6009,8 +6009,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_executing') {
     bgtToast(`⏳ Executing proposal`, msg.title || 'Proposal running...');
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     // Create a placeholder Auto session so user can track it in sidebar
     if (msg.sessionId) {
       const existIdx = chatSessions.findIndex(s => s.id === msg.sessionId);
@@ -6055,8 +6055,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_executed') {
     bgtToast(`✅ Proposal complete`, msg.title || 'Execution complete');
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     // Update or create the session with the completion summary
     const execSessionId = `proposal_${msg.proposalId}`;
     const sessIdx = chatSessions.findIndex(s => s.id === execSessionId);
@@ -6110,8 +6110,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_failed') {
     bgtToast(`❌ Proposal failed`, (msg.title || 'Execution failed') + (msg.error ? ': ' + msg.error.slice(0, 80) : ''));
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     const execSessionId = `proposal_${msg.proposalId}`;
     const sessIdx = chatSessions.findIndex(s => s.id === execSessionId);
     const failMsg = `❌ **Proposal failed:** ${msg.title || 'Proposal'}\n\n${msg.error || 'An error occurred during execution.'}`;
@@ -6152,8 +6152,8 @@ function handleTeamWsEvent(msg) {
     renderSessionsList();
   }
   if (msg.type === 'proposal_denied') {
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
   }
   if (msg.type === 'approval_denied' || msg.type === 'approval_expired') {
     if (currentMode === 'approvals' && typeof loadApprovals === 'function') loadApprovals();

@@ -1,9 +1,9 @@
 // Regression: switching back into a running chat on desktop must not wipe or
 // detach the live tool trace (#512 snapshot handler did both).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const src = fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+const src = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
 const start = src.indexOf("wsEventBus.on('session_stream_snapshot'");
 assert(start > 0, 'desktop snapshot handler exists');
 const end = src.indexOf("wsEventBus.on('session_activity'", start);

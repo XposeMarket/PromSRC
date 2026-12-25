@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mobileStreamOwner, rememberMobileStreamOwner } from '../web-ui/src/mobile/mobile-stream-owner.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const source = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+const source = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
 const start = source.indexOf("    case '_mobileStreamTargetTurn': {");
 const end = source.indexOf("    case '_findMobileRecoverableAssistantTurn':", start);
 assert.ok(start >= 0 && end > start);

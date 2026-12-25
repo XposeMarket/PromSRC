@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { readPageModuleWithHooks } from './lib/page-source.cjs';
 
 const root = fileURLToPath(new URL('../web-ui/', import.meta.url));
 const base = 'http://steer-merge.test';
@@ -19,8 +20,8 @@ try {
     if (u.pathname.startsWith('/api/')) return route.fulfill({ json: u.pathname === '/api/account/status' ? { authenticated: true, accountRequired: false } : u.pathname === '/api/onboarding/status' ? { nextStep: 'done', modelConnected: true } : {} });
     const file = path.resolve(root, '.' + (u.pathname === '/' ? '/index.html' : u.pathname));
     if (!file.startsWith(path.resolve(root) + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return route.fulfill({ status: 404, body: '' });
-    if (u.pathname === '/src/pages/ChatPage.js') {
-      return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(file, 'utf8') + '\nwindow.mergeFixture={mergeServerAndLocalHistory,reconcileChatHistoryAfterMerge};' });
+    if (/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(u.pathname)) {
+      return route.fulfill({ contentType: 'text/javascript', body: readPageModuleWithHooks(file, { mergeFixture: ['mergeServerAndLocalHistory', 'reconcileChatHistoryAfterMerge'] }) });
     }
     return route.fulfill({ path: file });
   });

@@ -6,23 +6,19 @@ import path from 'path';
 import { resolveGatewayRestartScope } from '../../../runtime/supervisor-restart-request';
 import { lockFreeGitReadOptions } from '../../../runtime/git-read';
 import { getConfig, getAgentById } from '../../../config/config';
-import { switchCurrentChatModel } from '../../chat/chat-model-route';
-import { parseProviderModelRef } from '../../../agents/model-routing.js';
 import { handleRequestToolCategory } from '../../tool-category-request';
 import { appendAuditEntry } from '../../audit-log';
 import { getMCPManager } from '../../mcp-manager';
 import { executePromRepoSyncTool } from '../../prom-repo-sync';
-import { SubagentManager, validateDirectSubagentAssignment } from '.././subagent-manager';
-import { listManagedTeams, getManagedTeam, appendTeamRoomMessage, updateTeamMemberState, upsertTeamPlanItem, shareTeamArtifact } from '../../teams/managed-teams';
+import { getManagedTeam, shareTeamArtifact } from '../../teams/managed-teams';
 import { scheduleTeamMemberAutoWake } from '../../teams/team-member-room';
 import { routeTeamEvent } from '../../teams/team-event-router';
 import { getSessionChannelHint } from '../../comms/broadcaster';
 import { addMessage, flushSession } from '../../session';
-import { buildConnectorStatus } from '../../tool-builder';
 import { readRawToolResultRange } from '../../tool-result-envelope';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../../../extensions/runtime-registry';
-import { appendJournal, listTaskSummaries, saveTask, updateTaskStatus } from '../../tasks/task-store';
+import { appendJournal, saveTask, updateTaskStatus } from '../../tasks/task-store';
 import { getApprovalQueue, serializeApprovalForClient } from '../../verification-flow.js';
 import { createPrometheusQuestionPayload, getPrometheusQuestionQueue, serializePrometheusQuestionForClient, type PrometheusQuestionAnswer } from '../../prometheus-questions.js';
 import { createDevSourceEditApprovalScope, shouldAutoApproveScopedDevSourceEdit, type DevSourceEditScope, getDevSourceEditContinuation, isCompletedDevSourceEditApply, grantDevSourceEditApproval, getLatestPendingDevSourceEditContinuation, getDevSourceEditGrant, markDevSourceEditContinuationComplete, upsertDevSourceEditContinuation } from '../../dev-source-approvals.js';
@@ -31,7 +27,11 @@ import { formatDevVerificationSummary, resolveDevVerificationPlan, runDevVerific
 import { createFinalActionApprovalScope, grantFinalActionApproval } from '../../final-action-approvals.js';
 import { finalActionRequestRefusal } from '../../browser/inapp-final-action.js';
 import { claimBrainDreamProposalSlot, releaseBrainDreamProposalSlot } from '../../brain/brain-proposal-policy.js';
-import { inferAgentIdFromSession, inferApprovalOrigin, inferTeamNoteContext, appendAndBroadcastTeamChat, getTeamChatTargetMetadata, resolveTeammateReference, normalizeShareArtifactArgs, routeMemberProposalToManager, isProposalExecutionSession, resolveTaskForSession, resolveRestartOwningTask, maybeStartTeamStatusTaskMirror, getPromApplySurfacesForFiles, formatPromApplyDevChangesInstruction, executeTool } from '../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { inferAgentIdFromSession, inferApprovalOrigin, isProposalExecutionSession, resolveTaskForSession, resolveRestartOwningTask } from '../session-ownership';
+import { inferTeamNoteContext, resolveTeammateReference, normalizeShareArtifactArgs, routeMemberProposalToManager } from '../team-tool-support';
+import { appendAndBroadcastTeamChat, getTeamChatTargetMetadata } from '../capabilities/team-agent-helpers';
+import { getPromApplySurfacesForFiles, formatPromApplyDevChangesInstruction } from '../dev-edit-instructions';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 export interface DefaultToolContext extends ReturnType<typeof createWorkspaceHelpers> {
  name: string;
@@ -43,7 +43,7 @@ export interface DefaultToolContext extends ReturnType<typeof createWorkspaceHel
  isGoalAutonomousApprovalBypass: boolean;
 }
 export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
- const { name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass, ...workspaceHelpers } = ctx;
+ const { name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass } = ctx;
  {
         // Handle mcp__serverId__toolName calls
         if (name.startsWith('mcp__')) {
@@ -52,7 +52,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const serverId = parts[1];
             const toolName = parts.slice(2).join('__');
             try {
-              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {});
+              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
               const text = mcpResult.content
                 .map((c: any) => c.text || c.data || '')
                 .join('\n')
@@ -61,104 +61,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             } catch (mcpErr: any) {
               return { name, args, result: `MCP error (${serverId}/${toolName}): ${mcpErr.message}`, error: true };
             }
-          }
-        }
-
-        // â”€â”€ Piece 5: dispatch_to_agent â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        if (name === 'dispatch_to_agent') {
-          const agentId = String(args.agent_id || '').trim();
-          const agentMessage = String(args.message || args.task || args.task_prompt || args.taskPrompt || '').trim();
-          const agentContext = args.context ? String(args.context) : undefined;
-
-          if (!agentId) return { name, args, result: 'dispatch_to_agent requires agent_id', error: true };
-          if (!agentMessage) return { name, args, result: 'dispatch_to_agent requires message (aliases: task, task_prompt)', error: true };
-
-          try {
-            const dispatchResult = await deps.dispatchToAgent(agentId, agentMessage, agentContext, sessionId);
-            return { name, args, result: JSON.stringify(dispatchResult), error: false };
-          } catch (err: any) {
-            return { name, args, result: `dispatch_to_agent error: ${err.message}`, error: true };
-          }
-        }
-
-        if (name === 'message_subagent') {
-          const agentId = String(args.agent_id || '').trim();
-          const assignment = String(args.assignment || args.message || '').trim();
-          const context = args.context ? String(args.context).trim() : '';
-
-          if (!agentId) return { name, args, result: 'message_subagent requires agent_id', error: true };
-          const assignmentValidation = validateDirectSubagentAssignment(assignment);
-          if (!assignmentValidation.ok) {
-            return { name, args, result: JSON.stringify(assignmentValidation, null, 2), error: true };
-          }
-
-          const agent = getAgentById(agentId) as any;
-          if (!agent) return { name, args, result: `Unknown subagent: ${agentId}. Call agent_list first.`, error: true };
-          if (agent.default === true || agentId === 'main') {
-            return { name, args, result: 'message_subagent is for standalone subagents, not the main/default agent.', error: true };
-          }
-
-          const team = listManagedTeams().find((t: any) => Array.isArray(t.subagentIds) && t.subagentIds.includes(agentId));
-          if (team) {
-            return {
-              name,
-              args,
-              result: `Agent "${agentId}" belongs to team "${team.name}" (${team.id}). Use team messaging/dispatch tools for team agents; message_subagent is only for standalone one-off subagents.`,
-              error: true,
-            };
-          }
-
-          const activeRun = listTaskSummaries({ status: ['queued', 'running', 'paused', 'stalled', 'needs_assistance', 'awaiting_user_input'] })
-            .filter((task: any) => String(task?.subagentProfile || '') === agentId)
-            .sort((a: any, b: any) => Number(b.lastProgressAt || 0) - Number(a.lastProgressAt || 0))[0];
-          if (activeRun && args?.force_new_task !== true && args?.forceNewTask !== true) {
-            return {
-              name,
-              args,
-              result: JSON.stringify({
-                success: false,
-                code: 'active_run_exists',
-                agent_id: agentId,
-                task_id: activeRun.id,
-                status: activeRun.status,
-                message: `This agent already has an active run. Use agent_run_ops(action="steer", task_id="${activeRun.id}", message=...) to join it. Set force_new_task=true only when the user explicitly requested separate parallel work.`,
-              }, null, 2),
-              error: true,
-            };
-          }
-
-          try {
-            const workspacePath = getConfig().getConfig().workspace?.path || process.cwd();
-            const subagentMgr = new SubagentManager(workspacePath, deps.broadcastWS, deps.handleChat, deps.telegramChannel);
-            const result = await subagentMgr.callSubagent(
-              {
-                subagent_id: agentId,
-                task_prompt: assignment,
-                context_data: {
-                  delegation: { source: 'main_chat', task_already_created: true, delivery_mode: 'task_panel_only' },
-                  ...(context ? { main_chat_context: context } : {}),
-                },
-                run_now: true,
-                delivery_mode: 'task_panel_only',
-              },
-              sessionId
-            );
-            return {
-              name,
-              args,
-              result: JSON.stringify({
-                success: true,
-                agent_id: result.subagent_id,
-                task_id: result.task_id,
-                status: result.status,
-                response:
-                  `One background task was delegated to subagent "${agentId}". ` +
-                  `The working conversation and final result will stay in the subagent task panel, so main chat can continue uninterrupted.`,
-              }, null, 2),
-              error: false,
-            };
-          } catch (err: any) {
-            return { name, args, result: `message_subagent error: ${err.message}`, error: true };
           }
         }
 
@@ -598,6 +500,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 id,
                 name: args.name || id,
                 enabled: args.enabled !== false,
+                toolTimeoutSec: args.toolTimeoutSec,
+                startupTimeoutSec: args.startupTimeoutSec,
                 transport: args.transport || args.type || 'stdio',
                 command: args.command,
                 args: args.args,
@@ -749,106 +653,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           }
         }
 
-        if (name === 'update_my_status') {
-          try {
-            const noteContext = inferTeamNoteContext(sessionId);
-            if (!noteContext || noteContext.authorType !== 'subagent') {
-              return { name, args, result: 'ERROR: update_my_status only works inside a team subagent session.', error: true };
-            }
-            const fromAgentId = noteContext.authorId;
-            const fromAgent = getAgentById(fromAgentId) as any;
-            const phase = String(args.phase || 'running').trim() || 'running';
-            const currentTask = String(args.current_task || '').trim();
-            const blockedReason = String(args.blocked_reason || '').trim();
-            const agentName = String(fromAgent?.name || fromAgentId).trim();
-            const status = updateTeamMemberState(noteContext.teamId, fromAgentId, {
-              status: phase,
-              currentTask,
-              blockedReason,
-              lastResult: args.result,
-            });
-            if (!status) return { name, args, result: `ERROR: Could not update status for ${fromAgentId}.`, error: true };
-            const mirroredTaskId = maybeStartTeamStatusTaskMirror(
-              sessionId,
-              deps,
-              noteContext,
-              agentName,
-              phase,
-              currentTask,
-              blockedReason,
-            );
-            const summaryParts = [String(status.status)];
-            if (status.currentTask) summaryParts.push(String(status.currentTask));
-            if (status.blockedReason) summaryParts.push(`blocked: ${String(status.blockedReason)}`);
-            if (status.lastResult) summaryParts.push(`result: ${String(status.lastResult).slice(0, 120)}`);
-            const normalizedStatus = String(status.status || '').toLowerCase();
-            const isAttentionStatus = normalizedStatus === 'blocked' || normalizedStatus === 'waiting_for_context';
-            const shouldMirrorStatusToChat = args?.announce === true || args?.mirror_to_chat === true || isAttentionStatus;
-            appendTeamRoomMessage(noteContext.teamId, {
-              actorType: 'member',
-              actorName: agentName,
-              actorId: fromAgentId,
-              content: `Status update: ${summaryParts.join(' | ')}`,
-              category: 'status',
-              target: 'all',
-              metadata: {
-                agentId: fromAgentId,
-                source: 'update_my_status',
-              },
-            }, {
-              mirrorToChat: noteContext.conversationMode !== 'member_direct' && shouldMirrorStatusToChat,
-            });
-            if (mirroredTaskId) {
-              return {
-                name,
-                args,
-                result: `Status updated: ${status.status}${status.currentTask ? ' - ' + status.currentTask.slice(0, 60) : ''} | task mirror: ${mirroredTaskId}`,
-                error: false,
-              };
-            }
-            return { name, args, result: `Status updated: ${status.status}${status.currentTask ? ' — ' + status.currentTask.slice(0, 60) : ''}`, error: false };
-          } catch (err: any) {
-            return { name, args, result: `update_my_status error: ${err.message}`, error: true };
-          }
-        }
-
-        if (name === 'update_team_goal') {
-          try {
-            const noteContext = inferTeamNoteContext(sessionId);
-            if (!noteContext || noteContext.authorType !== 'subagent') {
-              return { name, args, result: 'ERROR: update_team_goal only works inside a team subagent session.', error: true };
-            }
-            const fromAgentId = noteContext.authorId;
-            const fromAgent = getAgentById(fromAgentId) as any;
-            const goal = upsertTeamPlanItem(noteContext.teamId, {
-              goalId: String(args.goal_id || '').trim() || undefined,
-              description: String(args.description || '').trim(),
-              priority: args.priority,
-              status: args.status,
-              reason: String(args.reason || '').trim(),
-              createdBy: fromAgentId,
-            });
-            if (!goal) {
-              return { name, args, result: 'ERROR: Could not create or update the team plan item.', error: true };
-            }
-            appendTeamRoomMessage(noteContext.teamId, {
-              actorType: 'member',
-              actorName: String(fromAgent?.name || fromAgentId).trim(),
-              actorId: fromAgentId,
-              content: `${String(args.goal_id || '').trim() ? 'Updated plan item' : 'Proposed new plan item'}: ${goal.description}${goal.reason ? ` (reason: ${goal.reason})` : ''}`,
-              category: 'goal_update',
-              target: 'all',
-              metadata: {
-                agentId: fromAgentId,
-                source: 'update_team_goal',
-              },
-            });
-            return { name, args, result: `${String(args.goal_id || '').trim() ? 'Goal updated' : 'Goal created'}: ${goal.id} — ${goal.description}`, error: false };
-          } catch (err: any) {
-            return { name, args, result: `update_team_goal error: ${err.message}`, error: true };
-          }
-        }
-
         if (name === 'share_artifact') {
           try {
             const noteContext = inferTeamNoteContext(sessionId);
@@ -880,40 +684,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
         }
 
         // ── set_agent_model: update a specific agent's model or a type-level default ─
-        if (name === 'set_current_model') {
-          const modelRef = String(args?.model || '').trim();
-          const reason = String(args?.reason || '').trim();
-          if (!modelRef) {
-            return { name, args, result: 'ERROR: model is required. Format: "provider/model" e.g. "xai/grok-4.3" or "openai_codex/gpt-5.5"', error: true };
-          }
-
-          const parsed = parseProviderModelRef(modelRef);
-          if (!parsed) {
-            return { name, args, result: `ERROR: Invalid model "${modelRef}". Expected a known provider/model route such as "xai/grok-4.3" or "openai_codex/gpt-5.5".`, error: true };
-          }
-
-          try {
-            switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, parsed);
-            const chatRouteUpdated = true;
-            return {
-              name,
-              args,
-              result: JSON.stringify({
-                success: true,
-                current_model: `${parsed.providerId}/${parsed.model}`,
-                provider: parsed.providerId,
-                model: parsed.model,
-                reason: reason || null,
-                chat_route_updated: chatRouteUpdated,
-                note: 'Only this chat changed. The new route takes effect next turn.',
-              }, null, 2),
-              error: false,
-            };
-          } catch (err: any) {
-            return { name, args, result: JSON.stringify({ chat_route_updated: false, error: err.message }), error: true };
-          }
-        }
-
         if (name === 'set_agent_model') {
           const targetAgentId = String(args?.agent_id || '').trim();
           const provider      = String(args?.provider   || '').trim();
@@ -968,12 +738,13 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 'coordinator',
                 'background_spawn',
                 'goal_compactor',
+                'goal_verifier',
               ];
               if (!VALID_TYPES.includes(agentType)) {
                 return { name, args, result: `ERROR: Invalid agent_type "${agentType}". Valid values: ${VALID_TYPES.join(', ')}`, error: true };
               }
-              const isGoalSupportRoute = agentType === 'goal_compactor';
-              const goalPrefix = 'compaction';
+              const isGoalSupportRoute = agentType === 'goal_compactor' || agentType === 'goal_verifier';
+              const goalPrefix = agentType === 'goal_verifier' ? 'verifier' : 'compaction';
               const endpoint = isGoalSupportRoute ? '/api/settings/session' : '/api/settings/agent-model-defaults';
               const payload = isGoalSupportRoute
                 ? { mainChatGoals: {
@@ -1097,6 +868,12 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                   model: cfg2.session?.mainChatGoals?.compactionModel || null,
                   reasoning_effort: cfg2.session?.mainChatGoals?.compactionReasoning || null,
                   fallback: 'current_primary',
+                },
+                verifier: {
+                  enabled: cfg2.session?.mainChatGoals?.completionVerificationEnabled !== false,
+                  model: cfg2.session?.mainChatGoals?.verifierModel || null,
+                  reasoning_effort: cfg2.session?.mainChatGoals?.verifierReasoning || null,
+                  fallback: 'chat_model',
                 },
               },
               individual_agent_overrides: agents,
@@ -1692,6 +1469,16 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           const { otherActiveRestartRuntimes } = require('../../runtime/gateway-restart-guard') as typeof import('../../runtime/gateway-restart-guard');
           const restartQueue = require('../../runtime/gateway-restart-queue') as typeof import('../../runtime/gateway-restart-queue');
           const restartAction = String(args.action || 'restart').trim().toLowerCase();
+          // After a warm handoff the queue belongs to the replacement gateway. A turn
+          // still finishing here must not read, cancel or overwrite its record.
+          const draining = (require('../../lifecycle') as typeof import('../../lifecycle')).isGatewayHandoffDraining();
+          if (draining && (restartAction === 'status' || restartAction === 'cancel')) {
+            return {
+              name, args,
+              result: `This turn is finishing on the previous gateway process; a restart already replaced it. Queued restarts now belong to the new gateway: use gateway_restart action:"${restartAction}" from a new turn.`,
+              error: restartAction === 'cancel',
+            };
+          }
           if (restartAction === 'status') {
             return { name, args, result: restartQueue.describePendingGatewayRestart(listLiveRuntimes()), error: false };
           }
@@ -1699,7 +1486,9 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const cancelled = restartQueue.clearPendingGatewayRestart();
             return {
               name, args,
-              result: cancelled
+              result: cancelled?.ranAsQueued
+                ? `Gateway restart ${cancelled.id} is already running and cannot be stopped. It will not be retried if it fails.`
+                : cancelled
                 ? `Cancelled queued gateway restart ${cancelled.id}. Held scheduled, heartbeat, brain and timer runs resume on their next tick.`
                 : 'No gateway restart was queued.',
               error: false,
@@ -1757,21 +1546,27 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             };
             // Busy gateway: queue instead of deferring. The queue runner fires the
             // restart once the gateway is quiet and wakes this chat after boot.
+            const requester = {
+              sessionId,
+              reason,
+              continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
+              requestedAt: Date.now(),
+            };
+            if (args.force !== true && draining) {
+              await gracefulRestart({ ...ctx, queueRequester: requester });
+              return {
+                name, args,
+                result: 'Restart queued on the new gateway; this turn is finishing on the previous process. It runs automatically, and this chat then gets one follow-up turn. Do NOT set timers or poll for this. End your turn now.',
+                error: false,
+              };
+            }
             if (args.force !== true && otherTurns.length) {
-              const { pending, merged } = restartQueue.queueGatewayRestart({
-                ctx,
-                requester: {
-                  sessionId,
-                  reason,
-                  continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
-                  requestedAt: Date.now(),
-                },
-              });
+              const { pending, merged } = restartQueue.queueGatewayRestart({ ctx, requester });
               return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false };
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.
-            const priorQueued = restartQueue.readPendingGatewayRestart();
+            const priorQueued = draining ? null : restartQueue.readPendingGatewayRestart();
             if (priorQueued && restartQueue.isPendingRestartOwnedByThisProcess(priorQueued)) {
               ctx.queuedRestart = { id: priorQueued.id, requestedAt: priorQueued.createdAt, requesters: priorQueued.requesters };
             }
@@ -1787,7 +1582,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 error: true,
               };
             }
-            if (ctx.queuedRestart) restartQueue.clearPendingGatewayRestart();
+            // The queue record stays: the next gateway settles it, including a
+            // request that arrived while this restart was starting.
             return {
               name, args,
               result: ctx.forwardedToPid !== undefined
@@ -2474,11 +2270,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           return { name, args, result: lines.join('\n'), error: !push.success };
         }
 
-        // ── connector_list: always-available connector discovery ──────────────
-        if (name === 'connector_list') {
-          return { name, args, result: buildConnectorStatus(), error: false };
-        }
-
         if (name === 'tool_result_read') {
           try {
             const range = await readRawToolResultRange({
@@ -2492,17 +2283,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           } catch (error: any) {
             return { name, args, result: `tool_result_read failed: ${String(error?.message || error)}`, error: true };
           }
-        }
-
-        // ── connector_* tools: dispatch to connector handlers ─────────────
-        if (name.startsWith('connector_') && name !== 'connector_list') {
-          ensurePrometheusExtensionRuntimeLoaded();
-          const extensionRegistry = getExtensionRuntimeRegistry();
-          if (!extensionRegistry.isToolAvailable(name)) {
-            return { name, args, result: `Connector tool "${name}" is not available for a connected extension. Connect or enable the connector before use.`, error: true };
-          }
-          const connResult = await extensionRegistry.executeTool(name, args, deps.abortSignal?.signal);
-          return { name, args, ...connResult };
         }
 
         // Extension tools that are not connector-prefixed, such as x_search and

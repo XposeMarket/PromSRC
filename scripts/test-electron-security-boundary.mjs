@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
 const require = createRequire(import.meta.url);
@@ -57,13 +58,13 @@ assert.deepEqual(parseWindowsListeningPids(netstat, 18789), [4242]);
 
 const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.js'), 'utf8');
 const desktopPreloadSource = fs.readFileSync(path.join(root, 'electron', 'preload.js'), 'utf8');
-const settingsPageSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'), 'utf8');
+const settingsPageSource = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'SettingsPage.js'));
 const settingsHtml = fs.readFileSync(path.join(root, 'web-ui', 'index.html'), 'utf8');
-const chatSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'), 'utf8');
+const chatSource = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'));
 const slashCommandsSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'features', 'chat', 'core', 'slash-commands.js'), 'utf8');
 const mobileApiSource = fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-api.js'), 'utf8');
 const mobilePagesSource = [
-  fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js'), 'utf8'),
+  readPageSource(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js')),
   fs.readFileSync(path.join(root, 'web-ui', 'src', 'mobile', 'mobile-chat-page-runtime.js'), 'utf8'),
 ].join('\n');
 const cliSource = fs.readFileSync(path.join(root, 'src', 'cli', 'index.ts'), 'utf8');

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { needsYouCount } from '../web-ui/src/needs-you-view-model.js';
 import { preserveRequestCards } from '../web-ui/src/features/tasks/preserve-request-cards.js';
+import { readPageSource } from './lib/page-source.cjs';
 const question = { id: 'question:q1', kind: 'question', sessionId: 's1', payload: { id: 'q1', questions: [{id:'text',mode:'text',label:'Details'}] } };
 assert.equal(needsYouCount([{ id: 'chat-plan:1', sourceKind: 'planned_chat', sessionId: 's1', status: 'awaiting_user_input' }], [question]), 1);
 assert.equal(needsYouCount([{ id: 'chat-plan:2', sourceKind: 'planned_chat', sessionId: 's2', status: 'awaiting_user_input' }], [question]), 2);
@@ -41,7 +42,7 @@ try {
   });
   await page.evaluate(() => { const root=document.querySelector('main'); const restore=preserve(root,[]); root.innerHTML=''; restore(); });
   assert.equal(await page.locator('article').count(), 0, 'resolved requests are never restored');
-  const chatSource=fs.readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+  const chatSource=readPageSource('web-ui/src/pages/ChatPage.js');
   const extract=(name,next)=>chatSource.slice(chatSource.indexOf(`function ${name}(`),chatSource.indexOf(`function ${next}(`));
   await page.setContent('<div class="bgt-ny-entry" hidden><div class="chat-question-card" data-question-id="same"><div data-question-compose-id="q"><textarea data-question-text="q">STALE task</textarea></div></div></div><div id="chat-question-popover"><div class="chat-question-card" data-question-id="same"><div data-question-compose-id="q"><textarea data-question-text="q">ACTIVE chat</textarea></div></div></div>');
   const values=await page.evaluate(({capture,save,collect})=>{
@@ -57,7 +58,7 @@ try {
   assert.deepEqual(values,['ACTIVE chat','STALE task'],'explicit source card wins even with duplicate hidden request');
 } finally { await browser.close(); }
 for (const path of ['src/gateway/routes/chat.router.ts', 'src/gateway/routes/chat/pipeline/restart-continuity.ts']) {
-  const source=fs.readFileSync(path,'utf8');
+  const source=readPageSource(path);
   assert.match(source,/recordPlannedChatProgress\(runtimeId/);
   assert.match(source,/finishPlannedChatRun\(runtimeId/);
 }

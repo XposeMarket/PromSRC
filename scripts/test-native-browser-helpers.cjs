@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { createNativeBrowserLeaseManager } = require('../electron/native-browser-leases.js');
 const { decideNativeDialog, describeNativeDialogs, takeUnreportedNativeDialogs, recordNativeDialog } = require('../electron/native-browser-dialogs.js');
 const { verifyTypedFill, buildNativeFillScript } = require('../electron/native-browser-forms.js');
-const { describeNativeLoadFailure, withNativePageTimeout, assertNativeTabUsable, loadNativeUrlWithBudget } = require('../electron/native-browser-errors.js');
+const { describeNativeLoadFailure, withNativePageTimeout, assertNativeTabUsable, loadNativeUrlWithBudget, describeRunJsCdpFallbackFailure } = require('../electron/native-browser-errors.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -118,6 +118,15 @@ async function errors() {
   await assert.rejects(withNativePageTimeout(never, 30, { unresponsiveSince: Date.now() - 4000 }, 'the click'), /The page is not responding: a script on it has been busy for 4 s/);
   await assert.rejects(withNativePageTimeout(never, 30, { crashed: { reason: 'oom', exitCode: 3 }, url: 'https://x.test/' }, 'the click'), /This tab's page crashed \(oom, exit code 3\)/);
   assert.equal(await withNativePageTimeout(Promise.resolve(7), 30, {}), 7);
+  // run_js CDP retry on a CSP page timed out (x.com, Dec 25 2026): the reason
+  // comes first, not after a multi-kilobyte EvalError about the CSP.
+  const csp = `EvalError: Refused to evaluate a string ${'x'.repeat(3000)}`;
+  const blocked = { ok: false, mode: 'function-body', expressionCompileError: csp, error: csp };
+  const fallback = describeRunJsCdpFallbackFailure(blocked, new Error('The page did not answer the script within 26 s.'));
+  assert.equal(fallback.ok, false);
+  assert.equal(fallback.mode, 'cdp-fallback');
+  assert.equal(fallback.expressionCompileError, '');
+  assert.match(fallback.error, /^The page did not answer the script within 26 s\. \(Ran through CDP because this page's Content Security Policy blocks eval\.\)$/);
   assert.throws(() => assertNativeTabUsable({ crashed: { reason: 'crashed' }, url: 'https://x.test/' }), /browser_session\(action:"open", url:"https:\/\/x.test\/"\)/);
   assert.doesNotThrow(() => assertNativeTabUsable({}));
   // Slow load: returns after the budget with a note, does not reject.

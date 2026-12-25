@@ -18,7 +18,7 @@ import { boundRetrievalTrace, retrievalSourceId, type RetrievalTrace } from '../
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { isPoisonMemoryFact } from './memory-recall.js';
+import { activeMemoryLines } from './memory-recall.js';
 
 export type RecallSource = 'transcript' | 'note' | 'memory' | 'idea';
 
@@ -167,7 +167,7 @@ function openDb(workspacePath: string): any | null {
   // Once per index: re-read MEMORY.md and USER.md so bullets indexed before
   // quarantined bullets were skipped stop being recall evidence. Only these two
   // small files; bumping RECALL_INDEX_VERSION would rebuild the whole index.
-  if (!db.prepare("SELECT 1 FROM recall_meta WHERE key = 'memory_quarantine_reindexed'").get()) {
+  if (!db.prepare("SELECT 1 FROM recall_meta WHERE key = 'memory_quarantine_reindexed' AND value = '2'").get()) {
     const ctx: InsertCtx = {
       insertDoc: db.prepare('INSERT INTO recall_fts(body, title, source, session_id, role, ts, path) VALUES (?, ?, ?, ?, ?, ?, ?)'),
       insertIdea: db.prepare('INSERT OR IGNORE INTO recall_ideas(hash, session_id, ts, text) VALUES (?, ?, ?, ?)'),
@@ -178,9 +178,14 @@ function openDb(workspacePath: string): any | null {
           db.prepare('DELETE FROM recall_files WHERE path = ?').run(name);
           indexFile(db, workspacePath, path.join(workspacePath, name), ctx);
         }
-        db.prepare("INSERT OR REPLACE INTO recall_meta(key, value) VALUES ('memory_quarantine_reindexed', '1')").run();
+        db.prepare("INSERT OR REPLACE INTO recall_meta(key, value) VALUES ('memory_quarantine_reindexed', '2')").run();
       })();
-    } catch { /* retried on the next open */ }
+    } catch {
+      // A rolled-back refresh still contains old evidence. Retry on next open.
+      dbByWorkspace.delete(key);
+      db.close();
+      return null;
+    }
   }
   return db;
 }
@@ -303,13 +308,14 @@ function indexNotesFile(ctx: InsertCtx, rel: string, text: string): void {
 
 function indexMarkdownBullets(ctx: InsertCtx, rel: string, text: string, mtime: number): void {
   let section = '';
-  for (const line of text.split(/\r?\n/)) {
+  // Keep raw ID comments for verifyProfileRecall, but never index inactive descendants.
+  const lines = rel === 'MEMORY.md' || rel === 'USER.md' ? activeMemoryLines(text, 'index') : text.split(/\r?\n/);
+  for (const line of lines) {
     const h = /^#{1,3}\s+(.+)$/.exec(line);
     if (h) { section = h[1].trim(); continue; }
     const b = /^\s*[-*]\s+(.+)$/.exec(line);
     if (!b || b[1].trim().length < 8) continue;
-    // Quarantined (instruction-like) memory bullets stay in the file but never become recall evidence.
-    if ((rel === 'MEMORY.md' || rel === 'USER.md') && (/\[memory-status:untrusted/i.test(line) || isPoisonMemoryFact(line))) continue;
+
     ctx.insertDoc.run(clip(b[1].trim()), `${path.basename(rel)} ${section}`.trim(), rel === 'IDEAS.md' ? 'idea' : 'memory', '', 'memory', Math.floor(mtime), rel);
   }
 }

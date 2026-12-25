@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { normalizeWorkspaceWrapperTool } from './subagent-executor.js';
+import { normalizeWorkspaceWrapperTool } from './wrapper-normalizers.js';
 
 const normalized = normalizeWorkspaceWrapperTool('workspace_edit', {
   action: 'append',

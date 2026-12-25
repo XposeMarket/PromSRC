@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 // --root lets the same observable tests demonstrate the failure on main.
 const root = process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : process.cwd();
 const shared = fs.readFileSync(path.join(root, 'web-ui/src/tool-activity.js'), 'utf8');
-const chat = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+const chat = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
 function declaration(source, name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} exists`);

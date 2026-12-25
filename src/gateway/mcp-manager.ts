@@ -9,6 +9,7 @@
 
 import { spawn, ChildProcess } from 'child_process';
 import { buildMcpServerEnv } from './mcp-server-env.js';
+import { resolveStdioLaunch } from './mcp-launch.js';
 import path from 'path';
 import fs from 'fs';
 import { log } from '../security/log-scrubber';
@@ -19,7 +20,11 @@ import { checkImportedMcpLaunch } from '../extensions/plugin-import/activation-g
 
 export type MCPTransport = 'stdio' | 'sse' | 'http';
 
+import { runMcpTool, type ToolContext, type ProgressMap } from './mcp-tool-call';
+
 export interface MCPServerConfig {
+  toolTimeoutSec?: number;
+  startupTimeoutSec?: number;
   id: string;
   name: string;
   enabled: boolean;
@@ -62,6 +67,9 @@ interface PendingRequest {
 }
 
 interface MCPSession {
+  progress?: ProgressMap;
+  /** The server said it can run tool calls as tasks. Without that, MCP forbids sending `task`. */
+  taskCalls?: boolean;
   config: MCPServerConfig;
   process?: ChildProcess;
   tools: MCPTool[];
@@ -74,7 +82,7 @@ interface MCPSession {
   toolsUpdatedAt?: number;
 }
 
-export async function readJsonRpcResponse(resp: Response, timeoutMs: number): Promise<any> {
+export async function readJsonRpcResponse(resp: Response, timeoutMs: number, notify?: (msg: any) => void): Promise<any> {
   const contentType = resp.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream')) {
     return resp.json();
@@ -86,9 +94,9 @@ export async function readJsonRpcResponse(resp: Response, timeoutMs: number): Pr
   const decoder = new TextDecoder();
   let buffer = '';
   const started = Date.now();
-  const timer = setTimeout(() => {
-    try { reader.cancel(); } catch {}
-  }, Math.max(1000, timeoutMs));
+  const timer = Number.isFinite(timeoutMs) ? setTimeout(() => {
+    void reader.cancel().catch(() => {});
+  }, Math.max(1000, timeoutMs)) : undefined;
 
   try {
     while (Date.now() - started < timeoutMs) {
@@ -111,7 +119,11 @@ export async function readJsonRpcResponse(resp: Response, timeoutMs: number): Pr
         if (!dataLines.length) continue;
         const data = dataLines.join('\n');
         if (data.trim() === '[DONE]') return {};
-        try { return JSON.parse(data); }
+        try {
+          const msg = JSON.parse(data);
+          if (msg.method && msg.id === undefined) { notify?.(msg); continue; }
+          return msg;
+        }
         catch (error: any) { throw new Error(`Invalid complete MCP SSE JSON event (${Buffer.byteLength(data, 'utf8')} bytes): ${error?.message || error}`); }
       }
     }
@@ -122,7 +134,7 @@ export async function readJsonRpcResponse(resp: Response, timeoutMs: number): Pr
     throw new Error(`SSE response timeout after ${timeoutMs}ms`);
   } finally {
     clearTimeout(timer);
-    try { reader.cancel(); } catch {}
+    void reader.cancel().catch(() => {});
   }
 }
 
@@ -251,6 +263,8 @@ export class MCPManager {
     const transport = MCPManager.normalizeTransport(transportRaw);
 
     const cfg: MCPServerConfig = { id, name, enabled, transport };
+    if (Number.isFinite(raw.startupTimeoutSec)) cfg.startupTimeoutSec = Math.min(600, Math.max(5, Math.floor(raw.startupTimeoutSec)));
+    if (Number.isFinite(raw.toolTimeoutSec)) cfg.toolTimeoutSec = Math.min(3600, Math.max(1, Math.floor(raw.toolTimeoutSec)));
     if ((raw as any).description) cfg.description = String((raw as any).description);
 
     if (transport === 'stdio') {
@@ -332,7 +346,7 @@ export class MCPManager {
     }
 
     // Resolve just the base executable name (strip path prefix if present)
-    const exe = path.basename(command).toLowerCase().replace(/\.exe$/i, '');
+    const exe = path.basename(command).toLowerCase().replace(process.platform === 'win32' ? /\.(exe|cmd|bat|ps1)$/i : /\.exe$/i, '');
 
     const ALLOWED_EXECUTABLES = new Set([
       // Node / JS runtimes
@@ -411,6 +425,11 @@ export class MCPManager {
     const idx = this.configs.findIndex(c => c.id === normalized.id);
     if (idx >= 0) this.configs[idx] = normalized;
     else this.configs.push(normalized);
+    const live = this.sessions.get(normalized.id);
+    if (live) {
+      live.config.toolTimeoutSec = normalized.toolTimeoutSec;
+      live.config.startupTimeoutSec = normalized.startupTimeoutSec;
+    }
     this.save();
     // Defer security logging to avoid blocking the API response with file I/O
     setImmediate(() => {
@@ -503,10 +522,10 @@ export class MCPManager {
           method: 'POST',
           headers,
           body: JSON.stringify({ jsonrpc: '2.0', id: session.requestId++, method: 'tools/list', params: {} }),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(15000),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-        const data = await readJsonRpcResponse(response, 12000);
+        const data = await readJsonRpcResponse(response, 15000);
         rawTools = data?.result?.tools || data?.tools || [];
       }
       await this.setSessionTools(session, this.normalizeTools(rawTools, session.config));
@@ -535,7 +554,7 @@ export class MCPManager {
     return { success: false, error: `Unknown transport: ${cfg.transport}` };
   }
 
-  private async connectStdio(cfg: MCPServerConfig): Promise<{ success: boolean; tools?: MCPTool[]; error?: string }> {
+  private async connectStdio(cfg: MCPServerConfig, retry = false): Promise<{ success: boolean; tools?: MCPTool[]; error?: string }> {
     if (!cfg.command) return { success: false, error: 'No command specified' };
 
     const session: MCPSession = {
@@ -579,7 +598,10 @@ export class MCPManager {
           resolve({ success: false, error: session.error });
           return;
         }
-        const proc = spawn(cfg.command!, resolvedArgs.args, {
+        const launch = resolveStdioLaunch(cfg.command!, env);
+        // Do not include user argv: it may contain credentials or resolved vault references.
+        const started = `Started: ${[launch.command, ...launch.args].join(' ')}`;
+        const proc = spawn(launch.command, [...launch.args, ...resolvedArgs.args], {
           env,
           ...(cwd ? { cwd } : {}),
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -588,14 +610,28 @@ export class MCPManager {
 
         session.process = proc;
 
-        const timeout = setTimeout(() => {
-          if (session.status === 'connecting') {
+        const seconds = (cfg.startupTimeoutSec ?? 60) * (retry ? 2 : 1);
+        const active = () => this.sessions.get(cfg.id) === session && session.status === 'connecting';
+        const fail = (reason: string) => {
+          clearTimeout(timeout);
+          if (active()) {
             session.status = 'error';
-            session.error = 'Connection timeout (15s)';
+            session.error = `${reason}\n${started}`;
             try { proc.kill(); } catch {}
-            resolve({ success: false, error: session.error });
           }
-        }, 15000);
+          resolve({ success: false, error: session.error || reason });
+        };
+        const timeout = setTimeout(() => {
+          if (!active()) return fail('Connection cancelled');
+          if (retry || !this.configs.includes(cfg)) return fail(`Connection timeout (${seconds}s${retry ? ' on retry' : ''})`);
+          try {
+            const gate = checkImportedMcpLaunch(cfg);
+            if (gate) return fail(gate);
+          } catch (err: any) { return fail(err.message); }
+          session.status = 'disconnected';
+          try { proc.kill(); } catch {}
+          resolve(this.connectStdio(cfg, true));
+        }, seconds * 1000);
 
         proc.stdout?.on('data', (chunk: Buffer) => {
           session.buffer += chunk.toString();
@@ -608,48 +644,46 @@ export class MCPManager {
         });
 
         proc.on('error', (err) => {
-          clearTimeout(timeout);
-          session.status = 'error';
-          session.error = err.message;
-          console.error(`[MCP:${cfg.id}] Process error:`, err.message);
-          resolve({ success: false, error: err.message });
+          fail(err.message);
         });
 
         proc.on('close', (code) => {
           console.log(`[MCP:${cfg.id}] Process closed (exit ${code})`);
-          session.status = 'disconnected';
+          if (!session.initialized) fail(`MCP server closed during startup (exit ${code})`);
+          if (session.status !== 'error') session.status = 'disconnected';
           for (const [, p] of session.pendingRequests) p.reject(new Error('MCP server disconnected'));
           session.pendingRequests.clear();
         });
 
         // Initialize handshake
         this.sendRequest(session, 'initialize', {
-          protocolVersion: '2024-11-05',
-          capabilities: { tools: {} },
+          protocolVersion: '2025-11-25',
+          capabilities: { tools: {}, tasks: {} },
           clientInfo: { name: 'Prometheus', version: '1.0.0' },
-        }).then(async () => {
-          clearTimeout(timeout);
+        }, seconds * 1000).then(async (init) => {
+          if (!active()) return;
+          session.taskCalls = !!init?.capabilities?.tasks?.requests?.tools?.call;
           this.sendNotification(session, 'notifications/initialized', {});
 
           try {
-            const toolsResult = await this.sendRequest(session, 'tools/list', {});
+            const toolsResult = await this.sendRequest(session, 'tools/list', {}, seconds * 1000);
+            if (!active()) return;
             const tools = this.normalizeTools(toolsResult?.tools || [], cfg);
             await this.setSessionTools(session, tools);
+            if (!active()) return;
+            clearTimeout(timeout);
             session.status = 'connected';
             session.initialized = true;
             console.log(`[MCP:${cfg.id}] Connected — ${tools.length} tool(s): ${tools.map(t => t.name).join(', ')}`);
             resolve({ success: true, tools });
           } catch {
+            if (!active()) return;
+            clearTimeout(timeout);
             session.status = 'connected';
             session.initialized = true;
             resolve({ success: true, tools: [] });
           }
-        }).catch((e) => {
-          clearTimeout(timeout);
-          session.status = 'error';
-          session.error = e.message;
-          resolve({ success: false, error: e.message });
-        });
+        }).catch(e => fail(e.message));
 
       } catch (e: any) {
         session.status = 'error';
@@ -673,7 +707,7 @@ export class MCPManager {
     //   2. Send notifications/initialized
     //   3. POST tools/list
     //   4. Track Mcp-Session-Id returned by server for all subsequent requests
-    const MCP_PROTOCOL_VERSION = '2025-03-26';
+    const MCP_PROTOCOL_VERSION = '2025-11-25';
 
     try {
       const resolvedHeaders = this.resolveEnvSecrets(cfg.headers || {});
@@ -702,6 +736,8 @@ export class MCPManager {
       const headerKeys = Object.keys(baseHeaders).filter(k => k !== 'Content-Type' && k !== 'Accept' && k !== 'MCP-Protocol-Version');
       console.log(`[MCP:${cfg.id}] Connecting to ${cfg.url} with ${headerKeys.length} custom headers:`, headerKeys);
 
+      const startupMs = (cfg.startupTimeoutSec ?? 60) * 1000;
+      const signal = AbortSignal.timeout(startupMs);
       // Step 1: initialize handshake
       const initResp = await fetch(cfg.url, {
         method: 'POST',
@@ -710,11 +746,11 @@ export class MCPManager {
           jsonrpc: '2.0', id: 1, method: 'initialize',
           params: {
             protocolVersion: MCP_PROTOCOL_VERSION,
-            capabilities: { tools: {} },
+            capabilities: { tools: {}, tasks: {} },
             clientInfo: { name: 'Prometheus', version: '2.0.0' },
           },
         }),
-        signal: AbortSignal.timeout(12000),
+        signal,
       });
 
       if (!initResp.ok) {
@@ -739,7 +775,11 @@ export class MCPManager {
 
       // Capture session ID if server issued one
       const mcpSessionId = initResp.headers.get('mcp-session-id') || initResp.headers.get('Mcp-Session-Id');
+      const init = await readJsonRpcResponse(initResp, startupMs);
       const sessionHeaders: Record<string, string> = { ...baseHeaders };
+      if (init.result?.protocolVersion) sessionHeaders['MCP-Protocol-Version'] = init.result.protocolVersion;
+      session.taskCalls = !!init.result?.capabilities?.tasks?.requests?.tools?.call;
+      session.requestId = 3;
       if (mcpSessionId) sessionHeaders['Mcp-Session-Id'] = mcpSessionId;
 
       // Step 2: send notifications/initialized (fire-and-forget, expect 202)
@@ -755,7 +795,7 @@ export class MCPManager {
         method: 'POST',
         headers: sessionHeaders,
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
-        signal: AbortSignal.timeout(12000),
+        signal,
       });
 
       if (!toolsResp.ok) {
@@ -768,7 +808,7 @@ export class MCPManager {
         return { success: true, tools: [] };
       }
 
-      const toolsData = await readJsonRpcResponse(toolsResp, 12000);
+      const toolsData = await readJsonRpcResponse(toolsResp, startupMs);
 
       const tools = this.normalizeTools(toolsData?.result?.tools || [], cfg);
       await this.setSessionTools(session, tools);
@@ -798,32 +838,57 @@ export class MCPManager {
 
   // ── Tool execution ─────────────────────────────────────────────────────────
 
-  async callTool(serverId: string, toolName: string, args: Record<string, any>): Promise<MCPToolResult> {
+  async callTool(serverId: string, toolName: string, args: Record<string, any>, ctx: ToolContext = {}): Promise<MCPToolResult> {
     const session = this.sessions.get(serverId);
     if (!session) throw new Error(`MCP server "${serverId}" not connected`);
     if (session.status !== 'connected') throw new Error(`MCP server "${serverId}" is ${session.status}`);
+    const support = session.taskCalls && session.tools.find(t => t.name === toolName)?.execution?.taskSupport;
+    const params = { name: toolName, arguments: args, ...(['required', 'optional'].includes(String(support)) ? { task: {} } : {}) };
+    const timeout = (session.config.toolTimeoutSec ?? 120) * 1000;
+    const result = await runMcpTool(`mcp__${serverId}__${toolName}`, params, timeout, ctx,
+      session.progress ??= new Map(),
+      (method, body, signal) => this.toolRequest(session, method, body, signal),
+      taskId => { void this.toolRequest(session, 'tasks/cancel', { taskId }, AbortSignal.timeout(5000)).catch(() => {}); });
+    return { content: result?.content || [{ type: 'text', text: JSON.stringify(result) }], isError: result?.isError === true };
+  }
 
-    if (session.config.transport === 'sse' || session.config.transport === 'http') {
-      const cfg = session.config;
-      // Use session-scoped headers (including Mcp-Session-Id) plus a fresh OAuth token.
-      const headers = await this.buildHttpHeaders(session);
-      const resp = await fetch(cfg.url!, {
-        method: 'POST', headers,
-        body: JSON.stringify({ jsonrpc: '2.0', id: session.requestId++, method: 'tools/call', params: { name: toolName, arguments: args } }),
-        signal: AbortSignal.timeout(30000),
-      });
-      const data = await readJsonRpcResponse(resp, 30000);
-      return {
-        content: data?.result?.content || [{ type: 'text', text: JSON.stringify(data?.result) }],
-        isError: data?.result?.isError === true,
-      };
-    }
-
-    const result = await this.sendRequest(session, 'tools/call', { name: toolName, arguments: args });
-    return {
-      content: result?.content || [{ type: 'text', text: JSON.stringify(result) }],
-      isError: result?.isError === true,
+  private async toolRequest(session: MCPSession, method: string, params: object, signal: AbortSignal) {
+    const id = session.requestId++;
+    const headers = session.config.transport === 'stdio' ? undefined : await this.buildHttpHeaders(session);
+    signal.throwIfAborted();
+    const cancel = () => {
+      const reason = signal.reason?.message || 'Cancelled';
+      const notice = { requestId: id, reason };
+      if (headers) {
+        void fetch(session.config.url!, { method: 'POST', headers, signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: notice })
+        }).then(r => r.body?.cancel()).catch(() => {});
+      } else {
+        session.pendingRequests.get(id)?.reject(signal.reason);
+        this.sendNotification(session, 'notifications/cancelled', notice);
+      }
     };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+      if (!headers) {
+        return await new Promise((resolve, reject) => {
+          const input = session.process?.stdin;
+          if (!input?.writable) return reject(new Error('MCP server disconnected'));
+          session.pendingRequests.set(id, { resolve, reject });
+          input.write(body + '\n', error => { if (error) reject(error); });
+        });
+      }
+      const resp = await fetch(session.config.url!, { method: 'POST', headers, body, signal });
+      if (!resp.ok) throw new Error(`MCP ${method}: HTTP ${resp.status}`);
+      const data = await readJsonRpcResponse(resp, Infinity, msg => this.handleMessage(session, msg));
+      if (data.id !== id) throw new Error(`Unexpected MCP response for ${method}`);
+      if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
+      return data.result;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      session.pendingRequests.delete(id);
+    }
   }
 
   // ── Status ─────────────────────────────────────────────────────────────────
@@ -891,6 +956,10 @@ export class MCPManager {
   }
 
   private handleMessage(session: MCPSession, msg: any): void {
+    if (msg?.method === 'notifications/progress') {
+      session.progress?.get(msg.params?.progressToken)?.(msg.params);
+      return;
+    }
     if (msg?.method === 'notifications/tools/list_changed') {
       void this.refreshTools(session.config.id);
       return;
@@ -903,7 +972,7 @@ export class MCPManager {
     }
   }
 
-  private sendRequest(session: MCPSession, method: string, params: any): Promise<any> {
+  private sendRequest(session: MCPSession, method: string, params: any, timeoutMs = 15000): Promise<any> {
     return new Promise((resolve, reject) => {
       const id = session.requestId++;
       const timeout = setTimeout(() => {
@@ -911,7 +980,7 @@ export class MCPManager {
           session.pendingRequests.delete(id);
           reject(new Error(`Request timeout: ${method}`));
         }
-      }, 15000);
+      }, timeoutMs);
 
       session.pendingRequests.set(id, {
         resolve: (v) => { clearTimeout(timeout); resolve(v); },

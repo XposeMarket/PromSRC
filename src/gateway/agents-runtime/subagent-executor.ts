@@ -2,10 +2,9 @@ import { handleDefaultTool } from './handlers/default-tools';
 import { getOperationLedger, isExternalSideEffect } from '../operation-ledger';
 import { createWorkspaceHelpers } from './workspace-helpers';
 import { normalizeDevSourceWrapperTool, isWorkspacePrometheusSourceCopyPath, normalizeWorkspaceWrapperTool, normalizeBrowserWrapperTool, normalizeExternalAppWrapperTool, normalizeAgentTeamWrapperTool, isPlainObjectArg, normalizeCreativeWrapperTool, normalizeMediaGenerateWrapperTool, normalizePromRepoOpsWrapperTool, normalizeBackgroundOpsWrapperTool, normalizeSkillOpsWrapperTool } from './wrapper-normalizers';
-export { normalizeTypeScriptModule, validateSourceSyntaxBeforeWrite, rejectInvalidSourceEdit, inferDevSourceSurface, normalizeDevSourceFileArg, normalizeDevSourcePathArg, normalizeDevSourceWrapperTool, normalizeWorkspacePatchOp, positiveNumberArg, hasNonEmptyValue, copyIfPresent, compactWorkspaceReadArgs, compactWorkspaceGrepArgs, compactWorkspaceBatchReadArgs, compactWorkspaceEditArgs, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, isWorkspacePrometheusSourceCopyPath, normalizeWorkspaceWrapperTool, normalizeBrowserWrapperTool, copyVercelWrapperAlias, normalizeVercelWrapperRecord, normalizeVercelWrapperArgs, normalizeExternalAppWrapperTool, TEAM_GOAL_SUBACTIONS, normalizeAgentTeamWrapperTool, isPlainObjectArg, firstNonEmptyString, normalizeCreativeImageSourceCandidate, normalizeCreativeAssetIdCandidate, normalizeCreativeWrapperArgs, resolveCreativeToolSource, normalizeCreativeWrapperTool, normalizeMediaGenerateWrapperTool, normalizePromRepoOpsWrapperTool, normalizeBackgroundOpsWrapperTool, normalizeSkillOpsWrapperTool, collectDeliveryFilePaths } from './wrapper-normalizers';
-import { handleSchedulingTool } from './handlers/scheduling';
+import { buildCreativeStorageForTool, buildCreativeWorkspaceRelativePath } from './creative-tool-support';
+import { inferAgentIdFromSession, resolveTaskForSession, inferApprovalOrigin } from './session-ownership';
 import { handleWebTool } from './handlers/web';
-import { handleMemoryTool } from './handlers/memory';
 import { handleExistingTool } from './handlers/creative-controls';
 import { handleDeliveryTool } from './handlers/delivery';
 import { handleWorkspaceTool } from './handlers/workspace';
@@ -24,9 +23,8 @@ import path from 'path';
 import 'child_process';
 import '../terminal-service';
 import 'crypto';
-import { resolveRuntimeBinary } from '../../runtime/dependencies';
 import '../../runtime/supervisor-restart-request';
-import { getConfig, getAgentById } from '../../config/config';
+import { getConfig } from '../../config/config';
 import '../../config/main-chat-route.js';
 import '../../agents/model-routing.js';
 import '../../providers/factory.js';
@@ -72,57 +70,17 @@ import { addSocialCutReceipt, applyCreativeSequenceOperations, createCreativeSeq
 import { qaCreativeSequenceExport } from '../creative/sequence-qa';
 import { renderComposition } from '../creative/renderers/composition_renderer';
 import '../scheduled-output-guard';
-import { listManagedTeams, getManagedTeam, appendTeamChat } from '../teams/managed-teams';
 import './entity-delete';
 import '../teams/team-manager-runner';
-import { parseTeamMemberDirectSessionId, parseTeamMemberRoomSessionId } from '../teams/team-member-room';
 import '../teams/team-event-router';
 import '../teams/team-workspace';
 import '../teams/notify-bridge';
 import '../../scheduler';
 import '../scheduling/schedule-pattern';
-import { getSessionChannelHint } from '../comms/broadcaster';
 import '../session';
-
-const getTeamDispatchRuntime = () => require('../teams/team-dispatch-runtime') as typeof import('../teams/team-dispatch-runtime');
-export const getBgAgentResults = () => getTeamDispatchRuntime()._bgAgentResults;
-export const buildTeamDispatchTaskLazy: typeof import('../teams/team-dispatch-runtime')['buildTeamDispatchTask'] = (...args) => {
-  const { buildTeamDispatchTask } = getTeamDispatchRuntime();
-  return buildTeamDispatchTask(...args);
-};
-
-export function normalizeScheduleToolSkillIds(value: any): string[] {
-  return Array.from(new Set(
-    (Array.isArray(value) ? value : [])
-      .map((id: any) => String(id || '').trim())
-      .filter(Boolean)
-  ));
-}
-
-export function normalizeScheduleToolContextRefs(value: any, existing: any[] = []): any[] {
-  if (!Array.isArray(value)) return [];
-  const existingById = new Map((Array.isArray(existing) ? existing : []).map((ref: any) => [String(ref?.id || ''), ref]));
-  const now = Date.now();
-  return value.map((raw: any) => {
-    const title = String(raw?.title || '').trim().slice(0, 160);
-    const content = String(raw?.content || '').trim().slice(0, 12000);
-    if (!title || !content) return null;
-    // Ids are kept verbatim: trimming made ' a' and 'a' the same reference (Astra, PR #1063).
-    const rawId = String(raw?.id ?? '');
-    const id = rawId.trim() ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const prior = existingById.get(id) || {};
-    return {
-      id,
-      title,
-      content,
-      createdAt: Number(raw?.createdAt || raw?.created_at || prior?.createdAt || now) || now,
-      updatedAt: Number(raw?.updatedAt || raw?.updated_at || now) || now,
-    };
-  }).filter(Boolean);
-}
 import { browserVisionScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
 import '../desktop-tools';
-import { normalizeDesktopWrapperTool } from '../desktop-wrappers';
+import { bindSequenceApprovals, normalizeDesktopWrapperTool, runDesktopWindowSequence, type DesktopSequenceStep } from '../desktop-wrappers';
 import { isDesktopCancellationError } from '../desktop-cancellation';
 import '../delivery-router';
 import '../delivery-screenshot.js';
@@ -135,10 +93,8 @@ import './background-work-dir';
 import '../site-shortcuts';
 import '../../tools/deploy-analysis-team.js';
 import { type ToolResult, type TaskControlResponse } from '../tool-builder';
-import { addCreativeReferences, getCanvasProjectRoot, getCreativeReferences, noteToolCategoryUse } from '../session';
+import { noteToolCategoryUse } from '../session';
 import { classifyToolFromManifest } from '../../runtime/tool-category-manifest';
-import { sendCreativeCommand } from '../creative/command-bus';
-import type { HyperframesPatchOp } from '../creative/hyperframes-bridge';
 import '../creative/html-motion-templates';
 import '../creative/html-motion-spec';
 import '../creative/pretext-measure';
@@ -152,9 +108,8 @@ import { ensurePrometheusExtensionRuntimeLoaded } from '../../extensions/extensi
 import '../process/command-outcome';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../extensions/runtime-registry';
 import { resolveGenericApiRequestCall } from '../../extensions/api-plugin/generic-api-request';
-import { appendJournal, createTask, findTaskBySessionId, getEvidenceBusSnapshot, loadTask, setTaskStepRunning, updateTaskStatus, type TaskRecord, type TaskStatus, type TaskSummary } from '../tasks/task-store';
+import { appendJournal, updateTaskStatus } from '../tasks/task-store';
 import '../scheduling/schedule-agent';
-import { bindTaskRunToSession, getTaskRunBinding } from '../tasks/task-run-mirror';
 import type { SkillWindow } from '../prompt-context';
 import { isToolHiddenInPublicBuild, resolvePrometheusRoot } from '../../runtime/distribution.js';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow.js';
@@ -165,7 +120,6 @@ import '../prometheus-questions.js';
 import { findCommandPermissionGrant, type ToolPermissionCandidate } from '../command-permissions';
 import '../path-permissions';
 import { evaluateHardToolDeny, formatHardToolDeny, type HardToolDenyDecision, type ToolExecutionPolicy } from '../tool-deny-policy';
-import { DEV_SRC_SELF_EDIT_MODE, DEV_SRC_SELF_EDIT_REPAIR_MODE } from '../proposals/dev-src-self-edit.js';
 import { getDevSourceEditGrant } from '../dev-source-approvals.js';
 import '../dev-edit-coordinator.js';
 import '../dev-verification.js';
@@ -179,75 +133,6 @@ import '../business/entity-store';
 import '../brain/brain-proposal-policy.js';
 import { normalizeChartSeriesArgs } from '../tools/core-tool-normalizers.js';
 import { backgroundWorkerToolRefusal, nonMainAgentToolRefusal } from '../chat/tool-dispatch-policy';
-
-export const getCreativeMotionRuntime = () => require('../creative/motion-runtime') as typeof import('../creative/motion-runtime');
-export const getCreativeAssets = () => require('../creative/assets') as typeof import('../creative/assets');
-export const getCreativeLayerExtraction = () => require('../creative/layer-extraction') as typeof import('../creative/layer-extraction');
-export const getCreativeModelPaths = () => require('../creative/onnx/model-paths') as typeof import('../creative/onnx/model-paths');
-export const getCreativeAsciiRenderRuntime = () => require('../creative/ascii-render-runtime') as typeof import('../creative/ascii-render-runtime');
-export const getHyperframesCatalog = () => require('../creative/hyperframes-catalog') as typeof import('../creative/hyperframes-catalog');
-export const getHyperframesBridge = () => require('../creative/hyperframes-bridge') as typeof import('../creative/hyperframes-bridge');
-export const getHyperframesExportAdapter = () => require('../creative/hyperframes-export-adapter') as typeof import('../creative/hyperframes-export-adapter');
-export const getHyperframesQa = () => require('../creative/hyperframes-qa') as typeof import('../creative/hyperframes-qa');
-export const getHyperframesProducer = () => require('../creative/hyperframes-producer') as typeof import('../creative/hyperframes-producer');
-
-export const FILE_TOOL_DEFAULT_READ_LINES = 180;
-export const FILE_TOOL_DEFAULT_BATCH_FILES = 2;
-export const FILE_TOOL_MAX_BATCH_FILES = 8;
-export const FILE_TOOL_DEFAULT_BATCH_LINES = 80;
-export const FILE_TOOL_MAX_BATCH_LINES = 240;
-export const FILE_TOOL_DEFAULT_TREE_DEPTH = 2;
-export const FILE_TOOL_DEFAULT_TREE_ENTRIES = 180;
-const FILE_TOOL_MAX_LINE_CHARS = 700;
-export const FILE_TOOL_BATCH_INLINE_LIMIT_CHARS = 6000;
-export const FILE_TOOL_READ_INLINE_LIMIT_CHARS = 12000;
-export const FILE_TOOL_TREE_INLINE_LIMIT_CHARS = 8000;
-
-export function hasProvidedArg(args: Record<string, any>, key: string): boolean {
-  return args[key] !== undefined && args[key] !== null && args[key] !== '';
-}
-
-export function trimReturnedFileLine(line: string, maxChars = FILE_TOOL_MAX_LINE_CHARS): string {
-  const value = String(line ?? '').replace(/\r$/, '');
-  return value.length <= maxChars ? value : `${value.slice(0, maxChars)}...[line truncated]`;
-}
-
-export const VIDEO_MODE_REMOVED_SCENE_TOOL_NAMES = new Set([
-  'creative_apply_ops',
-  'creative_add_element',
-  'creative_add_asset',
-  'creative_add_effect',
-  'creative_set_blend_mode',
-  'creative_add_mask',
-  'creative_trim_clip',
-  'creative_set_canvas',
-  'creative_apply_brand_kit',
-  'creative_search_animations',
-  'creative_update_element',
-  'creative_delete_element',
-  'creative_apply_animation',
-  'creative_arrange',
-  'creative_apply_style',
-  'creative_fit_asset',
-  'creative_apply_template',
-]);
-
-export function videoModeHtmlMotionOnlyError(name: string, args: any = {}): ToolResult {
-  return {
-    name,
-    args,
-    result:
-      `${name}: scene-graph/shape animation tools have been removed from Video mode. ` +
-      'For editable captions use creative_video_ops(action:"timeline",options:{action:"caption",text:"...",startMs:0,clipDurationMs:2000}). For motion graphics use HTML Motion, HyperFrames, Remotion motion templates, and Pretext QA tools instead.',
-    error: true,
-  };
-}
-
-export function isLegacySceneGraphCompositionPayload(args: any): boolean {
-  const lane = String(args?.lane || '').trim().toLowerCase();
-  const sourceKind = String(args?.source?.kind || '').trim().toLowerCase();
-  return lane === 'scene-graph' || sourceKind === 'scene-graph' || (!lane && !sourceKind);
-}
 
 export interface ExecuteToolDeps {
   /** null when the execution session does not represent a requesting chat. */
@@ -282,7 +167,7 @@ export interface ExecuteToolDeps {
   buildBrowserLaunchCommand: (app: string, url: string) => string;
   normalizeWorkspacePathAliases: (rawCmd: string, workspacePath: string) => string;
   isAllowedShellCommand: (command: string) => boolean;
-  runCommandCaptured: (command: string, cwd: string, timeoutMs?: number, options?: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: import('../process/bounded-wait').WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void }) => Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: string; signal?: NodeJS.Signals | number | null; noOutputTimedOut?: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }>;
+  runCommandCaptured: (command: string, cwd: string, timeoutMs?: number, options?: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: import('../process/bounded-wait').WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void }) => Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: string; signal?: NodeJS.Signals | number | null; noOutputTimedOut?: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; interrupted?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }>;
   toolCallId?: string;
   backgroundParentTurnId?: string;
   skillsManager: any;
@@ -300,6 +185,8 @@ export interface ExecuteToolDeps {
   /** Cooperative interruption for long-running desktop waits, macros, capture,
    * and background-worker commands. */
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
+  /** Set only for one call dispatched by a desktop_window sequence. */
+  desktopSequence?: DesktopSequenceStep;
   /** Numeric/category-only runtime timing hook owned by the enclosing turn. */
   onPerformanceStage?: (
     stage: string,
@@ -307,81 +194,8 @@ export interface ExecuteToolDeps {
   ) => void;
 }
 
-
-/**
- * Match a blocked command invocation, not a vocabulary word.
- *
- * Patterns previously had their whitespace stripped, so a multi-token entry
- * could never match and the list had to use bare words like "format". That
- * rejected legitimate work whenever the word appeared in a commit message,
- * a -Pattern argument, or ordinary prose. A multi-word entry is now matched as
- * an ordered token sequence, so "format c:" blocks `format c:` and
- * `format /fs:ntfs c:` while leaving "output format" alone.
- */
-export function commandContainsBlockedPattern(command: string, blockedPatterns: string[] | undefined): string | null {
-  const cmd = String(command || '').toLowerCase();
-  const boundary = '(?:^|[\\s;&|()])';
-  const endBoundary = '(?:$|[\\s;&|()])';
-  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const rawBlocked of blockedPatterns || []) {
-    const blocked = String(rawBlocked || '').trim().toLowerCase();
-    if (!blocked) continue;
-    const parts = blocked.split(/\s+/).filter(Boolean);
-    if (!parts.length) continue;
-    // Allow intervening flags between tokens: "format /fs:ntfs c:" still hits
-    // the "format c:" entry, while unrelated prose does not.
-    const sequence = parts.map(escape).join('(?:[\\s]+[^\\s;&|()]+){0,3}?[\\s]+');
-    const pattern = parts.length === 1
-      ? `${boundary}${sequence}${endBoundary}`
-      : `${boundary}${sequence}`;
-    if (new RegExp(pattern, 'i').test(cmd)) {
-      return blocked;
-    }
-  }
-  return null;
-}
-
-export async function maybeSendCreativeExportToTelegram(sessionId: string, creativeResult: any, telegramChannel: any): Promise<void> {
-  if (!telegramChannel) return;
-  const hint = getSessionChannelHint(sessionId);
-  if (hint?.channel !== 'telegram' || !hint.chatId) return;
-  const exportInfo = creativeResult?.export && typeof creativeResult.export === 'object'
-    ? creativeResult.export
-    : creativeResult;
-  const rawExportPath = String(exportInfo?.absPath || exportInfo?.workspacePath || exportInfo?.path || '').trim();
-  const exportPath = rawExportPath && path.isAbsolute(rawExportPath)
-    ? rawExportPath
-    : rawExportPath
-      ? path.resolve(getConfig().getWorkspacePath(), rawExportPath)
-      : '';
-  if (!exportPath || !fs.existsSync(exportPath) || !fs.statSync(exportPath).isFile()) return;
-  const format = String(creativeResult?.format || exportInfo?.format || path.extname(exportPath).replace(/^\./, '') || 'export').toUpperCase();
-  const caption = `Prometheus creative export (${format})`;
-  if (typeof telegramChannel.sendFileToChat === 'function') {
-    try {
-      await telegramChannel.sendFileToChat(Number(hint.chatId), exportPath, caption, { forceDocument: true });
-      return;
-    } catch (err: any) {
-      console.warn(`[Telegram] Creative export upload failed; sending path fallback: ${err?.message || err}`);
-    }
-  }
-  if (typeof telegramChannel.sendMessage === 'function') {
-    await telegramChannel.sendMessage(Number(hint.chatId), `${caption}\n${exportPath}`);
-  }
-}
-
 // Track last-used filename per session for when model forgets to pass it.
 export const lastFilenameUsed = new Map<string, string>();
-
-export const devServerProcesses = new Map<string, {
-  child: any;
-  name: string;
-  command: string;
-  cwd: string;
-  startedAt: number;
-  output: string[];
-  exitCode?: number | null;
-}>();
 
 const BROWSER_CONTROL_GATED_TOOLS = new Set([
   'browser_open',
@@ -404,991 +218,6 @@ const BROWSER_CONTROL_GATED_TOOLS = new Set([
   'browser_element_watch',
 ]);
 
-export function loadBusinessContextSnapshot(workspacePath: string, maxChars: number = 4000): string {
-  try {
-    const businessPath = path.join(workspacePath, 'BUSINESS.md');
-    if (!fs.existsSync(businessPath)) return '';
-    const content = fs.readFileSync(businessPath, 'utf-8').trim();
-    if (content.length <= maxChars) return content;
-    return `${content.slice(0, Math.max(0, maxChars - 16)).trimEnd()}\n...[truncated]`;
-  } catch {
-    return '';
-  }
-}
-
-export function sanitizeCreativeStorageSegment(raw: string, fallback = 'default'): string {
-  const cleaned = String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 96);
-  return cleaned || fallback;
-}
-
-export function buildCreativeStorageForTool(workspacePath: string, sessionId: string): {
-  workspacePath: string;
-  rootAbsPath: string;
-  rootRelPath: string;
-  creativeDir: string;
-} {
-  const configuredWorkspace = getConfig().getWorkspacePath() || workspacePath;
-  const rootAbsPath = getCanvasProjectRoot(sessionId)
-    || path.join(configuredWorkspace, 'creative-projects', sanitizeCreativeStorageSegment(sessionId, 'default'));
-  const creativeDir = path.join(rootAbsPath, 'prometheus-creative');
-  fs.mkdirSync(creativeDir, { recursive: true });
-  const rootRelPath = (() => {
-    const rel = path.relative(configuredWorkspace, rootAbsPath).replace(/\\/g, '/');
-    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : rootAbsPath.replace(/\\/g, '/');
-  })();
-  return { workspacePath: configuredWorkspace, rootAbsPath, rootRelPath, creativeDir };
-}
-
-export function buildCreativeWorkspaceRelativePath(workspacePath: string, absPath: string): string {
-  const rel = path.relative(workspacePath, absPath).replace(/\\/g, '/');
-  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : absPath.replace(/\\/g, '/');
-}
-
-export function resolveWorkspaceFilePath(workspacePath: string, rawPath: string): string {
-  const requested = String(rawPath || '').trim();
-  if (!requested) throw new Error('path is required');
-  const absPath = path.resolve(path.isAbsolute(requested) ? requested : path.join(workspacePath, requested));
-  const rel = path.relative(workspacePath, absPath);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('path must stay inside the workspace.');
-  }
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-    throw new Error(`file not found: ${requested}`);
-  }
-  return absPath;
-}
-
-export function mergeHyperframesInputs(args: any = {}): Record<string, any> {
-  const reserved = new Set([
-    'catalogId',
-    'catalog_id',
-    'componentId',
-    'component_id',
-    'id',
-    'html',
-    'inputs',
-    'input',
-    'clipId',
-    'clip_id',
-    'elementId',
-    'element_id',
-    'layerId',
-    'layer_id',
-    'x',
-    'y',
-    'width',
-    'height',
-    'startMs',
-    'start_ms',
-    'durationMs',
-    'duration_ms',
-    'zIndex',
-    'z_index',
-    'advanced',
-    'advancedBlock',
-    'replaceScene',
-    'force',
-    'filename',
-    'format',
-    'samplePoints',
-    'sample_points',
-    'timeoutMs',
-    'timeout_ms',
-  ]);
-  const topLevel = Object.fromEntries(Object.entries(args || {})
-    .filter(([key, value]) => !reserved.has(key) && ['string', 'number', 'boolean'].includes(typeof value)));
-  const explicit = args?.input && typeof args.input === 'object' && !Array.isArray(args.input) ? args.input : {};
-  const plural = args?.inputs && typeof args.inputs === 'object' && !Array.isArray(args.inputs) ? args.inputs : {};
-  return { ...topLevel, ...explicit, ...plural };
-}
-
-export function wrapHyperframesBlockAsDocument(rendered: any, options: any = {}) {
-  const width = Math.max(1, Number(options?.width) || 1080);
-  const height = Math.max(1, Number(options?.height) || 1920);
-  const durationMs = Math.max(100, Number(options?.durationMs ?? options?.duration_ms) || 6000);
-  const frameRate = Math.max(1, Number(options?.frameRate) || 60);
-  const compositionId = sanitizeCreativeStorageSegment(
-    options?.compositionId || rendered?.block?.id || 'hyperframes-block',
-    'hyperframes-block',
-  );
-  return `<!doctype html>
-<html data-composition-id="${compositionId}" data-composition-duration="${durationMs / 1000}" data-width="${width}" data-height="${height}">
-<head>
-<meta charset="utf-8">
-<style>
-html,body{margin:0;width:${width}px;height:${height}px;overflow:hidden;background:transparent}
-#stage{position:relative;width:${width}px;height:${height}px;overflow:hidden;background:transparent}
-${String(rendered?.css || '')}
-</style>
-</head>
-<body>
-<main id="stage" data-composition-id="${compositionId}" data-width="${width}" data-height="${height}" data-duration="${durationMs}ms" data-frame-rate="${frameRate}" data-role="stage" data-start="0ms" data-track-index="0">
-${String(rendered?.html || '')}
-</main>
-${String(rendered?.js || '').trim() ? `<script>\n${String(rendered.js)}\n</script>` : ''}
-</body>
-</html>`;
-}
-
-export async function readSelectedHyperframesClipFromEditor(
-  deps: ExecuteToolDeps,
-  sessionId: string,
-  creativeMode: string,
-  clipId: string,
-  toolName: string,
-): Promise<{ clip: any; state: any }> {
-  if (clipId) {
-    await sendCreativeCommand(deps.broadcastWS, {
-      sessionId,
-      mode: creativeMode,
-      command: 'select_element',
-      payload: { id: clipId },
-      timeoutMs: resolveCreativeEditorTimeoutMs('creative_select_element'),
-    }).catch(() => undefined);
-  }
-  const state = await sendCreativeCommand(deps.broadcastWS, {
-    sessionId,
-    mode: creativeMode,
-    command: 'get_state',
-    payload: {},
-    timeoutMs: resolveCreativeEditorTimeoutMs('creative_get_state'),
-  });
-  if (!state.success) {
-    throw new Error(state.error || 'could not read creative editor state.');
-  }
-  let clip = (state as any).data?.selectedElement || (state as any).selectedElement || null;
-  if (!clip || String(clip.type || '').toLowerCase() !== 'hyperframes') {
-    const sceneElements = Array.isArray((state as any).data?.scene?.elements)
-      ? (state as any).data.scene.elements
-      : [];
-    const hyperframesElements = sceneElements.filter((element: any) => String(element?.type || '').toLowerCase() === 'hyperframes');
-    const fallbackId = clipId || (hyperframesElements.length === 1 ? String(hyperframesElements[0]?.id || '').trim() : '');
-    if (fallbackId) {
-      await sendCreativeCommand(deps.broadcastWS, {
-        sessionId,
-        mode: creativeMode,
-        command: 'select_element',
-        payload: { id: fallbackId },
-        timeoutMs: resolveCreativeEditorTimeoutMs('creative_select_element'),
-      }).catch(() => undefined);
-      const refreshed = await sendCreativeCommand(deps.broadcastWS, {
-        sessionId,
-        mode: creativeMode,
-        command: 'get_state',
-        payload: {},
-        timeoutMs: resolveCreativeEditorTimeoutMs('creative_get_state'),
-      });
-      if (refreshed.success) {
-        const refreshedClip = (refreshed as any).data?.selectedElement || (refreshed as any).selectedElement || null;
-        if (refreshedClip && String(refreshedClip.type || '').toLowerCase() === 'hyperframes') {
-          clip = refreshedClip;
-          (state as any).data = { ...((state as any).data || {}), recoveredSelectionId: fallbackId };
-        }
-      }
-    }
-    if ((!clip || String(clip.type || '').toLowerCase() !== 'hyperframes') && hyperframesElements.length > 1 && !clipId) {
-      const ids = hyperframesElements.map((element: any) => element?.id).filter(Boolean).join(', ');
-      throw new Error(`${toolName} found multiple HyperFrames clips; pass clipId. Available clip ids: ${ids}`);
-    }
-  }
-  if (!clip || String(clip.type || '').toLowerCase() !== 'hyperframes') {
-    throw new Error(`${toolName} requires a selected HyperFrames clip${clipId ? ` (${clipId})` : ''}.`);
-  }
-  if (!String(clip?.meta?.html || '').trim()) {
-    throw new Error(`${toolName}: selected HyperFrames clip has no source HTML.`);
-  }
-  return { clip, state };
-}
-
-export async function patchHyperframesClipInEditor(input: {
-  deps: ExecuteToolDeps;
-  sessionId: string;
-  creativeMode: string;
-  clip: any;
-  ops: HyperframesPatchOp[];
-}) {
-  const html = String(input.clip?.meta?.html || '');
-  const patched = getHyperframesBridge().applyHyperframesPatch(html, input.ops);
-  const extraction = getHyperframesBridge().extractHyperframesLayers(patched.html);
-  const meta = {
-    html: patched.html,
-    layers: extraction.layers,
-    variables: extraction.variables,
-    slots: extraction.slots,
-    variableBindings: extraction.variableBindings,
-    advancedBlock: extraction.advancedBlock,
-    durationMs: extraction.durationMs || Number(input.clip?.meta?.durationMs) || 6000,
-    compositionId: extraction.compositionId || input.clip?.meta?.compositionId || '',
-    dirty: true,
-  };
-  const updated = await sendCreativeCommand(input.deps.broadcastWS, {
-    sessionId: input.sessionId,
-    mode: input.creativeMode,
-    command: 'update_element',
-    payload: { id: input.clip.id, meta },
-    timeoutMs: resolveCreativeEditorTimeoutMs('creative_update_element'),
-  });
-  if (!updated.success) {
-    throw new Error(updated.error || 'could not update HyperFrames clip in the creative editor.');
-  }
-  return { patched, extraction, updated };
-}
-
-function extractXStatusId(raw: any): string | null {
-  const text = String(raw || '').trim();
-  const match = text.match(/\/status\/(\d+)/i);
-  return match?.[1] || (/^\d{8,}$/.test(text) ? text : null);
-}
-
-export function registerCreativeReferencesFromXPayload(sessionId: string, payload: any): number {
-  const report = payload?.x_media;
-  const files = Array.isArray(report?.downloaded_files) ? report.downloaded_files : [];
-  if (!files.length) return 0;
-  const analyses = new Map<string, any>(
-    (Array.isArray(report?.analyses) ? report.analyses : [])
-      .map((item: any) => [String(item?.rel_path || ''), item])
-      .filter((entry: any[]) => !!entry[0]),
-  );
-  const tweets = Array.isArray(payload?.tweets) ? payload.tweets : [];
-  const primaryTweetId = extractXStatusId(payload?.url);
-  const primaryTweet = tweets.find((tweet: any) => String(tweet?.id || '') === primaryTweetId) || tweets[0] || null;
-  const primaryHandle = String(primaryTweet?.handle || '').replace(/^@/, '').toLowerCase();
-  const tweetById = new Map<string, any>(tweets.map((tweet: any) => [String(tweet?.id || ''), tweet]));
-
-  const references = files.map((file: any) => {
-    const relPath = String(file?.rel_path || '').trim();
-    const analysis = analyses.get(relPath);
-    const sourceTweetId = String(file?.source_tweet_id || extractXStatusId(file?.source_tweet_link) || '').trim();
-    const sourceTweet = tweetById.get(sourceTweetId);
-    const sourceHandle = String(sourceTweet?.handle || '').replace(/^@/, '').toLowerCase();
-    const authority = sourceTweetId && primaryTweetId && sourceTweetId === primaryTweetId
-      ? 'primary'
-      : (primaryHandle && sourceHandle && primaryHandle === sourceHandle ? 'supporting' : 'low');
-    const kind = ['image', 'video', 'audio'].includes(String(file?.kind || '').toLowerCase())
-      ? String(file.kind).toLowerCase()
-      : 'other';
-    return {
-      sourceUrl: String(file?.url || payload?.url || '').trim() || null,
-      sourceType: 'x_post' as const,
-      sourceTweetId: sourceTweetId || null,
-      sourceTweetLink: String(file?.source_tweet_link || '').trim() || null,
-      authority: authority as any,
-      intent: 'mixed' as const,
-      kind: kind as any,
-      path: relPath || null,
-      absPath: file?.path ? String(file.path) : null,
-      selectedFrames: Array.isArray(analysis?.sample_frames)
-        ? analysis.sample_frames.map((frame: any) => String(frame || '').trim()).filter(Boolean)
-        : (kind === 'image' && relPath ? [relPath] : []),
-      analysis: analysis?.analysis ? String(analysis.analysis) : null,
-      transcript: analysis?.transcript ? String(analysis.transcript) : null,
-      note: `Auto-saved from web_fetch media extraction for ${payload?.url || file?.url || 'X media'}.`,
-    };
-  });
-  const before = getCreativeReferences(sessionId).length;
-  addCreativeReferences(sessionId, references);
-  return Math.max(0, getCreativeReferences(sessionId).length - before);
-}
-
-export function firstDownloadedMediaFile(toolResult: any): any | null {
-  const files = Array.isArray((toolResult as any)?.data?.files) ? (toolResult as any).data.files : [];
-  return files.find((file: any) => file?.path || file?.rel_path) || null;
-}
-
-export function normalizeCreativeAudioTags(input: any): string[] {
-  const raw = Array.isArray(input) ? input : String(input || '').split(',');
-  const tags = raw.map((tag) => String(tag || '').trim()).filter(Boolean);
-  return [...new Set(['audio', 'background-music', ...tags])];
-}
-
-export function ensureCreativeLocalWorkspacePath(workspacePath: string, rawSource: string): string {
-  const source = String(rawSource || '').trim();
-  if (!source) throw new Error('source is required');
-  const absPath = path.resolve(path.isAbsolute(source) ? source : path.join(workspacePath, source));
-  const rel = path.relative(workspacePath, absPath);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('source must stay inside the workspace.');
-  }
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-    throw new Error(`source file not found: ${source}`);
-  }
-  return absPath;
-}
-
-export function inferCreativeLocalMediaKind(absPath: string): 'audio' | 'video' | 'unknown' {
-  const ext = path.extname(absPath).toLowerCase();
-  if (['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'].includes(ext)) return 'audio';
-  if (['.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm'].includes(ext)) return 'video';
-  return 'unknown';
-}
-
-export async function extractCreativeAudioFromVideo(sourceAbsPath: string, outputDir: string): Promise<string> {
-  fs.mkdirSync(outputDir, { recursive: true });
-  const stem = path.basename(sourceAbsPath, path.extname(sourceAbsPath))
-    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
-    .replace(/\s+/g, '-')
-    .slice(0, 80) || 'extracted-audio';
-  let outputPath = path.join(outputDir, `${stem}.mp3`);
-  let suffix = 2;
-  while (fs.existsSync(outputPath)) {
-    outputPath = path.join(outputDir, `${stem}-${suffix}.mp3`);
-    suffix += 1;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const { execFile } = require('child_process');
-    execFile(resolveRuntimeBinary('ffmpeg', { allowPathFallback: true }), [
-      '-y',
-      '-i', sourceAbsPath,
-      '-vn',
-      '-acodec', 'libmp3lame',
-      '-q:a', '2',
-      outputPath,
-    ], { windowsHide: true, maxBuffer: 1024 * 1024 * 8 }, (err: any) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
-  if (!fs.existsSync(outputPath) || !fs.statSync(outputPath).isFile()) {
-    throw new Error('FFmpeg completed but no extracted audio file was produced.');
-  }
-  return outputPath;
-}
-
-export function resolveCreativeEditorTimeoutMs(toolName: string, args?: any): number {
-  if (toolName === 'creative_export' || toolName === 'creative_export_html_motion_clip' || toolName === 'creative_composition_render') return 720000;
-  if (toolName === 'creative_attach_audio_from_url' || toolName === 'creative_attach_audio_from_file') return 120000;
-  if (['creative_download_audio', 'creative_generate_voiceover', 'creative_transcribe_audio', 'creative_mix_audio_tracks', 'creative_extract_audio_from_video'].includes(toolName)) return 180000;
-  if (toolName === 'creative_create_html_motion_clip') return 60000;
-  // State is also the bridge readiness probe. Do not make callers wait the old
-  // generic 30 seconds merely to learn that a connected websocket is not an
-  // active Creative editor.
-  if (toolName === 'creative_get_state') return 4000;
-  if (toolName === 'creative_set_canvas' || toolName === 'creative_apply_motion_template') return 45000;
-  if (toolName === 'creative_render_snapshot' || toolName === 'creative_render_html_motion_snapshot') {
-    const sampleCount = Array.isArray(args?.sampleTimesMs) && args.sampleTimesMs.length
-      ? Math.min(12, args.sampleTimesMs.length)
-      : (args?.sampleEveryFrame === true || Number(args?.frameStepMs) > 0 ? 12 : 3);
-    return Math.max(90000, Math.min(240000, 30000 + sampleCount * 20000));
-  }
-  if (toolName === 'creative_search_icons' || toolName === 'creative_search_animations') return 30000;
-  return 30000;
-}
-
-export function resolveBoundedToolTimeoutMs(args: any, fallbackMs: number, maxMs: number): number {
-  const raw = Number(args?.timeout_ms ?? args?.timeoutMs ?? args?.timeout);
-  if (!Number.isFinite(raw) || raw <= 0) return fallbackMs;
-  return Math.max(5000, Math.min(maxMs, Math.round(raw)));
-}
-
-export async function withBoundedToolTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-    (timer as any)?.unref?.();
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-export function inferAgentIdFromSession(sessionId: string, args: any): string | undefined {
-  const sid = String(sessionId || '');
-  if (!sid) return undefined;
-  if (sid.startsWith('team_dispatch_')) {
-    const stripped = sid.replace(/^team_dispatch_/, '');
-    const idx = stripped.lastIndexOf('_');
-    return idx > 0 ? stripped.slice(0, idx) : stripped;
-  }
-  if (sid.startsWith('proposal_')) return 'proposal_executor';
-  if (sid.startsWith('code_exec')) return 'code_executor';
-  if (sid.startsWith('cron_job_') || sid.startsWith('schedule_')) return 'scheduled_task';
-  if (sid.startsWith('task_') || sid.startsWith('bg_')) return 'background_task';
-  if (sid.startsWith('meta_coordinator_')) return 'meta_coordinator';
-  if (sid.startsWith('team_coord_')) return 'team_coordinator';
-  const argAgentId = String(args?.agent_id || args?.agentId || '').trim();
-  if (argAgentId) return argAgentId;
-  return sid === 'default' ? undefined : sid;
-}
-
-export function inferApprovalOrigin(sessionId: string, task: any, args: any): {
-  originType: 'main_chat' | 'subagent' | 'background_task' | 'scheduled_task' | 'proposal' | 'unknown';
-  originLabel: string;
-} {
-  const sid = String(sessionId || '');
-  const argAgentId = String(args?.agent_id || args?.agentId || '').trim();
-  if (sid.startsWith('proposal_') || sid.startsWith('code_exec') || isProposalExecutionSession(sid)) {
-    return { originType: 'proposal', originLabel: 'Proposal' };
-  }
-  if (sid.startsWith('cron_job_') || sid.startsWith('schedule_') || task?.taskKind === 'scheduled' || task?.scheduleId) {
-    const title = String(task?.title || task?.scheduleId || '').trim();
-    return {
-      originType: 'scheduled_task',
-      originLabel: title ? `Scheduled Task (${title})` : 'Scheduled Task',
-    };
-  }
-  const teamAgentName = String(task?.teamSubagent?.agentName || task?.teamSubagent?.agentId || '').trim();
-  const subagentName = teamAgentName || String(task?.subagentProfile || argAgentId || '').trim();
-  if (sid.startsWith('team_dispatch_') || task?.teamSubagent || task?.subagentProfile || task?.parentTaskId || sid.startsWith('subagent_')) {
-    return {
-      originType: 'subagent',
-      originLabel: subagentName ? `Subagent (${subagentName})` : 'Subagent',
-    };
-  }
-  if (sid.startsWith('task_') || sid.startsWith('bg_') || sid.startsWith('background_') || task?.taskKind === 'run_once') {
-    const title = String(task?.title || '').trim();
-    return {
-      originType: 'background_task',
-      originLabel: title ? `Background Task (${title})` : 'Background Task',
-    };
-  }
-  if (sid === 'default' || sid.startsWith('telegram_') || sid.startsWith('chat_') || sid) {
-    return { originType: 'main_chat', originLabel: 'Main Chat' };
-  }
-  return { originType: 'unknown', originLabel: 'Unknown' };
-}
-
-export function inferTeamNoteContext(sessionId: string): {
-  teamId: string;
-  authorType: 'manager' | 'subagent';
-  authorId: string;
-  conversationMode: 'manager' | 'member_room' | 'member_direct' | 'dispatch';
-} | null {
-  const sid = String(sessionId || '');
-  if (sid.startsWith('team_coord_')) {
-    const teamId = sid.replace(/^team_coord_/, '').trim();
-    return teamId ? { teamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' } : null;
-  }
-  if (sid.startsWith('team_dm_manager_')) {
-    const match = sid.match(/^team_dm_manager_(.+?)___THREAD___(.+)$/);
-    const teamId = String(match?.[1] || '').trim();
-    return teamId ? { teamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' } : null;
-  }
-  const roomSession = parseTeamMemberRoomSessionId(sid);
-  if (roomSession) {
-    return {
-      teamId: roomSession.teamId,
-      authorType: 'subagent',
-      authorId: roomSession.agentId,
-      conversationMode: 'member_room',
-    };
-  }
-  const directSession = parseTeamMemberDirectSessionId(sid);
-  if (directSession) {
-    return {
-      teamId: directSession.teamId,
-      authorType: 'subagent',
-      authorId: directSession.agentId,
-      conversationMode: 'member_direct',
-    };
-  }
-  if (sid.startsWith('team_dispatch_')) {
-    const stripped = sid.replace(/^team_dispatch_/, '');
-    const idx = stripped.lastIndexOf('_');
-    const agentId = idx > 0 ? stripped.slice(0, idx) : stripped;
-    const team = listManagedTeams().find((t: any) => Array.isArray(t.subagentIds) && t.subagentIds.includes(agentId));
-    if (team) return { teamId: team.id, authorType: 'subagent', authorId: agentId, conversationMode: 'dispatch' };
-  }
-  // Fallback: dispatched members can run under task/background session ids that
-  // do not carry the team_dispatch_ prefix. The dispatch runtime always binds a
-  // runtime actor with teamId + agentId, so use it. Without this, talk_to_manager,
-  // talk_to_teammate and share_artifact failed with "only works inside a team
-  // subagent session" for dispatched members (Teams Gauntlet 2026-10-06).
-  try {
-    const { getRuntimeActorContext } = require('../runtime-actor');
-    const actor = getRuntimeActorContext(sid);
-    const actorTeamId = String(actor?.teamId || '').trim();
-    const actorAgentId = String(actor?.agentId || '').trim();
-    if (actorTeamId && actorAgentId) {
-      if (actor?.kind === 'manager') return { teamId: actorTeamId, authorType: 'manager', authorId: 'manager', conversationMode: 'manager' };
-      const team = getManagedTeam(actorTeamId) as any;
-      if (team && Array.isArray(team.subagentIds) && team.subagentIds.includes(actorAgentId)) {
-        return { teamId: actorTeamId, authorType: 'subagent', authorId: actorAgentId, conversationMode: 'dispatch' };
-      }
-    }
-  } catch { /* runtime actor lookup is best-effort */ }
-  return null;
-}
-
-export { appendAndBroadcastTeamChat, getTeamChatTargetMetadata } from './capabilities/team-agent-helpers';
-
-export function clampAgentChatTimeoutMs(value: any, fallback = 300000): number {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.max(1000, Math.min(1800000, Math.floor(n)));
-}
-
-export function getStandaloneSubagentChatSessionId(agentId: string): string {
-  return `subagent_chat_${String(agentId || '').trim()}`;
-}
-
-export function getStandaloneSubagentForChat(agentId: string): { agent?: any; error?: string } {
-  const cleanAgentId = String(agentId || '').trim();
-  if (!cleanAgentId) return { error: 'agent_id is required' };
-  const agent = getAgentById(cleanAgentId) as any;
-  if (!agent) return { error: `Unknown subagent: ${cleanAgentId}. Call agent_list first.` };
-  if (agent.default === true || cleanAgentId === 'main') {
-    return { error: 'This tool is for standalone subagents, not the main/default agent.' };
-  }
-  const team = listManagedTeams().find((t: any) => Array.isArray(t.subagentIds) && t.subagentIds.includes(cleanAgentId));
-  if (team) {
-    return { error: `Agent "${cleanAgentId}" belongs to team "${team.name}" (${team.id}). Use agent_chat_ops action "send_mailbox" with target_type="team_member", team_id="${team.id}" and request_turn=true, or team dispatch.` };
-  }
-  return { agent };
-}
-
-const AGENT_RUN_VALID_STATUSES: TaskStatus[] = [
-  'queued',
-  'running',
-  'paused',
-  'stalled',
-  'needs_assistance',
-  'awaiting_user_input',
-  'complete',
-  'failed',
-  'waiting_subagent',
-];
-
-const AGENT_RUN_RECOVERY_STATUSES: TaskStatus[] = [
-  'needs_assistance',
-  'stalled',
-  'paused',
-  'awaiting_user_input',
-  'failed',
-];
-
-export function parseAgentRunStatusFilter(raw: any): TaskStatus[] | undefined {
-  const text = String(raw || '').trim().toLowerCase();
-  if (!text || text === 'all' || text === '*') return undefined;
-  if (/\b(recoverable|blocked|paused_or_failed)\b/.test(text)) return AGENT_RUN_RECOVERY_STATUSES;
-  const valid = new Set<TaskStatus>(AGENT_RUN_VALID_STATUSES);
-  const parsed = text
-    .split(/[,\s]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .filter((part): part is TaskStatus => valid.has(part as TaskStatus));
-  return parsed.length > 0 ? Array.from(new Set(parsed)) : undefined;
-}
-
-export function inferAgentRunOwner(task: TaskRecord | TaskSummary | null | undefined): { agentId: string; ownerKind: 'standalone' | 'team_member' | 'team_manager'; teamId?: string; agentName?: string } | null {
-  if (!task) return null;
-  const standalone = String(task.subagentProfile || '').trim();
-  if (standalone) {
-    const agent = getAgentById(standalone) as any;
-    return {
-      agentId: standalone,
-      ownerKind: 'standalone',
-      agentName: String(agent?.name || standalone).trim(),
-    };
-  }
-  const teamMember = String(task.teamSubagent?.agentId || '').trim();
-  if (teamMember) {
-    const agent = getAgentById(teamMember) as any;
-    return {
-      agentId: teamMember,
-      ownerKind: 'team_member',
-      teamId: String(task.teamSubagent?.teamId || '').trim() || undefined,
-      agentName: String(task.teamSubagent?.agentName || agent?.name || teamMember).trim(),
-    };
-  }
-  const proposalExecution = (task as any).proposalExecution?.teamExecution;
-  const proposalExecutor = String((task as any).proposalExecutorAgentId || proposalExecution?.executorAgentId || '').trim();
-  if (proposalExecutor) {
-    const agent = getAgentById(proposalExecutor) as any;
-    return {
-      agentId: proposalExecutor,
-      ownerKind: 'team_manager',
-      teamId: String((task as any).proposalTeamId || proposalExecution?.teamId || '').trim() || undefined,
-      agentName: String((task as any).proposalExecutorAgentName || proposalExecution?.executorAgentName || agent?.name || proposalExecutor).trim(),
-    };
-  }
-  return null;
-}
-
-export function agentOwnsRunTask(agentId: string, task: TaskRecord | TaskSummary | null | undefined): boolean {
-  const owner = inferAgentRunOwner(task);
-  return !!owner && String(owner.agentId || '').trim() === String(agentId || '').trim();
-}
-
-export function agentRunCanRecover(task: TaskRecord | TaskSummary): boolean {
-  const status = String(task.status || '').trim();
-  if (!['needs_assistance', 'stalled', 'paused', 'awaiting_user_input', 'failed'].includes(status)) return false;
-  return status !== 'paused' || task.pauseReason !== 'user_pause';
-}
-
-function normalizeAgentRunStep(step: any): Record<string, any> | null {
-  if (!step || typeof step !== 'object') return null;
-  return {
-    index: Number.isFinite(Number(step.index)) ? Number(step.index) : undefined,
-    description: String(step.description || '').slice(0, 500),
-    status: step.status || null,
-    completed_at: step.completedAt || null,
-    completed_at_iso: step.completedAt ? new Date(step.completedAt).toISOString() : null,
-    notes: step.notes ? String(step.notes).slice(0, 500) : undefined,
-  };
-}
-
-function isTaskRunnerLive(taskId: string): boolean {
-  try {
-    const { BackgroundTaskRunner } = require('../tasks/background-task-runner') as typeof import('../tasks/background-task-runner');
-    return BackgroundTaskRunner.isRunning(taskId);
-  } catch {
-    return false;
-  }
-}
-
-function inferAgentRunRunnerState(task: TaskRecord | TaskSummary, liveRunnerActive: boolean): string {
-  const status = String(task.status || '').trim();
-  if (liveRunnerActive) return 'live_runner_active';
-  if (status === 'running') return 'stale_running_no_live_runner';
-  if (status === 'queued') return 'queued_waiting_for_runner';
-  if (status === 'waiting_subagent') return 'waiting_on_child_subagent';
-  if (agentRunCanRecover(task)) return 'blocked_recovery_available';
-  if (status === 'complete') return 'complete';
-  if (status === 'failed') return 'failed';
-  return status || 'unknown';
-}
-
-export function summarizeAgentRunForTool(task: TaskRecord, agentIdHint?: string): Record<string, any> {
-  const owner = inferAgentRunOwner(task);
-  const agentId = String(agentIdHint || owner?.agentId || '').trim();
-  const plan = Array.isArray(task.plan) ? task.plan : [];
-  const done = plan.filter((step: any) => step?.status === 'done' || step?.status === 'skipped').length;
-  const pendingSteps = plan.filter((step: any) => step?.status !== 'done' && step?.status !== 'skipped');
-  const failedSteps = plan.filter((step: any) => step?.status === 'failed');
-  const runningSteps = plan.filter((step: any) => step?.status === 'running');
-  const currentStepIndex = Number.isFinite(Number(task.currentStepIndex)) ? Number(task.currentStepIndex) : 0;
-  const activeStep = plan.find((step: any) => Number(step?.index) === currentStepIndex) || plan[currentStepIndex] || pendingSteps[0] || null;
-  const latestJournal = Array.isArray(task.journal) ? task.journal[task.journal.length - 1] : null;
-  const recoveryConversation = Array.isArray(task.recoveryConversation) ? task.recoveryConversation : [];
-  const liveRunnerActive = isTaskRunnerLive(task.id);
-  const lastToolCallAt = Number.isFinite(Number(task.lastToolCallAt)) ? Number(task.lastToolCallAt) : null;
-  const now = Date.now();
-  return {
-    id: task.id,
-    task_id: task.id,
-    taskId: task.id,
-    agent_id: agentId || owner?.agentId || null,
-    agent_name: owner?.agentName || agentId || null,
-    owner_kind: owner?.ownerKind || null,
-    team_id: owner?.teamId || null,
-    title: task.title || task.prompt || 'Task',
-    prompt_preview: String(task.prompt || '').slice(0, 800),
-    status: task.status,
-    pause_reason: task.pauseReason || null,
-    started_at: task.startedAt,
-    started_at_iso: new Date(task.startedAt).toISOString(),
-    completed_at: task.completedAt || null,
-    completed_at_iso: task.completedAt ? new Date(task.completedAt).toISOString() : null,
-    last_progress_at: task.lastProgressAt,
-    last_progress_iso: new Date(task.lastProgressAt).toISOString(),
-    last_progress_age_ms: Number.isFinite(Number(task.lastProgressAt)) ? Math.max(0, now - Number(task.lastProgressAt)) : null,
-    current_step_index: currentStepIndex,
-    step: Math.min(currentStepIndex + 1, Math.max(1, plan.length)),
-    total_steps: Math.max(1, plan.length),
-    completed_steps: done,
-    pending_step_count: pendingSteps.length,
-    failed_step_count: failedSteps.length,
-    running_step_count: runningSteps.length,
-    active_step: normalizeAgentRunStep(activeStep),
-    unfinished_steps: pendingSteps.slice(0, 20).map(normalizeAgentRunStep).filter(Boolean),
-    failed_steps: failedSteps.slice(0, 10).map(normalizeAgentRunStep).filter(Boolean),
-    plan: plan.slice(0, 20),
-    runtime_progress: task.runtimeProgress || null,
-    last_tool_call: typeof task.lastToolCall === 'string' && task.lastToolCall.trim() ? task.lastToolCall : null,
-    last_tool_call_at: lastToolCallAt,
-    last_tool_call_at_iso: lastToolCallAt ? new Date(lastToolCallAt).toISOString() : null,
-    last_tool_call_age_ms: lastToolCallAt ? Math.max(0, now - lastToolCallAt) : null,
-    last_journal_event: latestJournal || null,
-    live_runner_active: liveRunnerActive,
-    runner_state: inferAgentRunRunnerState(task, liveRunnerActive),
-    final_summary: task.finalSummary || '',
-    result_preview: task.finalSummary || task.pauseAnalysis?.message || latestJournal?.content || '',
-    pending_clarification_question: task.pendingClarificationQuestion || '',
-    pause_analysis: task.pauseAnalysis || null,
-    recovery_conversation_count: recoveryConversation.length,
-    latest_recovery_at: recoveryConversation[recoveryConversation.length - 1]?.timestamp || null,
-    can_recover: agentRunCanRecover(task),
-    in_progress: ['queued', 'running', 'waiting_subagent'].includes(String(task.status || '')),
-    source: task.taskKind || task.scheduleId ? 'schedule' : task.originatingSessionId ? 'handoff' : 'manual',
-    session_id: task.sessionId,
-    originating_session_id: task.originatingSessionId || null,
-    executor_provider: task.executorProvider || null,
-    executor_reasoning_effort: task.executorReasoningEffort || null,
-    manager_enabled: task.managerEnabled === true,
-  };
-}
-
-export function summarizeAgentRunCompact(task: TaskRecord, agentIdHint?: string): Record<string, any> {
-  const full = summarizeAgentRunForTool(task, agentIdHint);
-  const started = Number(task.startedAt || 0);
-  const ended = Number(task.completedAt || Date.now());
-  return {
-    id: task.id,
-    agent_id: full.agent_id,
-    agent_name: full.agent_name,
-    title: task.title || 'Task',
-    status: task.status,
-    elapsed_ms: started ? Math.max(0, ended - started) : null,
-    current_step: full.active_step ? { index: full.current_step_index, title: full.active_step.title || full.active_step.description || String(full.active_step).slice(0, 160) } : null,
-    progress: { completed: full.completed_steps, total: full.total_steps },
-    last_issue: String(task.pauseAnalysis?.message || full.last_journal_event?.content || task.pauseReason || '').replace(/\s+/g, ' ').trim().slice(0, 240) || null,
-    runner_state: full.runner_state,
-    executor_provider: task.executorProvider || null,
-    executor_reasoning_effort: task.executorReasoningEffort || null,
-    can_recover: full.can_recover,
-  };
-}
-
-export function buildAgentRunToolSnapshot(task: TaskRecord, agentIdHint?: string, opts?: { includeTask?: boolean; includeEvidence?: boolean }): Record<string, any> {
-  const recoveryConversation = Array.isArray(task.recoveryConversation) ? task.recoveryConversation.slice(-20) : [];
-  const journalTail = Array.isArray(task.journal) ? task.journal.slice(-20) : [];
-  const evidence = opts?.includeEvidence === false ? null : getEvidenceBusSnapshot(task.id);
-  const evidenceEntries = Array.isArray(evidence?.entries) ? evidence!.entries.slice(-40) : [];
-  return {
-    run: summarizeAgentRunForTool(task, agentIdHint),
-    recovery_conversation: recoveryConversation,
-    journal_tail: journalTail,
-    evidence_bus: evidence
-      ? {
-          taskId: evidence.taskId,
-          createdAt: evidence.createdAt,
-          updatedAt: evidence.updatedAt,
-          total_entries: Array.isArray(evidence.entries) ? evidence.entries.length : 0,
-          entries: evidenceEntries,
-        }
-      : null,
-    task: opts?.includeTask === true ? task : undefined,
-  };
-}
-
-export function resolveAgentRunTaskForTool(agentIdRaw: any, taskIdRaw: any): { task?: TaskRecord; agentId?: string; error?: string; code?: string } {
-  const agentId = String(agentIdRaw || '').trim();
-  const taskId = String(taskIdRaw || '').trim();
-  if (!taskId) return { error: 'task_id is required for this agent_run_ops action.', code: 'missing_task_id' };
-  const task = loadTask(taskId);
-  if (!task) return { error: `Task not found: ${taskId}`, code: 'not_found' };
-  const owner = inferAgentRunOwner(task);
-  if (!owner) {
-    return {
-      error: `Task "${taskId}" is not assigned to an agent. Use task_control for non-agent background tasks.`,
-      code: 'not_agent_run',
-    };
-  }
-  if (agentId && !agentOwnsRunTask(agentId, task)) {
-    return {
-      error: `Task "${taskId}" belongs to agent "${owner.agentId}", not "${agentId}".`,
-      code: 'wrong_agent',
-    };
-  }
-  return { task, agentId: agentId || owner.agentId };
-}
-
-export async function runStandaloneSubagentChatFromTool(params: {
-  agentId: string;
-  message: string;
-  source: string;
-  parentSessionId: string;
-  timeoutMs?: number;
-  userLabel?: string;
-}): Promise<{ result: { type: string; text: string; thinking?: string }; historyEntry: any; messages: any[] }> {
-  const { runSubagentChatTurnFromChannel } = require('../routes/channels.router') as typeof import('../routes/channels.router');
-  return runSubagentChatTurnFromChannel({
-    agentId: params.agentId,
-    message: params.message,
-    source: params.source,
-    accountId: 'prometheus',
-    peerId: params.parentSessionId,
-    userLabel: params.userLabel || 'Main Agent',
-    timeoutMs: params.timeoutMs,
-    sessionId: getStandaloneSubagentChatSessionId(params.agentId),
-    seedFromSharedChatStore: true,
-  });
-}
-
-function normalizeAgentConversationBackgroundResult(result: any, agentId?: string, teamId?: string): any {
-  if (result && typeof result === 'object' && typeof result.durationMs === 'number' && typeof result.agentName === 'string') {
-    return result;
-  }
-  const text = String(
-    result?.reply
-    || result?.result
-    || result?.message
-    || (result ? JSON.stringify(result) : '')
-  );
-  return {
-    success: result?.success !== false,
-    result: text,
-    error: result?.error,
-    thinking: result?.thinking,
-    durationMs: Number(result?.duration_ms || result?.durationMs || 0) || 0,
-    stepCount: Number(result?.step_count || result?.stepCount || 0) || undefined,
-    agentName: String(result?.agent_name || result?.agent_id || agentId || teamId || 'agent'),
-    taskId: result?.task_id || result?.taskId,
-    warning: result?.warning,
-    admissionCode: result?.admissionCode || result?.admission_code,
-  };
-}
-
-export function startAgentConversationBackground(params: {
-  prefix: string;
-  agentId?: string;
-  teamId?: string;
-  promiseFactory: () => Promise<any>;
-}): string {
-  const taskId = `${params.prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const promise = params.promiseFactory()
-    .then((result) => {
-      const normalized = normalizeAgentConversationBackgroundResult(result, params.agentId, params.teamId);
-      const entry = getBgAgentResults().get(taskId);
-      if (entry) {
-        entry.status = normalized?.admissionCode
-          ? 'capacity_limited'
-          : normalized?.success === false ? 'failed' : 'complete';
-        entry.result = normalized;
-      }
-      return normalized;
-    })
-    .catch((err: any) => {
-      const result = {
-        success: false,
-        result: '',
-        error: String(err?.message || err),
-        durationMs: 0,
-        agentName: String(params.agentId || params.teamId || 'agent'),
-      };
-      const entry = getBgAgentResults().get(taskId);
-      if (entry) {
-        entry.status = 'failed';
-        entry.result = result;
-      }
-      return result;
-    });
-  getBgAgentResults().set(taskId, {
-    status: 'running',
-    agentId: String(params.agentId || params.teamId || 'agent'),
-    teamId: String(params.teamId || params.agentId || 'standalone'),
-    startedAt: Date.now(),
-    promise,
-  });
-  return taskId;
-}
-
-/**
- * Resolve a teammate reference (id, display name, or a sloppy variant such as
- * "rhea", "tt_ reviewer", or a truncated id) to a real member id. Agents
- * naturally address teammates by display name; exact-id-only matching made
- * every such call fail (Teams Gauntlet 2026-10-06).
- */
-export function resolveTeammateReference(team: any, raw: string): { ok: true; agentId: string } | { ok: false; error: string } {
-  const ref = String(raw || '').trim();
-  if (!ref) return { ok: false, error: 'talk_to_teammate requires agent_id (teammate id or display name) and message.' };
-  const lower = ref.toLowerCase();
-  if (lower === 'manager' || lower === 'all') return { ok: true, agentId: lower };
-  const ids: string[] = Array.isArray(team?.subagentIds) ? team.subagentIds.map(String) : [];
-  if (ids.includes(ref)) return { ok: true, agentId: ref };
-  const squash = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const want = squash(ref);
-  const candidates = ids.map((id) => {
-    const agent = getAgentById(id) as any;
-    return { id, name: String(agent?.name || '').trim() };
-  });
-  const exact = candidates.filter((c) => c.id.toLowerCase() === lower || (c.name && c.name.toLowerCase() === lower) || squash(c.id) === want || (c.name && squash(c.name) === want));
-  if (exact.length === 1) return { ok: true, agentId: exact[0].id };
-  const fuzzy = want.length >= 3
-    ? candidates.filter((c) => squash(c.id).startsWith(want) || want.startsWith(squash(c.id).slice(0, Math.max(6, want.length - 8))) || (c.name && squash(c.name).startsWith(want)))
-    : [];
-  if (exact.length === 0 && fuzzy.length === 1) return { ok: true, agentId: fuzzy[0].id };
-  const roster = candidates.map((c) => `${c.name || c.id} (${c.id})`).join(', ');
-  return {
-    ok: false,
-    error: `${ref} ${exact.length + fuzzy.length > 1 ? 'matches more than one member' : 'is not a member'} of team "${team?.name || team?.id}". Members: ${roster}. Use "manager" or "all" for the manager or a broadcast.`,
-  };
-}
-
-/** Accept share_artifact args flat or nested under artifact:{...}; derive name from path. */
-export function normalizeShareArtifactArgs(args: any): { name: string; type: string; description: string; content?: string; path?: string } {
-  const nested = args && typeof args.artifact === 'object' && args.artifact && !Array.isArray(args.artifact) ? args.artifact : {};
-  const pick = (key: string) => (args?.[key] ?? nested?.[key]);
-  const p = pick('path') ?? pick('file') ?? pick('filename');
-  const pathStr = p != null ? String(p).trim() : '';
-  let artifactName = String(pick('name') ?? pick('title') ?? '').trim();
-  if (!artifactName && pathStr) artifactName = path.basename(pathStr.replace(/[\\/]+$/, '')) || pathStr;
-  const content = pick('content') ?? pick('summary');
-  return {
-    name: artifactName,
-    type: String(pick('type') || (pathStr ? 'file' : 'data')).trim(),
-    description: String(pick('description') ?? '').trim(),
-    content: content != null ? (typeof content === 'string' ? content : JSON.stringify(content)) : undefined,
-    path: pathStr || undefined,
-  };
-}
-
-/**
- * Team members cannot create proposals directly (the manager owns caps and
- * approval). Previously the call just returned BLOCKED; now the full proposal
- * payload is queued to the manager inbox and the manager is woken to submit it.
- */
-export function routeMemberProposalToManager(deps: any, teamId: string, fromAgentId: string, args: any): { ok: boolean; message: string } {
-  try {
-    const title = String(args?.title || '').trim();
-    const summary = String(args?.summary || '').trim();
-    if (!title || !summary) {
-      return { ok: false, message: 'ERROR: write_proposal from a team member still needs title and summary; it is forwarded to the manager for submission.' };
-    }
-    const payload: Record<string, any> = {};
-    for (const key of ['type', 'execution_mode', 'priority', 'title', 'summary', 'details', 'affected_files', 'execution_steps', 'estimated_impact', 'risk_tier', 'requires_build', 'executor_prompt']) {
-      if (args?.[key] !== undefined) payload[key] = args[key];
-    }
-    payload.executor_agent_id = String(args?.executor_agent_id || fromAgentId);
-    const fromName = String((getAgentById(fromAgentId) as any)?.name || fromAgentId);
-    const body = [
-      `[PROPOSAL REQUEST from ${fromName}] Review this and, if sound, submit it with write_proposal (executor_agent_id is pre-filled).`,
-      '```json',
-      JSON.stringify(payload, null, 2).slice(0, 12000),
-      '```',
-    ].join('\n');
-    const { queueManagerMessage } = require('../teams/managed-teams');
-    const ok = queueManagerMessage(teamId, fromAgentId, body);
-    if (!ok) return { ok: false, message: 'ERROR: Could not queue the proposal for the manager.' };
-    try {
-      const { scheduleTeamManagerAutoWake } = require('../teams/team-manager-autowake');
-      scheduleTeamManagerAutoWake(teamId, `${fromName} submitted a proposal request.`);
-    } catch { /* manager wake is best-effort */ }
-    try {
-      const chatMsg = appendTeamChat(teamId, { from: 'subagent', fromName, fromAgentId, content: `Proposal request sent to manager: ${title}` } as any);
-      deps?.broadcastTeamEvent?.({ type: 'team_chat_message', teamId, chatMessage: chatMsg, text: chatMsg?.content || '' });
-    } catch { /* non-fatal */ }
-    return { ok: true, message: `Proposal "${title}" forwarded to the team manager, who submits proposals for this team. The manager has been woken; you do not need to resend it.` };
-  } catch (err: any) {
-    return { ok: false, message: `ERROR: proposal routing failed: ${err?.message || err}` };
-  }
-}
-
-export function isProposalLikeSourceSessionId(sessionId: string): boolean {
-  const sid = String(sessionId || '');
-  return sid.startsWith('proposal_') || sid.startsWith('code_exec');
-}
-
-export function isProposalExecutionSession(sessionId: string): boolean {
-  const sid = String(sessionId || '');
-  if (!sid) return false;
-  if (isProposalLikeSourceSessionId(sid)) return true;
-  if (!sid.startsWith('task_')) return false;
-  try {
-    const taskId = sid.replace(/^task_/, '');
-    const t = loadTask(taskId);
-    return isProposalLikeSourceSessionId(String(t?.sessionId || ''));
-  } catch {
-    return false;
-  }
-}
 
 const GENERIC_WORKSPACE_MUTATION_TOOLS = new Set([
   'create_file',
@@ -1435,191 +264,6 @@ const SCOPED_WORKSPACE_FILE_MUTATION_TOOLS = new Set([
   'mkdir',
 ]);
 
-export function resolveTaskForSession(sessionId: string) {
-  const sid = String(sessionId || '').trim();
-  if (!sid) return null;
-  if (sid.startsWith('task_')) {
-    try {
-      return loadTask(sid.replace(/^task_/, ''));
-    } catch {
-      return null;
-    }
-  }
-  try {
-    return findTaskBySessionId(sid);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The task that owns a restart requested from this session, if any.
- *
- * A main chat that once hosted a scheduled task run (e.g. an X Editor job bound
- * to the chat) keeps that task's sessionId forever. Treating a COMPLETE/FAILED
- * task as the restart owner made BOOT skip the chat (`suppressStandaloneRestartMessage`)
- * while task recovery had nothing to relaunch, so the user's turn was never
- * resumed and no reply ever arrived after the restart. Only a live task owns it.
- */
-export function resolveRestartOwningTask(sessionId: string) {
-  const task = resolveTaskForSession(sessionId);
-  if (!task) return null;
-  const { isLiveRestartOwnerStatus } = require('../tasks/restart-owner') as typeof import('../tasks/restart-owner');
-  return isLiveRestartOwnerStatus((task as any).status) ? task : null;
-}
-
-function shouldStartTeamStatusTaskMirror(phase: string, currentTask: string, blockedReason: string): boolean {
-  const normalizedPhase = String(phase || '').trim().toLowerCase();
-  const taskText = String(currentTask || '').trim();
-  const blockedText = String(blockedReason || '').trim();
-  if (!taskText && !blockedText) return false;
-  if (['ready', 'idle', 'done', 'complete', 'completed', 'standby', 'standing_by'].includes(normalizedPhase)) {
-    return false;
-  }
-  return [
-    'executing',
-    'running',
-    'planning',
-    'reviewing',
-    'verifying',
-    'checking',
-    'working',
-    'blocked',
-    'waiting_for_context',
-  ].includes(normalizedPhase) || !!taskText;
-}
-
-export function maybeStartTeamStatusTaskMirror(
-  sessionId: string,
-  deps: ExecuteToolDeps,
-  noteContext: {
-    teamId: string;
-    authorId: string;
-    conversationMode: 'manager' | 'member_room' | 'member_direct' | 'dispatch';
-  },
-  agentName: string,
-  phase: string,
-  currentTask: string,
-  blockedReason: string,
-): string | undefined {
-  if (getTaskRunBinding(sessionId)?.taskId) return undefined;
-  if (!shouldStartTeamStatusTaskMirror(phase, currentTask, blockedReason)) return undefined;
-
-  const taskText = String(currentTask || blockedReason || 'Team member work').trim();
-  const title = `${agentName || noteContext.authorId}: ${taskText.slice(0, 80)}`;
-  const task = createTask({
-    title,
-    prompt: taskText,
-    sessionId,
-    channel: 'web',
-    plan: [{
-      index: 0,
-      description: taskText.slice(0, 160) || title,
-      status: 'pending',
-    }],
-    teamSubagent: {
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-    },
-  });
-  updateTaskStatus(task.id, 'running');
-  setTaskStepRunning(task.id, 0);
-  appendJournal(task.id, {
-    type: 'status_push',
-    content: `Task mirror started from update_my_status: ${String(phase || 'running')}${taskText ? ` | ${taskText}` : ''}`,
-  });
-  bindTaskRunToSession(sessionId, {
-    taskId: task.id,
-    source: 'team_status',
-    teamId: noteContext.teamId,
-    agentId: noteContext.authorId,
-  });
-  try {
-    deps.broadcastWS?.({
-      type: 'task_running',
-      taskId: task.id,
-      title,
-      source: 'team_status',
-      sessionId,
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-    });
-    deps.broadcastWS?.({ type: 'task_panel_update', taskId: task.id, teamId: noteContext.teamId, agentId: noteContext.authorId });
-    deps.broadcastTeamEvent?.({
-      type: 'task_running',
-      taskId: task.id,
-      teamId: noteContext.teamId,
-      agentId: noteContext.authorId,
-      agentName,
-      taskSummary: taskText,
-      source: 'team_status',
-      startedAt: task.startedAt,
-    });
-  } catch {}
-  return task.id;
-}
-
-function getSourceVerificationCommandForSession(sessionId: string): string {
-  const task = resolveTaskForSession(sessionId);
-  const explicit = String(
-    task?.proposalExecution?.canonicalBuildCommand
-    || task?.proposalExecution?.repairContext?.canonicalBuildCommand
-    || '',
-  ).trim();
-  if (explicit) return explicit;
-  const mode = task?.proposalExecution?.mode;
-  return mode === DEV_SRC_SELF_EDIT_MODE || mode === DEV_SRC_SELF_EDIT_REPAIR_MODE
-    ? 'npm run build:backend'
-    : 'npm run build';
-}
-
-export function getPromApplySurfacesForFiles(files: string[]): string[] {
-  const surfaces = new Set<string>();
-  for (const raw of files || []) {
-    const file = String(raw || '').replace(/\\/g, '/').trim();
-    if (file.startsWith('src/')) surfaces.add('backend');
-    if (file.startsWith('web-ui/src/mobile/')) surfaces.add('mobile');
-    else if (file.startsWith('web-ui/')) surfaces.add('web-ui');
-  }
-  return Array.from(surfaces);
-}
-
-export function formatPromApplyDevChangesInstruction(files: string[], reason: string, mode: 'verify_only' | 'apply_live' = 'apply_live', devEditId?: string): string {
-  const surfaces = getPromApplySurfacesForFiles(files);
-  const safeReason = String(reason || 'Approved Prometheus dev source edits').replace(/"/g, '\\"');
-  const idPart = devEditId ? `, dev_edit_id:"${String(devEditId).replace(/"/g, '\\"')}"` : '';
-  const filesPart = files.length ? `, affected_files:${JSON.stringify(files)}` : '';
-  return `prom_apply_dev_changes({changed_surfaces:${JSON.stringify(surfaces.length ? surfaces : ['backend'])}, mode:"${mode}", reason:"${safeReason}"${idPart}${filesPart}})`;
-}
-
-export function getPostSourceEditInstructionForSession(sessionId: string, files: string[]): string {
-  const task = resolveTaskForSession(sessionId);
-  const mode = task?.proposalExecution?.mode;
-  if (mode === DEV_SRC_SELF_EDIT_MODE || mode === DEV_SRC_SELF_EDIT_REPAIR_MODE) {
-    return `Pending: run sandbox verification "${getSourceVerificationCommandForSession(sessionId)}" before finalizing.`;
-  }
-  const grant = getDevSourceEditGrant(sessionId);
-  const scopedFiles = files.length ? files : (grant?.allowedFiles || []);
-  const surfaces = getPromApplySurfacesForFiles(scopedFiles);
-  const surfaceText = (surfaces.length ? surfaces : ['backend']).join(',');
-  const idText = grant?.devEditId ? ` dev_edit_id=${grant.devEditId}` : '';
-  const tagText = grant?.plan?.completionNoteTag || 'dev_edit_complete';
-  return `Pending: prom_apply_dev_changes verify_only then apply_live readiness; surfaces=${surfaceText}; write_note tag=${tagText} only after the coordinator reports the shared batch live.${idText} If an approved file is queued behind another edit, use dev_source_edit action=await_files and reread it after handoff.`;
-}
-
-export function buildPresentedFileArtifact(absPath: string, relPath: string, title?: string): Record<string, any> {
-  const ext = path.extname(absPath).replace(/^\./, '').toLowerCase();
-  return {
-    type: 'file',
-    title: String(title || path.basename(absPath) || relPath || 'Presented file'),
-    path: relPath,
-    status: 'ready',
-    summary: ext ? `${ext.toUpperCase()} file ready to view or download.` : 'File ready to view or download.',
-  };
-}
-
 function devEditMutationFiles(name: string, args: any, projectRoot: string): Array<{ file: string; absPath: string }> {
   const tool = String(name || '').toLowerCase();
   const action = String(args?.action || args?.operation || '').toLowerCase();
@@ -1645,32 +289,6 @@ function devEditMutationFiles(name: string, args: any, projectRoot: string): Arr
     if (absPath.startsWith(root)) result.push({ file, absPath });
   }
   return Array.from(new Map(result.map(item => [item.file, item])).values());
-}
-
-export function persistSearchResultSources(workspacePath: string, sessionId: string, result: string): void {
-  const items: Array<Record<string, unknown>> = [];
-  const labeled = /\[\d+\]\s+([^\r\n]+)\r?\n\s*(https?:\/\/[^\s<>'"\)\]]+)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = labeled.exec(String(result || ''))) !== null) {
-    items.push({ title: match[1], url: match[2].replace(/[.,;:!?]+$/, '') });
-  }
-  if (items.length === 0) {
-    const urls = String(result || '').match(/https?:\/\/[^\s<>'"\)\]]+/gi) || [];
-    for (const url of urls) items.push({ url: url.replace(/[.,;:!?]+$/, '') });
-  }
-  if (items.length > 0) {
-    try { getResourceStore(workspacePath).registerSourceItems(sessionId, items, { actor: 'web_search', origin: 'tool_observation' }); } catch (error: any) {
-      console.warn('[Resources] Search source registration skipped:', redactResourceText(error?.message || error));
-    }
-  }
-}
-
-export function persistFetchedSource(workspacePath: string, sessionId: string, item: Record<string, unknown>): void {
-  try {
-    getResourceStore(workspacePath).registerSourceItems(sessionId, [item], { actor: 'web_fetch', fetched: true });
-  } catch (error: any) {
-    console.warn('[Resources] Fetched source registration skipped:', redactResourceText(error?.message || error));
-  }
 }
 
 // These tools can add or promote resources after the tool-call event has
@@ -1961,6 +579,21 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   const desktopWrapper = normalizeDesktopWrapperTool(name, args);
   if (desktopWrapper) {
     if (desktopWrapper.error) return { name, args, result: desktopWrapper.error, error: true };
+    if (desktopWrapper.name === 'desktop_window_sequence') {
+      if (process.platform !== 'win32') {
+        const { getPlatformUnsupportedMessage } = require('../desktop/state') as typeof import('../desktop/state');
+        return { name, args, error: true, result: getPlatformUnsupportedMessage('desktop automation') };
+      }
+      const parent = deps.abortSignal;
+      const outcome = await runDesktopWindowSequence(desktopWrapper.args, (tool, input, signal, step) => {
+        const approvals = bindSequenceApprovals(step, signal, (event) => deps.broadcastWS?.(event),
+          (id) => { getApprovalQueue().resolve(id, false, 'sequence_cancelled'); });
+        return executeTool(tool, input, workspacePath, { ...deps, desktopSequence: step, broadcastWS: approvals.broadcastWS, abortSignal: {
+          signal, get aborted() { return signal.aborted || !!parent?.aborted || !!parent?.signal?.aborted; },
+        } }, sessionId).finally(approvals.dispose);
+      }, parent);
+      return { name, args, ...outcome };
+    }
     name = desktopWrapper.name;
     args = desktopWrapper.args;
   }
@@ -2597,7 +1230,8 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     });
 
     try {
-      if (activeTaskId) {
+      // A cancelled sequence rejects its own card; that must not mark the task running again.
+      if (activeTaskId && !(deps.desktopSequence && deps.abortSignal?.aborted)) {
         updateTaskStatus(activeTaskId, 'running', { pauseReason: undefined });
         appendJournal(activeTaskId, {
           type: approved ? 'resume' : 'status_push',
@@ -2631,6 +1265,15 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       };
     }
     }
+  }
+
+  // An approval can take minutes: re-check that the desktop call is still wanted and still valid.
+  if (name.startsWith('desktop_')) {
+    if (deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) {
+      return { name, args, result: 'ERROR: [DESKTOP_CANCELLED] Desktop operation was interrupted before execution.', error: true, data: { ok: false, code: 'DESKTOP_CANCELLED', retryable: true } };
+    }
+    const refusal = await deps.desktopSequence?.beforeInput?.();
+    if (refusal) return { name, args, result: `ERROR: ${refusal}`, error: true };
   }
 
   // Policy/approval and wrapper normalization above remain authoritative.
@@ -3308,35 +1951,8 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'creative_composition_save':
       case 'creative_composition_render':
         return await handleCreativeTool({ name, args, workspacePath, deps, sessionId });
-      case 'business_context_mode':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'list_entities':
-        case 'read_entity':
-        case 'write_entity':
-        case 'append_entity_event':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'web_search':
-        case 'web_search_single':
-        case 'web_search_multi':
         case 'shopping_search_products':
-        case 'web_fetch':
-        case 'download_url':
         return await handleWebTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'clone_repo':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'download_media':
-        case 'generate_image':
-        case 'generate_video':
-        case 'analyze_image':
-        case 'analyze_video':
-        return await handleWebTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'video_analyze_imported_video':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'git_status':
         case 'git_log':
@@ -3385,37 +2001,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
 
       case 'run_command':
         return await handleWorkspaceTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname, approvedCommandApprovalId });
-
-      case 'background_spawn':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'background_status':
-      case 'background_progress':
-        case 'background_follow_up':
-        case 'background_stop': case 'background_restart':
-        case 'background_steer':
-        case 'background_wait':
-        case 'background_join':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'task_control':
-        return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'timer':
-        return await handleSchedulingTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'internal_watch':
-        return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'schedule_job':
-        case 'schedule_job_history':
-        case 'schedule_job_detail':
-        case 'schedule_job_log_search':
-        case 'schedule_job_patch':
-        case 'schedule_job_outputs':
-        case 'schedule_job_stuck_control':
-        case 'automation_dashboard':
-        return await handleSchedulingTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'team_manage':
         return await handleAgentsTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
@@ -3514,12 +2099,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'desktop_send_to_telegram':
       case 'desktop_task':
         return await handleBrowserDesktopTool({ name, args, workspacePath, deps, sessionId, broadcastBrowserStatus, maybeBroadcastBrowserStatus });
-      case 'memory_write':
-        case 'memory_read':
-        case 'memory_search':
-        case 'memory_read_record':
-        case 'write_note':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
 
       case 'architect_workflow':
       case 'verify_workflow_credentials':
@@ -3530,24 +2109,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'execute_workflow_template':
       case 'create_node_subagent':
         return await handleMiscTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
-
-      case 'skill_list':
-        case 'skill_read':
-        case 'skill_resource_list':
-        case 'skill_resource_read':
-        case 'skill_import_bundle':
-        case 'skill_inspect':
-        case 'skill_manifest_write':
-        case 'skill_create_bundle':
-        case 'skill_resource_write':
-        case 'skill_resource_delete':
-        case 'skill_export_bundle':
-        case 'skill_update_from_source':
-        case 'skill_create':
-        case 'skill_audit_all':
-        case 'skill_update_metadata':
-        case 'skill_repair_metadata':
-        return await handleMemoryTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname });
  default: return await handleDefaultTool({ ...workspaceHelpers, name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass });
 
     }

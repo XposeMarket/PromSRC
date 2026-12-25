@@ -27,6 +27,15 @@ import { saveScreenshotToWorkspace } from './handlers/screenshot-save';
   assert.equal(out!.args.program, undefined);
   assert.equal(out!.args.argv, undefined);
 }
+// 1b) workspace_run: a command without an action means run; naming a process without one is still refused.
+{
+  assert.deepEqual(normalizeWorkspaceWrapperTool('workspace_run', { command: 'node -v' }), normalizeWorkspaceWrapperTool('workspace_run', { action: 'run', command: 'node -v' }));
+  for (const args of [{ runId: 'run_1' }, { runId: 'run_1', command: 'node -v' }, { process_id: 'run_1', command: 'x' }, { command: ' ' }, {}]) {
+    assert.ok(normalizeWorkspaceWrapperTool('workspace_run', args)!.error, `${JSON.stringify(args)} has no clear action`);
+  }
+  assert.ok(normalizeWorkspaceWrapperTool('workspace_git', { command: 'push' })!.error, 'only workspace_run infers');
+}
+
 // 2) workspace_run: a placeholder shell on a literal run is not a conflict.
 {
   const out = normalizeWorkspaceWrapperTool('workspace_run', {

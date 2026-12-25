@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 async function main() {
   const root = path.resolve(__dirname, '..', '..');
   const pages = path.join(root, 'web-ui', 'src', 'mobile', 'mobile-pages.js');
   const entry = path.join(path.dirname(pages), `__regression_entry_${process.pid}.js`);
-  fs.writeFileSync(entry, fs.readFileSync(pages, 'utf8')
+  fs.writeFileSync(entry, readPageSource(pages)
     + '\nexport { _mergeMobileAssistantTurnDetails as __merge };\n');
   const stub: any = () => new Proxy(function () {}, {
     get: (_t, k) => (k === Symbol.toPrimitive ? () => '' : k === 'length' ? 0 : stub()),

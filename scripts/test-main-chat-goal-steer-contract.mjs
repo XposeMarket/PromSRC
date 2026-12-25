@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-goal-steer-'));
@@ -120,7 +121,7 @@ try {
   assert.match(goalRunner, /channelLabel \|\| ''\)\.trim\(\)\.toLowerCase\(\) !== 'steer'/, 'a displayed steer must not suppress goal continuation');
   assert.match(goalRunner, /workflowPart \|\| ''\)\.trim\(\)\.toLowerCase\(\) !== 'interruption'/, 'steer workflow history must not mutate goal continuation state');
 
-  const desktopSource = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+  const desktopSource = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
   const desktopSendRuntime = fs.readFileSync(path.join(root, 'web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js'), 'utf8');
   assert.match(desktopSendRuntime, /isActiveMainGoalRunning\(thisSessionId\)/, 'the desktop goal composer must retain its live-steer path');
   assert.match(desktopSource, /source: 'web_goal_composer'/, 'desktop goal steers must remain identifiable in history');

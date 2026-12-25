@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { readPageSource } from './lib/page-source.cjs';
 
 const WEB_UI = path.resolve('web-ui');
 const SKY = /56,\s*189,\s*248|186,\s*230,\s*253|14,\s*165,\s*233/;
@@ -27,7 +28,7 @@ assert.match(multi, /setProperty\('--prom-multi-chat-end-reserve'/, 'reserve is 
 const themes = fs.readFileSync(path.join(WEB_UI, 'src/styles/themes.css'), 'utf8');
 assert.match(themes, /padding-right: var\(--prom-multi-chat-end-reserve, 270px\)/, 'strip padding uses the measured reserve');
 assert.doesNotMatch(themes, /\.prom-multi-chat-tabs \{\n\s+padding-right: 270px;/, 'no fixed 270px reserve left');
-const chatPage = fs.readFileSync(path.join(WEB_UI, 'src/pages/ChatPage.js'), 'utf8');
+const chatPage = readPageSource(path.join(WEB_UI, 'src/pages/ChatPage.js'));
 const init = chatPage.slice(chatPage.indexOf('function initCanvasEditor()'), chatPage.indexOf('function canvasNewFile()'));
 assert.match(init, /const pendingTab = canvasTabs\.find\(\(t\) => t\.id === activeCanvasTabId\);[\s\S]*setCanvasEditorValue\(pendingTab\.content/, 'editor loads the tab opened while CodeMirror was loading');
 

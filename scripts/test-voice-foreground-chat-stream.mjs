@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Voice foreground worker logic was split from mobile-pages.js across these mobile modules.
@@ -11,11 +11,11 @@ const mobile = [
   'web-ui/src/mobile/mobile-chat-page-runtime.js',
   'web-ui/src/mobile/mobile-voice-realtime-runtime.js',
 ]
-  .map((rel) => fs.readFileSync(path.join(root, rel), 'utf8'))
+  .map((rel) => readPageSource(path.join(root, rel)))
   .join('\n');
 // Desktop send path moved from pages/ChatPage.js into the desktop send runtime.
 const desktop = ['web-ui/src/pages/ChatPage.js', 'web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js']
-  .map((rel) => fs.readFileSync(path.join(root, rel), 'utf8'))
+  .map((rel) => readPageSource(path.join(root, rel)))
   .join('\n');
 
 // The worker request id now comes from context._newMobileClientRequestId in mobile-voice-page.js.

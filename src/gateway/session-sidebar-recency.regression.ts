@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 /**
  * Pinned (and regular) chats order by latest activity. A drag rank holds only
@@ -226,7 +227,7 @@ async function main(): Promise<void> {
 
     // Desktop and mobile use the same rank; mobile no longer freezes pins locally.
     const repo = path.resolve(__dirname, '..', '..');
-    const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf-8');
+    const read = (rel: string) => readPageSource(path.join(repo, rel));
     const mobile = read('web-ui/src/mobile/mobile-shell.js');
     assert.match(mobile, /function _drawerSessionRank\(session\)[\s\S]{0,400}Math\.max\(order, activity\)/);
     assert.match(mobile, /pinnedSessions\.sort\(function\(a, b\) \{[\s\S]{0,300}_drawerSessionRank\(b\) - _drawerSessionRank\(a\)/);
@@ -240,7 +241,20 @@ async function main(): Promise<void> {
     assert.match(mobile, /async function _persistDrawerSessionOrder[\s\S]{0,900}_drawerSessionPaging\?\.all\?\.sessions[\s\S]{0,900}copies\.forEach\(\(s\) => \{ s\.sidebarOrder = rank\.get/);
     // The list normalizer keeps the server rank.
     assert.match(read('web-ui/src/mobile/mobile-api.js'), /function _normalizeSessionSummary\(s\) \{[\s\S]{0,1200}sidebarOrder: s\?\.sidebarOrder != null/);
-    assert.match(read('web-ui/src/legacy-desktop-bootstrap.js'), /function getSessionSortTime\(s\)[\s\S]{0,800}Math\.max\(sidebarOrder, activity\)/);
+    // Desktop: activity and drag ranks share the millisecond*1000 clock, and the newer one wins.
+    const desktop = read('web-ui/src/legacy-desktop-bootstrap.js');
+    const desktopFn = (name: string) => desktop.match(new RegExp(`function ${name}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}`))?.[0] || assert.fail(`${name} not found`);
+    const desktopRows: any[] = [{ id: 'a' }, { id: 'b' }];
+    const { sortTime, setOrder } = new Function('window', '_settledSessions', 'getSessionLastMessageAt',
+      `${desktopFn('getSessionSortTime')}\n${desktopFn('setLocalSidebarOrder')}\nreturn { sortTime: getSessionSortTime, setOrder: setLocalSidebarOrder };`,
+    )({ chatSessions: desktopRows }, [], (s: any) => s.at || 0);
+    assert.equal(sortTime({ at: 10 }), 10_000, 'an unranked chat sorts by its activity on the rank clock');
+    assert.equal(sortTime({ at: 10, sidebarOrder: 5_000 }), 10_000, 'newer activity beats an older drag');
+    assert.equal(sortTime({ at: 10, sidebarOrder: 50_000 }), 50_000, 'a newer drag holds');
+    const draggedAt = Date.now();
+    setOrder(['b', 'a']);
+    assert.ok(sortTime(desktopRows[1]) > sortTime(desktopRows[0]), 'the dragged order holds');
+    for (const row of desktopRows) assert.ok(row.sidebarOrder >= draggedAt * 1000 && row.sidebarOrder < (Date.now() + 1000) * 1000, 'a drag rank uses the same clock');
     assert.match(read('web-ui/src/pages/ChatPage.js'), /return Math\.max\(sidebarOrder, activity\);/);
     console.log('session sidebar recency regression: ok');
   } finally {
