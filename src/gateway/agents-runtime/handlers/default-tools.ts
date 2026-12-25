@@ -501,6 +501,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 name: args.name || id,
                 enabled: args.enabled !== false,
                 toolTimeoutSec: args.toolTimeoutSec,
+                startupTimeoutSec: args.startupTimeoutSec,
                 transport: args.transport || args.type || 'stdio',
                 command: args.command,
                 args: args.args,
