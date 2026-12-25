@@ -718,6 +718,10 @@ function describeTool(actionRaw, argsRaw = {}, depth = 0) {
     const name = action.slice('desktop_'.length);
     const verbs = { minimize: ['Minimizing', 'Minimized'], maximize: ['Maximizing', 'Maximized'], restore: ['Restoring', 'Restored'], close: ['Closing', 'Closed'], launch: ['Opening', 'Opened'], launch_app: ['Opening', 'Opened'], find_window: ['Finding', 'Found'] };
     if (verbs[name]) return make(`desktop.${name}`, 'window action', 'Preparing window action…', `${verbs[name][0]} ${windowTarget || 'window'}`, `${verbs[name][1]} ${windowTarget || 'window'}`, { family: 'desktop', target: windowTarget });
+    if (name === 'sequence') {
+      const steps = Array.isArray(args.steps) && args.steps.length ? `${args.steps.length} window steps` : 'window steps';
+      return make('desktop.sequence', 'window sequence', 'Preparing window steps…', `Running ${steps}`, `Ran ${steps}`, { family: 'desktop', target: windowTarget, countNoun: 'window sequence' });
+    }
     if (name.includes('press_key') || name === 'key') return make('desktop.key', 'key press', 'Preparing key press…', `Pressing ${firstValue(args, ['key', 'keys'], 60) || 'key'} on desktop`, `Pressed ${firstValue(args, ['key', 'keys'], 60) || 'key'} on desktop`, { family: 'desktop', target: windowTarget });
     if (name.includes('click')) return make('desktop.click', 'desktop click', 'Preparing desktop click…', `Clicking ${windowTarget || 'desktop'}`, `Clicked ${windowTarget || 'desktop'}`, { family: 'desktop', target: windowTarget || coords, countNoun: 'desktop click' });
     if (name.includes('screenshot') || name === 'screen') return make('desktop.screenshot', 'desktop capture', 'Preparing desktop capture…', windowTarget ? `Capturing ${windowTarget}` : 'Capturing desktop', windowTarget ? `Captured ${windowTarget}` : 'Captured desktop', { family: 'desktop', target: windowTarget, countNoun: 'desktop capture' });
@@ -802,6 +806,8 @@ function failureLabel(description, result) {
 
 function successLabel(description, result) {
   if (description.key === 'background.wait' && result === 'wait limit reached') return 'Background wait limit reached';
+  const steps = description.key === 'desktop.sequence' && /^\d+\/\d+ steps/.exec(resultFirstLine(result));
+  if (steps) return `Window sequence · ${steps[0]}`;
   const found = resultCount(result, ['returned_count', 'match_count', 'count', 'total']);
   if (description.key === 'file.search' && found != null) return `Found ${found} match${found === 1 ? '' : 'es'}`;
   return description.success;

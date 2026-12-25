@@ -519,8 +519,9 @@ export function getCisSystemTools(): any[] {
                 'coordinator',
                 'background_spawn',
                 'goal_compactor',
+                'goal_verifier',
               ],
-              description: 'Allowlisted durable model route. goal_compactor updates the Summary Compactor route; other values update agent_model_defaults.',
+              description: 'Allowlisted durable model route. goal_compactor updates the Summary Compactor route; goal_verifier updates the model that checks a Goal before it closes; other values update agent_model_defaults.',
             },
             agent_id: {
               type: 'string',

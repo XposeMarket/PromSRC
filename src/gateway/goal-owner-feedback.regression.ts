@@ -18,7 +18,7 @@ async function main() {
     const g: typeof import('./main-chat-goals') = require('./main-chat-goals');
     const source = fs.readFileSync(path.join(__dirname, 'routes/chat/pipeline/handle-chat.ts'), 'utf8');
     const feedback = source.slice(source.indexOf('const planActiveBehavior'), source.indexOf('messages.push(', source.indexOf('const planActiveBehavior')));
-    assert.match(feedback, /turnOwnsActiveGoal\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
+    assert.match(feedback, /turnOwnsActiveGoal && isHandleChatGoalContinuation\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
     assert.ok(source.includes('if (!note || !stepsTaken.length)'));
     assert.ok(source.includes('!missingRequirement || !attemptedAlternatives.length'));
     assert.ok(source.includes('!goalLifecycleClosed && progressState.manualStepAdvance'));
