@@ -172,4 +172,3 @@ export function resetGlanceUsageCacheForTests(): void {
   glanceUsageCache = null;
   glanceUsageInFlight = null;
 }
-// timing probe
