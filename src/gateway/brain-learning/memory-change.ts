@@ -3,9 +3,11 @@ import {
   removeMemoryBulletById,
   replaceMemoryBulletById,
   writeMemoryFact,
+  categoryMayConflict,
   isPoisonMemoryFact,
   renderMemoryIdsForPrompt,
 } from '../memory-index/memory-recall';
+import { archiveNote } from '../memory/memory-archive';
 import { digest, type Case, type Operation } from './journal';
 import { bullets, memoryIntent } from './observe';
 export interface MemoryDraft {
@@ -29,8 +31,10 @@ export function draftMemory(
   const before = digest(raw);
   if (c.kind === 'add' && m?.kind === 'add') {
     if (!m.value || raw.toLowerCase().includes(m.value.toLowerCase()) || isPoisonMemoryFact(m.value)) return;
+    // Nobody reviews this write, so a possible contradiction stops it instead of leaving both facts.
+    if (categoryMayConflict(raw, 'preferences', m.value)) return;
     const write = writeMemoryFact(raw || '# User\n\n---\n', 'preferences', m.value, date);
-    if (write.supersededCount || write.flaggedAsUntrusted || write.nearDuplicates.some((d) => d.score >= 0.85))
+    if (write.flaggedAsUntrusted || write.nearDuplicates.some((d) => d.score >= 0.85))
       return;
     const id = digest([c.id, before]).slice(0, 5);
     if (raw.includes(`m:${id}`)) return;
@@ -62,14 +66,15 @@ export function draftMemory(
     if (!added) return;
   }
   if (next === raw || (!duplicate && bullets(next).some((r) => r.value === value))) return;
-  return { before, next, id, removed: line, added, archive: [`[archived ${date}: ${c.kind}]`, line] };
+  return { before, next, id, removed: line, added, archive: [archiveNote(date, section, c.kind), line] };
 }
 // Recreate the preimage from the canonical noncurrent archive only. Refuse
 // absent history, displaced neighbours and edited targets rather than guessing.
 export function reverseMemory(op: Operation, raw: string, archive: string): MemoryDraft | undefined {
   if (!op.item || digest(raw) !== op.after) return;
   const id = op.item,
-    live = findMemoryBulletById(raw, id)?.line || '';
+    active = findMemoryBulletById(raw, id),
+    live = active?.line || '';
   const marker = `<!-- profile-op:${op.id}:${op.after} -->`;
   const archived = archive.split(marker)[1]?.split('\n')[2] || '';
   if (op.archive && digest(archived) !== op.archive) return;
@@ -88,7 +93,7 @@ export function reverseMemory(op: Operation, raw: string, archive: string): Memo
     next,
     removed: live,
     added: restored,
-    archive: live ? ['[archived: undo]', live] : [],
+    archive: active ? [archiveNote(new Date().toISOString().slice(0, 10), active.category, 'undo'), live] : [],
   };
 }
 export function inverseMetadata(raw: string, d: MemoryDraft) {
