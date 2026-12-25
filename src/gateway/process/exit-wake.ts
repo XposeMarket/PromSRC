@@ -1,19 +1,19 @@
 /**
  * Wake a chat when a supervised command exits (workspace_run wake_on_exit:true).
  *
- * The wake is an ordinary main-chat timer tagged with the run id. It is created
- * with a far-off due time and becomes due when the command exits, so it shares
+ * The wake is an ordinary main-chat timer tagged with the run id, so it shares
  * the timers' delivery (own turn, or folded into the running one), persistence,
- * listing and cancellation.
+ * listing and cancellation. Its due time is a placeholder, pushed back while the
+ * command runs and set to now when it exits.
  */
 import { getProcessSupervisor } from './supervisor';
 import { classifyCommandTermination } from './command-outcome';
 import { createMainChatTimer } from '../timers/timer-create';
-import { cancelMainChatTimer, isAutomatedSessionId, listMainChatTimers, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
+import { isAutomatedSessionId, listMainChatTimers, mutateTimerStore, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
 import type { ProcessRunRecord } from './types';
 
-/** If the command never exits, the chat is told so once instead of never. */
-export const EXIT_WAKE_FALLBACK_MS = 24 * 60 * 60 * 1000;
+const PLACEHOLDER_MS = 24 * 60 * 60 * 1000;
+const placeholderDue = () => new Date(Date.now() + PLACEHOLDER_MS);
 
 const watched = new Map<string, () => void>();
 
@@ -36,8 +36,8 @@ function unwatch(timerId: string): void {
 
 function markDue(timerId: string, runId: string): void {
   unwatch(timerId);
-  if (!pendingWakes(runId).some((timer) => timer.id === timerId)) return; // already collected or cancelled
   const run = getProcessSupervisor().get(runId);
+  if (run?.terminationReason === 'manual_cancel') { dropWake(timerId); return; } // someone stopped it on purpose
   const outcome = run?.state === 'exited'
     ? classifyCommandTermination({ code: run.exitCode ?? null, timedOut: run.timedOut === true, reason: run.terminationReason || 'exit', signal: run.exitSignal ?? null }, run.command).label
     : 'result unavailable';
@@ -45,9 +45,15 @@ function markDue(timerId: string, runId: string): void {
   // command output must not. The model reads it as a tool result instead.
   updateMainChatTimer(timerId, {
     dueAt: new Date().toISOString(),
+    origin: { ...listMainChatTimers().find((timer) => timer.id === timerId)?.origin, processRunId: runId, processExited: true },
     label: `Command finished: ${commandName(run, runId)}`,
     instruction: `The background command you asked to be woken for has finished [${outcome}]: ${commandName(run, runId)}. Read its output with workspace_run(action:"wait", runId:"${runId}"), then continue the work that was waiting on it.`,
-  });
+  }, { onlyIfWaiting: true });
+}
+
+function dropWake(timerId: string): void {
+  unwatch(timerId);
+  updateMainChatTimer(timerId, { status: 'cancelled', completedAt: new Date().toISOString() }, { onlyIfWaiting: true });
 }
 
 function watch(timerId: string, runId: string): void {
@@ -66,7 +72,7 @@ function watch(timerId: string, runId: string): void {
 
 /** Throws when this session cannot be woken (automated sessions, connected agents). */
 export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer: MainChatTimer; created: boolean } {
-  if (isAutomatedSessionId(sessionId)) {
+  if (isAutomatedSessionId(sessionId) || /^heartbeat_/i.test(sessionId)) {
     throw new Error('wake_on_exit only works in a main chat. Use workspace_run(action:"wait") with a longer timeout_ms here.');
   }
   const existing = pendingWakes(runId).find((timer) => timer.sessionId === sessionId);
@@ -75,27 +81,37 @@ export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer
   const timer = createMainChatTimer({
     sessionId,
     fromGoalTurn: true,
-    dueAt: new Date(Date.now() + EXIT_WAKE_FALLBACK_MS),
+    dueAt: placeholderDue(),
     label: `When finished: ${name}`,
-    instruction: `The background command you asked to be woken for is still running after 24 hours: ${name}. Check it with workspace_run(action:"status", runId:"${runId}"), then decide whether to keep waiting or stop it.`,
+    instruction: `Wake this chat when the background command finishes: ${name}`,
     origin: { processRunId: runId },
   });
   watch(timer.id, runId);
   return { timer, created: true };
 }
 
-/** The result was read (or the run was killed) inside a turn, so no wake is needed. */
+/** This chat read the result (or killed the run) inside a turn, so it needs no wake. */
 export function cancelProcessExitWakes(runId: string, sessionId: string): void {
   for (const timer of pendingWakes(runId)) {
-    if (timer.sessionId !== sessionId) continue;
-    unwatch(timer.id);
-    cancelMainChatTimer(timer.id);
+    if (timer.sessionId === sessionId) dropWake(timer.id);
   }
 }
 
-/** Follow saved wakes this process is not watching yet (after a restart or handoff). */
+/**
+ * Follow saved wakes this process is not watching yet (after a restart or
+ * handoff), and keep placeholder due times ahead while their commands run.
+ */
 export function syncProcessExitWakes(): void {
   for (const timer of pendingWakes()) {
-    if (Date.parse(timer.dueAt) > Date.now()) watch(timer.id, String(timer.origin!.processRunId));
+    if (timer.origin!.processExited) continue;
+    if (Date.parse(timer.dueAt) - Date.now() < PLACEHOLDER_MS / 2) {
+      mutateTimerStore((store, save) => {
+        const current = store.timers.find((entry) => entry.id === timer.id);
+        if (!current || current.origin?.processExited) return; // another gateway just saw the exit
+        current.dueAt = placeholderDue().toISOString();
+        save();
+      });
+    }
+    watch(timer.id, String(timer.origin!.processRunId));
   }
 }

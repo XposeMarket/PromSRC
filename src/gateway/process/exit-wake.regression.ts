@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 // Real commands through workspace_run, with an isolated data dir.
 delete process.env.PROMETHEUS_RUNTIME_DIR;
 delete process.env.PROMETHEUS_STORAGE_LAYOUT;
 delete process.env.PROMETHEUS_APP_DATA_DIR;
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-exit-wake-'));
+const writer = process.argv[2] === 'writer' ? process.argv[3] : '';
+const root = writer ? process.env.PROMETHEUS_DATA_DIR! : fs.mkdtempSync(path.join(os.tmpdir(), 'prom-exit-wake-'));
 const workspace = path.join(root, 'workspace');
-fs.mkdirSync(workspace);
+fs.mkdirSync(workspace, { recursive: true });
 process.env.PROMETHEUS_DATA_DIR = root;
 process.env.PROMETHEUS_WORKSPACE_DIR = workspace;
 
@@ -122,13 +124,22 @@ async function main(): Promise<void> {
     const killed = await start('e', 0, 'chat_kill', { wake_on_exit: true });
     await run({ action: 'kill', runId: killed.runId }, 'chat_kill');
     assert.equal(timersFor('chat_kill')[0].status, 'cancelled');
+    // The Stop button cancels through the supervisor, not the tool.
+    const stopped = await start('h', 0, 'chat_stop', { wake_on_exit: true });
+    const { getProcessSupervisor } = require('./supervisor') as typeof import('./supervisor');
+    getProcessSupervisor().cancel(stopped.runId);
+    await waitFor(() => timersFor('chat_stop')[0].status === 'cancelled', 'a stopped command to drop its wake');
   }
 
   // 5. After a restart, a saved wake is picked up again from the timer store.
   {
     const { runId } = await start('f', 0, 'chat_restart');
     const { createMainChatTimer } = require('../timers/timer-create') as typeof import('../timers/timer-create');
-    createMainChatTimer({ sessionId: 'chat_restart', instruction: 'saved wake', dueAt: new Date(Date.now() + 3_600_000), origin: { processRunId: runId } });
+    createMainChatTimer({ sessionId: 'chat_restart', instruction: 'saved wake', dueAt: new Date(Date.now() - 1000), origin: { processRunId: runId } });
+    const before = turns.length;
+    await runner.tick();
+    assert.equal(turns.length, before, 'reaching the placeholder time must not use up the wake while the command runs');
+    assert.equal(timersFor('chat_restart')[0].status, 'pending');
     release('f');
     await runner.tick();
     await waitFor(() => store.getDueMainChatTimers().length === 1, 'the saved wake to become due');
@@ -143,11 +154,31 @@ async function main(): Promise<void> {
     assert.equal(timersFor('task_1').length, 0);
     release('g');
     await run({ action: 'wait', runId, timeout_ms: 10_000 }, 'task_1');
+    const heartbeat = await start('g', 0, 'heartbeat_main', { wake_on_exit: true });
+    assert.match(heartbeat.result, /wake was not set/);
   }
   runner.dispose();
+
+  // 7. Two gateways changing timers at once lose no change.
+  {
+    const script = path.join(__dirname, 'exit-wake.regression.ts');
+    const tsx = require.resolve('tsx/cli');
+    await Promise.all(['one', 'two'].map((name) => new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, [tsx, script, 'writer', name], { env: process.env, stdio: 'ignore' });
+      child.on('error', reject);
+      child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`writer exited ${code}`))));
+    })));
+    assert.equal(timersFor('writer_one').length, 60);
+    assert.equal(timersFor('writer_two').length, 60);
+  }
+}
+
+function writeTimers(name: string): void {
+  const { createMainChatTimer } = require('../timers/timer-create') as typeof import('../timers/timer-create');
+  for (let i = 0; i < 60; i += 1) createMainChatTimer({ sessionId: `writer_${name}`, instruction: `${i}`, dueAt: new Date(Date.now() + 3_600_000) });
 }
 
 const watchdog = setTimeout(() => { console.error('Timed out before the exit wake regression completed'); process.exit(1); }, 60_000);
-main()
+(writer ? Promise.resolve().then(() => writeTimers(writer)) : main())
   .then(() => { clearTimeout(watchdog); console.log('PASS waits return for messages, exits wake their chat once, wakes cancel and survive a restart'); process.exit(0); })
   .catch((error) => { console.error(error); process.exit(1); });

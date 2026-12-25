@@ -190,7 +190,11 @@ export function loadStore(): TimerStoreData {
       timers,
       updatedAt: String(parsed?.updatedAt || new Date().toISOString()),
     };
-    if (recoverStrandedMainChatTimers(store.timers)) saveStore(store);
+    if (recoverStrandedMainChatTimers(store.timers)) {
+      // A reader must not save its copy over another gateway's newer one: recover again under the lock.
+      if (storeLocked) saveStore(store);
+      else mutateTimerStore(() => undefined);
+    }
     return store;
   } catch (err) {
     // Preserve the damaged file before the next save replaces it with defaults.
@@ -205,6 +209,35 @@ export function saveStore(store: TimerStoreData): void {
   store.updatedAt = new Date().toISOString();
   // pid+random temp name: overlapping gateways (warm handoff) must not share a temp file.
   writeFileAtomicSync(getTimerStorePath(), JSON.stringify(store, null, 2));
+}
+
+let storeLocked = false;
+
+/**
+ * Load, change and save the timers as one step. Two gateways share this file
+ * during a warm handoff, so each change holds a cross-process SQLite write lock
+ * (released by the OS if the holder dies). `fn` calls `save` when it changed something.
+ */
+export function mutateTimerStore<T>(fn: (store: TimerStoreData, save: () => void) => T): T {
+  if (storeLocked) throw new Error('timer store changes cannot be nested');
+  let db: import('better-sqlite3').Database | null = null;
+  try {
+    fs.mkdirSync(getTimerDir(), { recursive: true });
+    const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+    db = new Database(path.join(getTimerDir(), 'timers.lock.sqlite'), { timeout: 2000 });
+    db.exec('BEGIN IMMEDIATE');
+  } catch (err: any) {
+    // Timers must keep working without the lock; only the overlap protection is lost.
+    console.warn('[MainChatTimers] store lock unavailable:', err?.message || err);
+  }
+  storeLocked = true;
+  try {
+    const store = loadStore();
+    return fn(store, () => saveStore(store));
+  } finally {
+    storeLocked = false;
+    try { db?.close(); } catch { /* closing releases the lock */ }
+  }
 }
 
 export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: boolean }): MainChatTimer[] {
@@ -232,39 +265,34 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
 export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString()): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
-  const store = loadStore();
-  const idx = store.timers.findIndex((timer) => timer.id === timerId);
-  if (idx < 0) return null;
-  const current = store.timers[idx];
-  if (current.status !== 'pending' && current.status !== 'due_waiting') return null;
-  store.timers[idx] = {
-    ...current,
+  return updateMainChatTimer(timerId, {
     status: 'running',
     firedAt,
     ownerPid: timerOwnerPid,
     ownerStartedAt: timerOwnerStartedAt,
-    updatedAt: new Date().toISOString(),
-  };
-  saveStore(store);
-  return store.timers[idx];
+  }, { onlyIfWaiting: true });
 }
 
-export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>): MainChatTimer | null {
+/** `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled. */
+export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean } = {}): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
-  const store = loadStore();
-  const idx = store.timers.findIndex((timer) => timer.id === timerId);
-  if (idx < 0) return null;
-  // A settling async timer turn must not undo an owner's cancellation.
-  if (store.timers[idx].status === 'cancelled' && patch.status && patch.status !== 'cancelled') return store.timers[idx];
-  store.timers[idx] = {
-    ...store.timers[idx],
-    ...patch,
-    id: store.timers[idx].id,
-    updatedAt: new Date().toISOString(),
-  };
-  saveStore(store);
-  return store.timers[idx];
+  return mutateTimerStore((store, save) => {
+    const idx = store.timers.findIndex((timer) => timer.id === timerId);
+    if (idx < 0) return null;
+    const current = store.timers[idx];
+    if (options.onlyIfWaiting && current.status !== 'pending' && current.status !== 'due_waiting') return null;
+    // A settling async timer turn must not undo an owner's cancellation.
+    if (current.status === 'cancelled' && patch.status && patch.status !== 'cancelled') return current;
+    store.timers[idx] = {
+      ...current,
+      ...patch,
+      id: current.id,
+      updatedAt: new Date().toISOString(),
+    };
+    save();
+    return store.timers[idx];
+  });
 }
 
 export function cancelMainChatTimer(id: string): MainChatTimer | null {
@@ -276,16 +304,17 @@ export function cancelMainChatTimer(id: string): MainChatTimer | null {
 
 /** Cancel only timers with explicit goal ownership, never ordinary reminders. */
 export function cancelMainChatGoalTimers(sessionId: string, goalId: string, reason = 'goal stopped'): void {
-  const store = loadStore();
-  let changed = false;
-  for (const timer of store.timers) {
-    if (timer.sessionId !== sessionId || timer.origin?.goalId !== goalId
-      || !['pending', 'due_waiting', 'running'].includes(timer.status)) continue;
-    timer.status = 'cancelled';
-    timer.error = reason;
-    timer.completedAt = new Date().toISOString();
-    timer.updatedAt = timer.completedAt;
-    changed = true;
-  }
-  if (changed) saveStore(store);
+  mutateTimerStore((store, save) => {
+    let changed = false;
+    for (const timer of store.timers) {
+      if (timer.sessionId !== sessionId || timer.origin?.goalId !== goalId
+        || !['pending', 'due_waiting', 'running'].includes(timer.status)) continue;
+      timer.status = 'cancelled';
+      timer.error = reason;
+      timer.completedAt = new Date().toISOString();
+      timer.updatedAt = timer.completedAt;
+      changed = true;
+    }
+    if (changed) save();
+  });
 }
