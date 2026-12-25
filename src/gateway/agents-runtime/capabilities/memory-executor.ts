@@ -14,20 +14,23 @@ import { acquireMemoryAccess, getMemoryAccessGateState } from '../../memory-inde
 import { invalidateMemoryAtomSnapshot } from '../../memory-index/memory-atoms.js';
 import {
   BULLET_ID_RE,
+  collectBulletIds,
   deleteMemoryFact,
   ensureMemoryBulletIds,
   findMemoryBulletById,
+  insertMemoryBullet,
   isPoisonMemoryFact,
+  nearestMemoryBullets,
   normalizeBulletIdArg,
   removeMemoryBulletById,
   renderMemoryIdsForPrompt,
   replaceMemoryBulletById,
-  supersedeSectionConflicts,
   writeMemoryFact,
 } from '../../memory-index/memory-recall.js';
 import { consolidateMemory, listMemoryClaims, reviewMemoryClaim } from '../../memory/consolidation/runner';
 import { isBusinessContextEnabled, setBusinessContextEnabled } from '../../session';
 import { profileWriteNote } from '../../memory/memory-routing';
+import { archiveNote, listArchivedFacts, purgeArchivedFact } from '../../memory/memory-archive';
 import { appendTeamMemoryEvent } from '../../teams/team-workspace';
 import type { CapabilityExecutionContext, CapabilityExecutor } from './types';
 import { ensureRuntimeActorMemory, getRuntimeActorContext } from '../../runtime-actor.js';
@@ -36,8 +39,9 @@ import { inferTeamNoteContext } from './team-agent-helpers';
 import { appendEntityEvent, listEntities, readEntity, writeEntity } from '../../business/entity-store';
 import { formatIntradayNoteSourceLine, inferIntradayNoteSource } from '../../intraday-note-source';
 
-function archivePathLabel(filename: string): string {
-  return `memory-archive/${filename.replace(/\.md$/i, '')}.archive.md`;
+function similarFactsNote(similar: ReturnType<typeof nearestMemoryBullets>): string {
+  if (!similar.length) return '';
+  return ` Similar entries, all still active: ${similar.map((fact) => `[m:${fact.id || '?'}] (${fact.category}) ${fact.text}`).join('; ')}. If the new text makes one of these wrong or redundant, delete that one by id. Keep it if it says something else.`;
 }
 
 /**
@@ -57,13 +61,13 @@ function migrateMemoryContent(raw: string): { content: string; archived: string[
   return { content: ensureMemoryBulletIds(kept.join('\n')).content, archived };
 }
 
-import { commitProfile } from '../../brain-learning/profile-commit';
+import { archiveFor, commitProfile, readArchive, readProfile } from '../../brain-learning/profile-commit';
 import { digest } from '../../brain-learning/journal';
 
-function commitMemoryFile(memoryPath: string, content: string, archived: string[], original: string): string | null {
+function commitMemoryFile(memoryPath: string, content: string, archived: string[], original: string, check: () => boolean = () => true): string | null {
   try {
     commitProfile(memoryPath, content, archived, {
-      id: digest([memoryPath, original, content, archived]), expected: digest(original), check: () => true,
+      id: digest([memoryPath, original, content, archived]), expected: digest(original), check,
     });
     return null;
   } catch (err: any) { return String(err?.message || err); }
@@ -114,6 +118,7 @@ const MEMORY_TOOL_NAMES = new Set([
   'memory_write',
   'memory_update',
   'memory_delete',
+  'memory_restore',
   'memory_read',
   'memory_search',
   'memory_read_record',
@@ -210,7 +215,7 @@ function resolveMemoryPath(workspacePath: string, filename: string, sessionId?: 
     return personalPath;
   }
   const primary = path.join(workspacePath, filename);
-  if (fs.existsSync(primary)) return primary;
+  if (fs.existsSync(primary) || fs.existsSync(archiveFor(primary))) return primary;
   const configWorkspace = getConfig().getWorkspacePath();
   return path.join(configWorkspace, filename);
 }
@@ -434,16 +439,16 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           ? 'memory_update'
           : action === 'delete'
             ? 'memory_delete'
-            : action === 'read'
-              ? 'memory_read'
-              : action === 'search'
-                ? 'memory_search'
+            : action === 'restore'
+              ? 'memory_restore'
+              : action === 'read'
+                ? 'memory_read'
                 : '';
       if (!delegateName) {
         return {
           name,
           args,
-          result: 'memory: action must be "write", "update", "read", or "search"',
+          result: 'memory: action must be "write", "update", "delete", "restore", "read", "search", "recall", "ideas", "related", or "open"',
           error: true,
         };
       }
@@ -574,25 +579,14 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         const { tagKnownMemoryTopics } = await import('../../memory-index/memory-topics.js');
         const taggedContent = filename === 'MEMORY.md' ? tagKnownMemoryTopics(content, migrated.content) : content;
         const write = writeMemoryFact(migrated.content, category, taggedContent, today);
-        const archived = [...migrated.archived];
-        for (const old of write.superseded) {
-          archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${write.id}]`);
-          for (const child of (old.lines || []).slice(1)) archived.push(child);
-        }
-        { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_write not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
+        if (!findMemoryBulletById(write.content, write.id)) return { name, args, result: `memory_write: ${filename} has a code block that is not closed near [${category}], so nothing was saved. Fix the file and retry.`, error: true };
+        { const commitErr = commitMemoryFile(memoryPath, write.content, migrated.archived, raw); if (commitErr) return { name, args, result: `memory_write not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
-        // Do not leave a stale active row retrievable after a contradiction or poison write.
         await syncMemoryFileIndexes(memoryPath);
         const actor = getRuntimeActorContext(sessionId);
         const scope = actor?.kind === 'agent' || actor?.kind === 'manager' ? `${actor.kind}:${actor.agentId || 'unknown'}` : 'main';
-        const supersededNote = write.supersededCount
-          ? ` Superseded ${write.supersededCount} conflicting older fact${write.supersededCount === 1 ? '' : 's'} (${write.superseded.map((old) => `${old.id ? `m:${old.id}` : 'unassigned'}`).join(', ')}); archived to ${archivePathLabel(filename)}.`
-          : '';
-        const duplicates = write.nearDuplicates.length
-          ? ` Possible duplicates: ${write.nearDuplicates.map((dup) => `[m:${dup.id || '?'}] (${dup.category}) ${dup.text}`).join('; ')}. If one of these is the same fact, call memory update with its id instead, or delete it.`
-          : '';
         const quarantine = write.flaggedAsUntrusted ? ' Flagged as untrusted instruction-like content; retained but excluded from recall.' : '';
-        return { name, args, result: `Written to ${scope} ${filename} [${category}] id m:${write.id}: ${content}.${supersededNote}${duplicates}${quarantine}${scope === 'main' && !write.flaggedAsUntrusted ? profileWriteNote(filename, write.content, write.id, sessionId) : ''}`, error: false };
+        return { name, args, result: `Written to ${scope} ${filename} [${category}] id m:${write.id}: ${content}.${similarFactsNote(write.nearDuplicates)}${quarantine}${scope === 'main' && !write.flaggedAsUntrusted ? profileWriteNote(filename, write.content, write.id, sessionId) : ''}`, error: false };
       }
 
       case 'memory_update': {
@@ -652,18 +646,13 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         }
         // Same id, same line position: replace in place and archive the old text.
         const replaced = replaceMemoryBulletById(fileContent, targetId, content, today);
-        archived.push(`- [m:${targetId}] ${found.text} [archived ${today}: replaced by m:${targetId}]`);
+        archived.push(`- [m:${targetId}] ${found.text} ${archiveNote(today, found.category, `replaced by m:${targetId}`)}`);
         for (const child of (replaced.previousLines || []).slice(1)) archived.push(child);
-        // Same supersede rule as write: other category bullets that conflict with the new text are archived too.
-        const swept = supersedeSectionConflicts(replaced.content, found.category, content, targetId);
-        for (const old of swept.superseded) {
-          archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${targetId}]`);
-          for (const child of old.lines.slice(1)) archived.push(child);
-        }
-        { const commitErr = commitMemoryFile(memoryPath, swept.content, archived, raw); if (commitErr) return { name, args, result: `memory_update not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
+        const similar = nearestMemoryBullets(replaced.content, content, 4).filter((fact) => fact.id !== targetId).slice(0, 3);
+        { const commitErr = commitMemoryFile(memoryPath, replaced.content, archived, raw); if (commitErr) return { name, args, result: `memory_update not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
-        return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: ${found.text} -> ${content}.`, error: false };
+        return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: ${found.text} -> ${content}.${similarFactsNote(similar)}`, error: false };
       }
       case 'memory_delete': {
         const fileArg = resolveMemoryFileArg(args.file);
@@ -672,11 +661,37 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         const idArg = normalizeBulletIdArg(String(args.id || ''));
         const category = normalizeMemoryCategory(args.category);
         const content = String(args.content || args.previous_content || '').trim();
+        const permanent = args.permanent === true;
+        if (permanent && !idArg) return { name, args, result: 'memory_delete: permanent needs an id. Find it with memory read, or restore without an id for archived facts.', error: true };
         if (!idArg && !category) return { name, args, result: 'memory_delete: category is required (or pass id)', error: true };
         if (!idArg && !content) return { name, args, result: 'memory_delete: content is required (or pass id)', error: true };
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_delete blocked: ${String(err?.message || err)}`, error: true }; }
+        if (permanent) {
+          // No await between the two edits, so nothing in this gateway can restore the fact halfway through.
+          let copies = 0;
+          let active = false;
+          try {
+            const before = readProfile(memoryPath);
+            const erased = removeMemoryBulletById(before, idArg);
+            // Never report an erase while a line with this id would stay, and never guess which one was meant.
+            if (collectBulletIds(erased.content).has(idArg)) return { name, args, result: `memory_delete: m:${idArg} is also on another line of ${filename}, so nothing was changed. Call memory read, which gives repeated entries their own ids, then delete the right one. If this repeats, the line is outside a normal category list and needs a file edit.`, error: true };
+            active = erased.removed !== undefined;
+            const commitErr = active ? commitMemoryFile(memoryPath, erased.content, [], before) : null;
+            if (commitErr) return { name, args, result: `memory_delete not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };
+            copies = purgeArchivedFact(memoryPath, idArg);
+          } catch (err: any) {
+            return { name, args, result: `memory_delete: archived copies of m:${idArg} were not erased${active ? `, but it is out of ${filename}` : ''}. Retry the same call: ${String(err?.message || err)}`, error: true };
+          } finally {
+            if (active) {
+              if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
+              await syncMemoryFileIndexes(memoryPath);
+            }
+          }
+          if (!active && !copies) return { name, args, result: `memory_delete: no fact with id m:${idArg} in ${filename} or its archive.`, error: true };
+          return { name, args, result: `Permanently deleted m:${idArg} from ${filename} and its archive (${copies} archived ${copies === 1 ? 'copy' : 'copies'}). Past chats, notes and backups may still mention it.`, error: false };
+        }
         if (!fs.existsSync(memoryPath)) return { name, args, result: `memory_delete: ${filename} not found at ${memoryPath}`, error: true };
         const today = new Date().toISOString().split('T')[0];
         const raw = fs.readFileSync(memoryPath, 'utf-8');
@@ -688,14 +703,14 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           const removed = removeMemoryBulletById(next, idArg);
           if (removed.removed === undefined) return { name, args, result: `memory_delete: no bullet with id m:${idArg} in ${filename}. Call memory read to see current ids.`, error: true };
           next = removed.content;
-          archived.push(`- [m:${idArg}] ${removed.removed} [archived ${today}: deleted]`);
+          archived.push(`- [m:${idArg}] ${removed.removed} ${archiveNote(today, removed.category || '', 'deleted')}`);
           for (const child of (removed.removedLines || []).slice(1)) archived.push(child);
           label = `m:${idArg} [${removed.category}]: ${removed.removed}`;
         } else {
           const deleted = deleteMemoryFact(next, category, content);
           if (!deleted.deleted) return { name, args, result: `memory_delete: expected exactly one exact bullet match in ${filename} [${category}]`, error: true };
           next = deleted.content;
-          archived.push(`- ${deleted.id ? `[m:${deleted.id}] ` : ''}${deleted.removed} [archived ${today}: deleted]`);
+          archived.push(`- ${deleted.id ? `[m:${deleted.id}] ` : ''}${deleted.removed} ${archiveNote(today, category, 'deleted')}`);
           for (const child of (deleted.removedLines || []).slice(1)) archived.push(child);
           label = `[${category}]: ${content}`;
         }
@@ -703,6 +718,52 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
         return { name, args, result: `Deleted from ${filename} ${label}.`, error: false };
+      }
+
+      case 'memory_restore': {
+        const fileArg = resolveMemoryFileArg(args.file);
+        if ('error' in fileArg) return { name, args, result: `memory_restore: ${fileArg.error}`, error: true };
+        const { filename } = fileArg;
+        if (hasLineBreak(args.category)) return { name, args, result: 'memory_restore: category must be one line; newlines are not allowed', error: true };
+        const idText = String(args.id || '').trim();
+        const id = normalizeBulletIdArg(idText);
+        if (idText && !id) return { name, args, result: `memory_restore: "${idText.slice(0, 40)}" is not a memory id`, error: true };
+        try {
+          const memoryPath = resolveMemoryPath(workspacePath, filename, sessionId);
+          // Quarantined text is never shown or brought back.
+          const archive = readArchive(memoryPath);
+          const facts = listArchivedFacts(archive)
+            .filter((fact) => ![fact.text, ...fact.children].some((line) => /\[memory-status:untrusted/i.test(line) || isPoisonMemoryFact(line)));
+          const raw = readProfile(memoryPath);
+          const migrated = migrateMemoryContent(raw || `# ${filename}\n\n---\n`);
+          if (!id) {
+            const words = String(args.query || '').toLowerCase().split(/\s+/).filter(Boolean);
+            const matches = facts.filter((fact) => fact.id
+              && findMemoryBulletById(migrated.content, fact.id)?.text !== fact.text
+              && words.every((word) => `${fact.id} ${fact.text} ${fact.category}`.toLowerCase().includes(word))).reverse();
+            const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
+            const rows = matches.slice(0, limit).map((fact) => `- [m:${fact.id}] ${fact.text.slice(0, 240)}${fact.text.length > 240 ? '...' : ''} (${fact.note || 'archived'})`);
+            return { name, args, result: rows.length
+              ? `Archived from ${filename}, newest first (${rows.length} of ${matches.length}). Not active. Restore one by id.\n${rows.join('\n')}`
+              : `No archived facts${words.length ? ' match' : ''} for ${filename}.`, error: false };
+          }
+          const fact = facts.filter((entry) => entry.id === id).pop();
+          if (!fact) return { name, args, result: `memory_restore: no archived fact with id m:${id} for ${filename}. Call restore without an id to list them.`, error: true };
+          if (findMemoryBulletById(migrated.content, id)) return { name, args, result: `memory_restore: m:${id} is still active, so nothing was changed. To bring back its earlier wording, update it with: ${fact.text}`, error: true };
+          const category = normalizeMemoryCategory(args.category) || fact.category;
+          if (!category) return { name, args, result: `memory_restore: category is required for m:${id}; it was archived without one. Its text: ${fact.text}`, error: true };
+          const similar = nearestMemoryBullets(migrated.content, fact.text);
+          const next = insertMemoryBullet(migrated.content, category, [`- ${fact.text} <!-- m:${id} -->`, ...fact.children]);
+          if (findMemoryBulletById(next, id)?.text !== fact.text) return { name, args, result: `memory_restore: ${filename} has a code block that is not closed near [${category}], so nothing was changed. Fix the file and retry.`, error: true };
+          // This commit may append to the archive. Anything else means the entry could be gone.
+          const commitErr = commitMemoryFile(memoryPath, next, migrated.archived, raw, () => readArchive(memoryPath).startsWith(archive));
+          if (commitErr) return { name, args, result: `memory_restore not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true };
+          if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
+          await syncMemoryFileIndexes(memoryPath);
+          return { name, args, result: `Restored to ${filename} [${category}] m:${id}: ${fact.text}.${similarFactsNote(similar)}`, error: false };
+        } catch (err: any) {
+          return { name, args, result: `memory_restore failed: ${String(err?.message || err)}`, error: true };
+        }
       }
 
       case 'memory_read': {

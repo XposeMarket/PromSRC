@@ -35,6 +35,156 @@ assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 1720, hei
 assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 620, height: 1392, targetWindow: sampleWindow }), false);
 assert.equal(desktop.desktopCaptureRequiresPrecisionRecapture({ width: 800, height: 600, targetWindow: sampleWindow, normalizedScreenshot: { originalWidth: 1600, originalHeight: 1200, originalBytes: 1, bytes: 1 } }), true);
 
+const sequenceSteps = [
+  { action: 'type', text: 'first' },
+  { action: 'press_key', key: 'Tab' },
+  { action: 'type', text: 'second' },
+];
+const sequence = wrappers.normalizeDesktopWrapperTool('desktop_window', {
+  action: 'sequence', window_token: token, steps: sequenceSteps,
+});
+assert.ifError(sequence.error);
+assert.equal(sequence.args.window_token, token);
+assert.deepEqual(sequence.args.steps, sequenceSteps);
+for (const steps of [[], Array(13).fill(sequenceSteps[0]), [{ action: 'sequence' }, ...sequenceSteps]]) {
+  assert.ok(wrappers.normalizeDesktopWrapperTool('desktop_window', {
+    action: 'sequence', window_token: token, steps,
+  }).error, 'invalid batches must fail before dispatch');
+}
+assert.ok(wrappers.normalizeDesktopWrapperTool('desktop_window', {
+  action: 'sequence', steps: sequenceSteps,
+}).error, 'a sequence needs a window token');
+
+async function runBatch(steps, failAt = 0) {
+  const calls = [];
+  let stateReads = 0;
+  const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (tool, args) => {
+    assert.equal(tool, 'desktop_window');
+    assert.equal(args.window_token, token);
+    if (args.action === 'state') { stateReads++; return { result: JSON.stringify({ window: { window_token: token } }) }; }
+    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: [{ name: 'First', role: 'Edit' }] }) };
+    calls.push(wrappers.normalizeDesktopWrapperTool(tool, args).name);
+    return { result: calls.length === failAt ? 'Verification: failed' : 'Verification: confirmed' };
+  });
+  return { ...outcome, calls, stateReads };
+}
+const ordered = await runBatch(sequenceSteps);
+assert.match(ordered.result, /^3\/3 steps/);
+assert.equal(ordered.stateReads, 2, 'state is read before the first step and after the last, never per step');
+assert.deepEqual(ordered.calls, ['desktop_window_type', 'desktop_window_press_key', 'desktop_window_type']);
+for (const [second, reason] of [
+  [{ ...sequenceSteps[1], expect: { element_name: 'Missing' } }, /expect mismatch/],
+  [{ action: 'invoke', element_name: 'Place order' }, /step 2 needs approval/],
+  [{ ...sequenceSteps[1], final_action_approval_id: 'never-forward' }, /step 2 needs approval/],
+]) {
+  const stopped = await runBatch([sequenceSteps[0], second, sequenceSteps[2]]);
+  assert.match(stopped.result, reason);
+  assert.deepEqual(stopped.calls, ['desktop_window_type']);
+}
+assert.deepEqual((await runBatch(sequenceSteps, 1)).calls, ['desktop_window_type']);
+
+// A slow approval must not spend the 30s execution budget; slow execution must.
+const realNow = Date.now;
+for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^1\/2 steps, stopped at 2: 30s deadline reached/]]) {
+  let skew = 0;
+  Date.now = () => realNow() + skew;
+  try {
+    const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args, _signal, { holdClock }) => {
+      if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+      if (approvalWait) holdClock(true);
+      skew += 60_000;
+      if (approvalWait) holdClock(false);
+      return { result: 'Verification: confirmed' };
+    });
+    assert.match(outcome.result, expected);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+// Approval waits: the card pauses the clock, and everything is re-checked before input.
+const desktopState = await load('dist/gateway/desktop/state.js');
+async function runWithApproval({ steps = sequenceSteps.slice(0, 2), whileOpen, parent, name = () => 'First', nodes = () => [{ name: name(), role: 'Edit' }] }) {
+  const inputs = [];
+  const rejected = [];
+  const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (_tool, args, signal, step) => {
+    if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: nodes() }) };
+    let settle;
+    const decided = new Promise((resolve) => { settle = resolve; });
+    const approvals = wrappers.bindSequenceApprovals(step, signal, () => {}, (id) => { rejected.push(id); settle(false); });
+    approvals.broadcastWS({ type: 'approval_created', approvalId: 'a1' });
+    approvals.broadcastWS({ type: 'approval_created', approvalId: 'a1' }); // duplicate frame
+    if (whileOpen) whileOpen(settle); else settle(true);
+    const approved = await decided;
+    approvals.broadcastWS({ type: approved ? 'approval_approved' : 'approval_denied', approvalId: 'a1' });
+    approvals.dispose();
+    assert.match(step.guardTarget(`${'neutral | '.repeat(300)}Place order`.slice(0, 2000)), /needs approval/, 'cut-off labels are never trusted');
+    assert.equal(step.guardTarget('Next'), undefined);
+    const refusal = approved ? await step.beforeInput() : 'Tool approval denied';
+    if (refusal) return { result: `ERROR: ${refusal}`, error: true };
+    inputs.push(args.action);
+    return { result: 'Verification: confirmed' };
+  }, parent);
+  return { ...outcome, inputs, rejected };
+}
+assert.match((await runWithApproval({})).result, /^2\/2 steps\n/);
+const changedDuringWait = await runWithApproval({ whileOpen(settle) { desktopState.markDesktopWindowChanged(sampleWindow, 'other_chat'); settle(true); } });
+assert.match(changedDuringWait.result, /^0\/2 steps, stopped at 1: stale generation/);
+assert.deepEqual(changedDuringWait.inputs, []);
+let label = 'First';
+const expectLost = await runWithApproval({
+  steps: [{ ...sequenceSteps[0], expect: { element_name: 'First' } }, sequenceSteps[1]],
+  name: () => label,
+  whileOpen(settle) { label = 'Something else'; settle(true); },
+});
+assert.match(expectLost.result, /^0\/2 steps, stopped at 1: expect mismatch/);
+assert.deepEqual(expectLost.inputs, []);
+// A look-alike control that still matches must not stand in for the one that changed.
+for (const ids of [['1.1', '1.2'], [undefined, undefined]]) {
+  let first = 'First';
+  const twin = await runWithApproval({
+    steps: [{ action: 'invoke', state_id: 's1', element_id: 'e1', expect: { element_name: 'First' } }, sequenceSteps[1]],
+    nodes: () => [first, 'First'].map((name, i) => ({ element_id: `e${i + 1}`, runtime_id: ids[i], name, role: 'Button', automation_id: '' })),
+    whileOpen(settle) { first = 'Changed'; settle(true); },
+  });
+  assert.match(twin.result, /^0\/2 steps, stopped at 1: expect mismatch/);
+  assert.deepEqual(twin.inputs, []);
+}
+// A native cancel reaches the open card at once, before a late approval can land.
+{
+  const controller = new AbortController();
+  const late = await runWithApproval({ parent: { aborted: false, signal: controller.signal }, whileOpen(settle) { controller.abort(); settle(true); } });
+  assert.deepEqual([late.inputs, late.rejected], [[], ['a1']]);
+}
+for (const native of [false, true]) {
+  const controller = new AbortController();
+  const parent = native ? { aborted: false, signal: controller.signal } : { aborted: false };
+  const cancelled = await runWithApproval({ parent, whileOpen() { if (native) controller.abort(); else parent.aborted = true; } });
+  assert.match(cancelled.result, /^0\/2 steps, stopped at 1: cancelled/);
+  assert.deepEqual([cancelled.inputs, cancelled.rejected], [[], ['a1']], 'cancelling closes the card and sends no input');
+}
+
+// A deadline never returns while a step can still send input.
+{
+  let skew = 0;
+  let landed = false;
+  Date.now = () => realNow() + skew;
+  try {
+    const slow = await wrappers.runDesktopWindowSequence({ window_token: token, steps: sequenceSteps.slice(0, 2) }, async (_tool, args) => {
+      if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
+      skew += 60_000;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      landed = true;
+      return { result: 'Verification: confirmed' };
+    });
+    assert.equal(landed, true);
+    assert.match(slow.result, /^1\/2 steps, stopped at 2: 30s deadline reached/, 'input that landed is counted, not reported as unsent');
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 const invoke = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'invoke', state_id: 's1', element_id: 'e1',
 });
@@ -99,11 +249,16 @@ const ordinaryWindowScreenshot = wrappers.normalizeDesktopWrapperTool('desktop_w
   action: 'screenshot', window_token: token, region: [0, 0, 0, 0],
 });
 assert.equal(ordinaryWindowScreenshot.args.region, undefined, 'zero-filled optional crop must be omitted');
-assert.equal(ordinaryWindowScreenshot.args.skip_ocr, true, 'model-facing vision screenshots must skip OCR by default');
+const ocrPolicy = await load('dist/gateway/desktop/ocr-policy.js');
+assert.equal(ordinaryWindowScreenshot.args.skip_ocr, undefined, 'ordinary captures defer to the routed vision policy');
+if (!process.env.PROMETHEUS_DESKTOP_OCR) {
+  assert.equal(ocrPolicy.shouldSkipDesktopOcr(ordinaryWindowScreenshot.args.skip_ocr, () => true), true);
+  assert.equal(ocrPolicy.shouldSkipDesktopOcr(ordinaryWindowScreenshot.args.skip_ocr, () => false), false);
+}
 const ocrWindowScreenshot = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'screenshot', window_token: token, ocr: true,
 });
-assert.equal(ocrWindowScreenshot.args.skip_ocr, true, 'model-facing screenshots must stay on the vision fast path');
+assert.equal(ocrWindowScreenshot.args.skip_ocr, false, 'explicit OCR must override the vision default');
 assert.equal(ocrWindowScreenshot.args.ocr, undefined, 'wrapper-only OCR option must not leak to the compatibility handler');
 const fastAutoClick = wrappers.normalizeDesktopWrapperTool('desktop_window', {
   action: 'click', window_token: token, x: 10, y: 10, verify: 'auto', dispatch: 'foreground', focus_first: false,
