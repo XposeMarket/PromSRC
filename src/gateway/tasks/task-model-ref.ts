@@ -38,7 +38,7 @@ export function resolveTaskModelRef(task: any, deps: TaskModelRefDeps = {}): Tas
   if (!task || typeof task !== 'object') return null;
   const ref = resolveTaskModelRoute(task, deps);
   // Reasoning effort the run was launched with (explicit executor route), shown next to the model on cards.
-  const effort = String(task.executorReasoningEffort || task.reasoningEffort || '').trim().slice(0, 32);
+  const effort = String(task.executorReasoningEffort || task.reasoningEffort || task.backgroundAgent?.reasoningEffort || '').trim().slice(0, 32);
   return ref && effort ? { ...ref, reasoningEffort: effort } : ref;
 }
 
@@ -54,6 +54,8 @@ function resolveTaskModelRoute(task: any, deps: TaskModelRefDeps): TaskModelRef 
   };
   const safe = (fn: (() => string | undefined) | undefined) => { try { return fn?.(); } catch { return undefined; } };
   if (task.sourceKind === 'planned_chat') {
+    const agent = task.backgroundAgent;
+    if (agent?.providerId) return { providerId: agent.providerId, model: String(agent.model || ''), source: 'executor' };
     return fromSession('session') || refFrom(safe(deps.primaryModel), 'primary', deps);
   }
   const agentId = String(task.teamSubagent?.agentId || task.subagentProfile || '').trim();

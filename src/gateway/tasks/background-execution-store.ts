@@ -22,6 +22,15 @@ function alive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid < 1) return true; // unknown ownership fails closed
   try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code !== 'ESRCH'; }
 }
+/** Windows briefly refuses to replace a file another handle (AV, indexer, reader) has open. */
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; } catch (error: any) {
+      if (attempt >= 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(String(error?.code))) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+    }
+  }
+}
 export function saveBackgroundExecution(record: Record<string, any>): void {
   fs.mkdirSync(root(), { recursive: true, mode: 0o700 });
   const file = target(record.id);
@@ -36,7 +45,7 @@ export function saveBackgroundExecution(record: Record<string, any>): void {
     fs.writeFileSync(fd, JSON.stringify(envelope)); fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
     // Never delete/copy over authoritative executable state.
-    fs.renameSync(temp, file);
+    renameWithRetry(temp, file);
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* preserve original error */ } }
     try { fs.unlinkSync(temp); } catch { /* renamed or failed creation */ }

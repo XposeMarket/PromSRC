@@ -1341,6 +1341,21 @@ export function getAgentTeamScheduleTools(): any[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'startup_setting',
+        description: 'Read or change whether the Prometheus desktop app opens when the user signs in to the computer (after a restart). Change it only when the user asks.',
+        parameters: {
+          type: 'object',
+          required: ['action'],
+          properties: {
+            action: { type: 'string', enum: ['get', 'set'] },
+            enabled: { type: 'boolean', description: 'Required for set. true = open at sign-in.' },
+          },
+        },
+      },
+    },
 
     {
       type: 'function',

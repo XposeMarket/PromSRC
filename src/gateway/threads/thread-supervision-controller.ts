@@ -515,7 +515,12 @@ export class ActiveThreadSupervisionController {
         if (observationFailures.has(item.id)) notifyThreadSupervision(item, this.deps.broadcast);
       }
       for (const record of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
-        await this.maybeReview(record, now);
+        const review = this.maybeReview(record, now);
+        // A persistent supervisor parks in supervision_wait until a later tick
+        // observes the target, so awaiting it here would starve that observation.
+        // maybeReview leases the record into inFlight before its first await.
+        if (this.deps.persistentSupervisorLoop) void review.catch(() => undefined);
+        else await review;
       }
     } finally {
       this.tickRunning = false;
@@ -720,7 +725,12 @@ export class ActiveThreadSupervisionController {
       );
       const after = getThreadSupervision(record.id);
       if (!after || after.status !== 'active') return;
-      if (after.lastDecisionEventId === eventId) {
+      // A persistent loop can decide this event, then lease later ones through
+      // supervision_wait; only a lease it left open still needs requeueing.
+      const resolved = this.deps.persistentSupervisorLoop
+        ? !after.leasedEventId
+        : after.lastDecisionEventId === eventId;
+      if (resolved) {
         // The authoritative tool action already persisted progress judgment,
         // cleared the lease, and preserved any newer coalesced pending event.
       } else {

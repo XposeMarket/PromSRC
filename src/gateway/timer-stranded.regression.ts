@@ -32,7 +32,7 @@ async function waitUntil(test: () => boolean, timeoutMs: number, what: string): 
 
 async function main(): Promise<void> {
   const { getConfig } = await import('../config/config');
-  const store = await import('./timers/timer-store');
+  const store = { ...await import('./timers/timer-store'), ...await import('./timers/timer-create') };
   const { recoverStrandedMainChatTimers, OWNED_RUNNING_TIMER_MAX_MS } = store;
   type Timer = import('./timers/timer-store').MainChatTimer;
 
