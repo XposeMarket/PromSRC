@@ -14,7 +14,8 @@ if (dir && !globalThis.__promObserve) {
   const { isMainThread, threadId } = require('worker_threads');
   const { openSync, writeSync } = fs;
   const self = __filename;
-  const isNpm = /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/i.test(process.argv[1] || '');
+  let isNpm = false; // POSIX starts npm through a symlink called npm
+  try { isNpm = /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/i.test(fs.realpathSync(process.argv[1])); } catch { /* node -e, or a path only node resolves */ }
   let fd = null;
   const seen = new Set();
   const log = (kind, value) => {
