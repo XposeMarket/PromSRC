@@ -19,6 +19,7 @@ import {
   listLiveRuntimes,
   onRuntimeSteersDelivered,
 } from '../live-runtime-registry';
+import { readyToResume } from '../chat/usage-pause';
 import type { ChatSteerInternalOptions } from '../routes/chat/steer';
 
 type RunInteractiveTurn = (
@@ -32,7 +33,7 @@ type RunInteractiveTurn = (
   attachments?: any,
   modelOverride?: string,
   /** syntheticTimer marks a real timer turn; routing never trusts the "[Timer fired]" text itself. */
-  flags?: { syntheticTimer?: boolean },
+  flags?: { syntheticTimer?: boolean; mainChatUsageNotice?: boolean; usagePauseId?: string },
 ) => Promise<{ type: string; text: string; thinking?: string; toolResults?: any[]; artifacts?: any[] }>;
 
 export interface TimerSteerRequest {
@@ -285,7 +286,10 @@ export class MainChatTimerRunner {
           continue;
         }
         if (chatRunsOnPreviousGateway(timer.sessionId)) continue; // stays due until that turn ends
-        if (this.trySteerIntoActiveTurn(timer)) continue;
+        if (timer.origin?.usagePause) {
+          if (this.runningTimerId || !await readyToResume(timer)) continue;
+          if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
+        } else if (this.trySteerIntoActiveTurn(timer)) continue;
         // One timer turn at a time. The rest wait for the next pass.
         if (this.runningTimerId) continue;
         // fireTimer claims and records the running timer before its first await,
@@ -319,7 +323,9 @@ export class MainChatTimerRunner {
     this.runningTimerId = timer.id;
     setModelBusy(true);
 
-    const firedUserMessage = [
+    const resume = timer.origin?.usagePause;
+    if (resume) Promise.resolve().then(() => this.pushReminder(timer, 'Usage available. Resuming your chat.')).catch(() => {});
+    const firedUserMessage = resume ? 'Continue from the usage pause.' : [
       '[Timer fired]',
       `User asked earlier: ${timer.instruction}`,
       `Timer label: ${timer.label}`,
@@ -356,11 +362,11 @@ export class MainChatTimerRunner {
         sendSSE,
         undefined,
         abortSignal,
-        `[Timer ${timer.id}] This is a delayed main-chat user turn. Treat it like the user just sent it in this same chat session.`,
+        resume ? 'Resume the interrupted request in this chat. Verify saved progress and do not repeat completed actions.' : `[Timer ${timer.id}] This is a delayed main-chat user turn. Treat it like the user just sent it in this same chat session.`,
         undefined,
         undefined,
         undefined,
-        { syntheticTimer: true },
+        resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume } : { syntheticTimer: true },
       );
       const text = String(result?.text || '').trim();
       if (abortSignal.aborted) {

@@ -1,3 +1,4 @@
+import { usagePauseHtml } from '../features/chat/usage-pause.js';
 import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
@@ -199,7 +200,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       const answerHtml = _renderMobileMarkdown(b.text, m);
       const voiceHtml = realtimeVoiceSpeaking
         ? highlightMobileVoiceMarkdown(answerHtml, m.voiceRealtimeProgress)
-        : answerHtml;
+        : (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || answerHtml;
       inner += `<div class="markdown-body pm-final-answer${answerStreaming ? ' pm-final-answer--streaming' : ' pm-final-answer--complete'}${realtimeVoiceSpeaking ? ' pm-voice-answer-speaking' : ''}"${answerStreaming ? ' aria-busy="true"' : ''}>${voiceHtml}</div>`;
       // rendered above with the shared desktop Markdown renderer
     }

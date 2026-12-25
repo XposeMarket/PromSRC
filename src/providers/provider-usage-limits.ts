@@ -1068,6 +1068,19 @@ function configuredUsageAccounts(providerId: string): UsageAccount[] {
   }
 }
 
+/** Read only the interrupted subscription. Never infer capacity from token estimates. */
+export async function readResumeWindows(route: { provider: string; account?: string; model: string }, fresh = false): Promise<UsageWindow[]> {
+  const { provider, account, model } = route;
+  const entry = configuredUsageAccounts(provider).find(a => a.id === account);
+  if (!entry || (accountBilling(provider, entry.authType) !== 'subscription' && !(provider === 'xai' && !account && loadLocalGrokAuth()))) return [];
+  if (fresh) invalidateProviderUsageLive(provider);
+  const live = await getLive(provider, getConfig().getConfigDir(), account);
+  if (!live || live.error) return [];
+  const selected = provider === 'openai_codex' ? selectCodexUsageForModel(live, model) : live;
+  return selected.error ? [] : selected.windows;
+}
+
+
 // ─── Public entry point ──────────────────────────────────────────────────────
 
 /**

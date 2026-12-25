@@ -73,6 +73,7 @@ import {
 import { isCompactRow, captureManualCompactionRollback, healOrphanedManualCompactions, getLastAssistantTimestamp, type CompactStatus } from './chat/manual-compact-state';
 
 export interface ChatMessage {
+  usagePause?: import('./chat/usage-pause').UsagePause;
   compactStatus?: CompactStatus;
   messageId?: string;
   messageKind?: 'goal_command_ack' | 'goal_turn' | 'goal_restart_checkpoint' | 'restart_status' | 'restart_checkpoint' | string;

@@ -23,6 +23,7 @@ import { registerEmailComposerRoutes } from './chat/email-composer';
 import { splitComposerEmailList, findStoredEmailComposerArtifact, buildSentEmailComposerArtifact } from './chat/email-composer';
 import { applyChatSteer, registerSteerRoutes } from './chat/steer';
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../chat/manual-compact-state';
+import { usagePauseHttp } from '../chat/usage-pause';
 import { manualCompactHttp } from './chat/manual-compact';
 import { registerMobileMainChatQueue, mobileQueueBlocksNewTurn, pauseMobileMainChatQueue } from './chat/mobile-queue';
 import { isMobileQueueRequestId } from '../chat/mobile-main-chat-queue';
@@ -2145,7 +2146,7 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
 });
 
 registerPushRoutes(router);
-
+router.post('/api/chat/usage-pause', usagePauseHttp);
 router.post('/api/chat/manual-compact', manualCompactHttp);
 router.post('/api/chat', async (req, res) => {
   if (isCompactCommand(req.body?.message)) return manualCompactHttp(req, res);
