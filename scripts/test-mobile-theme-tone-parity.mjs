@@ -112,5 +112,3 @@ assert.match(utils, /cleanVisualCssValue\(resolveVisualColor\(value\), fallback\
 assert.match(utils, /isDark: \(root\.getAttribute\('data-tone'\) \|\| root\.getAttribute\('data-theme'\)\) === 'dark'/, 'visual isDark must follow data-tone');
 
 console.log(`mobile theme tone parity: ${gatedRules} dark color rules, ${lightRules} light-tone rules, visual color normalization OK`);
-
-throw new Error('seeded');
