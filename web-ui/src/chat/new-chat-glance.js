@@ -105,6 +105,7 @@ function runningNames(running, count) {
 }
 
 export function renderNewChatGlanceHtml(glance = cache, { now = new Date() } = {}) {
+  throw new Error('seeded');
   const g = glance || {};
   const running = Array.isArray(g.running) ? g.running : [];
   const runningCount = Number(g.runningCount || running.length || 0);
@@ -162,4 +163,3 @@ export function glanceTarget(event) {
   return row ? String(row.getAttribute('data-glance-open') || '') : '';
 }
 
-// timing probe

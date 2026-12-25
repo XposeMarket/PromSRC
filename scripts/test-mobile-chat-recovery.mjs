@@ -854,3 +854,5 @@ console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
   down(); up(); up(); down(); handlers.touchcancel(); up(); down(); up(40);
   assert.equal(clicks,1); assert.equal(prevented,2);
 }
+
+process.exit(1);
