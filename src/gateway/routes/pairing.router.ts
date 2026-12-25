@@ -41,6 +41,7 @@ import { grantDeviceOwnerProvenance, revokeDeviceOwnerProvenance, deviceOwnerPro
 import { OWNER_CONSENT_HEADER, verifyConsent } from '../../security/secure-access-consent';
 import { getGatewayDescriptor } from '../gateway-identity';
 import { listSessionSummaries, searchSessionSummaries } from '../session';
+import { withPendingChatModel } from '../chat/chat-model-route';
 import { listSessionProjectMembership } from '../projects/project-store.js';
 import { listTaskSummaries } from '../tasks/task-store';
 import { resolveGatewayPort } from '../../config/gateway-port';
@@ -933,7 +934,8 @@ router.get('/api/mobile/gateway/catalog', (req, res) => {
       success: true,
       gatewayId: gateway.gatewayId,
       deviceId: device.id,
-      sessions: (sessionPage.sessions || []).map((session: any) => {
+      sessions: (sessionPage.sessions || []).map((row: any) => {
+        const session = withPendingChatModel(row);
         const project = membership.get(String(session?.id || ''));
         return _safeCatalogSession(project ? { ...session, projectId: project.id, projectName: project.name } : session);
       }).filter((session: any) => session.id),

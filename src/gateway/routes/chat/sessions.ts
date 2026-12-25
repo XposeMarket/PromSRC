@@ -30,7 +30,7 @@ import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snoo
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata, visibleChatHistory, withoutVerifiedLegacyDeliveryCopies } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
-import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError, resolveChatModelRouteSource, validateChatModelRoute } from '../../chat/chat-model-route';
+import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError, resolveChatModelRouteSource, validateChatModelRoute, withPendingChatModel } from '../../chat/chat-model-route';
 import { createToolObservationsFromResults, formatToolStateSummaryForContext, persistToolResultsAsObservations, readToolObservationSnapshot, readToolObservations, type ToolObservation, type ToolObservationSnapshot } from '../../tool-observations';
 import { buildProjectContextBlock, findProjectBySessionId, listSessionProjectMembership, deleteSessionFromProject } from '../../projects/project-store.js';
 import { cancelThreadSupervision, listThreadSupervisions } from '../../threads/thread-supervision';
@@ -183,7 +183,7 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
         title = findTaskSummaryBySessionId(id)?.title?.replace(/\s+/g, ' ').trim().slice(0, 80) || title;
       }
       return {
-        ...session,
+        ...withPendingChatModel(session),
         title,
         snooze: snoozed ? session.snooze : undefined,
         needsYou: !!signal,
