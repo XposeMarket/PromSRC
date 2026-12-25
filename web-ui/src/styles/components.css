@@ -3935,20 +3935,12 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 .live-stream-enter {
   animation: live-stream-enter 210ms cubic-bezier(.16,1,.3,1) both;
 }
-.live-stream-text-refresh .msg-content.markdown-body > :last-child {
-  animation: live-stream-text-refresh 240ms cubic-bezier(.16,1,.3,1) both;
-}
 @keyframes live-stream-enter {
   from { opacity: 0; transform: translateY(5px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes live-stream-text-refresh {
-  from { opacity: .45; transform: translateY(2px); filter: blur(.25px); }
-  to { opacity: 1; transform: translateY(0); filter: blur(0); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .live-stream-enter,
-  .live-stream-text-refresh .msg-content.markdown-body > :last-child {
+  .live-stream-enter {
     animation: none !important;
   }
 }

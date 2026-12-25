@@ -2948,9 +2948,6 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   font-weight: 380;
   line-height: var(--pm-chat-trace-line);
 }
-.pm-msg.from-ai .pm-final-answer {
-  transform-origin: left bottom;
-}
 .pm-goal-completion-report {
   display: flex;
   align-items: center;
@@ -2966,16 +2963,6 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-goal-completion-report strong { color: var(--pm-text); font-weight: 750; }
 .pm-goal-completion-report i,
 .pm-goal-completion-report em { color: inherit; font-style: normal; }
-.pm-msg.from-ai .pm-final-answer--streaming {
-  animation: pm-final-answer-stream-in .24s cubic-bezier(.22,.8,.28,1) both;
-}
-@keyframes pm-final-answer-stream-in {
-  from { opacity: .72; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pm-msg.from-ai .pm-final-answer--streaming { animation: none; }
-}
 .pm-msg.from-ai .pm-time {
   text-align: left;
   margin-top: 8px;
