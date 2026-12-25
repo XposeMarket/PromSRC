@@ -66,6 +66,8 @@ interface PendingRequest {
 
 interface MCPSession {
   progress?: ProgressMap;
+  /** The server said it can run tool calls as tasks. Without that, MCP forbids sending `task`. */
+  taskCalls?: boolean;
   config: MCPServerConfig;
   process?: ChildProcess;
   tools: MCPTool[];
@@ -638,8 +640,9 @@ export class MCPManager {
           protocolVersion: '2025-11-25',
           capabilities: { tools: {}, tasks: {} },
           clientInfo: { name: 'Prometheus', version: '1.0.0' },
-        }).then(async () => {
+        }).then(async (init) => {
           clearTimeout(timeout);
+          session.taskCalls = !!init?.capabilities?.tasks?.requests?.tools?.call;
           this.sendNotification(session, 'notifications/initialized', {});
 
           try {
@@ -753,6 +756,7 @@ export class MCPManager {
       const init = await readJsonRpcResponse(initResp, 15000);
       const sessionHeaders: Record<string, string> = { ...baseHeaders };
       if (init.result?.protocolVersion) sessionHeaders['MCP-Protocol-Version'] = init.result.protocolVersion;
+      session.taskCalls = !!init.result?.capabilities?.tasks?.requests?.tools?.call;
       session.requestId = 3;
       if (mcpSessionId) sessionHeaders['Mcp-Session-Id'] = mcpSessionId;
 
@@ -816,7 +820,7 @@ export class MCPManager {
     const session = this.sessions.get(serverId);
     if (!session) throw new Error(`MCP server "${serverId}" not connected`);
     if (session.status !== 'connected') throw new Error(`MCP server "${serverId}" is ${session.status}`);
-    const support = session.tools.find(t => t.name === toolName)?.execution?.taskSupport;
+    const support = session.taskCalls && session.tools.find(t => t.name === toolName)?.execution?.taskSupport;
     const params = { name: toolName, arguments: args, ...(['required', 'optional'].includes(String(support)) ? { task: {} } : {}) };
     const timeout = (session.config.toolTimeoutSec ?? 120) * 1000;
     const result = await runMcpTool(`mcp__${serverId}__${toolName}`, params, timeout, ctx,

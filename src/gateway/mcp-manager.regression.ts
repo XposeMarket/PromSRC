@@ -13,7 +13,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const text = value => reply({ content: [{ type: 'text', text: value }] });
   if (params?.name === 'events') return text(JSON.stringify(events));
   events.push({ id, method, params });
-  if (method === 'initialize') reply({ protocolVersion: params.protocolVersion, capabilities: {} });
+  if (method === 'initialize') reply({ protocolVersion: params.protocolVersion, capabilities: process.argv[2] === 'plain' ? {} : { tasks: { cancel: {}, requests: { tools: { call: {} } } } } });
   if (method === 'tools/list') reply({ tools: ['slow','silent','task','stop'].map((name, i) => ({ name, execution: { taskSupport: ['forbidden','forbidden','required','optional'][i] } })) });
   if (method === 'tools/call' && params.name === 'slow') {
     let progress = 0;
@@ -23,6 +23,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }, 5000);
   }
   if (method === 'tools/call' && params.task) reply({ task: { taskId: params.name, status: 'working', pollInterval: 100 } });
+  if (method === 'tools/call' && params.name === 'task' && !params.task) text('direct');
   if (method === 'tasks/get') reply({ taskId: params.taskId, status: 'completed' });
   if (method === 'tasks/result') text('finished');
   if (method === 'tasks/cancel') reply({ taskId: params.taskId, status: 'cancelled' });
@@ -39,6 +40,10 @@ async function main() {
     manager.upsertConfig(cfg);
     const connected = await manager.connect(cfg.id);
     assert.ok(connected.success, connected.error);
+    // A server that never declared task support must not be sent task requests, whatever its tools say.
+    manager.upsertConfig({ ...cfg, id: 'plain', args: [script, 'plain'] });
+    assert.ok((await manager.connect('plain')).success);
+    assert.equal((await manager.callTool('plain', 'task', {})).content[0].text, 'direct');
     const messages: string[] = [];
     const start = Date.now();
     const slow = manager.callTool('test', 'slow', {}, { toolCallId: 'row', sendSSE: (event, data) => {
@@ -73,6 +78,7 @@ async function main() {
     console.log('PASS MCP slow progress, concurrent silent cancellation, task result, Stop, SSE framing', Date.now() - start);
   } finally {
     await manager.disconnect('test');
+    await manager.disconnect('plain');
     rmSync(dir, { recursive: true, force: true });
   }
 }
