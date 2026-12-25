@@ -22,13 +22,34 @@ import { attachBrowserConsoleCollector, safeBrowserPageUrl } from './sessions.js
 import { MAX_NETWORK_INTERCEPT_ENTRIES } from './snapshot-format.js';
 
 
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (...args: string[]) => unknown;
+
+function compilesInline(body: string, inlineFn: string): boolean {
+  // Compile only (V8, like the page); no user code is executed here. The
+  // inlined arrow must parse on its own too, or the whole envelope would fail.
+  try { new AsyncFunction(body); new Script(`(${inlineFn})`); return true; } catch { return false; }
+}
+
 export function buildBrowserRunJsEnvelopeSource(code: string): string {
+  const source = String(code || '');
+  const trimmed = source.trim();
   // Parse as a Script, not a function body; no user code is executed here.
   let scriptSyntax = true;
-  try { new Script(String(code)); } catch { scriptSyntax = false; }
+  try { new Script(source); } catch { scriptSyntax = false; }
+  // Pages with a CSP that omits 'unsafe-eval' (x.com, github.com, ...) block
+  // eval/new Function inside the page, but not the code CDP/executeJavaScript
+  // evaluates. So the user's code is compiled here and inlined as functions
+  // instead of being built from a string in the page. They are defined at the
+  // call site, outside the envelope, so wrapper locals never shadow page globals.
+  const expressionSource = trimmed.replace(/;\s*$/, '');
+  const expressionArrow = `async () => (${expressionSource}\n)`;
+  const bodyArrow = `async () => {${source}\n}`;
+  const expressionOk = !!expressionSource && compilesInline(`return (${expressionSource}\n);`, expressionArrow);
+  const expressionFn = expressionOk ? expressionArrow : 'null';
+  const bodyFn = compilesInline(`${source}\n`, bodyArrow) ? bodyArrow : 'null';
   return `
-    (async () => {
-      const source = ${JSON.stringify(String(code || ''))};
+    (async (expressionFn, bodyFn) => {
+      const source = ${JSON.stringify(source)};
       const typeOfValue = (value) => {
         if (value === null) return 'null';
         if (value === undefined) return 'undefined';
@@ -72,43 +93,40 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
         try { return { valueType, isUndefined: false, text: JSON.stringify(normalize(value), null, 2) }; }
         catch (err) { return { valueType, isUndefined: false, text: String(value) }; }
       };
-      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-      const trimmed = String(source || '').trim();
-      if (!trimmed) return { ok: false, mode: 'empty', error: 'code parameter is required.' };
+      if (${JSON.stringify(!trimmed)}) return { ok: false, mode: 'empty', error: 'code parameter is required.' };
 
-      let expressionCompileError = '';
-      const expressionSource = trimmed.replace(/;\\s*$/, '');
-      if (expressionSource) {
-        let expressionFn = null;
+      const expressionCompileError = ${JSON.stringify(expressionOk ? '' : 'not a single expression')};
+      if (expressionFn) {
         try {
-          expressionFn = new AsyncFunction('return (' + expressionSource + ');');
+          const value = await expressionFn();
+          return { ok: true, mode: 'expression', ...serialize(value) };
         } catch (err) {
-          expressionCompileError = String((err && err.message) || err || '');
-        }
-        if (expressionFn) {
-          try {
-            const value = await expressionFn();
-            return { ok: true, mode: 'expression', ...serialize(value) };
-          } catch (err) {
-            return { ok: false, mode: 'expression', error: String((err && (err.stack || err.message)) || err || 'JS expression failed') };
-          }
+          return { ok: false, mode: 'expression', error: String((err && (err.stack || err.message)) || err || 'JS expression failed') };
         }
       }
+
+      let cspBlockedEval = false;
 
       // Multi-statement code without "return" (el.click(); JSON.stringify(x)) used
       // to come back undefined, so every check took a second call (harness bench
       // 2026-11-30: 7 run_js calls where 4 would do). Like the DevTools console,
       // run it as a script and return the last expression's value. Code that
       // uses return/await keeps the async function-body path below.
-      if (${scriptSyntax}) {
-        let scriptCompiles = true;
-        try { new Function(trimmed); } catch (err) { scriptCompiles = false; }
-        if (scriptCompiles) {
+      if (${JSON.stringify(scriptSyntax)}) {
+        let evalFn = null;
+        try {
+          // Direct eval inside a fresh function: completion value like the
+          // console, but var/function declarations stay local and never
+          // overwrite page globals.
+          evalFn = new Function('__promSource', 'return eval(__promSource)');
+        } catch (err) {
+          // CSP without 'unsafe-eval': nothing has run yet; use bodyFn below.
+          if (!(err instanceof EvalError)) throw err;
+          cspBlockedEval = true;
+        }
+        if (evalFn) {
           try {
-            // Direct eval inside a fresh function: completion value like the
-            // console, but var/function declarations stay local and never
-            // overwrite page globals.
-            const value = await (new Function('__promSource', 'return eval(__promSource)'))(trimmed);
+            const value = await evalFn(${JSON.stringify(trimmed)});
             return { ok: true, mode: 'script', expressionCompileError, ...serialize(value) };
           } catch (err) {
             return { ok: false, mode: 'script', expressionCompileError, error: String((err && (err.stack || err.message)) || err || 'JS execution failed') };
@@ -116,10 +134,12 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
         }
       }
 
+      if (!bodyFn) {
+        return { ok: false, mode: 'function-body', expressionCompileError, error: 'SyntaxError: the code does not parse as an expression, script or function body.' };
+      }
       try {
-        const bodyFn = new AsyncFunction(source);
         const value = await bodyFn();
-        return { ok: true, mode: 'function-body', expressionCompileError, ...serialize(value) };
+        return { ok: true, mode: 'function-body', expressionCompileError, cspBlockedEval, ...serialize(value) };
       } catch (err) {
         return {
           ok: false,
@@ -128,7 +148,7 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
           error: String((err && (err.stack || err.message)) || err || 'JS execution failed'),
         };
       }
-    })()
+    })(${expressionFn}, ${bodyFn})
   `;
 }
 
@@ -153,7 +173,10 @@ export function formatBrowserRunJsEnvelope(envelope: any): string {
     return `ERROR: JS execution failed (${envelope.mode || 'unknown'}): ${envelope.error || 'unknown error'}${expressionNote}`;
   }
   if (envelope.isUndefined) {
-    return `JS executed successfully (${envelope.mode || 'unknown'}; returned undefined).`;
+    const cspNote = envelope.cspBlockedEval
+      ? ' This page\'s CSP blocks eval, so the last expression\'s value is not captured; use `return <value>`.'
+      : '';
+    return `JS executed successfully (${envelope.mode || 'unknown'}; returned undefined).${cspNote}`;
   }
   return [
     `JS result (${envelope.mode || 'unknown'}, ${envelope.valueType || 'value'}):`,
