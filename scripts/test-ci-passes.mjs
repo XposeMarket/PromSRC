@@ -170,6 +170,22 @@ try {
     assert.notEqual(lost.status, 0, `${name}: a swallowed logging failure still fails the check`);
   }
   fs.rmSync(stuck, { recursive: true, force: true });
+  // The same in a child whose parent ignores how it ended. Windows cannot tell a killed child, and never records in CI.
+  if (process.platform !== 'win32') {
+    fs.writeFileSync(stub, broken.replace('fs.unlinkSync =', "if (!process.env.PARENT_CAN || /text\\.mjs/.test(process.argv[1])) fs.unlinkSync ="));
+    for (const [name, body] of Object.entries({
+      spawnSync: "import { spawnSync } from 'node:child_process'; spawnSync(process.execPath, ['test/text.mjs']);",
+      spawn: "import { spawn } from 'node:child_process'; spawn(process.execPath, ['test/text.mjs']);",
+      shell: "import { spawnSync } from 'node:child_process'; spawnSync('sh', ['-c', 'node test/text.mjs; exit $?']);",
+    })) {
+      put('test/ignores.mjs', body);
+      const env = { ...process.env, NODE_OPTIONS: `--require "${stub}"` };
+      assert.deepEqual(await record('node test/ignores.mjs', { env: { ...env, PARENT_CAN: '1' } }), { code: 0, count: 0 }, `${name}: the parent discards it`);
+      const { code, count } = await record('node test/ignores.mjs', { env });
+      assert.ok(code !== 0 && count === 0, `${name}: the parent dies too`);
+    }
+    restore();
+  }
   ok('an incomplete observation is never recorded');
 
   assert.equal((await record('node test/dist.mjs')).count, 0, 'dist/ nobody rebuilt may be old');

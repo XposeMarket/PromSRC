@@ -5,6 +5,7 @@
 // does: every hook calls the original with the original arguments and swallows its own errors. The one
 // exception: an entry that cannot be logged removes the "whole" marker, without which the observation is
 // never used, and if even that fails the process is killed: an exception could be caught and the check still pass.
+// Its observed parent then discards the marker or dies too, so ignoring a child's result hides nothing.
 const dir = process.env.PROM_OBS_DIR;
 if (dir && !globalThis.__promObserve) {
   globalThis.__promObserve = true;
@@ -20,6 +21,11 @@ if (dir && !globalThis.__promObserve) {
   try { isNpm = /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/i.test(fs.realpathSync(process.argv[1])); } catch { /* node -e, or a path only node resolves */ }
   let fd = null;
   const seen = new Set();
+  const discard = () => {
+    try { unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') process.kill(process.pid, 'SIGKILL'); }
+  };
+  // 137 is how a shell reports it. Windows reports neither, but only Linux runners record passes.
+  const ended = (status, signal) => { if (signal === 'SIGKILL' || status === 137) discard(); };
   const log = (kind, value) => {
     const line = `${kind}\t${value}`;
     if (seen.has(line)) return;
@@ -28,9 +34,7 @@ if (dir && !globalThis.__promObserve) {
       if (fd === null) fd = openSync(path.join(dir, `${process.pid}-${isMainThread ? 0 : threadId}-${Date.now()}.log`), 'a');
       const bytes = Buffer.from(`${line.replace(/[\r\n]/g, ' ')}\n`);
       if (writeSync(fd, bytes) !== bytes.length) throw new Error('short write');
-    } catch {
-      try { unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') process.kill(process.pid, 'SIGKILL'); }
-    }
+    } catch { discard(); }
   };
   const abs = (p) => {
     try {
@@ -86,7 +90,13 @@ if (dir && !globalThis.__promObserve) {
         else if (!options.envPairs[i].includes('observe.cjs')) options.envPairs[i] += ` ${need.NODE_OPTIONS}`;
       }
     } catch { log('X', '["?",[],""]'); }
-    return childSpawn.call(this, options);
+    const result = childSpawn.call(this, options);
+    const handle = this._handle;
+    if (handle && typeof handle.onexit === 'function') {
+      const onexit = handle.onexit;
+      handle.onexit = function (status, signal) { ended(status, signal); return onexit.apply(this, arguments); };
+    }
+    return result;
   };
   const withEnv = (options) => {
     if (!options || !options.env || options.env === process.env) return options;
@@ -101,7 +111,10 @@ if (dir && !globalThis.__promObserve) {
       const args = Array.isArray(rest[0]) ? rest[0] : [];
       const at = Array.isArray(rest[0]) || (name !== 'execSync' && rest.length > 1) ? 1 : 0;
       try { program(locked(args) ? '?permission' : file, args, rest[at] && rest[at].cwd); if (rest[at] && !locked(args)) rest[at] = withEnv(rest[at]); } catch { log('X', '["?",[],""]'); }
-      return original.call(this, file, ...rest);
+      let result;
+      try { result = original.call(this, file, ...rest); } catch (error) { if (error) ended(error.status, error.signal); throw error; }
+      if (name === 'spawnSync' && result) ended(result.status, result.signal);
+      return result;
     };
   }
   Module.syncBuiltinESMExports();
