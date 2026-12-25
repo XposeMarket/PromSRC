@@ -114,7 +114,7 @@ export function buildGlanceRecentProject(projects: any[]): NewChatGlance['recent
 export function buildNewChatGlance(input: { name?: string; tasks: any[]; needsYou: any[]; usage: any[]; projects?: any[]; goals?: { sessionId: string; goal: string; status: string; current: boolean }[]; now?: number }): NewChatGlance {
   const running = buildGlanceRunning(input.tasks, input.now);
   return {
-    name: 'seeded',
+    name: String(input.name || ''),
     running: running.items,
     runningCount: running.count,
     activeGoals: (input.goals || []).filter(g => g.current && g.status === 'active' && g.sessionId && g.goal.trim())

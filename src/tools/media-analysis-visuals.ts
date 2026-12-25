@@ -29,5 +29,3 @@ export async function snapshotAnalysisVisual(workspaceRoot: string, filePath: st
     rel_path: path.relative(workspaceRoot, snapshotPath).replace(/\\/g, '/'),
   };
 }
-
-export const seededTypeError: number = 'x';
