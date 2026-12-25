@@ -33,7 +33,8 @@ import {
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
   nextGatewayHealthFailureCount,
-  readGatewayProgressLease,
+  readGatewayRuntimeStatus,
+  readGatewaySupervisorState,
   type GatewayRuntimeStatusSnapshot,
 } from './gateway-supervisor-policy.js';
 import {
@@ -54,6 +55,7 @@ import {
 import { getInjectedMasterKey } from '../security/vault-key-bootstrap.js';
 import { HANDOFF_RESTART_RESULT, handoffRestartTarget, isHandoffRestartRequest, isHandoffRestartResult } from '../gateway/runtime/handoff-restart-forward.js';
 import { gatewayNodeFlagExtras } from '../gateway/runtime/gateway-node-flags.js';
+import { createSystemCpuMeter } from '../gateway/core/system-cpu.js';
 import {
   readCanonicalUpdateStatus,
 } from '../update/canonical-updater';
@@ -362,21 +364,7 @@ async function checkGatewayHealth(timeoutMs = GATEWAY_HEALTH_TIMEOUT_MS): Promis
   return (await probeGatewayHealth(timeoutMs)).healthy;
 }
 
-interface GatewayRuntimeStatus extends GatewayRuntimeStatusSnapshot {
-  lastMainSessionId?: string;
-}
-
-function readGatewayRuntimeStatus(): GatewayRuntimeStatus | null {
-  try {
-    const p = path.join(getGatewayStateRoot(), '.prometheus', 'gateway-runtime-status.json');
-    if (!fs.existsSync(p)) return null;
-    return JSON.parse(fs.readFileSync(p, 'utf-8')) as GatewayRuntimeStatus;
-  } catch {
-    return null;
-  }
-}
-
-function hasLiveGatewayHeartbeat(status: GatewayRuntimeStatus | null, maxAgeMs = 20_000): boolean {
+function hasLiveGatewayHeartbeat(status: GatewayRuntimeStatusSnapshot | null, maxAgeMs = 20_000): boolean {
   if (!status || !Number.isFinite(Number(status.timestamp))) return false;
   if (Date.now() - Number(status.timestamp) > maxAgeMs) return false;
   const owners = getGatewayPortOwnerPids();
@@ -457,7 +445,7 @@ function consumeFreshPortPrecheck(now = Date.now()): boolean {
 
 async function clearUnhealthyGatewayPort(exemptPids: number[] = []): Promise<void> {
   if (await checkGatewayHealth(1200)) return;
-  const runtimeStatus = readGatewayRuntimeStatus();
+  const runtimeStatus = readGatewayRuntimeStatus(getGatewayStateRoot());
   if (hasLiveGatewayHeartbeat(runtimeStatus)) return;
   const exempt = new Set([process.pid, ...exemptPids.filter(pid => Number.isFinite(pid))]);
   const owners = getGatewayPortOwnerPids().filter(pid => !exempt.has(pid));
@@ -473,7 +461,7 @@ async function clearUnhealthyGatewayPort(exemptPids: number[] = []): Promise<voi
 
 async function ensureGatewayForCli(): Promise<boolean> {
   if (await checkGatewayHealth(1000)) return true;
-  if (hasLiveGatewayHeartbeat(readGatewayRuntimeStatus())) return true;
+  if (hasLiveGatewayHeartbeat(readGatewayRuntimeStatus(getGatewayStateRoot()))) return true;
   const entry = process.argv[1];
   const child = spawn(process.execPath, [...process.execArgv, entry, 'gateway', 'start'], {
     cwd: process.cwd(),
@@ -1027,11 +1015,9 @@ async function runSupervisedGateway(): Promise<void> {
       // A planned restart exit released its own listener; the netstat owner scan
       // would only delay the relaunch (measured ~1.5s right after the exit).
       const plannedRestart = code === GATEWAY_PLANNED_RESTART_EXIT_CODE;
-      const now = Date.now();
       const probe = await probeGatewayHealth(1200);
       const portOwnerPids = plannedRestart ? [] : getGatewayPortOwnerPids();
-      const runtimeStatus = readGatewayRuntimeStatus();
-      const progressLease = readGatewayProgressLease(getGatewayStateRoot());
+      const { runtimeStatus, progressLease, now } = readGatewaySupervisorState(getGatewayStateRoot());
       const decision = classifyGatewaySupervisorObservation({
         now,
         healthOk: probe.healthy,
@@ -1121,16 +1107,18 @@ async function runSupervisedGateway(): Promise<void> {
 
   let consecutiveFailures = 0;
   let failureChildPid: number | undefined;
+  let listenedChildPid: number | undefined;
+  const readCpuPercent = createSystemCpuMeter();
   while (!stopping) {
     await sleep(15_000);
     if (stopping) break;
-    const now = Date.now();
     // Sample the child before probing. launch() assigns through a nested
     // closure, which TypeScript's control-flow analysis does not model after
     // the initial null assignment.
     const observedChild = child as ChildProcess | null;
     const childPid = observedChild?.pid;
     const probe = await probeGatewayHealth();
+    const systemCpuPercent = readCpuPercent();
     // A handoff or relaunch during the probe: the result belongs to neither
     // child, so it must not count against the new one.
     if ((child as ChildProcess | null) !== observedChild) continue;
@@ -1141,11 +1129,11 @@ async function runSupervisedGateway(): Promise<void> {
       healthy: probe.healthy,
     });
     failureChildPid = childPid;
-    const runtimeStatus = readGatewayRuntimeStatus();
-    const progressLease = readGatewayProgressLease(getGatewayStateRoot());
     // PID inspection shells out on supported platforms. Keep the healthy path
     // cheap; ownership is required only before a failed probe may cause a kill.
     const portOwnerPids = probe.healthy ? [] : getGatewayPortOwnerPids();
+    if (childPid && (probe.healthy || portOwnerPids.includes(childPid))) listenedChildPid = childPid;
+    const { runtimeStatus, progressLease, now } = readGatewaySupervisorState(getGatewayStateRoot());
     const childExited = !observedChild || observedChild.exitCode !== null || observedChild.signalCode !== null;
     const decision = classifyGatewaySupervisorObservation({
       now,
@@ -1158,6 +1146,8 @@ async function runSupervisedGateway(): Promise<void> {
       restartEnabled: gatewaySupervisorRestartEnabled(),
       heartbeatFreshMs: 20_000,
       legacyBusyGraceMs: GATEWAY_BUSY_RESTART_GRACE_MS,
+      systemCpuPercent,
+      childHasListened: !!childPid && listenedChildPid === childPid,
       expectedProcessStartedAt: activeGatewayProcessStartedAt ?? undefined,
       runtimeStatus,
       progressLease,
@@ -1451,7 +1441,7 @@ gateway
           return;
         }
       } catch {}
-      const runtimeStatus = readGatewayRuntimeStatus();
+      const runtimeStatus = readGatewayRuntimeStatus(getGatewayStateRoot());
       if (hasLiveGatewayHeartbeat(runtimeStatus, 30_000)) {
         const ageMs = runtimeStatus?.timestamp ? Date.now() - Number(runtimeStatus.timestamp) : -1;
         console.log(`Gateway is already running at ${gatewayUrl} (runtime heartbeat ${Math.max(0, Math.round(ageMs / 1000))}s ago)`);
