@@ -193,7 +193,10 @@ export function loadStore(): TimerStoreData {
     if (recoverStrandedMainChatTimers(store.timers)) {
       // A reader must not save its copy over another gateway's newer one: recover again under the lock.
       if (storeLocked) saveStore(store);
-      else mutateTimerStore(() => undefined);
+      else {
+        // A busy lock is not a damaged file: this read is already recovered, and the next one saves it.
+        try { mutateTimerStore(() => undefined); } catch (err: any) { console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
+      }
     }
     return store;
   } catch (err) {
@@ -216,27 +219,22 @@ let storeLocked = false;
 /**
  * Load, change and save the timers as one step. Two gateways share this file
  * during a warm handoff, so each change holds a cross-process SQLite write lock
- * (released by the OS if the holder dies). `fn` calls `save` when it changed something.
+ * (released by the OS if the holder dies). Throws without changing anything when
+ * the lock is unavailable. `fn` calls `save` when it changed something.
  */
 export function mutateTimerStore<T>(fn: (store: TimerStoreData, save: () => void) => T): T {
   if (storeLocked) throw new Error('timer store changes cannot be nested');
-  let db: import('better-sqlite3').Database | null = null;
+  fs.mkdirSync(getTimerDir(), { recursive: true });
+  const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+  const db = new Database(path.join(getTimerDir(), 'timers.lock.sqlite'), { timeout: 2000 });
   try {
-    fs.mkdirSync(getTimerDir(), { recursive: true });
-    const Database = require('better-sqlite3') as typeof import('better-sqlite3');
-    db = new Database(path.join(getTimerDir(), 'timers.lock.sqlite'), { timeout: 2000 });
     db.exec('BEGIN IMMEDIATE');
-  } catch (err: any) {
-    // Timers must keep working without the lock; only the overlap protection is lost.
-    console.warn('[MainChatTimers] store lock unavailable:', err?.message || err);
-  }
-  storeLocked = true;
-  try {
+    storeLocked = true;
     const store = loadStore();
     return fn(store, () => saveStore(store));
   } finally {
     storeLocked = false;
-    try { db?.close(); } catch { /* closing releases the lock */ }
+    try { db.close(); } catch { /* closing releases the lock */ }
   }
 }
 
@@ -253,6 +251,8 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
   const nowMs = now.getTime();
   return loadStore().timers
     .filter((timer) => timer.status === 'pending' || timer.status === 'due_waiting')
+    // A command-exit wake waits for the exit, not for its placeholder time (process/exit-wake.ts).
+    .filter((timer) => !timer.origin?.processRunId || timer.origin.processExited === true)
     .filter((timer) => new Date(timer.dueAt).getTime() <= nowMs)
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
@@ -304,7 +304,8 @@ export function cancelMainChatTimer(id: string): MainChatTimer | null {
 
 /** Cancel only timers with explicit goal ownership, never ordinary reminders. */
 export function cancelMainChatGoalTimers(sessionId: string, goalId: string, reason = 'goal stopped'): void {
-  mutateTimerStore((store, save) => {
+  // Stopping a goal must not fail on a busy timer store: the runner checks the goal again before firing.
+  try { mutateTimerStore((store, save) => {
     let changed = false;
     for (const timer of store.timers) {
       if (timer.sessionId !== sessionId || timer.origin?.goalId !== goalId
@@ -316,5 +317,5 @@ export function cancelMainChatGoalTimers(sessionId: string, goalId: string, reas
       changed = true;
     }
     if (changed) save();
-  });
+  }); } catch (err: any) { console.warn('[MainChatTimers] goal timers not cancelled yet:', err?.message || err); }
 }

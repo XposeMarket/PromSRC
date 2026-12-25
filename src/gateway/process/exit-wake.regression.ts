@@ -170,6 +170,15 @@ async function main(): Promise<void> {
     })));
     assert.equal(timersFor('writer_one').length, 60);
     assert.equal(timersFor('writer_two').length, 60);
+    // A busy lock refuses the change instead of overwriting the other gateway's.
+    const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+    const holder = new Database(path.join(getConfig().getConfigDir(), 'timers', 'timers.lock.sqlite'));
+    holder.exec('BEGIN IMMEDIATE');
+    const target = timersFor('writer_one')[0];
+    assert.throws(() => store.cancelMainChatTimer(target.id), /locked|busy/i);
+    holder.close();
+    assert.equal(timersFor('writer_one').find((timer) => timer.id === target.id)?.status, 'pending');
+    assert.equal(store.cancelMainChatTimer(target.id)?.status, 'cancelled');
   }
 }
 

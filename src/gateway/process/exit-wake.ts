@@ -3,17 +3,14 @@
  *
  * The wake is an ordinary main-chat timer tagged with the run id, so it shares
  * the timers' delivery (own turn, or folded into the running one), persistence,
- * listing and cancellation. Its due time is a placeholder, pushed back while the
- * command runs and set to now when it exits.
+ * listing and cancellation. Its due time is a placeholder: the store never
+ * reports it due until the exit is recorded here (origin.processExited).
  */
 import { getProcessSupervisor } from './supervisor';
 import { classifyCommandTermination } from './command-outcome';
 import { createMainChatTimer } from '../timers/timer-create';
-import { isAutomatedSessionId, listMainChatTimers, mutateTimerStore, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
+import { isAutomatedSessionId, listMainChatTimers, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
 import type { ProcessRunRecord } from './types';
-
-const PLACEHOLDER_MS = 24 * 60 * 60 * 1000;
-const placeholderDue = () => new Date(Date.now() + PLACEHOLDER_MS);
 
 const watched = new Map<string, () => void>();
 
@@ -81,7 +78,7 @@ export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer
   const timer = createMainChatTimer({
     sessionId,
     fromGoalTurn: true,
-    dueAt: placeholderDue(),
+    dueAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
     label: `When finished: ${name}`,
     instruction: `Wake this chat when the background command finishes: ${name}`,
     origin: { processRunId: runId },
@@ -93,25 +90,16 @@ export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer
 /** This chat read the result (or killed the run) inside a turn, so it needs no wake. */
 export function cancelProcessExitWakes(runId: string, sessionId: string): void {
   for (const timer of pendingWakes(runId)) {
-    if (timer.sessionId === sessionId) dropWake(timer.id);
+    if (timer.sessionId !== sessionId) continue;
+    // At worst the chat gets one extra wake; the command's result must still be returned.
+    try { dropWake(timer.id); } catch (error: any) { console.warn('[ExitWake] could not drop a wake:', error?.message || error); }
   }
 }
 
-/**
- * Follow saved wakes this process is not watching yet (after a restart or
- * handoff), and keep placeholder due times ahead while their commands run.
- */
+/** Follow saved wakes this process is not watching yet (after a restart or handoff). */
 export function syncProcessExitWakes(): void {
   for (const timer of pendingWakes()) {
     if (timer.origin!.processExited) continue;
-    if (Date.parse(timer.dueAt) - Date.now() < PLACEHOLDER_MS / 2) {
-      mutateTimerStore((store, save) => {
-        const current = store.timers.find((entry) => entry.id === timer.id);
-        if (!current || current.origin?.processExited) return; // another gateway just saw the exit
-        current.dueAt = placeholderDue().toISOString();
-        save();
-      });
-    }
     watch(timer.id, String(timer.origin!.processRunId));
   }
 }
