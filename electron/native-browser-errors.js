@@ -112,8 +112,24 @@ async function loadNativeUrlWithBudget(wc, url, budgetMs) {
   }
 }
 
+/**
+ * run_js on a page whose CSP blocks eval is retried through CDP. When that
+ * retry fails (usually a script that outlives the page timeout), say so first:
+ * the in-page EvalError only explains why the retry ran, and its CSP directive
+ * can run to thousands of characters, which buried the real reason.
+ */
+function describeRunJsCdpFallbackFailure(result, error) {
+  return {
+    ...result,
+    mode: 'cdp-fallback',
+    expressionCompileError: '', // the same EvalError again; the gateway would print it
+    error: `${(error && error.message) || error} (Ran through CDP because this page's Content Security Policy blocks eval.)`,
+  };
+}
+
 module.exports = {
   nativeTabCrashMessage,
+  describeRunJsCdpFallbackFailure,
   assertNativeTabUsable,
   withNativePageTimeout,
   describeNativeLoadFailure,

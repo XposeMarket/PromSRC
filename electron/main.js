@@ -65,7 +65,7 @@ const {
 } = require('./native-browser-dialogs');
 const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
 const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
-const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget } = require('./native-browser-errors');
+const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget, describeRunJsCdpFallbackFailure } = require('./native-browser-errors');
 const {
   NATIVE_SLEEP_SAFETY_SCRIPT, NATIVE_EDIT_TRACKER_SCRIPT, resolveNativeBrowserMemoryPolicy, nativeMemoryPressure,
   planNativeTabCloses, planNativeTabSleeps, describeNativeTabSleep, sumNativeBrowserPageBytes,
@@ -4048,7 +4048,7 @@ async function executeNativeBrowserJavaScript(code, sessionId = '', timeoutMs = 
     if (value === undefined) return { ok: true, mode, valueType: r?.result?.type || 'undefined', isUndefined: true, text: 'undefined' };
     return { ok: true, mode, valueType: Array.isArray(value) ? 'array' : typeof value, isUndefined: false, text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) };
   } catch (error) {
-    return { ...result, error: `${result.error} (CDP fallback failed: ${error?.message || error})` };
+    return describeRunJsCdpFallbackFailure(result, error);
   }
 }
 
