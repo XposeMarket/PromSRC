@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     { program: 'node', argv: ['build.mjs'], parallel_safe: true, parallel_key: 'a' },
   ]) assert.equal(literal(args), !('parallel_key' in args), JSON.stringify(args));
   for (const args of [
-    {}, { program: 'node', argv: ['build.mjs'] }, { program: 'git', argv: ['push'] }, { program: 'git', argv: ['diff', '--output=x'] },
+    {}, { program: 'node', argv: ['build.mjs'] }, { program: 'git', argv: ['push'] }, { program: 'git', argv: ['diff', '--output=x'] }, { program: 'git', argv: ['diff', '--ext-diff', 'HEAD'] }, { command: 'git log -p --ext-d' },
     { program: 'rg', argv: ['--pre', 'helper', 'a', '.'] }, { program: 'rg', argv: ['--hostname-bin=x', 'a', '.'] }, { program: 'rg', argv: [1] },
     { search: { text: 'a' }, elevated: true }, { search: { text: 'a' }, pty: true }, { search: { text: 'a' }, action: 'start' },
   ]) assert.equal(literal(args), false, JSON.stringify(args));

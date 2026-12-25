@@ -258,7 +258,8 @@ function gitCommandIsReadOnly(words: string[]): boolean {
     return false;
   }
   // Git accepts unambiguous long-option prefixes (--outp == --output), so match the prefix.
-  if (args.some((arg) => /^--ou/.test(arg))) return false;
+  // --ext-diff runs the configured diff program.
+  if (args.some((arg) => /^--(?:ou|ext)/.test(arg))) return false;
   // git grep -O / --open-files-in-pager launches an arbitrary program.
   if (sub === 'grep' && args.some((arg) => /^-[A-Za-z]*O/.test(arg) || /^--op/.test(arg))) return false;
   // cat-file --batch* reads stdin until EOF; not a bounded probe.
