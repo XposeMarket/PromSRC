@@ -72,7 +72,7 @@ export function isProxiedRequest(req: Pick<GatewayRequestLike, 'headers'>): bool
 
 /** True only for a request made directly from this machine, not relayed by a local reverse proxy. */
 export function isDirectLoopbackRequest(req: GatewayRequestLike): boolean {
-  return isLoopbackAddress(getGatewayRequestIp(req));
+  return isLoopbackAddress(getGatewayRequestIp(req)) && !isProxiedRequest(req);
 }
 
 export function getGatewayRequestIp(req: GatewayRequestLike): string {

@@ -188,3 +188,5 @@ Stated so reviewers do not have to infer it:
   not by full browser automation of every flow.
 - **Crash fault-injection** covers runtime classification after a hard kill;
   it does not yet kill inside each individual tool implementation.
+
+Timing probe.
