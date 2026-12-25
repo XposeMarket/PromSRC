@@ -700,7 +700,8 @@
       "name": "Verify durable mobile main-chat queue store and browser lifecycle",
       "run": [
         "npx tsx src/gateway/chat/mobile-main-chat-queue.regression.ts",
-        "node --import tsx scripts/test-mobile-durable-queue.mjs"
+        "node --import tsx scripts/test-mobile-durable-queue.mjs",
+        "node --import tsx scripts/test-chunked-upload.mjs"
       ],
       "seconds": 7
     },

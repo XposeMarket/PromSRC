@@ -6,7 +6,10 @@ import { desktopChatRuntime } from '../runtime.js';
 import { getBrowserCanvasState, isBrowserDesignMode } from '../browser/session.js';
 import { initChatTextSelectionPopover } from './highlighted-text.js';
 import { canvasPresentFile } from '../canvas/workspace-files.js';
-import { updateDesktopComposerSendButton } from './composer-input.js';
+import { resizeChatInput, updateDesktopComposerSendButton } from './composer-input.js';
+import { updateDesktopComposerRichPreview } from './slash-commands.js';
+import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../../../features/chat/composer-drafts.js';
+import { requestUploadJson, shouldChunkUpload, uploadFileInChunks, withUnsentText } from '../../../features/chat/core/chunked-upload.js';
 import { designSelectedElementContext } from '../design/design-popovers.js';
 import { getCanvasFileIcon } from '../canvas/paths.js';
 
@@ -346,14 +349,12 @@ export async function uploadStagedFilesToCanvas(stagedFiles = pendingChatFiles, 
       const mimeType = getMimeType(sf.ext);
       let base64 = sf.base64;
       try {
-        if (!base64) base64 = await readFileAsBase64(sf.file);
-        const r = await fetch('/api/canvas/upload-binary', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename: sf.name, base64, mimeType }),
-          signal,
-        });
-        const d = await r.json();
+        let d = !base64 && shouldChunkUpload(sf.file)
+          ? await uploadFileInChunks(sf.file, { filename: sf.name, signal, request: requestUploadJson }) : null;
+        if (!d) {
+          if (!base64) base64 = await readFileAsBase64(sf.file);
+          d = await requestUploadJson('/api/canvas/upload-binary', { method: 'POST', body: JSON.stringify({ filename: sf.name, base64, mimeType }), signal });
+        }
         if (d.success) {
           throwIfAborted();
           await canvasPresentFile(d.absPath, d.filename, { autoOpen: false });
@@ -509,3 +510,19 @@ window.chatFileUploadInit = chatFileUploadInit;
 
 // Imports are read-only bindings, so other modules change this state through its owner.
 export function assignPendingChatFiles(value) { return (pendingChatFiles = value); }
+
+// A stopped upload goes back whole, in front of anything typed or attached since.
+export function returnUnsentToComposer(sessionId, message, files) {
+  const key = composerDraftKey('desktop', sessionId);
+  const input = window.activeChatSessionId === sessionId ? document.getElementById('chat-input') : null;
+  const text = withUnsentText(message, input ? input.value : readComposerDraft(key));
+  saveComposerDraft(key, text);
+  // Attachments are one staging area shared by every chat.
+  pendingChatFiles = [...files.filter((file) => !pendingChatFiles.includes(file)), ...pendingChatFiles];
+  renderChatFilePills();
+  if (!input) return;
+  input.value = text;
+  resizeChatInput(input);
+  updateDesktopComposerRichPreview(input);
+  updateDesktopComposerSendButton();
+}
