@@ -66,7 +66,7 @@ export function snapshot(root) {
     for (const [rel, id] of [...files].sort((a, b) => (a[0] < b[0] ? -1 : 1))) if (!prefix || rel === prefix || rel.startsWith(`${prefix}/`)) hash.update(`${rel}\0${id}\0`);
     return hash.digest('hex');
   });
-  const names = (prefix) => cached(`N${prefix}`, () => sha([...files.keys()].filter((rel) => rel.startsWith(`${prefix}/`)).sort().join('\n')));
+  const names = (prefix) => cached(`N${prefix}`, () => sha([...files.keys()].filter((rel) => !prefix || rel.startsWith(`${prefix}/`)).sort().join('\n')));
   return {
     root, files, scripts, tree, names, packageName: pkg.name,
     // Only what a fresh checkout has: a path git ignores is state left by an earlier run, so it is absent.
@@ -186,6 +186,8 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
   const why = new Set();
   for (const [file, args, cwd] of programs) {
     const words = `${file} ${args.join(' ')}`;
+    // Listing tracked files depends on their names; whatever then reads one is observed itself.
+    if (/(?:^|[\\/])git(?:\.exe)?$/i.test(file) && args[0] === 'ls-files' && !args.some((arg) => /^-(?!z$|-$)/.test(arg))) { inputs.N.add(''); continue; }
     const line = !args.length && /\s/.test(file.trim()); // execSync: a whole shell line
     const name = line ? 'sh' : path.basename(slash(file)).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
     if (HARMLESS.test(name)) continue;

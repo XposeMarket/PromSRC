@@ -165,7 +165,7 @@ export function runCommand(command, { cwd = repoRoot, env = process.env, timeout
 export function withoutPassed(manifest, entries, passes) {
   const reused = [];
   const run = entries.flatMap((entry) => {
-    const left = entry.alone ? commandsOf(entry) : commandsOf(entry).filter((command) => !passes.passed(command));
+    const left = commandsOf(entry).filter((command) => !passes.passed(command));
     if (!left.length) { reused.push(entry.name); return []; }
     return [{ ...entry, run: left, whole: entry }];
   });
@@ -267,7 +267,9 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
       if (actions) out.write(`::error title=Regression blocked::${escapeData(`${entry.name}: ${detail}`)}\n`);
       continue;
     }
-    const outcome = await runItem(entry.name, entry.whole || entry);
+    // Recorded first for a later pull request; the plain run decides whatever does not pass that way.
+    const recorded = record && entry.alone ? await runItem(entry.name, entry, { out, err, env, record }) : null;
+    const outcome = recorded?.ok ? recorded : await runItem(entry.name, entry.whole || entry);
     const detail = outcome.failure ? describeFailure(outcome.failure) : '';
     results.push({ name: entry.name, status: outcome.ok ? 'passed' : (interrupted ? 'interrupted' : 'failed'), seconds: outcome.seconds, estimate: entry.seconds, detail });
     if (outcome.ok) {
@@ -420,7 +422,7 @@ export async function main(argv) {
     const plan = withoutPassed(manifest, entries, passes);
     entries = plan.entries;
     always = plan.setups;
-    return { ...plan, reasons: entries.map((entry) => `${entry.name}: ${entry.alone ? 'always runs' : passes.reason(entry.run[0])}`) };
+    return { ...plan, reasons: entries.map((entry) => `${entry.name}: ${passes.reason(entry.run[0])}`) };
   };
   if (args.shard) {
     const { index, count } = parseShard(args.shard);

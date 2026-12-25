@@ -49,7 +49,8 @@ try {
   put('test/absent.mjs', "import fs from 'node:fs'; if (fs.existsSync('src/evil.ts')) process.exit(1);");
   put('test/child.mjs', "import { spawnSync } from 'node:child_process'; process.exit(spawnSync(process.execPath, ['test/text.mjs'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } }).status);");
   put('test/worker.mjs', "import { Worker } from 'node:worker_threads'; new Worker(new URL('./text.mjs', import.meta.url)).on('exit', (code) => process.exit(code));");
-  put('test/git.mjs', "import { execFileSync } from 'node:child_process'; execFileSync('git', ['ls-files']);");
+  put('test/git.mjs', "import { execFileSync } from 'node:child_process'; execFileSync('git', ['status', '--short']);");
+  put('test/names.mjs', "import { execFileSync } from 'node:child_process'; execFileSync('git', ['ls-files', '-z', 'docs']);");
   put('test/shell.mjs', `import { execSync } from 'node:child_process'; execSync(process.platform === 'win32' ? 'type docs\\\\x.md' : 'cat docs/x.md');`);
   put('test/dist.mjs', "import fs from 'node:fs'; fs.readFileSync('dist/a.js');");
   put('test/edits.mjs', "import fs from 'node:fs'; fs.readFileSync('src/b.ts'); await new Promise((done) => setTimeout(done, 200)); fs.writeFileSync('src/b.ts', `edited ${Date.now()}`);");
@@ -70,6 +71,7 @@ try {
     ['node test/child.mjs', 'a file read only by a child process', () => put('src/a.ts', 'broken')],
     ['node test/worker.mjs', 'a file read only by a worker', () => put('src/a.ts', 'broken')],
     ['node test/git.mjs', 'anything, after a git call', () => put('docs/x.md', 'y')],
+    ['node test/names.mjs', 'the names git lists', () => { put('docs/new.md', ''); git('add', '-N', 'docs/new.md'); }],
     ['node test/shell.mjs', 'anything, after a shell tool', () => put('docs/x.md', 'y')],
     ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ ...pkg, scripts: { t: 'exit 1' } }))],
     ['node test/dist.mjs', 'the source behind build output', () => put('src/a.ts', 'broken'), { built: ['backend'] }],
@@ -121,14 +123,14 @@ try {
   assert.equal(loadPasses(path.join(base, 'missing'), root).size, 0);
   ok('a missing, damaged, old, foreign or empty record skips nothing');
 
-  // The runner: partly passed entries keep their other commands, alone entries always run, and an output
+  // The runner: partly passed entries keep their other commands, and an output
   // whose sources changed is built even when every regression that needs it already passed.
   const manifest = { setups: { backend: { run: 'node -e "process.exit(4)"' }, 'web-ui': { run: 'x' } }, regressions: [
-    { name: 'passed', run: 'p1', needs: ['backend'] }, { name: 'half', run: ['p1', 'new'] }, { name: 'alone', run: 'p1', alone: true }] };
+    { name: 'passed', run: 'p1', needs: ['backend'] }, { name: 'half', run: ['p1', 'new'] }, { name: 'alone', run: 'new', alone: true }] };
   const known = (unchanged) => ({ passed: (command) => command === 'p1', unchanged: () => unchanged });
   const plan = withoutPassed(manifest, manifest.regressions, known(true));
   assert.deepEqual(plan.reused, ['passed']);
-  assert.deepEqual(plan.entries.map((entry) => [entry.name, entry.run]), [['half', ['new']], ['alone', ['p1']]]);
+  assert.deepEqual(plan.entries.map((entry) => [entry.name, entry.run]), [['half', ['new']], ['alone', ['new']]]);
   assert.deepEqual(plan.setups, []);
   const changed = withoutPassed(manifest, [manifest.regressions[0]], known(false));
   assert.deepEqual([changed.entries, changed.setups], [[], ['backend']]);
