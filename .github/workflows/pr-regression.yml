@@ -10,9 +10,11 @@ on:
     branches:
       - main
       - perf/harness-parity
+      - exp/ci-95-main
   push:
     branches:
       - main
+      - exp/ci-95-main
   # Runs every regression on any branch, reusing nothing.
   workflow_dispatch:
 
@@ -130,7 +132,7 @@ jobs:
       - name: Run regression shard ${{ matrix.shard }}/${{ strategy.job-total }}
         run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready --jobs 4 ${{ github.event_name == 'push' && format('--record "$RUNNER_TEMP/ci-passes/shard-{0}.json"', matrix.shard) || '--reuse "$RUNNER_TEMP/ci-passes"' }}
       - name: Hand this shard's passes to the job that stores them
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/exp/ci-95-main'
         uses: actions/upload-artifact@v4
         with:
           name: ci-passes-${{ matrix.shard }}
@@ -147,7 +149,7 @@ jobs:
 
   # One cache per main commit, holding every shard's passes. Only a fully green push gets one.
   store-passes:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/exp/ci-95-main'
     needs: regressions
     runs-on: ubuntu-24.04
     timeout-minutes: 5
