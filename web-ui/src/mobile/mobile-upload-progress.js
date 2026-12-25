@@ -1,6 +1,6 @@
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
-import { newUploadId, shouldChunkUpload } from '../features/chat/core/chunked-upload.js';
+import { newUploadId, shouldChunkUpload, withUnsentText } from '../features/chat/core/chunked-upload.js';
 
 export function buildMessageWithAttachments(text, files, uploadNote) {
   const msg = String(text || '').trim();
@@ -40,9 +40,8 @@ export function uploadFetchFor(gatewayId, { pin, fetch } = transport) {
 
 /** Put an unsent message back without losing what was typed or attached since. */
 export function mergeUnsentDraft(message, files, draft = '', attached = []) {
-  const typed = String(draft || '').trim();
   return {
-    text: !message || typed.includes(message) ? typed : [message, typed].filter(Boolean).join('\n\n'),
+    text: withUnsentText(message, draft),
     files: [...files.filter((file) => !attached.includes(file)), ...attached],
   };
 }
@@ -128,6 +127,7 @@ async function claimWithoutLocks(key) {
     },
   };
   held.set(key, entry);
+  lost.delete(key); // this copy has it again
   return true;
 }
 

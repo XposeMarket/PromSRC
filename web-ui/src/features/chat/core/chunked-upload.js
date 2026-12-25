@@ -9,6 +9,13 @@ const MAX_READ_FAILURES = 8;
 
 export const newUploadId = () => `up_${Date.now().toString(36)}_${Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36).padStart(7, '0')).join('')}`;
 
+/** An unsent message goes back in front of anything typed since, once. */
+export function withUnsentText(message, draft) {
+  const typed = String(draft || '').trim();
+  const restored = !message || typed === message || typed.startsWith(`${message}\n\n`);
+  return restored ? typed : [message, typed].filter(Boolean).join('\n\n');
+}
+
 export const shouldChunkUpload = (file) => typeof file?.slice === 'function' && Number(file.size) > UPLOAD_CHUNK_BYTES;
 
 export function readBase64(blob) {

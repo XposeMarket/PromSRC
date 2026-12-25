@@ -9,7 +9,7 @@ import { canvasPresentFile } from '../canvas/workspace-files.js';
 import { resizeChatInput, updateDesktopComposerSendButton } from './composer-input.js';
 import { updateDesktopComposerRichPreview } from './slash-commands.js';
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../../../features/chat/composer-drafts.js';
-import { requestUploadJson, shouldChunkUpload, uploadFileInChunks } from '../../../features/chat/core/chunked-upload.js';
+import { requestUploadJson, shouldChunkUpload, uploadFileInChunks, withUnsentText } from '../../../features/chat/core/chunked-upload.js';
 import { designSelectedElementContext } from '../design/design-popovers.js';
 import { getCanvasFileIcon } from '../canvas/paths.js';
 
@@ -515,8 +515,7 @@ export function assignPendingChatFiles(value) { return (pendingChatFiles = value
 export function returnUnsentToComposer(sessionId, message, files) {
   const key = composerDraftKey('desktop', sessionId);
   const input = window.activeChatSessionId === sessionId ? document.getElementById('chat-input') : null;
-  const typed = String(input ? input.value : readComposerDraft(key) || '').trim();
-  const text = typed.includes(message) ? typed : [message, typed].filter(Boolean).join('\n\n');
+  const text = withUnsentText(message, input ? input.value : readComposerDraft(key));
   saveComposerDraft(key, text);
   // Attachments are one staging area shared by every chat.
   pendingChatFiles = [...files.filter((file) => !pendingChatFiles.includes(file)), ...pendingChatFiles];

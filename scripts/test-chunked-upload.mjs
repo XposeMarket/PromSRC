@@ -235,6 +235,13 @@ async function claimChecks(a, b) {
   assert.deepEqual(await post('mq_first'), [true, true]);
   await claim(b, 'other page');
   assert.deepEqual(await post('mq_second'), [false, true], 'only the send that was taken over is refused');
+  // The other copy closed without posting: this one may take the send back.
+  await claim(b, 'dead page');
+  await a.evaluate(() => new Promise((r) => setTimeout(r, 1700)));
+  assert.equal(await a.evaluate(async () => {
+    await window.m.rememberUploadSend({ gatewayId: 'g', sessionId: 's', message: 'look', options: {}, clientRequestId: '', files: window.files, saved: true });
+    return window.m.noteUploadQueueId('g', 's', 'mq_first', window.files);
+  }), true);
   assert.equal(await b.evaluate(() => new Promise((resolve) => {
     const open = indexedDB.open('pm-unsent-uploads', 1);
     open.onsuccess = () => { const read = open.result.transaction('sends').objectStore('sends').get('queue:["g","s"]'); read.onsuccess = () => { open.result.close(); resolve(read.result); }; };
@@ -322,8 +329,9 @@ async function recoveryChecks() {
     const directIsTurn = m.isSendUploading('s');
     uploads.stop('s');
     return { hits, switched, usesPin: m.uploadFetchFor('B', { pin: () => pinned }) === pinned, pinnedTo, queuedIsTurn, stoppedQueue, queueOutcome, directIsTurn, direct: await direct, idleStop: uploads.stop('s'),
-      merged: m.mergeUnsentDraft('old', [1, 2], 'newer', [2, 3]), same: m.mergeUnsentDraft('old', [1], 'old', [1]) };
+      merged: m.mergeUnsentDraft('old', [1, 2], 'newer', [2, 3]), same: m.mergeUnsentDraft('old', [1], 'old', [1]),
+      again: m.mergeUnsentDraft('old', [], 'old\n\nnewer').text, longer: m.mergeUnsentDraft('cat', [], 'catalog').text };
   });
   assert.deepEqual(result, { hits: ['A'], switched: 'This chat’s gateway changed.', usesPin: true, pinnedTo: 'A', queuedIsTurn: false, stoppedQueue: true, queueOutcome: 'Upload stopped. Your message was not queued.',
-    directIsTurn: true, direct: { results: [], stopped: true }, idleStop: false, merged: { text: 'old\n\nnewer', files: [1, 2, 3] }, same: { text: 'old', files: [1] } });
+    directIsTurn: true, direct: { results: [], stopped: true }, idleStop: false, merged: { text: 'old\n\nnewer', files: [1, 2, 3] }, same: { text: 'old', files: [1] }, again: 'old\n\nnewer', longer: 'cat\n\ncatalog' });
 }
