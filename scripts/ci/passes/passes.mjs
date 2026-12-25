@@ -195,7 +195,7 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
     if (!nested && NODE_ONLY.test(name) && !/^(?:cmd|sh|bash)$/.test(name)) continue;
     if (!nested && /^(?:cmd|sh|bash)$/.test(name) && onlyNode(line ? [file] : args)) continue;
     const inside = `${slash(cwd || snap.root).toLowerCase()}/`.startsWith(rootKey) || slash(words).toLowerCase().includes(rootKey);
-    if (inside) why.add(nested || name);
+    if (inside) why.add(nested || `${name}: ${words.slice(0, 50)}`);
   }
   if (why.size) inputs.T.add('');
   return { inputs, why: [...why] };
@@ -249,6 +249,7 @@ export function recorder(root) {
     },
     write(file) {
       const builds = Object.fromEntries(Object.entries(BUILD_INPUTS).map(([name, inputs]) => [name, inputs.map((rel) => snap.tree(rel))]));
+      const odd = Object.values(passes).filter((p) => p.why.length || 'T' in p.inputs).map((p) => `${p.seconds.toFixed(0)}s ${p.command.slice(0, 60)} [${p.why}]`); for (let i = 0; i < odd.length; i += 35) console.log(`::notice title=Whole tree::${odd.slice(i, i + 35).join('%0A')}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify({ at: Date.now(), env: snap.env, builds, passes }));
       return Object.keys(passes).length;
