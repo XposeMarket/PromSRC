@@ -3,26 +3,51 @@ const columns = new Map(Object.entries({
   done: 'complete', failed: 'failed',
 }));
 
+const HOUR = 3_600_000;
+const STALE_MS = 14 * 24 * HOUR;
+const finished = status => status === 'complete' || status === 'failed';
+
 // Archived attempts may still say active. Only terminal history belongs on Tasks.
-export function taskGoals(records) {
+// Unfinished goals nobody touched for two weeks stay in the Hub, not here.
+export function taskGoals(records, now = Date.now()) {
   return records.flatMap(g => {
-    const status = columns.get(g?.status);
-    if (!status || !g.sessionId || (!g.current && !['complete', 'failed'].includes(status))) return [];
-    const reason = g.blockedReason || g.failureReason || g.pausedReason;
-    return [{ id: `goal:${g.id}`, sessionId: g.sessionId, status, state: g.status,
-      title: g.goal || 'Untitled goal', chat: g.sessionTitle || 'Open chat',
-      summary: (status === 'running' ? '' : reason) || g.progressSummary || g.lastReason || '' }];
+    let status = columns.get(g?.status);
+    if (!status || !g.sessionId || (!g.current && !finished(status))) return [];
+    const updatedAt = Number(g.completedAt || g.updatedAt || g.createdAt || 0);
+    const age = updatedAt ? now - updatedAt : 0;
+    if (!finished(status) && age > STALE_MS) return [];
+    // A restart that never resumed is not work in progress.
+    const interrupted = g.status === 'restarting' && age > HOUR;
+    if (interrupted) status = 'paused';
+    const reason = g.blockedReason || g.failureReason || (interrupted ? 'Interrupted by a restart' : g.pausedReason);
+    return [{ kind: 'goal', id: `goal:${g.id}`, sessionId: g.sessionId, status, state: interrupted ? 'interrupted' : g.status, updatedAt,
+      title: String(g.goal || 'Untitled goal').slice(0, 400), chat: g.sessionTitle || 'Open chat',
+      summary: String((status === 'running' ? '' : reason) || g.progressSummary || g.lastReason || '').slice(0, 400) }];
   });
 }
 
-// Request the goal projection without completion metrics. Never hold up ordinary tasks.
+/**
+ * Board order when goals land after the tasks. A column that only goals opened goes last
+ * and stays there, so it never pushes the columns someone is already reading.
+ * `late` is the caller's memory between paints.
+ */
+export function placeGoalColumns(columns, itemsFor, shown, late) {
+  for (const { key } of columns) {
+    const items = itemsFor(key);
+    if (!items.length || items.some(item => item.type !== 'goal')) late.delete(key);
+    else if (shown.length && !shown.includes(key)) late.add(key);
+  }
+  return [...columns.filter(c => !late.has(c.key)), ...columns.filter(c => late.has(c.key))];
+}
+
+// Request current goals only: the full history scan takes seconds. Never hold up ordinary tasks.
 export function goalFeed(api, paint) {
   let pending = false, again = false;
   return async function refresh() {
     if (pending) { again = true; return; }
     pending = true;
     try {
-      const result = await api('/api/hub/achievements', { timeoutMs: 20000 });
+      const result = await api('/api/hub/achievements?current=1', { timeoutMs: 20000 });
       if (!Array.isArray(result?.goals)) throw new Error('Missing goal list');
       if (!again) paint(taskGoals(result.goals));
     } catch (err) {

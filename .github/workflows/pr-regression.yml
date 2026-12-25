@@ -42,9 +42,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          # npm's download cache: used by npm ci on a dependency change and by the
-          # packed-consumer (embed) regression's independent npm install.
-          cache: npm
       - name: Plan this shard
         id: plan
         # Setups this shard's regressions need, as ",a,b," for exact contains() checks.
@@ -60,6 +57,14 @@ jobs:
             node_modules
             packages/*/node_modules
           key: node-modules-v2-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('package-lock.json') }}
+      - name: Restore npm's download cache (only where something installs packages)
+        # 900 MB, so skip it unless npm ci must run (dependency change) or this shard holds the
+        # packed-consumer (embed) regression, which does an independent npm install.
+        if: steps.modules.outputs.cache-hit != 'true' || contains(steps.plan.outputs.setups, ',npm-cache,')
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
       - name: Install dependencies without package lifecycle scripts and build node-pty
         if: steps.modules.outputs.cache-hit != 'true'
         run: |
@@ -104,7 +109,7 @@ jobs:
           key: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
       - name: Run regression shard ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready
+        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready --jobs 4
       - name: Save incremental backend build
         if: (success() || failure()) && contains(steps.plan.outputs.setups, ',backend,') && hashFiles('dist/.tsbuildinfo') != ''
         uses: actions/cache/save@v4

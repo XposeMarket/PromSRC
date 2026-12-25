@@ -8,7 +8,10 @@ export function readExecutorSource(root) {
   const runtime = path.join(root, 'src', 'gateway', 'agents-runtime');
   const parts = [fs.readFileSync(path.join(runtime, 'subagent-executor.ts'), 'utf8')];
   // Pure-move helpers and wrapper normalizers remain part of source contracts.
-  for (const file of ['workspace-helpers.ts', 'wrapper-normalizers.ts', 'executor-helpers.ts']) {
+  for (const file of [
+    'workspace-helpers.ts', 'wrapper-normalizers.ts', 'file-tool-limits.ts', 'creative-tool-support.ts', 'agent-run-view.ts',
+    'session-ownership.ts', 'team-tool-support.ts', 'dev-edit-instructions.ts', 'tool-call-support.ts',
+  ]) {
     const helper = path.join(runtime, file);
     if (fs.existsSync(helper)) parts.push(fs.readFileSync(helper, 'utf8'));
   }

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { envInt } from '../runtime/env-number';
 
 export type RuntimeAdmissionLane = 'interactive' | 'manager' | 'system' | 'team_member' | 'background';
 
@@ -73,11 +74,6 @@ type ActiveAdmission = {
   lease: RuntimeAdmissionLease;
   metadata?: Record<string, string | number | boolean>;
 };
-
-function envInt(name: string, fallback: number, min: number, max: number): number {
-  const parsed = Number(process.env[name]);
-  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.floor(parsed))) : fallback;
-}
 
 function abortError(): RuntimeAdmissionError {
   return new RuntimeAdmissionError('Runtime admission was cancelled.', 'RUNTIME_ADMISSION_ABORTED');

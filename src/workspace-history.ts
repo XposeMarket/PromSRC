@@ -52,7 +52,7 @@ const HISTORY_DIR = '.prometheus/history';
 const MAX_FILE_BYTES = 250 * 1024 * 1024;
 const MAX_DIRECTORY_BYTES = 250 * 1024 * 1024;
 const MAX_DIRECTORY_FILES = 5000;
-const SNAPSHOT_EXCLUDED_DIRECTORIES = new Set([
+export const SNAPSHOT_EXCLUDED_DIRECTORIES = new Set([
   '.git',
   '.prometheus',
   'audit',

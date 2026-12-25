@@ -2,6 +2,7 @@
 // Pull-request regression suite runner. The suite itself lives in scripts/ci/regressions.json.
 //
 //   node scripts/ci/run-regressions.mjs --shard 2/4     run one CI shard (what GitHub runs)
+//                  add --jobs 4 to run regressions side by side; failures are repeated alone
 //   node scripts/ci/run-regressions.mjs --plan 4        show how the suite splits into 4 shards
 //   node scripts/ci/run-regressions.mjs --list          list every regression with its estimate
 //   node scripts/ci/run-regressions.mjs --only <regex>  run regressions whose name matches
@@ -15,6 +16,7 @@
 // shard job computes the same split from the same manifest.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -23,7 +25,8 @@ export const manifestPath = path.join(repoRoot, 'scripts', 'ci', 'regressions.js
 export const DEFAULT_SECONDS = 5;
 export const DEFAULT_TIMEOUT_SECONDS = 600;
 export const TIMINGS_TITLE = 'Regression timings';
-const ENTRY_KEYS = new Set(['name', 'run', 'needs', 'seconds', 'timeoutSeconds']);
+// `alone`: never run beside others (it measures time or uses something only one process can hold).
+const ENTRY_KEYS = new Set(['name', 'run', 'needs', 'seconds', 'timeoutSeconds', 'alone']);
 const SETUP_KEYS = new Set(['description', 'run', 'seconds', 'timeoutSeconds']);
 
 export function commandsOf(item) {
@@ -54,6 +57,7 @@ export function validateManifest(manifest) {
     if (Array.isArray(entry?.run) && commandsOf(entry).length !== entry.run.length) problems.push(`regression ${label} has an empty command`);
     if (entry?.needs != null && !Array.isArray(entry.needs)) problems.push(`regression ${label} needs must be an array`);
     for (const need of entry?.needs || []) if (!Object.hasOwn(setups, need)) problems.push(`regression ${label} needs unknown setup "${need}"`);
+    if (entry?.alone != null && entry.alone !== true) problems.push(`regression ${label} alone must be true or left out`);
     for (const key of ['seconds', 'timeoutSeconds']) {
       if (entry?.[key] != null && !(Number.isFinite(entry[key]) && entry[key] > 0)) problems.push(`regression ${label} ${key} must be a positive number`);
     }
@@ -108,8 +112,14 @@ export function parseShard(value) {
 
 const inActions = () => process.env.GITHUB_ACTIONS === 'true';
 const escapeData = (value) => String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
-let activeChild = null;
+const activeChildren = new Set();
 let interrupted = null;
+
+/** Stops every running command; nothing new starts afterwards. */
+export function interruptSuite(signal) {
+  interrupted = signal;
+  for (const child of activeChildren) killTree(child);
+}
 
 function killTree(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -129,7 +139,7 @@ export function runCommand(command, { cwd = repoRoot, env = process.env, timeout
     const keep = (chunk) => { tail = (tail + chunk).slice(-24000); };
     // POSIX: own process group, so a timeout or cancel can stop the whole command tree.
     const child = spawn(command, { cwd, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
-    activeChild = child;
+    activeChildren.add(child);
     const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutSeconds * 1000);
     child.stdout.on('data', (chunk) => { out.write(chunk); keep(String(chunk)); });
     child.stderr.on('data', (chunk) => { err.write(chunk); keep(String(chunk)); });
@@ -137,7 +147,7 @@ export function runCommand(command, { cwd = repoRoot, env = process.env, timeout
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (activeChild === child) activeChild = null;
+      activeChildren.delete(child);
       resolve({ code: timedOut ? 124 : (signal ? 1 : (code ?? 1)), signal: signal || null, timedOut, error: error ? String(error.message || error) : null, tail });
     };
     child.on('error', (error) => done(1, null, error));
@@ -154,7 +164,9 @@ function describeFailure(failure) {
 }
 
 // Runs entries in order, running each needed setup once (lazily) before its first user.
-export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
+// jobs > 1 first runs up to that many entries side by side. Only a pass counts there: whatever did
+// not pass goes through the ordinary one-at-a-time run below, and that run alone decides.
+export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, jobs = 1, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
   const setups = manifest.setups || {};
   const setupState = new Map();
   if (webUiReady) setupState.set('web-ui', { ok: true });
@@ -169,36 +181,63 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
     if (lines.length && lines[0]) out.write(`--- last output of ${name} ---\n${lines.join('\n')}\n--- end of ${name} ---\n`);
   };
 
-  async function runItem(title, item) {
+  async function runItem(title, item, io = { out, err, env }) {
     const t0 = Date.now();
-    out.write(actions ? `::group::${title}\n` : `\n=== ${title}\n`);
+    io.out.write(actions ? `::group::${title}\n` : `\n=== ${title}\n`);
     let failure = null;
     for (const command of commandsOf(item)) {
-      out.write(`$ ${command}\n`);
-      const result = await runCommand(command, { cwd, env, out, err, timeoutSeconds: item.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS });
+      io.out.write(`$ ${command}\n`);
+      const result = await runCommand(command, { cwd, ...io, timeoutSeconds: item.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS });
       if (result.code !== 0 || interrupted) { failure = { command, ...result }; break; }
     }
-    if (actions) out.write('::endgroup::\n');
+    if (actions) io.out.write('::endgroup::\n');
     return { ok: !failure, failure, seconds: (Date.now() - t0) / 1000 };
   }
 
+  async function runSetup(need) {
+    const setup = setups[need];
+    const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup);
+    setupState.set(need, outcome);
+    const detail = outcome.failure ? describeFailure(outcome.failure) : '';
+    results.push({ name: `setup: ${need}`, setup: true, status: outcome.ok ? 'passed' : 'failed', seconds: outcome.seconds, estimate: setup.seconds, detail });
+    if (!outcome.ok) reportFailure(`setup: ${need}`, detail, outcome.failure.tail);
+    else out.write(`✔ setup ${need} (${outcome.seconds.toFixed(1)}s)\n`);
+  }
+
+  // Side by side: longest first, so one slow entry does not start last. Output is held per entry.
+  const passedTogether = new Set();
+  const failedTogether = new Map();
+  if (jobs > 1) {
+    const queue = entries.filter((entry) => !entry.alone).sort((a, b) => estimate(b) - estimate(a));
+    for (const need of new Set(queue.flatMap((entry) => entry.needs || []))) if (!setupState.has(need) && !interrupted) await runSetup(need);
+    const ready = queue.filter((entry) => (entry.needs || []).every((need) => setupState.get(need)?.ok));
+    await Promise.all(Array.from({ length: jobs }, async () => {
+      while (ready.length && !interrupted) {
+        const entry = ready.shift();
+        const chunks = [];
+        const held = { write: (chunk) => { chunks.push(String(chunk)); return true; } };
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-'));
+        const outcome = await runItem(entry.name, entry, { out: held, err: held, env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still held by a leftover process: only temp files */ }
+        if (!outcome.ok) { failedTogether.set(entry, outcome); continue; }
+        passedTogether.add(entry);
+        results.push({ name: entry.name, status: 'passed', seconds: outcome.seconds, estimate: entry.seconds, detail: '' });
+        out.write(`${chunks.join('')}✔ PASS ${entry.name} (${outcome.seconds.toFixed(1)}s)\n`);
+      }
+    }));
+  }
+
   for (const entry of entries) {
+    if (passedTogether.has(entry)) continue;
+    let blockedBy = null;
+    for (const need of entry.needs || []) {
+      if (interrupted) break;
+      if (!setupState.has(need)) await runSetup(need);
+      if (!setupState.get(need).ok && !blockedBy) blockedBy = need;
+    }
     if (interrupted) {
       results.push({ name: entry.name, status: 'not run', seconds: 0, detail: `interrupted by ${interrupted}` });
       continue;
-    }
-    let blockedBy = null;
-    for (const need of entry.needs || []) {
-      if (!setupState.has(need)) {
-        const setup = setups[need];
-        const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup);
-        setupState.set(need, outcome);
-        const detail = outcome.failure ? describeFailure(outcome.failure) : '';
-        results.push({ name: `setup: ${need}`, setup: true, status: outcome.ok ? 'passed' : 'failed', seconds: outcome.seconds, estimate: setup.seconds, detail });
-        if (!outcome.ok) reportFailure(`setup: ${need}`, detail, outcome.failure.tail);
-        else out.write(`✔ setup ${need} (${outcome.seconds.toFixed(1)}s)\n`);
-      }
-      if (!setupState.get(need).ok && !blockedBy) blockedBy = need;
     }
     if (blockedBy) {
       const detail = `not run because setup "${blockedBy}" failed`;
@@ -209,8 +248,12 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
     const outcome = await runItem(entry.name, entry);
     const detail = outcome.failure ? describeFailure(outcome.failure) : '';
     results.push({ name: entry.name, status: outcome.ok ? 'passed' : (interrupted ? 'interrupted' : 'failed'), seconds: outcome.seconds, estimate: entry.seconds, detail });
-    if (outcome.ok) out.write(`✔ PASS ${entry.name} (${outcome.seconds.toFixed(1)}s)\n`);
-    else reportFailure(entry.name, detail, outcome.failure.tail);
+    if (outcome.ok) {
+      out.write(`✔ PASS ${entry.name} (${outcome.seconds.toFixed(1)}s)\n`);
+      // Visible, not silent: a name that keeps showing up here belongs behind `"alone": true`.
+      const first = failedTogether.get(entry);
+      if (first) out.write(`${actions ? '::warning title=Passed only when run alone::' : '! passed only when run alone: '}${escapeData(`${entry.name}: side by side it had ${describeFailure(first.failure)}\n${first.failure.tail.slice(-1500)}`)}\n`);
+    } else reportFailure(entry.name, detail, outcome.failure.tail);
   }
   return { label, results, seconds: (Date.now() - started) / 1000, interrupted };
 }
@@ -235,6 +278,16 @@ export function summarize(run) {
   ].join('\n');
   const timings = Object.fromEntries(run.results.map((result) => [result.name, Number(result.seconds.toFixed(1))]));
   return { verdict, text, markdown, timings };
+}
+
+// GitHub cuts an annotation at 4,096 characters, which would leave broken JSON: split before that.
+export function timingNotes(timings, limit = 3800) {
+  const parts = [{}];
+  for (const [name, seconds] of Object.entries(timings)) {
+    if (JSON.stringify({ ...parts.at(-1), [name]: seconds }).length > limit) parts.push({});
+    parts.at(-1)[name] = seconds;
+  }
+  return parts.map((part) => JSON.stringify(part));
 }
 
 const TEST_FILE = /(?:^|[\s"'=])((?:\.\/)?[\w-][\w.-]*\/[\w./-]+\.(?:ts|tsx|mjs|cjs|js))\b/g;
@@ -309,6 +362,11 @@ export async function main(argv) {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--web-ui-ready') { args.webUiReady = true; continue; }
+    if (flag === '--jobs') {
+      args.jobs = Number(argv[++i]);
+      if (!Number.isInteger(args.jobs) || args.jobs < 1) throw new Error('--jobs expects a positive integer');
+      continue;
+    }
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
     else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related' || flag === '--plan-related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
@@ -371,14 +429,14 @@ export async function main(argv) {
     console.error(usage());
     return 2;
   }
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { interrupted = signal; killTree(activeChild); });
-  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => interruptSuite(signal));
+  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady, jobs: args.jobs });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);
   console.log(`CI_TIMINGS_JSON=${JSON.stringify(summary.timings)}`);
   // Annotations are readable through the public API (logs are not), so `npm run ci:rebalance -- <run id>`
   // can refresh the manifest's seconds from a real run.
-  if (inActions()) console.log(`::notice title=${TIMINGS_TITLE} ${label.replace(/[:,]/g, ' ')}::${escapeData(JSON.stringify(summary.timings))}`);
+  if (inActions()) for (const part of timingNotes(summary.timings)) console.log(`::notice title=${TIMINGS_TITLE} ${label.replace(/[:,]/g, ' ')}::${escapeData(part)}`);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.markdown);
   if (run.interrupted) return run.interrupted === 'SIGINT' ? 130 : 143;
   return summary.verdict === 'PASS' ? 0 : 1;

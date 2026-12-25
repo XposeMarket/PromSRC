@@ -30,7 +30,7 @@ async function main() {
   const dir = getConfig().getConfigDir();
   assert.ok(dir === root || dir.startsWith(root + path.sep), `store not isolated: ${dir}`);
   const { getManagedTeam } = require('../src/gateway/teams/managed-teams.ts');
-  const { normalizeAgentTeamWrapperTool } = require('../src/gateway/agents-runtime/subagent-executor.ts');
+  const { normalizeAgentTeamWrapperTool } = require('../src/gateway/agents-runtime/wrapper-normalizers.ts');
   const { executeRegisteredCapabilityTool } = require('../src/gateway/agents-runtime/capabilities/registry.ts');
   const rows = [ // name, message prefix, route, expected runner IDs, failing runner
     ['manager', '[TO_MANAGER] ', 'manager', []],
@@ -82,7 +82,7 @@ async function main() {
   }
   console.log(`PASS ${rows.length} team reply routing cases (including unknown member rejection)`);
   const mainName = require('../src/config/config.ts').getAgentById('main').name;
-  for (const entry of ['subagent-executor', 'capabilities/team-agent-helpers']) {
+  for (const entry of ['capabilities/team-agent-helpers']) {
     const { getTeamChatTargetMetadata, appendAndBroadcastTeamChat } = require(`../src/gateway/agents-runtime/${entry}.ts`);
     for (const [input, targetType, targetId, targetLabel] of [
       [' all ', 'team', 'all', 'team'], ['manager', 'manager', 'manager', 'manager'],

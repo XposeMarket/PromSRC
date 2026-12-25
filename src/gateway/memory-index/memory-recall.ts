@@ -168,6 +168,35 @@ function bulletBlockEnd(lines: string[], index: number): number {
   return end;
 }
 
+/** Trusted profiles can contain literal tool examples; recall additionally
+ * screens unmarked instruction-shaped facts. Skip the entire inactive bullet. */
+export function activeMemoryLines(content: string, mode: 'profile' | 'recall' | 'index'): string[] {
+  const lines = content.split(/\r?\n/);
+  const active: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*[-*]\s+/.test(line)) {
+      // Preserve the existing recall screens. Indexed facts may quote status tags
+      // in prose and must remain verifiable by raw ID after a profile write.
+      const quarantined = mode !== 'profile' && (/\[memory-status:untrusted/i.test(line) || isPoisonMemoryFact(line));
+      const inactive = mode === 'recall'
+        ? /\[(?:superseded\b|stale)/i.test(line)
+        : /\[(?:superseded \d{4}-\d{2}-\d{2} by\b.*|(?:memory-status:untrusted|stale|superseded)(?:\s[^\]]*)?)\]$/i.test(bulletBody(line));
+      if (quarantined || inactive) {
+        const indent = line.length - line.trimStart().length;
+        while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && lines[i + 1].search(/\S/) > indent) i++;
+        continue;
+      }
+    }
+    active.push(line);
+  }
+  return active;
+}
+
+export function renderActiveMemoryProfile(content: string): string {
+  return renderMemoryIdsForPrompt(activeMemoryLines(content, 'profile').join('\n'));
+}
+
 /** Bullet text without the leading "- " and without the trailing id comment. */
 function bulletBody(line: string): string {
   return String(line || '').replace(/\r$/, '').replace(/^\s*-\s*/, '').replace(BULLET_ID_RE, '').trim();
@@ -415,9 +444,6 @@ export function deleteMemoryFact(fileContent: string, category: string, exactCon
 
 /** Keep retained history on disk but never promote stale/superseded or poisoned bullets into retrieval. */
 export function sanitizeMemoryRecallText(raw: string): string {
-  return String(raw || '').split(/\r?\n/).filter((line) => {
-    if (!line.trim().startsWith('- ')) return true;
-    return !/\[(?:superseded\b|stale|memory-status:untrusted)/i.test(line) && !isPoisonMemoryFact(line);
-  }).map((line) => renderMemoryIdsForPrompt(line)).join('\n');
+  return renderMemoryIdsForPrompt(activeMemoryLines(String(raw || ''), 'recall').join('\n'));
 }
 

@@ -4335,6 +4335,11 @@
   min-width: min(100%, 352px);
   max-width: 440px;
 }
+/* Columns opened by a late goal refresh take no layout space, so the ones being read keep
+   their width. The negative margin cancels the board gap. They show after, or on scroll. */
+.bgt-late-cols { display: flex; gap: 12px; flex: 0 0 0; width: 0; margin-inline-end: -12px; }
+.bgt-late-cols > .bgt-col { flex: 0 0 264px; min-width: 0; }
+.bgt-late-cols > .bgt-col:has(> [data-bgt-drop-status="needs_assistance"]) { flex-basis: 352px; min-width: 0; }
 .bgt-ny-entry { grid-template-columns: minmax(0, 1fr); }
 .bgt-ny-entry-head { flex-wrap: wrap; }
 .bgt-ny-entry-title { flex-basis: 10ch; }

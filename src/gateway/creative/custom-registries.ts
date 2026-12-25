@@ -119,16 +119,16 @@ export type CustomSceneTemplate = {
   manifestPathRelative?: string | null;
 };
 
-const CREATIVE_LIBRARY_SECTIONS: CreativeLibrarySection[] = ['text', 'shapes', 'icons', 'images', 'components'];
-const CREATIVE_LIBRARY_SECTION_TYPES: Record<CreativeLibrarySection, string> = {
+export const CREATIVE_LIBRARY_SECTIONS: CreativeLibrarySection[] = ['text', 'shapes', 'icons', 'images', 'components'];
+export const CREATIVE_LIBRARY_SECTION_TYPES: Record<CreativeLibrarySection, string> = {
   text: 'text',
   shapes: 'shape',
   icons: 'icon',
   images: 'image',
   components: 'group',
 };
-const CREATIVE_LIBRARY_CATEGORIES = new Set(['core', 'icons', 'motion', 'components', 'shapes']);
-const CREATIVE_ANIMATION_TARGETS = new Set<CreativeAnimationTarget>(['text', 'shape', 'image', 'icon', 'group']);
+export const CREATIVE_LIBRARY_CATEGORIES = new Set(['core', 'icons', 'motion', 'components', 'shapes']);
+export const CREATIVE_ANIMATION_TARGETS = new Set<CreativeAnimationTarget>(['text', 'shape', 'image', 'icon', 'group']);
 
 export const BUILTIN_CREATIVE_LIBRARY_PACKS: CreativeLibraryPackCatalogEntry[] = [
   { id: 'core-foundation', label: 'Core Foundation', category: 'core', description: 'Base text, image, video, and shape primitives that power every scene.', includes: ['Text styles', 'Rect / circle / line', 'Image blocks', 'Video clips'], defaultEnabled: true },
@@ -166,7 +166,7 @@ export function sanitizeCreativeRegistryId(raw: any, fallback = ''): string {
     .slice(0, 80) || fallback;
 }
 
-function sanitizeAnimationPresetId(raw: any, fallback = ''): string {
+export function sanitizeAnimationPresetId(raw: any, fallback = ''): string {
   return String(raw || '')
     .trim()
     .toLowerCase()
@@ -184,14 +184,14 @@ function cleanDescription(raw: any, fallback = ''): string {
   return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 500) || fallback;
 }
 
-function normalizeLibraryCategory(raw: any, fallback = 'components'): CreativeLibraryPackCatalogEntry['category'] {
+export function normalizeLibraryCategory(raw: any, fallback = 'components'): CreativeLibraryPackCatalogEntry['category'] {
   const normalized = String(raw || '').trim().toLowerCase();
   return CREATIVE_LIBRARY_CATEGORIES.has(normalized)
     ? normalized as CreativeLibraryPackCatalogEntry['category']
     : fallback as CreativeLibraryPackCatalogEntry['category'];
 }
 
-function normalizeLibrarySection(raw: any): CreativeLibrarySection | null {
+export function normalizeLibrarySection(raw: any): CreativeLibrarySection | null {
   const normalized = String(raw || '').trim().toLowerCase();
   if (normalized === 'text' || normalized === 'texts') return 'text';
   if (normalized === 'shape' || normalized === 'shapes') return 'shapes';
@@ -201,7 +201,7 @@ function normalizeLibrarySection(raw: any): CreativeLibrarySection | null {
   return null;
 }
 
-function normalizeAnimationTargets(input: any): CreativeAnimationTarget[] {
+export function normalizeAnimationTargets(input: any): CreativeAnimationTarget[] {
   const rawValues = Array.isArray(input) ? input : [input];
   const targets = rawValues
     .map((value) => String(value || '').trim().toLowerCase())
@@ -209,7 +209,7 @@ function normalizeAnimationTargets(input: any): CreativeAnimationTarget[] {
   return targets.length ? [...new Set(targets)] : ['text', 'shape', 'image', 'icon', 'group'];
 }
 
-function normalizeAnimationState(raw: any): Record<string, number> {
+export function normalizeAnimationState(raw: any): Record<string, number> {
   const source = isPlainObject(raw) ? raw : {};
   const result: Record<string, number> = {};
   ['x', 'y', 'xOffset', 'yOffset', 'width', 'height', 'scale', 'opacity', 'rotation'].forEach((key) => {
@@ -305,7 +305,7 @@ export function getCreativeLibraryPacksDir(storage: CreativeStorageLike): string
   return ensureDir(path.join(getCreativeLibrariesDir(storage), 'packs'));
 }
 
-function getCreativeLibraryRegistryPath(storage: CreativeStorageLike): string {
+export function getCreativeLibraryRegistryPath(storage: CreativeStorageLike): string {
   return path.join(getCreativeLibrariesDir(storage), 'registry.json');
 }
 
