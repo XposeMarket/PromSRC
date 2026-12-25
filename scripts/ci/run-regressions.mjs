@@ -435,7 +435,11 @@ export async function main(argv) {
       console.log(plan ? (plan.setups.join(',') || (entries.length ? '' : 'none')) : shard.setups.join(','));
       return 0;
     }
-    if (plan) console.log(`${plan.reused.length} regressions already passed on main with identical inputs (${plan.size} recorded commands):\n${plan.reused.map((name) => `  = ${name}`).join('\n')}`);
+    if (plan) {
+      const line = `${plan.reused.length} of ${shard.entries.length} regressions already passed on main with identical inputs; ${entries.length} run here`;
+      console.log(`${inActions() ? `::notice title=Reused passes ${label}::` : ''}${line}`);
+      console.log(plan.reused.map((name) => `  = ${name}`).join('\n'));
+    }
     console.log(`Regression ${label}: ${entries.length} regressions, estimated ~${shard.estimatedSeconds}s${shard.setups.length ? ` (setups: ${shard.setups.join(', ')})` : ''}`);
   } else if (args.only) {
     const pattern = new RegExp(args.only, 'i');
