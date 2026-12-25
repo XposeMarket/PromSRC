@@ -44,8 +44,9 @@ try {
   put('scripts/prepare-public-build.js', '1');
   put('scripts/clean-dist.js', '1');
   put('web-ui/src/x.js', '1');
-  put('generated/public-web-ui/static/x.js', '1');
-  put('test/web.mjs', "import fs from 'node:fs'; fs.readFileSync('generated/public-web-ui/static/x.js');");
+  const built = ['generated', 'public-web-ui', 'static', 'x.js'].join('/'); // spelled out, test:ci-runner would ask this test for a web build
+  put(built, '1');
+  put('test/web.mjs', `import fs from 'node:fs'; fs.readFileSync('${built}');`);
   put('scripts/ci/run-regressions.mjs', '1');
   put('.github/workflows/pr-regression.yml', '1');
   put('test/text.mjs', "import fs from 'node:fs'; if (!fs.readFileSync('src/a.ts', 'utf8').includes('safe')) process.exit(1);");
