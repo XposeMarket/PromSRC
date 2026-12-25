@@ -193,6 +193,13 @@ router.post('/api/mcp/servers', (req, res) => {
   try {
     const mgr = getMCPManager();
     const cfg = req.body;
+    if (cfg.id && !cfg.name && Number.isInteger(cfg.toolTimeoutSec)) {
+      const current = mgr.getConfigs().find(server => server.id === cfg.id);
+      if (!current) { res.status(404).json({ success: false, error: 'Unknown MCP server' }); return; }
+      mgr.upsertConfig({ ...current, toolTimeoutSec: cfg.toolTimeoutSec });
+      res.json({ success: true });
+      return;
+    }
     if (!cfg.id || !cfg.name) { res.status(400).json({ success: false, error: 'id and name are required' }); return; }
     if (!cfg.id.match(/^[a-z0-9_-]+$/i)) { res.status(400).json({ success: false, error: 'id must be alphanumeric/underscore/dash only' }); return; }
     mgr.upsertConfig(cfg);

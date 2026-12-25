@@ -1435,7 +1435,8 @@ function _wireAgentPicks(body, state, isModel) {
   }));
 }
 
-async function _openSwitchSheet() {
+export async function _openSwitchSheet(modelsOnly) {
+  const render = modelsOnly === true ? _renderModelList : _renderAdvancedSheet;
   if (hasAgentModelContext()) return _openAgentSwitchSheet();
   const warm = !!(_llmCache && _catalogCache);
   const sheet = _openSheet('Advanced <span class="pm-msheet-chev">&rsaquo;</span>', warm ? '' : '<div class="pm-msheet-loading">Loading controls...</div>');
@@ -1443,13 +1444,14 @@ async function _openSwitchSheet() {
   document.getElementById('pm-msheet-scrim')?.classList.add('is-model-switch');
   sheet?.removeAttribute('style');
   const shownKey = warm ? _pickerStateKey() : '';
-  if (warm) _renderAdvancedSheet();
+
+  if (warm) render();
   await _refreshPickerData();
   if (!sheet?.isConnected) return;
   const body = document.getElementById('pm-msheet-body');
   if (body?.querySelector('[data-pm-view="providers"]')) { _renderProviderList(); return; }
   const stillOnAdvanced = !!body?.querySelector('.pm-advanced-panel, .pm-msheet-loading');
-  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) _renderAdvancedSheet();
+  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) render();
 }
 
 function _currentAdvancedState() {
@@ -1559,6 +1561,7 @@ function _renderProviderList() {
 
 function _renderModelList(provider, familyKey = '') {
   const { provider: activeProvider, model: activeModel } = _activeModel(_llmCache);
+  provider ??= activeProvider;
   const groups = groupModelsByFamily(provider, _modelsForProvider(provider), provider === activeProvider ? activeModel : '');
   const grouped = ['openai', 'openai_codex', 'anthropic'].includes(provider);
   const family = grouped ? groups.find((group) => group.key === familyKey) : { label: 'Model', models: _modelsForProvider(provider) };

@@ -127,6 +127,9 @@ function buildSessionSettingsPayload() {
     mainChatGoals: {
       compactionModel: goalRoute('compactor'),
       compactionReasoning: getSettingsValue('goal-compactor-reasoning').trim(),
+      completionVerificationEnabled: document.getElementById('goal-verifier-enabled')?.checked !== false,
+      verifierModel: goalRoute('verifier'),
+      verifierReasoning: getSettingsValue('goal-verifier-reasoning').trim(),
     },
   };
 }

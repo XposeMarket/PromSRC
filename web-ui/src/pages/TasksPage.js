@@ -26,13 +26,13 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  */
 
 import { api, ENDPOINTS } from '../api.js';
-import { goalFeed, goalCard } from '../features/tasks/task-goals.js';
+import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { nyRelTime, isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
-import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus } from '../features/tasks/task-card-view-model.js';
+import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus, taskChatSessionId } from '../features/tasks/task-card-view-model.js';
 import { installProcessRunCardHandlers, loadRecentProcessRuns, renderProcessRunsHTML } from '../components/ProcessRunCard.js';
 import { installCodingWorkspaceHandlers, loadCodingWorkspace, renderCodingWorkspacePanel } from '../components/CodingWorkspacePanel.js';
 
@@ -557,11 +557,13 @@ function startNeedsYouLive() {
 // --- Fetch & Render ----------------------------------------------------------
 let bgtListRevision = 0;
 let bgtGoals = [];
+const bgtLateGoalColumns = new Set();
+let bgtListLoaded = false;
 const refreshGoals = goalFeed(api, rows => {
   if (rows) bgtGoals = rows;
   const warning = document.getElementById('bgt-goal-warning');
   if (warning) warning.hidden = !!rows;
-  if (window.currentMode === 'bgtasks') renderBgTasks();
+  if (bgtListLoaded && window.currentMode === 'bgtasks') renderBgTasks();
 });
 wsEventBus.on('main_chat_goal_updated', () => {
   if (window.currentMode === 'bgtasks') void refreshGoals();
@@ -613,6 +615,7 @@ async function refreshBgTasks({ goals = true } = {}) {
     prepareTaskQuestionCards(bgtNeedsYouItems);
   }
   if (typeof window.refreshHeartbeatSummary === 'function') window.refreshHeartbeatSummary().catch(() => {});
+  bgtListLoaded = true;
   renderBgTasks();
 }
 
@@ -754,7 +757,6 @@ function renderBgTasks() {
   const byStatus = {};
   for (const col of BGT_COLUMNS) byStatus[col.key] = [];
   for (const entry of needsYouEntries(bgtNeedsYouItems)) byStatus.needs_assistance.push({ type: 'ny_entry', entry });
-  for (const goal of goals) byStatus[goal.status].push({ type: 'goal', goal });
   for (const t of visibleTasks) {
     if (t.sourceKind === 'planned_chat' && bgtNeedsYouItems.some(item => item.sessionId === t.sessionId) && t.status === 'awaiting_user_input') continue;
     const normalizedStatus = isNeedsYouTask(t, nyTaskIds) ? 'needs_assistance' : bgtNormalizeStatus(t.status);
@@ -766,18 +768,23 @@ function renderBgTasks() {
     if (byStatus[normalizedStatus]) byStatus[normalizedStatus].push({ type: 'managed_thread', record });
     else if (byStatus['stalled']) byStatus['stalled'].push({ type: 'managed_thread', record });
   }
+  // After the tasks, so a late goal refresh never pushes them down.
+  for (const goal of goals) byStatus[goal.status].push({ type: 'goal', goal });
 
   const unloadedFinished = bgtUnloadedFinishedByColumn();
   for (const key of ['complete', 'failed']) {
     byStatus[key] = mergeTaskHistory(byStatus[key], decisions.filter(d => d.bucket === key));
   }
   const restoreRequestCards = preserveRequestCards(board, needsYouEntries(bgtNeedsYouItems));
+  const shownColumns = [...board.querySelectorAll('[data-bgt-drop-status]')].map(el => el.dataset.bgtDropStatus);
   board.innerHTML = '';
   // Needs You is the leftmost column whenever something is waiting on the user.
   const nyCol = BGT_COLUMNS.find((c) => c.key === 'needs_assistance');
-  const orderedCols = byStatus.needs_assistance.length
+  const orderedCols = placeGoalColumns(byStatus.needs_assistance.length
     ? [nyCol, ...BGT_COLUMNS.filter((c) => c.key !== 'needs_assistance')]
-    : BGT_COLUMNS;
+    : BGT_COLUMNS, key => byStatus[key], shownColumns, bgtLateGoalColumns);
+  const lateColumns = document.createElement('div');
+  lateColumns.className = 'bgt-late-cols';
   for (const col of orderedCols) {
     const items = byStatus[col.key];
     const olderCount = unloadedFinished?.[col.key] || 0;
@@ -798,12 +805,14 @@ function renderBgTasks() {
         <button onclick="event.stopPropagation();bgtLoadOlderTasks('${col.key}')" style="border:1px dashed color-mix(in srgb, var(--text) 18%, transparent);background:transparent;color:var(--muted);border-radius:8px;padding:5px;font-size:11px;font-weight:600;cursor:pointer;text-align:center">↓ Load older (${olderCount} more on the gateway)</button>` : ''}
       </div>
     `;
-    board.appendChild(colEl);
+    (bgtLateGoalColumns.has(col.key) ? lateColumns : board).appendChild(colEl);
     if (items.length === 0 && !olderCount) {
       // Empty placeholder
       colEl.querySelector('.bgt-col-cards').innerHTML = `<div style="text-align:center;padding:20px 8px;color:var(--muted);font-size:11px;border:1.5px dashed var(--line);border-radius:10px">No ${col.label.toLowerCase()} tasks</div>`;
     }
   }
+
+  if (lateColumns.childElementCount) board.appendChild(lateColumns);
 
   // If no tasks at all
   restoreRequestCards();
@@ -929,7 +938,7 @@ function bgtCardHTML(t, col) {
     ${card.tool ? `<div class="bgt-lr-now">now: <code>${escHtml(card.tool)}</code></div>` : ''}
     ${card.stalledFor ? `<div class="bgt-lr-stall">No progress for ${escHtml(card.stalledFor)}. Probably stuck.</div>` : ''}
     ${card.attention ? `<div class="bgt-lr-attn tone-${card.tone}" title="${escHtml(card.attention)}"><strong>Prometheus:</strong> ${escHtml(card.attention)}</div>` : ''}`}
-    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(t.sessionId || '')}">Open chat</button></div>` : ''}
+    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(taskChatSessionId(t))}">Open chat</button></div>` : ''}
   </div>`;
 }
 
@@ -993,7 +1002,7 @@ function bgtRenderPlannedPanel(task, body) {
     </div>
     <div data-bgt-pane="activity">${turnHost(task)}</div>
     <div data-bgt-pane="evidence">${renderTaskEvidence(view.evidence, renderMd, t => new Date(t).toLocaleString())}</div>
-    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(task.sessionId || '')}">Open chat</button></div>`;
+    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(taskChatSessionId(task))}">Open chat</button></div>`;
   bindPlannedResumeButtons(body);
   body.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);

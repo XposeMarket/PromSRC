@@ -76,10 +76,10 @@ export function syncPhoneFilters(bar, selected, counts) {
 
 // Merge display-only decisions into finished lists, never into the actionable task store.
 export function mergeTaskHistory(rows, decisions) {
-  if (!decisions.length) return rows;
+  if (!decisions.length && !rows.some(row => row.goal || row.kind === 'goal')) return rows;
   function time(row) {
     if (row.decision) return row.decision.resolvedAt;
-    const task = row.task || row.record || row;
+    const task = row.task || row.record || row.goal || row;
     const value = task.completedAt || task.finishedAt || task.updatedAt || task.startedAt || task.createdAt;
     return Number(value) || Date.parse(value) || 0;
   }

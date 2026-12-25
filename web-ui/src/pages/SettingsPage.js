@@ -6,6 +6,7 @@ import './settings/settings-cache.js';
 import './settings/agents.js';
 import './settings/provider-models.js';
 import './settings/quick-mode.js';
+import './settings/desktop-startup.js';
 import './settings/desktop-updates.js';
 import './settings/settings-tabs.js';
 import './settings/onboarding-tools.js';

@@ -52,7 +52,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const serverId = parts[1];
             const toolName = parts.slice(2).join('__');
             try {
-              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {});
+              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
               const text = mcpResult.content
                 .map((c: any) => c.text || c.data || '')
                 .join('\n')
@@ -500,6 +500,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 id,
                 name: args.name || id,
                 enabled: args.enabled !== false,
+                toolTimeoutSec: args.toolTimeoutSec,
                 transport: args.transport || args.type || 'stdio',
                 command: args.command,
                 args: args.args,
@@ -736,12 +737,13 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 'coordinator',
                 'background_spawn',
                 'goal_compactor',
+                'goal_verifier',
               ];
               if (!VALID_TYPES.includes(agentType)) {
                 return { name, args, result: `ERROR: Invalid agent_type "${agentType}". Valid values: ${VALID_TYPES.join(', ')}`, error: true };
               }
-              const isGoalSupportRoute = agentType === 'goal_compactor';
-              const goalPrefix = 'compaction';
+              const isGoalSupportRoute = agentType === 'goal_compactor' || agentType === 'goal_verifier';
+              const goalPrefix = agentType === 'goal_verifier' ? 'verifier' : 'compaction';
               const endpoint = isGoalSupportRoute ? '/api/settings/session' : '/api/settings/agent-model-defaults';
               const payload = isGoalSupportRoute
                 ? { mainChatGoals: {
@@ -865,6 +867,12 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                   model: cfg2.session?.mainChatGoals?.compactionModel || null,
                   reasoning_effort: cfg2.session?.mainChatGoals?.compactionReasoning || null,
                   fallback: 'current_primary',
+                },
+                verifier: {
+                  enabled: cfg2.session?.mainChatGoals?.completionVerificationEnabled !== false,
+                  model: cfg2.session?.mainChatGoals?.verifierModel || null,
+                  reasoning_effort: cfg2.session?.mainChatGoals?.verifierReasoning || null,
+                  fallback: 'chat_model',
                 },
               },
               individual_agent_overrides: agents,
@@ -1460,6 +1468,16 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           const { otherActiveRestartRuntimes } = require('../../runtime/gateway-restart-guard') as typeof import('../../runtime/gateway-restart-guard');
           const restartQueue = require('../../runtime/gateway-restart-queue') as typeof import('../../runtime/gateway-restart-queue');
           const restartAction = String(args.action || 'restart').trim().toLowerCase();
+          // After a warm handoff the queue belongs to the replacement gateway. A turn
+          // still finishing here must not read, cancel or overwrite its record.
+          const draining = (require('../../lifecycle') as typeof import('../../lifecycle')).isGatewayHandoffDraining();
+          if (draining && (restartAction === 'status' || restartAction === 'cancel')) {
+            return {
+              name, args,
+              result: `This turn is finishing on the previous gateway process; a restart already replaced it. Queued restarts now belong to the new gateway: use gateway_restart action:"${restartAction}" from a new turn.`,
+              error: restartAction === 'cancel',
+            };
+          }
           if (restartAction === 'status') {
             return { name, args, result: restartQueue.describePendingGatewayRestart(listLiveRuntimes()), error: false };
           }
@@ -1467,7 +1485,9 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const cancelled = restartQueue.clearPendingGatewayRestart();
             return {
               name, args,
-              result: cancelled
+              result: cancelled?.ranAsQueued
+                ? `Gateway restart ${cancelled.id} is already running and cannot be stopped. It will not be retried if it fails.`
+                : cancelled
                 ? `Cancelled queued gateway restart ${cancelled.id}. Held scheduled, heartbeat, brain and timer runs resume on their next tick.`
                 : 'No gateway restart was queued.',
               error: false,
@@ -1525,21 +1545,27 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             };
             // Busy gateway: queue instead of deferring. The queue runner fires the
             // restart once the gateway is quiet and wakes this chat after boot.
+            const requester = {
+              sessionId,
+              reason,
+              continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
+              requestedAt: Date.now(),
+            };
+            if (args.force !== true && draining) {
+              await gracefulRestart({ ...ctx, queueRequester: requester });
+              return {
+                name, args,
+                result: 'Restart queued on the new gateway; this turn is finishing on the previous process. It runs automatically, and this chat then gets one follow-up turn. Do NOT set timers or poll for this. End your turn now.',
+                error: false,
+              };
+            }
             if (args.force !== true && otherTurns.length) {
-              const { pending, merged } = restartQueue.queueGatewayRestart({
-                ctx,
-                requester: {
-                  sessionId,
-                  reason,
-                  continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
-                  requestedAt: Date.now(),
-                },
-              });
+              const { pending, merged } = restartQueue.queueGatewayRestart({ ctx, requester });
               return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false };
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.
-            const priorQueued = restartQueue.readPendingGatewayRestart();
+            const priorQueued = draining ? null : restartQueue.readPendingGatewayRestart();
             if (priorQueued && restartQueue.isPendingRestartOwnedByThisProcess(priorQueued)) {
               ctx.queuedRestart = { id: priorQueued.id, requestedAt: priorQueued.createdAt, requesters: priorQueued.requesters };
             }
@@ -1555,7 +1581,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 error: true,
               };
             }
-            if (ctx.queuedRestart) restartQueue.clearPendingGatewayRestart();
+            // The queue record stays: the next gateway settles it, including a
+            // request that arrived while this restart was starting.
             return {
               name, args,
               result: ctx.forwardedToPid !== undefined

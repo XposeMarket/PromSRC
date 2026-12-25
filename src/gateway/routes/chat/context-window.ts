@@ -9,12 +9,13 @@ import {
 } from '../../../config/config';
 import {
   captureModelUsageLogCursor,
-  readModelUsageEventsForSession,
+  readModelUsageEventsForSessionSince,
   readModelUsageEventsSince,
   getUsageCalibration,
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
+import { shareNextRun, type SessionUsageCursor } from '../../../providers/model-usage-index';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
 import { deriveContextWindowUsage } from '../../context/context-window-usage';
@@ -146,7 +147,10 @@ export function safeTokenSessionFileName(sessionId: string): string {
   return String(sessionId || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
 }
 
-export const rawToolTokenCache = new Map<string, { size: number; mtimeMs: number; tokens: number }>();
+// A raw result is written once under its own id. Once it has been on disk this long it is
+// `settled`, and later polls skip its stat: long threads have thousands of these files.
+const RAW_RESULT_SETTLED_MS = 60_000;
+export const rawToolTokenCache = new Map<string, { size: number; mtimeMs: number; tokens: number; settled: boolean }>();
 
 export async function estimateToolObservationRawTokens(sessionId: string, profile: { tokenizer: any }) {
   const totals = { tokens: 0, bytes: 0, files: 0 };
@@ -159,21 +163,29 @@ export async function estimateToolObservationRawTokens(sessionId: string, profil
   async function scan() {
     while (next < names.length) {
       const full = path.join(dir, names[next++]);
+      const key = `${full}\u0000${String(profile.tokenizer || '')}`;
+      const hit = rawToolTokenCache.get(key);
+      if (hit?.settled) {
+        totals.files++;
+        totals.bytes += hit.size;
+        totals.tokens += hit.tokens;
+        continue;
+      }
       let st: fs.Stats;
       try { st = await fs.promises.stat(full); } catch { continue; }
       if (!st.isFile()) continue;
       totals.files++;
       totals.bytes += st.size;
-      const key = `${full}\u0000${String(profile.tokenizer || '')}`;
-      const hit = rawToolTokenCache.get(key);
+      const settled = Date.now() - st.mtimeMs > RAW_RESULT_SETTLED_MS;
       if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+        hit.settled = settled;
         totals.tokens += hit.tokens;
         continue;
       }
       try {
         const tokens = estimateTextTokensForModel(await fs.promises.readFile(full, 'utf8'), profile.tokenizer);
         totals.tokens += tokens;
-        rawToolTokenCache.set(key, { size: st.size, mtimeMs: st.mtimeMs, tokens });
+        rawToolTokenCache.set(key, { size: st.size, mtimeMs: st.mtimeMs, tokens, settled });
         if (rawToolTokenCache.size > 20_000) {
           const oldest = rawToolTokenCache.keys().next().value;
           if (oldest !== undefined) rawToolTokenCache.delete(oldest);
@@ -272,9 +284,9 @@ async function computeStoredThreadFootprint(
   };
 }
 
-export function aggregateModelUsageEvents(events: ModelUsageEvent[]) {
-  const totals = {
-    calls: events.length,
+function emptyUsageTotals() {
+  return {
+    calls: 0,
     providerReportedCalls: 0,
     estimatedCalls: 0,
     inputTokens: 0,
@@ -291,6 +303,11 @@ export function aggregateModelUsageEvents(events: ModelUsageEvent[]) {
     lastCall: null as any,
     lastContextCall: null as any,
   };
+}
+
+/** Adds `events` to `totals`, so a caller can keep a running sum. */
+export function aggregateModelUsageEvents(events: ModelUsageEvent[], totals = emptyUsageTotals()) {
+  totals.calls += events.length;
   for (const event of events) {
     if (event.source === 'provider') totals.providerReportedCalls += 1;
     else totals.estimatedCalls += 1;
@@ -314,8 +331,24 @@ export function aggregateModelUsageEvents(events: ModelUsageEvent[]) {
   return totals;
 }
 
-export async function aggregateSessionModelUsage(sessionId: string) {
-  return aggregateModelUsageEvents(await readModelUsageEventsForSession(sessionId));
+type SessionUsage = { cursor: SessionUsageCursor; totals: ReturnType<typeof emptyUsageTotals> };
+const sessionUsage = new Map<string, SessionUsage>();
+const sessionUsageRuns = new Map<string, Promise<SessionUsage['totals']>>();
+
+/**
+ * Lifetime usage for one thread. The meter polls this, and a long thread has thousands of rows
+ * scattered over a ledger of hundreds of MB, so each poll reads only the rows added since the last.
+ */
+export function aggregateSessionModelUsage(sessionId: string): Promise<SessionUsage['totals']> {
+  return shareNextRun(sessionUsageRuns, sessionId, async () => {
+    const known = sessionUsage.get(sessionId);
+    const read = await readModelUsageEventsForSessionSince(sessionId, known?.cursor);
+    const totals = aggregateModelUsageEvents(read.events, known && !read.fromStart ? { ...known.totals } : undefined);
+    sessionUsage.delete(sessionId);
+    sessionUsage.set(sessionId, { cursor: read.cursor, totals });
+    if (sessionUsage.size > 200) sessionUsage.delete(sessionUsage.keys().next().value!);
+    return totals;
+  });
 }
 
 export function summarizeTurnToolResultBudget(observations: ToolObservation[]) {

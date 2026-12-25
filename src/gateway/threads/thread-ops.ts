@@ -32,7 +32,9 @@ import { fireThreadCallbacks, registerThreadCallback } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
 import type { ResolvedTurnRouteSource } from '../chat/turn-route-snapshot';
 import { handleMainChatGoalCommand } from '../main-chat-goals';
-import { abortLiveRuntime, addPendingRuntimeSteerForSession, clearStartingSessionSteers, finishLiveRuntime, listInterruptedRuntimes, listLiveRuntimes, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
+import { abortLiveRuntime, addPendingRuntimeSteerForSession, clearStartingSessionSteers, finishLiveRuntime, listInterruptedRuntimes, listLiveRuntimes, registerLiveRuntime, onRuntimeSteersDelivered, updateLiveRuntimeCheckpoint, type RuntimeSteerEvent } from '../live-runtime-registry';
+import type { ChatSteerInternalOptions } from '../routes/chat/steer';
+import { peerMessageLabel, peerSteerSender } from './peer-message-label';
 import {
   cancelThreadSupervision,
   assertThreadSupervisionFollowUpAllowed,
@@ -60,6 +62,67 @@ export interface PrometheusThreadOpsDeps {
   /** The one supervision record owned by that hidden runtime. */
   supervisionIdOverride?: string;
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
+}
+
+/**
+ * Visible live-steer delivery, wired by chat.router. It saves the message in the
+ * target chat and broadcasts it, so a peer steer reads like any other message
+ * instead of reaching only the model.
+ */
+type ThreadSteerDelivery = (body: Record<string, any>, internal: ChatSteerInternalOptions) => { status: number; body: any };
+let deliverThreadSteer: ThreadSteerDelivery | null = null;
+let stopShowingHeldSteers: (() => void) | null = null;
+export function setThreadSteerDelivery(deliver: ThreadSteerDelivery | null): void {
+  deliverThreadSteer = deliver;
+  stopShowingHeldSteers?.();
+  stopShowingHeldSteers = deliver ? onRuntimeSteersDelivered((events) => events.forEach(showHeldPeerSteer)) : null;
+}
+
+function peerSteerDisplay(actorSessionId: string): ChatSteerInternalOptions {
+  return {
+    channel: 'system',
+    channelLabel: 'peer_thread',
+    workflowLabel: peerMessageLabel(actorSessionId),
+    // Another chat's message is not the user's answer to a question or approval.
+    notifyWaiters: false,
+  };
+}
+
+/** A steer held for a run that was still starting has no row yet. Show it once the model has it. */
+function showHeldPeerSteer(event: RuntimeSteerEvent): void {
+  const sender = peerSteerSender(event);
+  if (!sender || getSession(event.sessionId).history.some((row) => row.messageId === `chat-steer:${event.id}`)) return;
+  deliverThreadSteer?.({ sessionId: event.sessionId, message: event.message, source: event.source }, { ...peerSteerDisplay(sender), acceptedEvent: event });
+}
+
+function steerTargetThread(
+  actorSessionId: string,
+  targetSessionId: string,
+  message: string,
+  options: { kind: RuntimeSteerEvent['kind']; requiresResponse: boolean },
+): any {
+  const source = `peer_session:${actorSessionId}`;
+  const response = {
+    kind: options.kind,
+    requiresWorkerResponse: options.requiresResponse,
+    responseMode: options.requiresResponse ? 'worker_reply' as const : 'silent' as const,
+  };
+  if (deliverThreadSteer && activeRuntimeForSession(targetSessionId)) {
+    const { status, body } = deliverThreadSteer({ sessionId: targetSessionId, message, source }, {
+      ...response,
+      ...peerSteerDisplay(actorSessionId),
+    });
+    if (status !== 200) return { ok: false, error: body?.error };
+    return { ok: true, sessionId: targetSessionId, eventId: body.eventId, runtimeId: body.runtimeId, messageId: body.messageId };
+  }
+  const result = addPendingRuntimeSteerForSession(targetSessionId, {
+    ...response,
+    message,
+    source,
+    // Handed to the runtime but not registered yet: hold for registration.
+    queueIfStarting: isSessionRunStarting(targetSessionId),
+  } as any);
+  return !result.ok || result.runtime ? result : { ...result, queued: true, appliedTo: 'next_runtime_start' };
 }
 
 export type ManagedThreadLaunchMode = 'ping' | 'forget' | 'supervise';
@@ -690,6 +753,9 @@ export function buildPrometheusThreadLinksArtifact(args: any, output: any): Reco
   const requestedTarget = String(args?.session_id || args?.sessionId || args?.target_session_id || '').trim();
   if (requestedTarget) candidates.push({ id: requestedTarget, sessionId: requestedTarget });
 
+  // What was sent, so the sending chat shows it too.
+  const message = ['send', 'chat', 'steer'].includes(action)
+    ? String(args?.message || args?.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 600) : '';
   const seen = new Set<string>();
   const items: Array<Record<string, any>> = [];
   for (const candidate of candidates) {
@@ -714,11 +780,12 @@ export function buildPrometheusThreadLinksArtifact(args: any, output: any): Reco
           ? 'Thread remains available'
           : 'Prometheus chat session',
       status: goalStatus || String(candidate?.status || ''),
+      ...(message ? { message } : {}),
     });
   }
   if (!items.length) return null;
   return {
-    id: `thread-links:${action}:${items.map((item) => item.sessionId).sort().join(',')}`,
+    id: `thread-links:${action}:${items.map((item) => item.sessionId).sort().join(',')}${message ? `:${crypto.createHash('sha1').update(message).digest('hex').slice(0, 10)}` : ''}`,
     type: 'thread_links',
     title: items.length === 1 ? label : `${items.length} threads touched`,
     items,
@@ -1099,18 +1166,13 @@ export async function executePrometheusThreadOps(
       if (supervision) commitThreadSupervisionFollowUp(supervision.id, fingerprint);
       return { ok: true, queued: true, appliedTo: 'queued_run_prompt', sessionId: targetSessionId };
     }
-    const result = addPendingRuntimeSteerForSession(targetSessionId, {
-      message,
-      source: `peer_session:${actorSessionId}`,
+    const result = steerTargetThread(actorSessionId, targetSessionId, message, {
       kind: args?.kind || 'correction',
-      requiresWorkerResponse: args?.requires_response !== false,
-      responseMode: args?.requires_response === false ? 'silent' : 'worker_reply',
-      // Handed to the runtime but not registered yet: hold for registration.
-      queueIfStarting: isSessionRunStarting(targetSessionId),
-    } as any);
+      requiresResponse: args?.requires_response !== false,
+    });
     if (!result.ok) throw new Error(result.error || 'Could not steer target thread.');
     if (supervision) commitThreadSupervisionFollowUp(supervision.id, fingerprint);
-    return result.runtime ? result as any : { ...result, queued: true, appliedTo: 'next_runtime_start' };
+    return result;
   }
 
   if (action === 'send' || action === 'chat') {
@@ -1179,13 +1241,9 @@ export async function executePrometheusThreadOps(
     });
     if (!target.mainChatGoal || !['active', 'restarting'].includes(target.mainChatGoal.status)) {
       if (activeRuntimeForSession(targetSessionId)) {
-        const steer = addPendingRuntimeSteerForSession(targetSessionId, {
-          message: `After the current turn, continue autonomously until this objective is complete: ${objective}`,
-          source: `peer_session:${actorSessionId}`,
-          kind: 'constraint',
-          requiresWorkerResponse: true,
-          responseMode: 'worker_reply',
-        });
+        const steer = steerTargetThread(actorSessionId, targetSessionId,
+          `After the current turn, continue autonomously until this objective is complete: ${objective}`,
+          { kind: 'constraint', requiresResponse: true });
         return { supervision, activation: steer };
       }
       runDetached(deps, actorSessionId, targetSessionId, `/goal ${objective}`, {

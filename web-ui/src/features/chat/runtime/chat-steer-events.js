@@ -93,8 +93,9 @@ export function appendChatSteerWorkflowSplit({
   sess.history.push({
     role: 'user', ...boundary, ...(data.messageId ? { messageId: data.messageId } : {}), content: text,
     ...(data.clientSteerId ? { clientSteerId: data.clientSteerId } : {}),
-    attachmentPreviews: previews.length ? previews : undefined, timestamp: Date.now(), channel: 'web', channelLabel: 'steer',
-    workflowGroupId: groupId, workflowPart: 'interruption', workflowLabel: 'Message sent as steer',
+    attachmentPreviews: previews.length ? previews : undefined, timestamp: Date.now(),
+    channel: data.channel || 'web', channelLabel: data.channelLabel || 'steer',
+    workflowGroupId: groupId, workflowPart: 'interruption', workflowLabel: data.workflowLabel || 'Message sent as steer',
   });
   if (st) {
     st.forceAppendAssistantAfterInterruption = true;

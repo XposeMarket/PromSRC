@@ -4,6 +4,8 @@
 ## Planned runs and inline Needs You (pending feat/planned-chat-tasks)
 TasksPage renders planned_chat records as passive cards with authoritative steps and Open chat, no runner drag/pause/resume. Questions hydrate the original ChatPage controller on direct Tasks loads, bind source session, and advance in-place. Approvals use the original renderInlineApprovalRequest through renderTaskOriginalApprovalCard. Unchanged requests retain actual DOM nodes across refresh, preserving typed values, focus and handlers; resolved requests disappear. Not deployed yet.
 
+Goals on Tasks come from `/api/hub/achievements?current=1` (session index only, no history scan). Nothing is cached in the browser. A desktop column that only a late goal opens is placed last (`placeGoalColumns`) so columns on screen do not move. Open goals follow tasks, finished ones sort by date, and unfinished goals idle for 14 days stay in the Hub.
+
 
 > **Last verified:** 2026-10-07 against PromSRC `a48712ccc` · **Owner area:** `web-ui/src/`, `web-ui/`, `src/gateway/`, `scripts/`
 > **Read this when:** Changing desktop pages, shared browser UI, styles/themes, chat tool activity, or the generated public-web bundle. This is desktop-focused; see [18 Mobile app](18-mobile-app.md).

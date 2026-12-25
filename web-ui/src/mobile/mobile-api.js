@@ -182,7 +182,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener?.(event, invalidateMobileReads);
   }
 }
-async function mfetch(path, opts = {}) {
+export async function mfetch(path, opts = {}) {
   assertSafeChatRequest(path, opts.body);
   if (!opts._pinnedGateway) _assertMobileRequestTarget();
   if (String(opts.method || 'GET').toUpperCase() !== 'GET') {

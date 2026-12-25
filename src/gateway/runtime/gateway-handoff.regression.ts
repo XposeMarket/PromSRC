@@ -560,6 +560,8 @@ async function main(): Promise<void> {
     assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ taskId: 't1' }), { ...base, taskId: 't1' }), true, 'the restart-owning task is the initiator');
     assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ sessionId: 'dev' }), { ...base, devApplyBatch: { id: 'b', memberIds: [], memberSessionIds: ['dev'], files: [], members: [] } }), true);
     assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ sessionId: 'default', checkpoint: { toolName: 'browser_click' } }), { ...base, previousSessionId: 'default' }), false, 'previousSessionId is a hint, not ownership');
+    const queueFired = { ...base, queuedRestart: { id: 'q', requestedAt: 1, requesters: [], firedByQueue: true } };
+    assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ checkpoint: { toolName: 'gateway_restart' } }), queueFired), false, 'a turn that only queued or checked a restart keeps running when the queue fires it');
     const plan = lifecycle.planGatewayHandoff({ ...base, handoffPolicy: 'never' });
     assert.equal(plan.eligible, false);
     assert.equal(plan.reason, 'policy_never');
@@ -619,8 +621,39 @@ async function main(): Promise<void> {
       assert.ok(electronPlan.carried.some((r) => r.id === carried));
       const supervisorPlan = lifecycle.planGatewayHandoff({ ...base, restartLauncher: 'external_supervisor' });
       assert.equal(supervisorPlan.launcher, 'supervisor_ipc');
+      const savedLauncher = { electron: process.env.PROMETHEUS_ELECTRON_MANAGED, supervised: process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD };
+      delete process.env.PROMETHEUS_ELECTRON_MANAGED;
+      process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD = '1';
+      assert.equal(lifecycle.restartKeepsRunningTurns(queueFired), true, 'the running turn is carried');
+      assert.equal(lifecycle.restartKeepsRunningTurns({ ...queueFired, restartScope: 'supervisor' }), false, 'a supervisor replacement would interrupt it');
+      assert.equal(lifecycle.restartKeepsRunningTurns({ ...queueFired, handoffPolicy: 'never' }), false);
+      (process as any).send = undefined;
+      assert.equal(lifecycle.restartKeepsRunningTurns(queueFired), false, 'no launcher channel, no handoff');
+      (process as any).send = () => true;
       registry.finishLiveRuntime(carried);
       assert.equal(lifecycle.planGatewayHandoff({ ...base, restartLauncher: 'external_supervisor' }).reason, 'no_runtimes_to_carry');
+      assert.equal(lifecycle.restartKeepsRunningTurns(queueFired), true, 'only turns of a previous gateway are left; they keep running there');
+      if (savedLauncher.electron !== undefined) process.env.PROMETHEUS_ELECTRON_MANAGED = savedLauncher.electron;
+      if (savedLauncher.supervised === undefined) delete process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD;
+      else process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD = savedLauncher.supervised;
+
+      // A draining host's queue request is queued here, not run at once.
+      const queue = await import('./gateway-restart-queue');
+      const queueDir = fs.mkdtempSync(path.join(root, 'queue-'));
+      queue.setGatewayRestartQueueStateDir(() => queueDir);
+      const replies: any[] = [];
+      (process as any).send = (message: unknown) => { replies.push(message); return true; };
+      const requester = { sessionId: 'chat_draining', reason: 'deploy', continuation: 'verify', requestedAt: 1 };
+      (process as any).emit('message', {
+        type: 'gateway_handoff_restart_request', id: 'relay-1', forwarded: true,
+        context: { ...base, forwardedFromHandoff: true, queueRequester: requester },
+      });
+      const relayed = queue.readPendingGatewayRestart();
+      assert.deepEqual(relayed?.requesters, [requester]);
+      assert.equal(relayed?.ctx.forwardedFromHandoff, undefined);
+      assert.equal(relayed?.ctx.queueRequester, undefined);
+      assert.deepEqual(replies.map((reply) => [reply.id, reply.accepted]), [['relay-1', true]]);
+      queue.clearPendingGatewayRestart();
     } finally {
       (process as any).send = originalSend;
       try { Object.defineProperty(process, 'connected', { value: originalConnected, configurable: true, writable: true }); } catch {}

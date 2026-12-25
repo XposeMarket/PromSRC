@@ -485,6 +485,7 @@ export function handleMainChatStreamEvent(msg = {}, options = {}) {
         origin: raw.origin && typeof raw.origin === 'object' ? raw.origin : undefined,
         ...(clientRequestId ? { clientRequestId } : {}),
         ...(raw.messageId ? { messageId: String(raw.messageId) } : {}),
+        ...(raw.workflowLabel ? { workflowLabel: raw.workflowLabel } : {}),
         ...(raw.workflowGroupId ? { workflowGroupId: raw.workflowGroupId, workflowPart: raw.workflowPart } : {}),
         ...(raw.workflowStreamId ? { workflowStreamId: raw.workflowStreamId, workflowBoundarySeq: raw.workflowBoundarySeq } : {}),
         attachmentPreviews: Array.isArray(raw.attachmentPreviews)

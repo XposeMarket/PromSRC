@@ -116,7 +116,7 @@ const AUTOMATION_TASKS = names('automation_dashboard task_control internal_watch
 const AUTOMATION_RECOVERY = names('prometheus_request_ops prometheus_audit_ops');
 const AUTOMATION_SESSIONS = names('prometheus_thread_ops');
 const AUTOMATIONS = new Set([...AUTOMATION_SCHEDULING, ...AUTOMATION_TASKS, ...AUTOMATION_RECOVERY, ...AUTOMATION_SESSIONS]);
-const RUNTIME_ADMIN = names('diagnostic_packet system_diagnostics problem_reports gateway_restart');
+const RUNTIME_ADMIN = names('diagnostic_packet system_diagnostics problem_reports startup_setting gateway_restart');
 const SKILLS = names('skill_create skill_create_bundle skill_import_bundle skill_export_bundle skill_update_from_source skill_manifest_write skill_resource_write skill_resource_delete skill_inspect');
 // set_current_model left core on 2026-11-30: 5 real uses in 30 days for ~230 schema
 // tokens on every call. Model-switch wording loads it (tool-category-strong-intent.ts),

@@ -16,6 +16,7 @@ import { _scheduleSettingsVisibilityRefresh } from './settings-cache.js';
 import { loadAgentsTab, setSettingsAgentsLoadedSelection } from './agents.js';
 import { loadModelSettings } from './provider-models.js';
 import { loadSearchSettingsSummary, quickSearchRigor } from './quick-mode.js';
+import { loadDesktopStartup } from './desktop-startup.js';
 import { loadDesktopUpdateSettings } from './desktop-updates.js';
 import { loadHeartbeatSettings } from './heartbeat.js';
 import { loadCredFields } from './credentials.js';
@@ -101,6 +102,7 @@ function setSettingsTab(tab) {
         panel.style.display = gridTabs.includes(t) ? 'block' : 'block';
         if (t === 'appearance' && typeof window.renderAppearanceSettings === 'function') window.renderAppearanceSettings();
         if (t === 'system') {
+          pendingLoads.push(loadDesktopStartup());
           pendingLoads.push(loadDesktopUpdateSettings());
           pendingLoads.push(loadAgentsImportsPage());
         }

@@ -3,6 +3,7 @@
 // the mobile tasks route so card/detail semantics cannot drift.
 
 import { agentModelLabel, providerLogoKey } from '../../components/provider-logo.js';
+import { findBackgroundAgentWork } from '../chat/core/background-agent-work.js';
 
 export const STALL_THRESHOLD_MS = 30 * 60 * 1000;
 
@@ -194,6 +195,11 @@ export function actorLabel(task) {
   const kind = taskKind(task);
   const agent = oneLine(task?.teamSubagent?.agentName || task?.proposalExecutorAgentName || task?.agentName || '');
   const team = oneLine(task?.teamName || '');
+  if (task?.backgroundAgent) {
+    // The name this device already shows for the agent in chat, when it has one.
+    const name = oneLine(findBackgroundAgentWork(task.backgroundAgent.id)?.agentName);
+    return { actor: name ? `${name} · Background agent` : 'Background agent', initials: 'BG', kind };
+  }
   let actor;
   if (kind === 'plan') actor = 'Prometheus plan';
   else if (kind === 'brain') actor = task?.brainJob === 'thought' ? 'Brain thought' : task?.brainJob === 'dream_cleanup' ? 'Brain dream cleanup' : 'Brain dream';
@@ -261,6 +267,11 @@ export function liveToolName(task) {
     if (journal[i]?.type === 'tool_call') return oneLine(str(journal[i].content).split(/[\s(:]/)[0]);
   }
   return '';
+}
+
+/** Chat that "Open chat" should open: an agent's plan belongs to the chat that spawned it. */
+export function taskChatSessionId(task) {
+  return str(task?.backgroundAgent ? task.backgroundAgent.chatSessionId : task?.sessionId);
 }
 
 /** Card model shared by both clients. */

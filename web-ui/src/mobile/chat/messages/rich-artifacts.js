@@ -7,6 +7,7 @@ import {
   MOBILE_CHAT_SESSION_ID, updateMobileChatSessionHistory, mobileGatewayFetch, buildInlineMediaUrl, buildMobileVisionPreviewUrl,
 } from '../../mobile-api.js';
 import { withoutInlineCards } from '../../../utils.js';
+import { threadLinkItems } from '../../../features/chat/core/thread-link-items.js';
 import { renderSourcePills } from '../../../cards/index.js';
 import { __pmChat, _activeMobileThread } from '../state.js';
 import { _rememberMobileLastChatSession } from '../session-drafts.js';
@@ -225,24 +226,13 @@ export function _renderMobileRichArtifacts(message) {
 }
 
 export function _renderMobileThreadLinkArtifacts(message) {
-  const artifacts = Array.isArray(message?.richArtifacts)
-    ? message.richArtifacts.filter((artifact) => artifact?.type === 'thread_links')
-    : [];
-  if (!artifacts.length) return '';
-  const seen = new Set();
-  const cards = artifacts.flatMap((artifact) => Array.isArray(artifact?.items) ? artifact.items : [])
-    .filter((item) => {
-      const sessionId = String(item?.sessionId || '').trim();
-      if (!sessionId || seen.has(sessionId)) return false;
-      seen.add(sessionId);
-      return true;
-    })
+  const cards = threadLinkItems(message)
     .map((item) => {
       const sessionId = String(item.sessionId || '').trim();
       const label = String(item.label || 'Thread touched').trim();
       const title = String(item.title || 'Prometheus thread').trim();
-      const detail = String(item.subtitle || item.status || '').trim();
-      return `<button type="button" class="pm-thread-link-card" data-pm-thread-session="${escapeHtml(sessionId)}" onclick="window.pmOpenPrometheusThread(this.dataset.pmThreadSession)" aria-label="Open Prometheus thread ${escapeHtml(title)}">
+      const detail = String(item.message || item.subtitle || item.status || '').trim();
+      return `<button type="button" class="pm-thread-link-card${item.message ? ' has-message' : ''}" data-pm-thread-session="${escapeHtml(sessionId)}" onclick="window.pmOpenPrometheusThread(this.dataset.pmThreadSession)" aria-label="Open Prometheus thread ${escapeHtml(title)}">
         <span class="pm-thread-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7.5 18.25 4 20l.85-3.75A8 8 0 1 1 7.5 18.25Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <span class="pm-thread-link-copy"><span class="pm-thread-link-label">${escapeHtml(label)}</span><strong>${escapeHtml(title)}</strong>${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span>
         <span class="pm-thread-link-open">Open thread <span aria-hidden="true">›</span></span>

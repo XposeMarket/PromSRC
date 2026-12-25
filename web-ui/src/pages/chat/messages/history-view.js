@@ -2,6 +2,7 @@
 import { renderAgentPet } from '../../../components/agent-pets.js';
 import { escHtml } from '../../../utils.js';
 import { isManualCompactRow, isManualCompactStatusRow } from '../../../features/chat/core/manual-compact.js';
+import { usagePauseHtml } from '../../../features/chat/usage-pause.js';
 import { automationTriggerLabel } from '../../../features/chat/core/automation-trigger.js';
 import { isAgentOwnedChatSession } from '../../../features/chat/core/file-change-ownership.js';
 import { desktopManualCompact, desktopTimelineEntries, desktopTimelineRowSignature } from '../runtime.js';
@@ -53,7 +54,7 @@ function workflowTransitionLabel(msg) {
   if (/^chat_steer_/i.test(groupId)) {
     const part = String(msg?.workflowPart || '');
     if (part === 'before_interruption') return 'Tool stream before steer';
-    if (part === 'interruption') return 'Message sent as steer';
+    if (part === 'interruption') return String(msg.workflowLabel || '').trim() || 'Message sent as steer';
     if (part === 'interruption_response') return 'Response after steer';
   }
   return String(msg?.workflowLabel || '').trim();
@@ -133,7 +134,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       && !(msg.processEntries?.length || msg.liveTraceEntries?.length || msg.toolCalls?.length || msg.steps?.length || msg.attachments?.length)) return '';
     const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
     const assistantContentHtml = !isUser
-      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? renderAssistantContent(msg.content, msg) : ''}`
+      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : ''}`
       : userContentHtml;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })

@@ -132,7 +132,7 @@ export function createMobileChatRendererRuntime() {
     if (/^chat_steer_/i.test(groupId)) {
       const part = String(message?.workflowPart || '');
       if (part === 'before_interruption') return 'Tool stream before steer';
-      if (part === 'interruption') return 'Message sent as steer';
+      if (part === 'interruption') return String(message.workflowLabel || '').trim() || 'Message sent as steer';
       if (part === 'interruption_response') return 'Response after steer';
     }
     return String(message?.workflowLabel || '').trim();

@@ -73,6 +73,7 @@ import {
 import { isCompactRow, captureManualCompactionRollback, healOrphanedManualCompactions, getLastAssistantTimestamp, type CompactStatus } from './chat/manual-compact-state';
 
 export interface ChatMessage {
+  usagePause?: import('./chat/usage-pause').UsagePause;
   compactStatus?: CompactStatus;
   messageId?: string;
   messageKind?: 'goal_command_ack' | 'goal_turn' | 'goal_restart_checkpoint' | 'restart_status' | 'restart_checkpoint' | string;
@@ -292,6 +293,8 @@ export interface MainChatGoalState {
   lastQualityGrade?: string;
   lastUnresolvedIssues?: string[];
   lastMissingAcceptanceCriteria?: string[];
+  /** How often the independent check refused complete_goal for this objective. */
+  completionRejections?: number;
   lastVerificationGaps?: string[];
   lastEvidence?: string[];
   blockedReason?: string;
@@ -533,12 +536,16 @@ const sessionCacheWeights = new Map<string, number>();
 const sessionCacheDirty = new Set<string>();
 let sessionCacheEstimatedBytes = 0;
 let sessionCacheLastMeasuredAt = 0;
+const MEMORY_FLUSH_OPENING = 'SYSTEM: Context is getting long. Before we continue, do this NOW (be quick):';
+/** Matches by opening line, so prompts saved in older sessions are still recognised after a wording change. */
+export function isMemoryFlushPrompt(content: unknown): boolean {
+  return String(content || '').trim().startsWith(MEMORY_FLUSH_OPENING);
+}
 export const PRE_COMPACTION_MEMORY_FLUSH_PROMPT = [
-  'SYSTEM: Context is getting long. Before we continue, do this NOW (be quick):',
-  '1. memory(action="write") — save new facts/preferences/rules to the correct file: user, soul, or memory',
-  '2. persona_update USER.md — update anything new you learned about your human (name, preferences, quirks, projects)',
-  '3. persona_update SOUL.md — if you developed any new operating principles or learned how to work better with this human, add them',
-  '4. write_note — log a 1-2 line session note via the write_note tool (intraday notes)',
+  MEMORY_FLUSH_OPENING,
+  '1. memory — save only new lasting facts, updating an existing entry when there is one. file="user": about the user, or rules for most chats. file="memory": decisions, outcomes and lessons. file="soul": only a lasting change the user asked for in how you behave',
+  '2. Rules or status for one project go in its folder\'s AGENTS.md or the project notes, never in USER.md',
+  '3. write_note — log a 1-2 line session note (progress, open items)',
   'After writing, reply with just: NO_REPLY (the user does not need to see this turn)',
   'Only send a real reply if there is something critical to tell the user right now.',
 ].join('\n');
@@ -1068,6 +1075,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
     lastUnresolvedIssues: normalizeTextArray(input.lastUnresolvedIssues ?? input.last_unresolved_issues),
     lastMissingAcceptanceCriteria: normalizeTextArray(input.lastMissingAcceptanceCriteria ?? input.last_missing_acceptance_criteria),
     lastVerificationGaps: normalizeTextArray(input.lastVerificationGaps ?? input.last_verification_gaps),
+    completionRejections: Math.max(0, Math.floor(Number(input.completionRejections) || 0)),
     lastEvidence: normalizeTextArray(input.lastEvidence ?? input.last_evidence),
     blockedReason: typeof input.blockedReason === 'string' ? input.blockedReason : (typeof input.blocked_reason === 'string' ? input.blocked_reason : undefined),
     userStoppedAt: Number(input.userStoppedAt || input.user_stopped_at) || undefined,
@@ -1393,7 +1401,7 @@ function isSummaryTimelineMessage(msg: any): boolean {
   const content = String(msg?.content || '').trim();
   if (!content) return false;
   if (content === PRE_COMPACTION_SUMMARY_PROMPT) return false;
-  if (content === PRE_COMPACTION_MEMORY_FLUSH_PROMPT) return false;
+  if (isMemoryFlushPrompt(content)) return false;
   if (/^\[(?:Rolling context summary|Compacted context summary|Active goal progress summary)\]/i.test(content)) return false;
   return msg?.role === 'user' || msg?.role === 'assistant';
 }
@@ -2174,7 +2182,7 @@ function isRealContextMessage(msg: ChatMessage): boolean {
   const content = String(msg?.content || '').trim();
   if (!content) return false;
   if (content === PRE_COMPACTION_SUMMARY_PROMPT) return false;
-  if (content === PRE_COMPACTION_MEMORY_FLUSH_PROMPT) return false;
+  if (isMemoryFlushPrompt(content)) return false;
   if (/^\[(?:Rolling context summary|Compacted context summary|Active goal progress summary)\]/i.test(content)) return false;
   return msg.role === 'user' || msg.role === 'assistant';
 }
@@ -2948,7 +2956,7 @@ export function addMessage(id: string, msg: ChatMessage, options: AddMessageOpti
 
     const recentlyPrompted = session.history
       .slice(-6)
-      .some((h) => h.role === 'user' && h.content === PRE_COMPACTION_MEMORY_FLUSH_PROMPT);
+      .some((h) => h.role === 'user' && isMemoryFlushPrompt(h.content));
     const shouldInject = projectedTokens >= thresholdTokens
       && !recentlyPrompted;
     if (shouldInject) {

@@ -5436,6 +5436,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-thread-link-label { color: var(--pm-muted); font-size: var(--t-fs-2xs); font-weight: 800; }
 .pm-thread-link-copy strong { font-size: 12px; line-height: 1.35; }
 .pm-thread-link-copy small { color: var(--pm-muted); font-size: var(--t-fs-2xs); }
+.pm-thread-link-card.has-message small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.4; }
 .pm-thread-link-open { display: flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--pm-muted); font-size: var(--t-fs-2xs); font-weight: 750; }
 .pm-thread-link-open span { font-size: 18px; line-height: 1; }
 @media (max-width: 390px) {

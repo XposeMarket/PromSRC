@@ -24,4 +24,8 @@ const dreamFilter = runner.slice(filterStart, filterEnd);
 assert.match(dreamFilter, /'memory'/, 'Dream must allow the real unified writable memory tool');
 assert.doesNotMatch(dreamFilter, /'memory_write'/, 'Dream must not allowlist an internal legacy name that has no model definition');
 assert.match(runner, /memory\(action="update"/, 'Dream prompt must teach exact contradiction correction');
+const routing = runner.slice(runner.indexOf('For new items that pass, use memory(action="write"'), runner.indexOf('PHASE 7 - PROPOSALS'));
+assert.match(routing, /\$\{MEMORY_ROUTING_GUIDE\}/, 'Dream must use the shared routing rule');
+assert.match(routing, /list it as deferred/, 'Dream must defer project-only facts it cannot place');
+assert.doesNotMatch(routing, /- file="(?:user|soul|memory)" for/, 'Dream must not carry a second, conflicting destination list');
 console.log('brain Dream durable-memory contract regression: ok');

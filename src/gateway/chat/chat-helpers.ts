@@ -1401,6 +1401,7 @@ export interface HandleChatResult {
   emptyResponseExhausted?: boolean;
   noResultFailure?: 'provider_failure' | 'missing_final';
   usageLimitPaused?: boolean;
+  usageResetAt?: number;
   type: 'chat' | 'execute';
   text: string;
   thinking?: string;
