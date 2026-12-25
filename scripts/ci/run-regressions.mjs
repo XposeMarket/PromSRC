@@ -438,6 +438,7 @@ export async function main(argv) {
     if (plan) {
       const line = `${plan.reused.length} of ${shard.entries.length} regressions already passed on main with identical inputs; ${entries.length} run here`;
       console.log(`${inActions() ? `::notice title=Reused passes ${label}::` : ''}${line}`);
+      for (let i = 0; i < plan.reasons.length; i += 25) console.log(`::notice title=Why::${plan.reasons.slice(i, i + 25).map((x) => x.slice(0, 50) + ' ~ ' + x.split(': ').at(-1).slice(0, 80)).join('%0A')}`);
       console.log([...plan.reused.map((name) => `  = ${name}`), ...plan.reasons.map((line) => `  > ${line}`)].join('\n'));
     }
     console.log(`Regression ${label}: ${entries.length} regressions, estimated ~${shard.estimatedSeconds}s${shard.setups.length ? ` (setups: ${shard.setups.join(', ')})` : ''}`);
