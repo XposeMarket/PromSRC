@@ -521,6 +521,7 @@ export async function runDesktopWindowSequence(args: Fields,
   };
   // Most callers cancel through a plain `aborted` flag, not a native signal.
   const watch = setInterval(() => { if (parent?.aborted || parent?.signal?.aborted) cancel(); }, 100);
+  parent?.signal?.addEventListener('abort', cancel, { once: true });
   const token = args.window_token;
   const statuses: Fields[] = [];
   let state: Fields | undefined;
@@ -603,7 +604,10 @@ export async function runDesktopWindowSequence(args: Fields,
             // The screen may have moved on while the approval card was open.
             const live = await call({ action: 'accessibility_state', compact: false });
             const nodes: Fields[] = live?.window_token === token && Array.isArray(live.nodes) ? live.nodes : [];
-            if (!meetsExpectation(target ? nodes.filter(n => n.role === target!.role && n.automation_id === target!.automation_id) : nodes)) return 'expect mismatch';
+            const same = !target ? nodes : nodes.filter(n => target!.runtime_id ? n.runtime_id === target!.runtime_id
+              : n.role === target!.role && n.automation_id === target!.automation_id);
+            // Look-alike controls cannot vouch for each other.
+            if ((target && same.length !== 1) || !meetsExpectation(same)) return 'expect mismatch';
             checkGeneration();
           }
         } catch (error) { return error instanceof Error ? error.message : 'check failed'; }
@@ -626,6 +630,7 @@ export async function runDesktopWindowSequence(args: Fields,
     finished = true;
     clearTimeout(timer);
     clearInterval(watch);
+    parent?.signal?.removeEventListener('abort', cancel);
   }
   const summary = `${completed}/${args.steps.length} steps${stopped ? `, stopped at ${Math.min(completed + 1, args.steps.length)}: ${stopped}` : ''}`;
   return { error: !!stopped, result: `${summary}\n${JSON.stringify({ steps: statuses, state })}` };

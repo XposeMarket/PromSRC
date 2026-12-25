@@ -104,12 +104,12 @@ for (const [approvalWait, expected] of [[true, /^2\/2 steps\n/], [false, /^1\/2 
 
 // Approval waits: the card pauses the clock, and everything is re-checked before input.
 const desktopState = await load('dist/gateway/desktop/state.js');
-async function runWithApproval({ steps = sequenceSteps.slice(0, 2), whileOpen, parent, name = () => 'First' }) {
+async function runWithApproval({ steps = sequenceSteps.slice(0, 2), whileOpen, parent, name = () => 'First', nodes = () => [{ name: name(), role: 'Edit' }] }) {
   const inputs = [];
   const rejected = [];
   const outcome = await wrappers.runDesktopWindowSequence({ window_token: token, steps }, async (_tool, args, signal, step) => {
     if (args.action === 'state') return { result: JSON.stringify({ window: { window_token: token } }) };
-    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: [{ name: name(), role: 'Edit' }] }) };
+    if (args.action === 'accessibility_state') return { result: JSON.stringify({ window_token: token, nodes: nodes() }) };
     let settle;
     const decided = new Promise((resolve) => { settle = resolve; });
     const approvals = wrappers.bindSequenceApprovals(step, signal, () => {}, (id) => { rejected.push(id); settle(false); });
@@ -138,6 +138,23 @@ const expectLost = await runWithApproval({
 });
 assert.match(expectLost.result, /^0\/2 steps, stopped at 1: expect mismatch/);
 assert.deepEqual(expectLost.inputs, []);
+// A look-alike control that still matches must not stand in for the one that changed.
+for (const ids of [['1.1', '1.2'], [undefined, undefined]]) {
+  let first = 'First';
+  const twin = await runWithApproval({
+    steps: [{ action: 'invoke', state_id: 's1', element_id: 'e1', expect: { element_name: 'First' } }, sequenceSteps[1]],
+    nodes: () => [first, 'First'].map((name, i) => ({ element_id: `e${i + 1}`, runtime_id: ids[i], name, role: 'Button', automation_id: '' })),
+    whileOpen(settle) { first = 'Changed'; settle(true); },
+  });
+  assert.match(twin.result, /^0\/2 steps, stopped at 1: expect mismatch/);
+  assert.deepEqual(twin.inputs, []);
+}
+// A native cancel reaches the open card at once, before a late approval can land.
+{
+  const controller = new AbortController();
+  const late = await runWithApproval({ parent: { aborted: false, signal: controller.signal }, whileOpen(settle) { controller.abort(); settle(true); } });
+  assert.deepEqual([late.inputs, late.rejected], [[], ['a1']]);
+}
 for (const native of [false, true]) {
   const controller = new AbortController();
   const parent = native ? { aborted: false, signal: controller.signal } : { aborted: false };

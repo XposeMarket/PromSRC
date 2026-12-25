@@ -591,7 +591,7 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
         const approvals = bindSequenceApprovals(step, signal, (event) => deps.broadcastWS?.(event),
           (id) => { getApprovalQueue().resolve(id, false, 'sequence_cancelled'); });
         return executeTool(tool, input, workspacePath, { ...deps, desktopSequence: step, broadcastWS: approvals.broadcastWS, abortSignal: {
-          signal, get aborted() { return signal.aborted || !!parent?.aborted; },
+          signal, get aborted() { return signal.aborted || !!parent?.aborted || !!parent?.signal?.aborted; },
         } }, sessionId).finally(approvals.dispose);
       }, parent);
       return { name, args, ...outcome };

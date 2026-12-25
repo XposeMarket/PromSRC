@@ -547,6 +547,7 @@ export function renderDesktopAccessibilityPage(
           role: node.role,
           name: node.name,
           automation_id: node.automationId,
+          runtime_id: node.runtimeId,
           class_name: node.className,
           enabled: node.enabled,
           focused: node.focused,
@@ -813,15 +814,21 @@ export function desktopAccessibilityTargetIntent(nodes: DesktopAccessibilityNode
   const labels = [target.name, target.automationId];
   const byIndex = new Map(nodes.map((node) => [node.index, node]));
   const seen = new Set([target.index]);
+  const isControl = (role: string) => /button|link|item|checkbox/i.test(role);
+  // A label inside a button clicks that button, so its sibling labels count too.
+  let control = isControl(target.role) ? target : undefined;
   for (let up = target.parentIndex; up != null && !seen.has(up);) {
     seen.add(up);
     const parent = byIndex.get(up);
     if (!parent) break;
-    if (/button|link|item|checkbox/i.test(parent.role)) labels.push(parent.name, parent.automationId);
+    if (isControl(parent.role)) {
+      labels.push(parent.name, parent.automationId);
+      control ??= parent;
+    }
     up = parent.parentIndex;
   }
-  if (!/^(window|pane|document|edit|list|tree|table|datagrid|group|tab|menu|menubar|toolbar)$/i.test(target.role)) {
-    const inside = new Set([target.index]);
+  if (control || !/^(window|pane|document|edit|list|tree|table|datagrid|group|tab|menu|menubar|toolbar)$/i.test(target.role)) {
+    const inside = new Set([(control || target).index]);
     for (const node of nodes) {
       if (node.parentIndex == null || !inside.has(node.parentIndex)) continue;
       inside.add(node.index);

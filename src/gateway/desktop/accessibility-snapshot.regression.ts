@@ -276,6 +276,7 @@ await test('sequence target guard reads the resolved control, not the selector',
     node(5, { name: 'Place order', automationId: 'btn9', patterns: [] }), text(6, 5, 'Today'),
     node(7, { role: 'Document', name: 'Notes', patterns: [] }), text(8, 7, 'Place order'),
     node(9, { name: 'Next' }),
+    node(10, { name: '', automationId: 'btn10', patterns: [] }), text(11, 10, 'Place order'), text(12, 10, 'Tomorrow'),
   ];
   const level = (target: DesktopAccessibilityNode) => classifyFinalActionTarget({ surface: 'desktop', toolName: 'desktop_window_click', intent: desktopAccessibilityTargetIntent(nodes, target) }).level;
   const pick = (input: any) => {
@@ -286,6 +287,7 @@ await test('sequence target guard reads the resolved control, not the selector',
   assert.equal(pick({ automation_id: 'btn7' }), 'protected', 'opaque automation id');
   assert.equal(pick({ name: 'otal', match_mode: 'contains' }), 'protected', 'neutral child promoted to an unnamed order button');
   assert.equal(pick({ name: 'Today' }), 'protected', 'click fallback inside an order button');
+  assert.equal(pick({ name: 'Tomorrow' }), 'protected', 'sibling label inside an unnamed button');
   assert.equal(pick({ name: 'Next' }), 'ordinary');
   assert.equal(level(nodes[7]), 'ordinary', 'document text does not make its editor a final action');
 
