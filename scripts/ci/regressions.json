@@ -322,6 +322,11 @@
       "seconds": 3
     },
     {
+      "name": "Verify resumed team members keep their team",
+      "run": "npx tsx src/gateway/agents-runtime/team-member-context.regression.ts",
+      "seconds": 4
+    },
+    {
       "name": "Verify team reply routing and exported chat helpers",
       "run": "node --require tsx/cjs scripts/test-team-reply-routing.cjs",
       "seconds": 5
