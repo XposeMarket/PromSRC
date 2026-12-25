@@ -34,7 +34,6 @@ export function mountTaskLive(page, currentSession, request) {
   // exists the card scrolls with the turn instead of floating over the composer.
   const slot = () => page.querySelector('#pm-chat-thread > .pm-task-live-slot');
   const inline = () => dock.parentNode?.classList?.contains('pm-task-live-slot') === true;
-  const isFolded = () => folded && !slot();
   function placeDock() {
     const home = slot();
     dock.classList.toggle('is-inline', !!home);
@@ -135,15 +134,10 @@ export function mountTaskLive(page, currentSession, request) {
     back();
   };
   function feed(root, action) {
-    const btn = button('', action, 'pm-task-live-feed');
-    btn.setAttribute(
-      'aria-label',
-      action === 'open'
-        ? 'Open live view'
-        : action === 'expand'
-          ? 'Watch full screen'
-          : 'Live screen',
-    );
+    // The chat card's picture is a preview only: its Open button is the one way in.
+    const btn = action ? button('', action, 'pm-task-live-feed') : document.createElement('div');
+    if (action) btn.setAttribute('aria-label', action === 'expand' ? 'Watch full screen' : 'Live screen');
+    else btn.className = 'pm-task-live-feed';
     const img = new Image();
     img.className = 'pm-task-live-image';
     img.alt = '';
@@ -227,7 +221,9 @@ export function mountTaskLive(page, currentSession, request) {
       const surface = state ? selected : hint;
       const card = document.createElement('div');
       card.className = 'pm-task-live-card is-inline';
-      const head = document.createElement('div'); head.className = 'pm-task-live-head';
+      // Tapping the header minimizes the card to just this row, and back.
+      const head = state ? button('', folded ? 'unfold' : 'fold') : document.createElement('div');
+      head.className = 'pm-task-live-head';
       const icon = document.createElement('span'); icon.className = 'pm-task-live-icon'; icon.setAttribute('aria-hidden', 'true');
       icon.innerHTML = surface === 'desktop'
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'
@@ -238,7 +234,11 @@ export function mountTaskLive(page, currentSession, request) {
       detail.textContent = state ? (state.held ? 'You have control' : 'Live preview') : (hintMessage || 'Connecting to live screen…');
       text.append(title, detail); head.append(icon, text); card.append(head);
       if (state) {
-        feed(card, 'open');
+        head.setAttribute('aria-expanded', String(!folded));
+        head.insertAdjacentHTML('beforeend', '<svg class="pm-task-live-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>');
+      }
+      if (state && !folded) {
+        feed(card);
         card.append(button('Open ' + name(surface).toLowerCase(), 'open', 'pm-task-live-open'));
       }
       dock.append(card);
@@ -262,19 +262,19 @@ export function mountTaskLive(page, currentSession, request) {
     }
     const label = name(selected);
     if (stage === 'chat') {
-      if (isFolded()) {
+      if (folded) {
         dock.append(pill(label, 'unfold'));
       } else {
         const row = document.createElement('div');
         row.className = 'pm-task-live-card';
-        const heading = button(label, 'open', 'pm-task-live-label');
+        const heading = button(label, 'fold', 'pm-task-live-label');
         const detail = document.createElement('small'); detail.textContent = state.held ? 'You have control' : 'Live preview';
         heading.append(detail);
         const open = button('Open', 'open', 'pm-task-live-open');
         const close = button('×', 'fold', 'pm-icon-btn pm-task-live-collapse');
         close.setAttribute('aria-label', 'Collapse live view');
         row.append(heading, open, close);
-        feed(row, 'open');
+        feed(row);
         dock.append(row);
       }
       layout();
@@ -489,7 +489,7 @@ export function mountTaskLive(page, currentSession, request) {
         )
           render();
         if (!s.surfaces.includes(selected)) { if (frame) { resetFrame(); render(); } return; }
-        if ((isFolded() && stage === 'chat') || gesture) return;
+        if ((folded && stage === 'chat') || gesture) return;
         const previous = frame;
         const image = await requestAction('frame', {
           reuseImage: !!previous?.image && !!previous.id,
@@ -537,7 +537,7 @@ export function mountTaskLive(page, currentSession, request) {
           loop,
           document.hidden ? 4000 : gen !== epoch && !pending ? 0 : feedError ? 1100 :
             !state && !hint && !window.__pmChat?.activeRuns?.[sid]?.busy ? 15000 :
-            state && !(isFolded() && stage === 'chat') && state.surfaces.includes(selected)
+            state && !(folded && stage === 'chat') && state.surfaces.includes(selected)
               ? Math.max(45, (selected === 'desktop' ? 360 : stage === 'chat' ? 275 : 190) - (performance.now() - started)) : 1800,
         );
     }

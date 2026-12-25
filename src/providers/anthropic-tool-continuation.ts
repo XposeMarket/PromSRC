@@ -112,6 +112,20 @@ function withImageNotes(message: any, images: StoredImage[], count: number) {
   };
 }
 
+/** Put a cache breakpoint at the end of `prefix`, exactly where the request that
+ * ended there had its rolling one: the last block of its last user message,
+ * before the per-turn context. Stored messages are copied, never edited. */
+function markRoundEnd(prefix: any[], cacheControl: any, volatileHeader: string): void {
+  let at = prefix.length - 1;
+  while (at >= 0 && (prefix[at].role !== 'user' || !Array.isArray(prefix[at].content))) at -= 1;
+  if (at < 0) return;
+  const content = prefix[at].content.slice();
+  let block = content.length - 1;
+  while (block > 0 && content[block].type === 'text' && content[block].text.startsWith(volatileHeader)) block -= 1;
+  content[block] = { ...content[block], cache_control: cacheControl };
+  prefix[at] = { ...prefix[at], content };
+}
+
 /** Store each accepted request's new input once. Reassemble the same prefix
  * in any model worker, even if this round's image pruning or prompt changed.
  * Stored inputs are never edited; old screenshots are swapped for a note only
@@ -146,12 +160,28 @@ export function prepareAnthropicContinuation(
     const prefix: any[] = [];
     let usesInlineTools = false;
     const stored = rounds.map(round => round.anthropic!.input.map(prunableImages));
-    const cutoff = staleImageCutoff(
-      stored.map(round => round.flat().map(image => image.bytes)),
+    const sizes = stored.map(round => round.flat().map(image => image.bytes));
+    const cutoffAfter = (count: number) => staleImageCutoff(
+      sizes.slice(0, count),
       historyImageKeepFromEnv(),
       slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK', CONTINUATION_STALE_IMAGE_SLACK),
       slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK_BYTES', CONTINUATION_STALE_IMAGE_SLACK_BYTES),
     );
+    const cutoff = cutoffAfter(rounds.length);
+    // Mark where the previous request ended: a round with many parallel tool
+    // calls is longer than the 20 blocks the cache lookup scans back.
+    // When this request swaps more screenshots for notes, the prefix changes at
+    // the first one instead. Mark the end of the round before it, so everything
+    // earlier is still read from cache, and the same spot for the next rewrite.
+    const previousCutoff = cutoffAfter(rounds.length - 1);
+    const marked = new Set<number>(cutoff > previousCutoff ? [] : [rounds.length - 1]);
+    if (cutoff > previousCutoff) {
+      for (const first of [previousCutoff, cutoff]) {
+        let seen = 0;
+        marked.add(sizes.findIndex(round => (seen += round.length) > first) - 1);
+      }
+    }
+    const rolling = Array.isArray(last?.content) ? last.content.find((block: any) => block.cache_control)?.cache_control : null;
     let seenImages = 0;
     for (const [roundIndex, round] of rounds.entries()) {
       for (const [messageIndex, message] of round.anthropic!.input.entries()) {
@@ -170,6 +200,7 @@ export function prepareAnthropicContinuation(
           }
         }
       }
+      if (rolling && marked.has(roundIndex)) markRoundEnd(prefix, rolling, volatileHeader);
       prefix.push({ role: 'assistant', content: round.blocks });
     }
     if (volatileHash && volatileHash === previous.anthropic.volatileHash) {
@@ -192,7 +223,8 @@ export function prepareAnthropicContinuation(
     if (changes.length) suffix.push({ role: 'system', content: changes });
     body.messages = prefix.concat(suffix);
     body.system = root.system;
-    body.tools = root.tools;
+    // Four breakpoints at most: the system one already covers the tools.
+    body.tools = root.tools?.map(withoutCacheControl);
     start = prefix.length;
   }
   const stableTools = body.tools;
