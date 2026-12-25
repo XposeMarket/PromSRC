@@ -30,7 +30,8 @@ import { MOBILE_TOOL_PROGRESS_STALE_MS, clearMobileToolProgressState, readMobile
 import { findBackgroundAgentWork, persistBackgroundAgentWork, resolveBackgroundAgentIdentity } from '../background-agent-work.js';
 import { appendFinalResponseDelta, beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
 import { captureKeyedScrollState, reconcileKeyedTimelineRows } from '../features/chat/timeline/keyed-dom.js';
-import { setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
+import { readerScroll } from '../features/chat/timeline/reader-scroll.js';
+import { patchStreamingBlocks, setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { _pmCssEscape, _wireMobileProcessRunActions, _pmApprovalTitle } from './chat/approval-copy.js';
 import {
@@ -1634,7 +1635,33 @@ export function createMobileChatRendererRuntime() {
     message._pmTraceExpanded = true;
   }
   
+  // Bubble -> its last painted markup without the answer or the ticking timer.
+  let mobileBubbleShells = new WeakMap();
+
+  function _mobileBubbleShell(rowEl, answerEl) {
+    const parent = answerEl.parentNode;
+    const after = answerEl.nextSibling;
+    answerEl.remove();
+    const markup = rowEl.innerHTML.replace(/Working for [^<\n]*/, '');
+    parent.insertBefore(answerEl, after);
+    return markup;
+  }
+
+  // Rebuild everything in the bubble except the answer, which never leaves the
+  // page: detaching it repaints text the reader is looking at.
+  function _patchMobileBubbleAroundAnswer(bubble, nextBubble, answer, nextAnswer) {
+    _syncMobileTraceNodeAttributes(answer, nextAnswer);
+    patchStreamingBlocks(answer, nextAnswer);
+    Array.from(bubble.childNodes).forEach((node) => { if (node !== answer) node.remove(); });
+    let before = answer;
+    Array.from(nextBubble.childNodes).forEach((node) => {
+      if (node === nextAnswer) before = null;
+      else bubble.insertBefore(node.cloneNode(true), before);
+    });
+  }
+
   function _renderThread(threadEl, sessionKey = '') {
+    mobileBubbleShells = new WeakMap();
     const sid = _mobileSessionIdForRenderKey(sessionKey);
     const runtimeRows = mobileChatRuntimeAdapter.getTranscriptRows(sid);
     const thread = runtimeRows.map((row) => row.msg);
@@ -2027,6 +2054,10 @@ export function createMobileChatRendererRuntime() {
     if (!current || !next) return;
     _syncMobileTraceNodeAttributes(current, next);
     if (current.innerHTML === next.innerHTML) return;
+    if (current.matches('.pm-final-answer')) {
+      patchStreamingBlocks(current, next);
+      return;
+    }
     const detailsState = _captureMobileTraceDetailsState(current);
     setInnerHTMLPreservingVisuals(current, next.innerHTML);
     _restoreMobileTraceDetailsState(current, detailsState);
@@ -2164,6 +2195,19 @@ export function createMobileChatRendererRuntime() {
       const wasStreaming = currentStreaming;
       const isStreaming = nextStreaming;
       const finalizedThisPatch = wasStreaming && !isStreaming;
+      const currentAnswer = currentBubble.querySelector(':scope > .pm-final-answer');
+      const nextAnswer = nextBubble.querySelector(':scope > .pm-final-answer');
+      const shell = nextAnswer ? _mobileBubbleShell(nextEl, nextAnswer) : '';
+      if (currentAnswer && nextAnswer && wasStreaming && isStreaming
+        && mobileBubbleShells.get(currentBubble) === shell) {
+        // Only the answer grew, which is nearly every paint of a final reply.
+        _syncMobileTraceNodeAttributes(currentAnswer, nextAnswer);
+        patchStreamingBlocks(currentAnswer, nextAnswer);
+        _wireMobileChatEnhancements(currentEl);
+        _scheduleMobileThreadCacheSave(__pmChat?.activeSessionId || '');
+        return true;
+      }
+      mobileBubbleShells.set(currentBubble, shell);
       const openProc = {};
       const closedProc = new Set();
       const openTraceGroups = {};
@@ -2251,7 +2295,14 @@ export function createMobileChatRendererRuntime() {
           };
         });
       } catch {}
-      setInnerHTMLPreservingVisuals(currentBubble, nextBubble.innerHTML);
+      const mediaOutsideAnswer = [currentBubble, nextBubble].some((bubble) => Array.from(
+        bubble.querySelectorAll('iframe[data-prom-visual="true"], img[src]'),
+      ).some((node) => !node.closest('.pm-final-answer')));
+      if (currentAnswer && nextAnswer && !mediaOutsideAnswer) {
+        _patchMobileBubbleAroundAnswer(currentBubble, nextBubble, currentAnswer, nextAnswer);
+      } else {
+        setInnerHTMLPreservingVisuals(currentBubble, nextBubble.innerHTML);
+      }
       try {
         let renderedLiveTraceTimeline = currentBubble.querySelector('.pm-trace-timeline');
         // A transient recovery/render pass can briefly produce a bubble with
@@ -2366,7 +2417,7 @@ export function createMobileChatRendererRuntime() {
     const patched = _patchMobileThreadMessage(threadEl, message, messageIndex);
     if (!patched) return false;
     _syncMobileWorkTimer(threadEl, bodyEl, key);
-    _restoreMobileChatScroll(bodyEl, scrollSnapshot);
+    _restoreMobileChatScroll(bodyEl, scrollSnapshot, { streaming: true });
     return true;
   }
   
@@ -2773,41 +2824,41 @@ export function createMobileChatRendererRuntime() {
     const s = _mobileChatScrollTarget(bodyEl);
     if(!s)return {nearBottom:true};
     const gap = s.scrollHeight - s.scrollTop - s.clientHeight;
+    // The page scroller's own rect moves with the page; its view starts at 0.
+    const viewTop = s === document.scrollingElement ? 0 : s.getBoundingClientRect().top;
     const anchor = [...bodyEl.querySelectorAll('[data-msg-index]')].find(
-      (n) => n.getBoundingClientRect().bottom > s.getBoundingClientRect().top);
-    return { nearBottom: gap <= threshold, gap, anchor, top: anchor?.getBoundingClientRect().top };
+      (n) => n.getBoundingClientRect().bottom > viewTop);
+    return {
+      nearBottom: gap <= threshold || (threshold > 0 && readerScroll(s).follows()),
+      gap,
+      anchor,
+      top: anchor?.getBoundingClientRect().top,
+    };
   }
   
-  function _withMobileInstantScroll(bodyEl, fn) {
-    const scrollTarget = _mobileChatScrollTarget(bodyEl);
-    if (!scrollTarget || typeof fn !== 'function') return;
-    const previous = scrollTarget.style.scrollBehavior;
-    scrollTarget.style.scrollBehavior = 'auto';
-    try {
-      fn();
-    } finally {
-      requestAnimationFrame(() => {
-        if (scrollTarget) scrollTarget.style.scrollBehavior = previous;
-      });
-    }
-  }
-  
-  function _restoreMobileChatScroll(bodyEl, snapshot, { forceBottom = false } = {}) {
+  function _restoreMobileChatScroll(bodyEl, snapshot, { forceBottom = false, streaming = false } = {}) {
     const scrollTarget = _mobileChatScrollTarget(bodyEl);
     if (!scrollTarget) return;
+    const reader = readerScroll(scrollTarget);
     const snap = snapshot || _mobileChatScrollSnapshot(bodyEl);
+    // Every write stops iOS momentum, even one that lands on the same pixel.
+    const moveTo = (top) => {
+      if (Math.abs(top - scrollTarget.scrollTop) >= 1) scrollTarget.scrollTo({ top, behavior: 'instant' });
+    };
     const apply = () => {
+      if (!forceBottom && reader.active()) return;
       if (!forceBottom && snap.nearBottom && __pmChat.thread?.at(-1)?.streaming && document.documentElement?.dataset?.chatFollow === 'manual') return;
+      const bottom = scrollTarget.scrollHeight - scrollTarget.clientHeight;
       if (forceBottom || snap.nearBottom) {
-        if (!forceBottom && scrollTarget.scrollHeight - scrollTarget.scrollTop
-            - scrollTarget.clientHeight > (snap.gap || 0) + 72) return;
-        scrollTarget.scrollTop = scrollTarget.scrollHeight;
+        if (!forceBottom && !streaming && bottom - scrollTarget.scrollTop > (snap.gap || 0) + 72) return;
+        moveTo(bottom);
       } else if (snap.anchor?.isConnected) {
-        scrollTarget.scrollTop += snap.anchor.getBoundingClientRect().top - snap.top;
+        moveTo(scrollTarget.scrollTop + snap.anchor.getBoundingClientRect().top - snap.top);
       }
     };
-    _withMobileInstantScroll(bodyEl, apply);
-    requestAnimationFrame(() => _withMobileInstantScroll(bodyEl, apply));
+    apply();
+    reader.settle();
+    requestAnimationFrame(() => { apply(); reader.settle(); });
   }
   
   function _scheduleThreadRender(threadEl, bodyEl, key = 'chat', delay = 90) {
@@ -4811,7 +4862,6 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
     _installMobileTimestampReveal,
     _mobileChatScrollTarget,
     _mobileChatScrollSnapshot,
-    _withMobileInstantScroll,
     _restoreMobileChatScroll,
     _scheduleThreadRender,
     _flushThreadRender,

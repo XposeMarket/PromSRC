@@ -85,6 +85,8 @@ export function _appendMobileProcess(message, type, text, extra = null) {
     return;
   }
   if (!Array.isArray(message.processEntries)) message.processEntries = [];
+  const preparation = payload.preparationId && message.processEntries.find(row => row.extra?.preparationId === payload.preparationId);
+  if (preparation) { Object.assign(preparation, { text, extra }); return; }
   const entry = _makeProcessEntry(type, text, extra);
   if (!entry) return;
   if (_isMobileTransientReasoningTraceEntry(entry)) return;

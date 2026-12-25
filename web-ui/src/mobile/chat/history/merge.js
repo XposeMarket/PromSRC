@@ -348,8 +348,9 @@ export function _mergeMobileAssistantTurnDetails(target, source, { preserveTarge
   // textually extends, so without this the real answer was discarded.
   const sourceIsServerFinal = source._pmServerAuthoredFinal === true && target._pmServerAuthoredFinal !== true;
   if (sourceIsServerFinal) {
-    target._pmServerAuthoredFinal = true;
     if (source.fileChanges) target.fileChanges = source.fileChanges;
+    // Claim the mark only with the text: a marked partial row can no longer be healed.
+    if (!preserveTargetText || sourceText === targetText) target._pmServerAuthoredFinal = true;
   }
   if (!preserveTargetText && (!targetText
     || /^attached file\(s\)$/i.test(targetText)
@@ -792,7 +793,19 @@ function _mergeMobileHistoryRecords(primary, secondary, { sortByTimestamp = fals
       const recoveredLiveTarget = preferIncoming && appendOnlyNewer
         ? _mobileRecoveredLiveTraceTarget(next, candidate) : null;
       if (recoveredLiveTarget) {
+        // Settle a live row that lost a chunk with the saved answer; otherwise it
+        // would be marked finished while still missing that text.
+        const finished = candidate.streaming !== true && Number(candidate.workEndedAt || 0) > 0
+          && !_isMobileGatewayRestartCheckpointMessage(candidate)
+          && (candidate._pmServerAuthoredFinal === true
+            || _mobileMessageCopyText(candidate).length > _mobileMessageCopyText(recoveredLiveTarget).length);
+        const answer = finished ? _mobileMessageCopyText(candidate) : '';
         _mergeMobileAssistantTurnDetails(recoveredLiveTarget, candidate, { preserveTargetText: true });
+        if (answer) {
+          recoveredLiveTarget.body = { ...(recoveredLiveTarget.body || {}), text: answer };
+          recoveredLiveTarget.content = answer;
+          if (candidate._pmServerAuthoredFinal) recoveredLiveTarget._pmServerAuthoredFinal = true;
+        }
         return;
       }
       // Keep the painted transcript as the spine. A server page may use a

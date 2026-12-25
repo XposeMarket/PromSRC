@@ -208,6 +208,55 @@ function sameAssistantReply(candidate: any, serverMessage: any): boolean {
   return !ta || !tb || Math.abs(ta - tb) < 30 * 60_000;
 }
 
+const DAMAGED_COPY_MIN_CHARS = 200;
+const DAMAGED_COPY_PIECE_CHARS = 32;
+
+/** `text` is `answer` with one or more pieces missing: only long runs of it, in order. */
+function isAnswerWithMissingPieces(text: string, answer: string): boolean {
+  if (text.length < DAMAGED_COPY_MIN_CHARS || text.length >= answer.length) return false;
+  // A repeated passage can match in several places, and a run can overshoot a gap by
+  // characters that happen to agree, so try those too. When unsure, keep the row.
+  const tried = new Set<string>();
+  const matches = (at: number, from: number): boolean => {
+    if (at === text.length) return true;
+    const piece = text.slice(at, at + DAMAGED_COPY_PIECE_CHARS);
+    if (piece.length < DAMAGED_COPY_PIECE_CHARS) return false;
+    for (let found = answer.indexOf(piece, from); found >= 0; found = answer.indexOf(piece, found + 1)) {
+      if (tried.size >= 500) return false;
+      if (tried.has(`${at}:${found}`)) continue;
+      tried.add(`${at}:${found}`);
+      let length = piece.length;
+      while (at + length < text.length && text[at + length] === answer[found + length]) length += 1;
+      const shortest = Math.max(piece.length, length - DAMAGED_COPY_PIECE_CHARS);
+      for (let take = length; take >= shortest; take -= 1) if (matches(at + take, found + take)) return true;
+    }
+    return false;
+  };
+  return matches(0, 0);
+}
+
+// The saved answer loses divider lines the stream still had, so compare without them.
+const comparableText = (row: any) => String(row?.content || '').replace(/^[ \t]*-{3,}[ \t]*$/gm, '').replace(/\s+/g, ' ').trim();
+
+const cutShort = (row: any) => isInterruptedAssistantMessage(row)
+  || /^\[(?:Hot restart checkpoint|Interrupted by gateway restart)\b/i.test(String(row?.content || '').trim());
+
+/**
+ * A phone that missed part of the stream can save its damaged copy of a reply.
+ * Same request, same end time and nothing but pieces of the saved answer: it is
+ * that answer. Rows with their own identity (steer segments, deliveries) and
+ * stopped or restarted turns never match.
+ */
+function savedAnswerOfDamagedCopy(rows: any[], copy: any): any | null {
+  const endedAt = Number(copy?.workEndedAt || 0);
+  const requestId = requestIdOf(copy);
+  if (turnRole(copy) !== 'assistant' || !requestId || !endedAt || copy.messageId || copy.messageKind
+    || copy.workflowPart || copy.taskTurnRuntimeId || cutShort(copy)) return null;
+  return rows.find((row) => row !== copy && turnRole(row) === 'assistant' && requestIdOf(row) === requestId
+    && Number(row.workEndedAt || 0) === endedAt && !row.messageKind && !row.workflowPart && !cutShort(row)
+    && isAnswerWithMissingPieces(comparableText(copy), comparableText(row))) || null;
+}
+
 function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   if (!prior || typeof prior !== 'object' || !raw || typeof raw !== 'object') return raw;
   const next: any = { ...raw };
@@ -397,13 +446,17 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
   incomingHistory: any[],
   options: { preserveAllExisting?: boolean; preferIncomingContent?: boolean; preferIncomingTrace?: boolean } = {},
 ): any[] {
+  const saved = Array.isArray(existingHistory) ? existingHistory : [];
+  // An explicit transcript repair may shorten a reply on purpose.
+  const existing = options.preferIncomingContent ? saved : saved.filter((row) => !savedAnswerOfDamagedCopy(saved, row));
   // Only the gateway may attach a task run to a chat row. Discard even plausible client copies.
   const incoming = Array.isArray(incomingHistory) ? incomingHistory.map(row => {
-    if (!row || typeof row !== 'object' || !('taskTurnRuntimeId' in row || 'taskTurnStreamId' in row)) return row;
+    if (!row || typeof row !== 'object') return row;
     const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = row;
-    return clean;
+    const answer = options.preferIncomingContent ? null : savedAnswerOfDamagedCopy(existing, clean);
+    if (answer) return { ...clean, content: answer.content, ...(clean.body && typeof clean.body === 'object' ? { body: { ...clean.body, text: answer.content } } : {}) };
+    return 'taskTurnRuntimeId' in row || 'taskTurnStreamId' in row ? clean : row;
   }) : [];
-  const existing = Array.isArray(existingHistory) ? existingHistory : [];
   if (!incoming.length) return options.preserveAllExisting ? [...existing] : incoming;
   const preserve = options.preserveAllExisting === true;
   const base: any[] = [];
