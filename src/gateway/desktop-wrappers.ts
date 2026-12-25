@@ -120,6 +120,10 @@ export function normalizeDesktopWrapperTool(
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
 
+  if (wrapperName === 'desktop_window' && action === 'sequence') {
+    const error = validateSequence(args);
+    return { name: 'desktop_window_sequence', args, ...(error ? { error } : {}) };
+  }
   const mappedName = DESKTOP_WRAPPER_ACTION_MAP[wrapperName][action];
   if (!mappedName) return { name, args: rawArgs || {}, error: `Unsupported ${name} action "${action}".` };
   // Strict-schema clients can fill every optional array with tiny placeholder
@@ -210,7 +214,7 @@ const windowSelectorProperties = {
 
 /** The only five desktop schemas that should be presented to general models. */
 export function getDesktopWrapperToolDefinitions(): any[] {
-  return [
+  const definitions: any[] = [
     {
       type: 'function',
       function: {
@@ -281,7 +285,7 @@ export function getDesktopWrapperToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'desktop_window',
-        description: 'Unified exact-window wrapper for discovery, state, whole-window or native-resolution region screenshots, accessibility, native window control, and window-scoped input. For tiny UI details, use region_screenshot with a window-relative region before clicking. Native apps and ordinary Chrome (no debug port or restart needed): for a known, harmless named control, find_and_act (element_name [+ role/automation_id], match_mode contains for truncated labels) does capture+match+act in one call instead of accessibility_state then invoke; it refuses ambiguous matches. To read a large tree, page ONE snapshot with accessibility_state + the state_id and cursor from next_page (cursor alone re-captures). Verify the outcome afterward; consequential actions still go through final-action approval.',
+        description: 'After fresh state, use sequence for 2-12 known harmless steps in one window_token; use single actions when unsure. Unified exact-window wrapper for discovery, state, whole-window or native-resolution region screenshots, accessibility, native window control, and window-scoped input. For tiny UI details, use region_screenshot with a window-relative region before clicking. Native apps and ordinary Chrome (no debug port or restart needed): for a known, harmless named control, find_and_act (element_name [+ role/automation_id], match_mode contains for truncated labels) does capture+match+act in one call instead of accessibility_state then invoke; it refuses ambiguous matches. To read a large tree, page ONE snapshot with accessibility_state + the state_id and cursor from next_page (cursor alone re-captures). Verify the outcome afterward; consequential actions still go through final-action approval.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -427,8 +431,209 @@ export function getDesktopWrapperToolDefinitions(): any[] {
       },
     },
   ];
+  const props = definitions.find(d => d.function.name === 'desktop_window').function.parameters.properties;
+  props.action.enum.push('sequence');
+  // Preserve numeric interpolation steps for single drags and nested drag actions.
+  const fields = Object.fromEntries(stepFields.map(key => [key, props[key]]));
+  props.steps = { anyOf: [props.steps, { type: 'array', minItems: 2, maxItems: 12, items: {
+    type: 'object', required: ['action'], additionalProperties: false, properties: {
+      ...fields, action: { type: 'string', enum: sequenceActions }, timeout_ms: { type: 'integer', minimum: 500, maximum: 10000 },
+      expect: { type: 'object', minProperties: 1, additionalProperties: false, properties: {
+        element_name: props.element_name, role: props.role, text: props.text,
+      } },
+    },
+  } }] };
+  return definitions;
 }
 
 export function getDesktopWrapperToolNames(): string[] {
   return [...DESKTOP_WRAPPER_TOOL_NAMES];
+}
+
+const sequenceActions = ['click', 'type', 'key', 'press_key', 'scroll', 'drag', 'invoke', 'set_value', 'select', 'toggle', 'focus_element', 'find_and_act', 'wait_for_change'];
+const stepFields = ['x', 'y', 'from_x', 'from_y', 'to_x', 'to_y', 'steps', 'dispatch', 'focus_first', 'text', 'raw', 'key', 'direction', 'amount', 'coordinate_space', 'screenshot_id', 'button', 'double_click', 'modifier', 'verify', 'state_id', 'element_id', 'automation_id', 'element_name', 'role', 'match_mode', 'semantic_action', 'value'];
+type Fields = Record<string, any>;
+
+function validateSequence({ window_token, steps }: Fields): string | undefined {
+  if (typeof window_token !== 'string' || !window_token.trim()) return 'Sequence requires window_token.';
+  if (!Array.isArray(steps) || steps.length < 2 || steps.length > 12) return 'Sequence requires 2-12 steps.';
+  for (const step of steps) {
+    if (!sequenceActions.includes(step?.action) || Object.keys(step).some(k => !stepFields.includes(k) && !['action', 'expect', 'timeout_ms', 'final_action_approval_id', 'finalActionApprovalId'].includes(k))) return 'Unsupported sequence action or argument.';
+    if (step.steps != null && (step.action !== 'drag' || !Number.isFinite(step.steps))) return 'Only drag accepts numeric steps.';
+    if (['key', 'press_key'].includes(step.action) && !(typeof step.key === 'string' && step.key.trim())) return 'Missing key.';
+    if (step.action === 'type' && typeof step.text !== 'string') return 'Missing text.';
+    if (step.action === 'click' && ![step.x, step.y].every(Number.isFinite)) return 'Missing click coordinates.';
+    if (step.action === 'drag' && ![step.from_x, step.from_y, step.to_x, step.to_y].every(Number.isFinite)) return 'Missing drag coordinates.';
+    if (step.action === 'find_and_act' && !['invoke', 'set_value', 'select', 'toggle', 'focus'].includes(step.semantic_action ?? 'invoke')) return 'Unsupported semantic action.';
+    if (step.timeout_ms != null && (!Number.isInteger(step.timeout_ms) || step.timeout_ms < 500 || step.timeout_ms > 10000)) return 'Invalid wait timeout.';
+    if (step.expect !== undefined && (!step.expect || !Object.keys(step.expect).length || Object.entries(step.expect).some(([k, v]) => !['element_name', 'role', 'text'].includes(k) || typeof v !== 'string' || !v.trim()))) return 'Invalid expectation.';
+  }
+}
+
+/** Checks a sequence attaches to one dispatched call. Input steps carry all three. */
+export interface DesktopSequenceStep {
+  /** Stop the 30s clock while a person decides on an approval card. */
+  holdClock(held: boolean): void;
+  /** Runs after any approval and before input. Returns a reason to refuse. */
+  beforeInput?(): Promise<string | undefined>;
+  /** Classifies the control actually resolved, not the selector the model wrote. */
+  guardTarget?(intent: string): string | undefined;
+}
+type SequenceCancellation = { aborted: boolean; signal?: AbortSignal };
+
+/** Tie one step's approval cards to the sequence: they pause its clock and are rejected if it is cancelled. */
+export function bindSequenceApprovals(step: DesktopSequenceStep, signal: AbortSignal, forward: (event: any) => void, reject: (approvalId: string) => void) {
+  const open = new Set<string>();
+  const rejectOpen = () => { for (const id of [...open]) reject(id); };
+  signal.addEventListener('abort', rejectOpen);
+  return {
+    broadcastWS(event: any) {
+      const id = String(event?.approvalId || '');
+      if (event?.type === 'approval_created' && id) open.add(id);
+      else if (event?.type === 'approval_approved' || event?.type === 'approval_denied') open.delete(id);
+      step.holdClock(open.size > 0);
+      forward(event);
+      if (signal.aborted) rejectOpen();
+    },
+    dispose: () => signal.removeEventListener('abort', rejectOpen),
+  };
+}
+
+/** Dispatch ordinary wrapper calls, never input primitives or approval grants. */
+export async function runDesktopWindowSequence(args: Fields,
+  dispatch: (tool: string, input: Fields, signal: AbortSignal, step: DesktopSequenceStep) => Promise<{ result: string; error?: boolean }>, parent?: SequenceCancellation) {
+  const invalid = validateSequence(args);
+  if (invalid) return { error: true, result: invalid };
+  let deadline = Date.now() + 30_000;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  let timer = setTimeout(cancel, 30_000);
+  let heldAt = 0;
+  let waited = false;
+  let finished = false;
+  const holdClock = (held: boolean) => {
+    if (finished || held === !!heldAt) return;
+    clearTimeout(timer);
+    if (held) { heldAt = Date.now(); waited = true; return; }
+    deadline += Date.now() - heldAt;
+    heldAt = 0;
+    timer = setTimeout(cancel, Math.max(0, deadline - Date.now()));
+  };
+  // Most callers cancel through a plain `aborted` flag, not a native signal.
+  const watch = setInterval(() => { if (parent?.aborted || parent?.signal?.aborted) cancel(); }, 100);
+  parent?.signal?.addEventListener('abort', cancel, { once: true });
+  const token = args.window_token;
+  const statuses: Fields[] = [];
+  let state: Fields | undefined;
+  let stopped = '';
+  let completed = 0;
+  function checkTime() {
+    if (parent?.aborted || parent?.signal?.aborted) throw new Error('cancelled');
+    if (controller.signal.aborted || Date.now() >= deadline) throw new Error('30s deadline reached');
+  }
+  async function call(input: Fields, checks: Omit<DesktopSequenceStep, 'holdClock'> = {}) {
+    checkTime();
+    const wait = input.action === 'wait_for_change';
+    // Always wait for the handler to settle: returning early could let input land after the result.
+    const response = await dispatch(wait ? 'desktop_screen' : 'desktop_window', wait
+      ? { action: input.action, timeout_ms: Math.min(input.timeout_ms ?? 3000, deadline - Date.now()) }
+      : { ...input, window_token: token }, controller.signal, { holdClock, ...checks });
+    const text = response.result.trim();
+    if (response.error || !text || /^ERROR/i.test(text)) {
+      checkTime(); // An interrupted handler reports its own error; name the real cause.
+      throw new Error(text.split('\n')[0].replace(/^ERROR:\s*/i, '').slice(0, 180) || 'handler failed');
+    }
+    if (/^Verification:\s*(failed|likely_noop|uncertain|no_visible_change|not_checked)|"(?:verified|text_landed|input_reached_editable_control)":\s*false/im.test(text)) throw new Error('verification failed');
+    if (wait && !text.startsWith('Screen changed')) throw new Error('change wait timed out');
+    const body = text.replace(/^Note:.*\r?\n/, '');
+    const packet = body.startsWith('{') ? JSON.parse(body) : undefined;
+    if (packet?.ok === false || packet?.verification?.status === 'failed') throw new Error(packet.code || 'verification failed');
+    return packet;
+  }
+  async function readState() {
+    const packet = await call({ action: 'state', include_screenshot: false });
+    if (packet?.window?.window_token !== token) throw new Error('stale window');
+    return packet;
+  }
+  try {
+    // require, not import(): these must be the same module instances the handlers update.
+    const { getDesktopWindowGenerationByKey } = require('./desktop/state') as typeof import('./desktop/state');
+    const { buildUiActionIntent, classifyFinalActionTarget, finalActionApprovalId } = require('./final-action-gate') as typeof import('./final-action-gate');
+    const generation = () => getDesktopWindowGenerationByKey(token);
+    let baseline = generation();
+    const checkGeneration = () => {
+      const now = generation();
+      if (now.visual !== baseline.visual || now.accessibility !== baseline.accessibility || now.geometry !== baseline.geometry) throw new Error('stale generation');
+    };
+    state = await readState();
+    for (const step of args.steps) {
+      const { expect, ...input } = step;
+      const normalized = normalizeDesktopWrapperTool('desktop_window', input);
+      const semantic = normalized?.name === 'desktop_accessibility_action';
+      let target: Fields | undefined;
+      const meetsExpectation = (nodes: Fields[]) => !expect || nodes.some((n: Fields) =>
+        (!expect.element_name || n.name === expect.element_name) && (!expect.role || n.role === expect.role) &&
+        (!expect.text || [n.name, n.value].some(v => typeof v === 'string' && v.includes(expect.text))));
+      if (expect || input.state_id) {
+        const tree = await call({ action: 'accessibility_state', state_id: input.state_id, compact: false });
+        if (tree?.window_token !== token || !Array.isArray(tree.nodes)) throw new Error('stale accessibility state');
+        if (input.state_id) {
+          target = tree.nodes.find((n: Fields) => n.element_id === input.element_id);
+          if (!target) throw new Error('stale element');
+        }
+        if (!meetsExpectation(target ? [target] : tree.nodes)) throw new Error('expect mismatch');
+      }
+      const needsApproval = `step ${completed + 1} needs approval, call it on its own`;
+      const guardTarget = (intent: string) => {
+        // buildUiActionIntent cuts at 2000 characters, so a longer label may hide what the control does.
+        if (intent.length >= 2000) return needsApproval;
+        // The risk taxonomy recognizes window clicks, not the semantic handler alias.
+        const risk = classifyFinalActionTarget({ surface: 'desktop', toolName: semantic ? 'desktop_window_click' : normalized?.name || 'desktop_wait_for_change', intent });
+        return risk.level === 'handoff' ? 'manual handoff required' : risk.level === 'ordinary' ? undefined : needsApproval;
+      };
+      const refusal = finalActionApprovalId(args) || finalActionApprovalId(input) ? needsApproval
+        : guardTarget(buildUiActionIntent([target?.name, target?.automation_id, input.element_name, input.automation_id, expect?.element_name, expect?.text]));
+      if (refusal) throw new Error(refusal);
+      if (semantic && !target && !input.element_name && !input.automation_id) throw new Error('missing semantic target');
+      checkGeneration();
+      state = undefined;
+      waited = false;
+      const beforeInput = async () => {
+        try {
+          checkTime();
+          checkGeneration();
+          if (waited && expect) {
+            // The screen may have moved on while the approval card was open.
+            const live = await call({ action: 'accessibility_state', compact: false });
+            const nodes: Fields[] = live?.window_token === token && Array.isArray(live.nodes) ? live.nodes : [];
+            const same = !target ? nodes : nodes.filter(n => target!.runtime_id ? n.runtime_id === target!.runtime_id
+              : n.role === target!.role && n.automation_id === target!.automation_id);
+            // Look-alike controls cannot vouch for each other.
+            if ((target && same.length !== 1) || !meetsExpectation(same)) return 'expect mismatch';
+            checkGeneration();
+          }
+        } catch (error) { return error instanceof Error ? error.message : 'check failed'; }
+        return undefined;
+      };
+      await call({ ...input, verify: 'strict' }, { beforeInput, guardTarget });
+      if (input.action === 'wait_for_change') checkGeneration();
+      baseline = generation(); // A successful input invalidates its own prior snapshot.
+      statuses.push({ action: input.action, status: 'ok' });
+      completed++;
+    }
+    // Each handler re-resolves the token, so one packet after the last step is enough.
+    state = await readState();
+    checkGeneration();
+  } catch (error) {
+    stopped = error instanceof Error ? error.message : 'handler failed';
+    if (completed < args.steps.length) statuses.push({ action: args.steps[completed].action, status: 'stopped' });
+    if (!state && !parent?.aborted && !controller.signal.aborted) state = await readState().catch(() => undefined);
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    clearInterval(watch);
+    parent?.signal?.removeEventListener('abort', cancel);
+  }
+  const summary = `${completed}/${args.steps.length} steps${stopped ? `, stopped at ${Math.min(completed + 1, args.steps.length)}: ${stopped}` : ''}`;
+  return { error: !!stopped, result: `${summary}\n${JSON.stringify({ steps: statuses, state })}` };
 }

@@ -14,6 +14,16 @@ const {
   toolActivitySummary,
 } = activity;
 
+for (const [result, error, label] of [
+  ['5/5 steps\n{}', false, /^Window sequence · 5\/5 steps$/],
+  ['1/5 steps, stopped at 2: expect mismatch\n{}', true, /^Window sequence failed · 1\/5 steps, stopped at 2: expect mismatch$/],
+]) {
+  const entries = [];
+  const payload = { toolCallId: 'call_sequence', action: 'desktop_window', args: { action: 'sequence', steps: Array(5).fill({ action: 'type', text: 'x' }) } };
+  assert.equal(applyToolActivityEvent(entries, 'call', payload).text, 'Running 5 window steps');
+  assert.match(applyToolActivityEvent(entries, 'result', { ...payload, result, error, ok: !error }).text, label);
+}
+
 {
   const entries = [];
   const preparing = applyToolActivityEvent(entries, 'prepare', {
