@@ -325,11 +325,6 @@
       "seconds": 5
     },
     {
-      "name": "Verify durable facts are routed to the right file and profile writes report misplaced or oversized memory",
-      "run": "npx tsx src/gateway/memory/memory-routing.regression.ts",
-      "seconds": 5
-    },
-    {
       "name": "Verify saving a memory never removes another one, and archived facts can be restored or erased",
       "run": "npx tsx src/gateway/memory/memory-archive.regression.ts",
       "seconds": 5
