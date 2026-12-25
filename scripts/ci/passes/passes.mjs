@@ -107,14 +107,17 @@ const NODE_ONLY = /^(?:node|npm|npx|tsx|cmd|sh|bash)$/;
 const HARMLESS = /^(?:taskkill|tasklist|where|which|reg|chcp|conhost|ps|kill|whoami|hostname|icacls)$/;
 const BROWSER = /ms-playwright|chrome|chromium|msedge|webkit|firefox/i;
 
-/** A shell line that starts nothing but node, npm and tsx, whose own reads are observed. */
+/**
+ * A shell line that starts nothing but node, npm and tsx, whose own reads are observed. Only && chains:
+ * after ||, ;, | or & the line can succeed although a program in it died without logging what it read.
+ */
 function onlyNode(args) {
   const line = args.filter((arg) => !/^(?:-\w*c|\/[dsc])$/i.test(arg)).join(' ').trim().replace(/^"([\s\S]*)"$/, '$1');
-  if (/`|\$\(|</.test(line)) return false;
-  return line.split(/&&|\|\||[;|&\n]/).map((part) => part.trim()).filter(Boolean).every((part) => {
+  if (/[`<;|\n]|\$\(|(?<![&>])&(?!&)/.test(line)) return false;
+  return line.split('&&').map((part) => part.trim()).filter(Boolean).every((part) => {
     const word = /^(?:\w+=\S*\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(part);
     const name = path.basename(slash(word?.[1] || word?.[2] || word?.[3] || '')).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
-    return NODE_ONLY.test(name) || HARMLESS.test(name) || /^(?:echo|exit|cd|set|true|1|2)$/.test(name) || /[\\/]node_modules[\\/]\.bin[\\/]/.test(part.split(' ')[0]);
+    return NODE_ONLY.test(name) || HARMLESS.test(name) || /^(?:echo|exit|cd|set|true)$/.test(name) || /[\\/]node_modules[\\/]\.bin[\\/]/.test(part.split(' ')[0]);
   });
 }
 

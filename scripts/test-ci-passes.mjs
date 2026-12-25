@@ -176,13 +176,21 @@ try {
     for (const [name, body] of Object.entries({
       spawnSync: "import { spawnSync } from 'node:child_process'; spawnSync(process.execPath, ['test/text.mjs']);",
       spawn: "import { spawn } from 'node:child_process'; spawn(process.execPath, ['test/text.mjs']);",
-      shell: "import { spawnSync } from 'node:child_process'; spawnSync('sh', ['-c', 'node test/text.mjs; exit $?']);",
+      shell: "import { spawnSync } from 'node:child_process'; spawnSync('sh', ['-c', 'node test/text.mjs && true']);",
     })) {
       put('test/ignores.mjs', body);
       const env = { ...process.env, NODE_OPTIONS: `--require "${stub}"` };
       assert.deepEqual(await record('node test/ignores.mjs', { env: { ...env, PARENT_CAN: '1' } }), { code: 0, count: 0 }, `${name}: the parent discards it`);
       const { code, count } = await record('node test/ignores.mjs', { env });
       assert.ok(code !== 0 && count === 0, `${name}: the parent dies too`);
+    }
+    // A shell line that hides the status is not trusted to be complete: any change runs the check again.
+    for (const line of ['node test/text.mjs || true', 'node test/text.mjs; true', 'node test/text.mjs | cat']) {
+      put('test/ignores.mjs', `import { spawnSync } from 'node:child_process'; spawnSync('sh', ['-c', '${line}']);`);
+      await record('node test/ignores.mjs', { env: { ...process.env, NODE_OPTIONS: `--require "${stub}"` } });
+      put('src/a.ts', 'broken');
+      assert.equal(skips('node test/ignores.mjs'), false, line);
+      put('src/a.ts', 'safe');
     }
     restore();
   }
