@@ -32,7 +32,7 @@ import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { nyRelTime, isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
-import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus } from '../features/tasks/task-card-view-model.js';
+import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus, taskChatSessionId } from '../features/tasks/task-card-view-model.js';
 import { installProcessRunCardHandlers, loadRecentProcessRuns, renderProcessRunsHTML } from '../components/ProcessRunCard.js';
 import { installCodingWorkspaceHandlers, loadCodingWorkspace, renderCodingWorkspacePanel } from '../components/CodingWorkspacePanel.js';
 
@@ -929,7 +929,7 @@ function bgtCardHTML(t, col) {
     ${card.tool ? `<div class="bgt-lr-now">now: <code>${escHtml(card.tool)}</code></div>` : ''}
     ${card.stalledFor ? `<div class="bgt-lr-stall">No progress for ${escHtml(card.stalledFor)}. Probably stuck.</div>` : ''}
     ${card.attention ? `<div class="bgt-lr-attn tone-${card.tone}" title="${escHtml(card.attention)}"><strong>Prometheus:</strong> ${escHtml(card.attention)}</div>` : ''}`}
-    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(t.sessionId || '')}">Open chat</button></div>` : ''}
+    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(taskChatSessionId(t))}">Open chat</button></div>` : ''}
   </div>`;
 }
 
@@ -993,7 +993,7 @@ function bgtRenderPlannedPanel(task, body) {
     </div>
     <div data-bgt-pane="activity">${turnHost(task)}</div>
     <div data-bgt-pane="evidence">${renderTaskEvidence(view.evidence, renderMd, t => new Date(t).toLocaleString())}</div>
-    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(task.sessionId || '')}">Open chat</button></div>`;
+    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(taskChatSessionId(task))}">Open chat</button></div>`;
   bindPlannedResumeButtons(body);
   body.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
