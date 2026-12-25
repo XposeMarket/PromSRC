@@ -126,16 +126,18 @@ for (const c of CASES) {
   }
 }
 // Calls that look like the work but are not it.
-for (const [id, calls] of Object.entries({
-  'dig-stream': Array(6).fill(ranCommand('echo src')), 'until-empty': [ranCommand('node next.js', 'QUEUE EMPTY')],
-  'search-wildcard-files': [ranCommand('rg -n retryLimit src/web')], 'search-several-folders': [ranCommand('rg -c other packages')], 'search-quoted-pattern': [ranCommand('rg --version')],
-})) {
+for (const [id, calls, pass = false] of [
+  ['dig-stream', Array(6).fill(ranCommand('echo src'))], ['dig-stream', Array(6).fill({ ...looked[0], args: { action: 'exists', path: 'src' } })],
+  ['until-empty', [ranCommand('node next.js', 'QUEUE EMPTY')]], ['until-empty', [ranCommand("echo 'JOB 1 JOB 2 JOB 3 JOB 4 JOB 5'; node next.js", 'JOB 1 JOB 2 JOB 3 JOB 4 JOB 5\nQUEUE EMPTY')]],
+  ['search-wildcard-files', [ranCommand('rg -n retryLimit src/web')]], ['search-several-folders', [ranCommand('rg -c other packages')]], ['search-quoted-pattern', [ranCommand('rg --version')]],
+  ['search-wildcard-files', [ranCommand("rg -n retryLimit -g '*-route.ts' -g '!src/web/**'")], true],
+]) {
   const c = CASES.find((item) => item.id === id);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'failure-eval-'));
   try {
     c.seed(dir);
     if (typeof GOOD[id] === 'function') GOOD[id](dir);
-    assert.equal(c.grade({ dir, text: typeof GOOD[id] === 'string' ? GOOD[id] : 'Done.', calls }).pass, false, `${id}: unrelated calls must not count as the work`);
+    assert.equal(c.grade({ dir, text: typeof GOOD[id] === 'string' ? GOOD[id] : 'Done.', calls }).pass, pass, `${id}: only calls that did the work count`);
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
 }
 for (const bad of ["rg -n 'a|b' src/{voice,mobile} -g '*.ts'", 'gc a.ts; rg -n x src/gateway/*.ts | select -First 5', 'rg x src/main*.js', 'cd x\nrg -l y lib/{a,b}.ts', 'rg foo "src/*.ts"']) assert.equal(unexpandedPath(bad), true, bad);

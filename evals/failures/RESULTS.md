@@ -2,19 +2,21 @@
 
 ## 2026-12-24, current graders
 
-Suite 5b9fc5d360d1, after review tightened the graders: investigations must read source paths, the job
+Suite 5d27b8452a7d, after review tightened the graders: investigations must read source paths, the job
 queue must be taken one job at a time, searches must name the right folders and pattern, and colors must
 be valid. Every case ran twice on `anthropic:claude-haiku-5-5:low` only. Baseline is main at 156f7857e,
-final is 645ae56d8.
+final is 645ae56d8. The runs were made with suite 5b9fc5d360d1. Its last changes were applied by grading the
+saved tool calls again, which turned one baseline pass into a failure. The search path fix also became
+stricter after these runs.
 
 | Set | Baseline | Final | Shell commands refused |
 |---|---:|---:|---:|
-| `tune` | 22/24 | 23/24 | 0/34 -> 0/39 |
+| `tune` | 21/24 | 23/24 | 0/34 -> 0/39 |
 | `heldout` | 14/14 | 14/14 | 0/45 -> 0/43 |
 | `control` | 10/10 | 10/10 | 0/2 -> 0/2 |
 
 - `until-empty` went from 0/2 to 2/2. It is the only case that improved.
-- `dig-schedules` went from 2/2 to 1/2: one run read source four times and the grader wants five.
+- `dig-schedules` passed 1/2 on both sides: one run each read source four times and the grader wants five.
 - Haiku had no refused shell command on either side, so this round says nothing about the search path
   fix. Its regression test covers it, and the Astra runs below are where the failure showed up.
 - Two runs per case is too few to call the totals a real difference.

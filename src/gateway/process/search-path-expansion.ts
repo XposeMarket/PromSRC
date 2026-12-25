@@ -89,16 +89,28 @@ function expandBraces(text: string): string[] | null {
   }
 }
 
-/** Null when a folder is reached through a link, is blocked or cannot be resolved. */
-function listFolder(cwd: string, base: string, isBlocked: (target: string) => boolean): fs.Dirent[] | null {
-  const folder = path.resolve(cwd, base || '.');
+const isMissing = (error: any) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
+/** True unless the path stays below the folder without passing a link or a blocked place. A missing path is fine. */
+function leadsElsewhere(cwd: string, name: string, isBlocked: (target: string) => boolean): boolean {
+  const target = path.resolve(cwd, name || '.');
+  if (isBlocked(target)) return true;
   try {
-    const real = fs.realpathSync.native(folder);
-    const expected = path.join(fs.realpathSync.native(cwd), path.relative(path.resolve(cwd), folder));
-    if (path.relative(expected, real) || isBlocked(folder) || isBlocked(real)) return null;
-    return fs.readdirSync(folder, { withFileTypes: true });
-  } catch (error: any) {
-    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? [] : null;
+    const real = fs.realpathSync.native(target);
+    const expected = path.join(fs.realpathSync.native(cwd), path.relative(path.resolve(cwd), target));
+    return !!path.relative(expected, real) || isBlocked(real);
+  } catch (error) {
+    return !isMissing(error);
+  }
+}
+
+/** Null when the folder may not be listed. */
+function listFolder(cwd: string, base: string, isBlocked: (target: string) => boolean): fs.Dirent[] | null {
+  if (leadsElsewhere(cwd, base, isBlocked)) return null;
+  try {
+    return fs.readdirSync(path.resolve(cwd, base || '.'), { withFileTypes: true });
+  } catch (error) {
+    return isMissing(error) ? [] : null;
   }
 }
 
@@ -140,7 +152,7 @@ export function expandSearchPaths(command: string, cwd: string, isBlocked: (targ
   if (!commands) return command;
   if (!literal) {
     // $(...) and the & call operator can run anything, even inside double quotes.
-    if (/\$\(|(?<![>&])&(?!&)/.test(command.replace(/'[^']*'/g, "''"))) return command;
+    if (command.includes('$(') || /(?<![>&])&(?!&)/.test(command.replace(/'[^']*'/g, "''"))) return command;
     const keepsFolder = (words: Word[]) => {
       const [first, ...rest] = words[1]?.text === '=' && words[0].text.startsWith('$') ? words.slice(2) : words;
       return !first || KEEPS_FOLDER.test(first.text) || (!rest.length && /^(?:'[^']*'|"[^"]*"|\$\w+)$/.test(first.text));
@@ -171,7 +183,7 @@ export function expandSearchPaths(command: string, cwd: string, isBlocked: (targ
       // Nothing matched: keep the text, so rg still says which path is wrong.
       if (!paths.length) continue;
       // The permission checks saw the typed text, so a name they would refuse must not appear now.
-      if (!paths.every((name) => PLAIN_NAME.test(name) && !isBlocked(path.resolve(cwd, name)))) return command;
+      if (!paths.every((name) => PLAIN_NAME.test(name) && !leadsElsewhere(cwd, name, isBlocked))) return command;
       out = out.slice(0, start) + paths.map(asArgument).join(' ') + out.slice(end);
     }
   }

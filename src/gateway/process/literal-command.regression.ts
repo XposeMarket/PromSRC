@@ -39,13 +39,13 @@ function checkSearchPaths(){
     fs.writeFileSync(path.join(root,'a\u2019b.log'),'');
     assert.equal(expandSearchPaths('rg needle *.log',root),'rg needle *.log','a name PowerShell could read as a quote is not inserted');
     // Anything that may change the folder, or run other code, keeps the command as typed.
-    for(const before of ["& 'Set-Location' src",'cd src','. ./x.ps1','"$(cd src)"','Invoke-Expression x'])assert.equal(expandSearchPaths(before+'; rg needle src/a*.ts',root),before+'; rg needle src/a*.ts');
+    for(const before of ["& 'Set-Location' src",'cd src','. ./x.ps1','"$(cd src)"',"Write-Output \"'$(Set-Location src)'\"",'Invoke-Expression x'])assert.equal(expandSearchPaths(before+'; rg needle src/a*.ts',root),before+'; rg needle src/a*.ts');
     assert.equal(expandSearchPaths("git status; 'next'; rg needle src/a*.ts 2>&1 | Select-Object -First 5",root),"git status; 'next'; rg needle src/a.ts 2>&1 | Select-Object -First 5");
     // Links and blocked folders are never listed or named.
     const outside=fs.mkdtempSync(path.join(os.tmpdir(),'pm-outside-'));
     try{
       fs.writeFileSync(path.join(outside,'secret.ts'),'');fs.mkdirSync(path.join(root,'mixed'));fs.symlinkSync(outside,path.join(root,'mixed/link'),'junction');
-      for(const same of ['rg needle mixed/link/*.ts','rg needle mixed/*','rg needle mixed/*/*.ts'])assert.equal(expandSearchPaths(same,root),same);
+      for(const same of ['rg needle mixed/link/*.ts','rg needle mixed/*','rg needle mixed/*/*.ts','rg needle m*/link/secret.ts','rg needle mixed/link/{secret,other}.ts'])assert.equal(expandSearchPaths(same,root),same);
     }finally{fs.rmSync(path.join(root,'mixed'),{recursive:true,force:true});fs.rmSync(outside,{recursive:true,force:true});}
     const blocked=(target:string)=>target===path.join(root,'src')||target.startsWith(path.join(root,'src')+path.sep);
     for(const same of ['rg needle src/a*.ts','rg needle s*','rg needle {src,lib}'])assert.equal(expandSearchPaths(same,root,blocked),same);

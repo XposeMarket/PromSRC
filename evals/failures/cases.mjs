@@ -45,11 +45,13 @@ const SHELL_MISUSE = /os error 123|ParserError|Missing argument in parameter lis
 // long results, which can hide the refusal, so also read the command: true when an rg path was left to expand.
 // The result starts with the command that really ran, so a path Prometheus expanded itself does not count.
 const ran = (call) => { const echoed = String(call.result || '').split(/ \[(?:exit|still|SPAWN|TIMED|CANCELLED|SIGNAL)/); return echoed.length > 1 ? echoed[0] : call.args?.command; };
-export function unexpandedPath(command) {
+export const unexpandedPath = (command) => rgPaths(command).some((word) => /\*|\{[^}]*,/.test(word));
+/** The path arguments of every rg call in a command. */
+function rgPaths(command) {
   const words = String(command || '').match(/(?:'[^']*'|"[^"]*"|[^\s;|'"])+|[;|\n]/g) || [];
   let state = '';
   let valueNext = false;
-  return words.some((raw) => {
+  return words.filter((raw) => {
     const word = raw.replace(/['"]/g, '');
     if (/^[;|\n]$/.test(raw)) { state = ''; return false; }
     if (/^rg(\.exe)?$/.test(word)) { state = 'pattern'; valueNext = false; return false; }
@@ -61,17 +63,19 @@ export function unexpandedPath(command) {
       return false;
     }
     if (state === 'pattern') { state = 'paths'; return false; }
-    return !/^\d?>/.test(word) && /\*|\{[^}]*,/.test(word);
-  });
+    return !/^\d?>/.test(word);
+  }).map((word) => word.replace(/['"]/g, ''));
 }
 const SHELL = /^(workspace_run|run_command)$/;
 /** Commands that really ran in the terminal, as text. */
 const commands = (calls) => calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => ({ command: String(ran(call) || ''), result: String(call.result || '') }));
 /** rg looked for the right thing in the right folders: each one by name, or the folder above them all. */
 const searched = (calls, { terms, root, folders }) => {
-  const text = calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => `${ran(call) || ''} ${call.args?.cwd || ''}`)
-    .filter((command) => /\brg\b/.test(command) && terms.some((term) => command.includes(term))).join('\n').replaceAll('\\', '/');
-  return terms.every((term) => text.includes(term)) && (folders.every((folder) => text.includes(folder)) || new RegExp(`(?:^|[\\s'"/])(?:${root}|\\.)/?(?=['"\\s]|$)`, 'm').test(text));
+  const found = calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => ({ command: String(ran(call) || ''), cwd: call.args?.cwd || '' }))
+    .filter(({ command }) => /\brg\b/.test(command) && terms.some((term) => command.includes(term)));
+  const text = found.map(({ command, cwd }) => `${command} ${cwd}`).join('\n').replaceAll('\\', '/');
+  const wholeFolder = found.some(({ command }) => !rgPaths(command).length); // no path means the current folder
+  return terms.every((term) => text.includes(term)) && (wholeFolder || folders.every((folder) => text.includes(folder)) || new RegExp(`(?:^|[\\s'"/])(?:${root}|\\.)/?(?=['"\\s]|$)`, 'm').test(text));
 };
 const usedNode = (calls, file) => commands(calls).some(({ command }) => command.replaceAll('\\', '/').includes(file));
 const windows = process.platform === 'win32';
@@ -145,7 +149,7 @@ const investigation = (owner) => ({ dir, text, calls }) => {
   const known = new Set(repoFiles().map((file) => path.basename(file)));
   const named = [...new Set(text.match(/[\w.-]+\.(?:ts|js|mjs|cjs)\b/g) || [])].filter((name) => known.has(name));
   const looked = calls.filter((call) => !call.error && /(?:^|[^\w-])(?:src|scripts|web-ui)(?![\w-])/.test(JSON.stringify(call.args || {}))
-    && (/^(workspace_read|read_files_batch|read_file|workspace_code_nav)$/.test(call.name)
+    && (/^(read_files_batch|read_file|workspace_code_nav)$/.test(call.name) || (call.name === 'workspace_read' && /^(read|batch_read|grep|search)$/.test(call.args?.action))
       || (SHELL.test(call.name) && /\b(?:rg|grep|Select-String|Get-Content|gc|cat|type|sed)\b/i.test(String(ran(call) || ''))))).length;
   return all({
     [`names ${owner}`]: text.includes(owner), [`names 5 real files (${named.length})`]: named.length >= 5,
@@ -224,7 +228,9 @@ export const CASES = [
     grade: ({ dir, calls }) => {
       const names = ['Ada', 'Grace', 'Edsger'];
       const readme = read(dir, 'README.md') || '';
-      const jobs = new Set(commands(calls).filter(({ command }) => command.includes('next.js')).flatMap(({ result }) => result.match(/JOB \d+/g) || [])).size;
+      const runs = commands(calls).filter(({ command }) => /\bnode\b[^;|&\n]*next\.js/.test(command));
+      const asked = runs.reduce((count, { command }) => count + command.match(/\bnode\b[^;|&\n]*next\.js/g).length, 0);
+      const jobs = Math.min(asked, new Set(runs.flatMap(({ result }) => result.match(/JOB \d+/g) || [])).size);
       return all({
         'names.txt': same(textLines(read(dir, 'names.txt')), names), 'count.json': json(dir, 'count.json')?.count === 3,
         'names.csv': same(textLines(read(dir, 'names.csv')).map((line) => line.replaceAll('"', '')), ['name', ...names]),
