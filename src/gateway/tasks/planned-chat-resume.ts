@@ -11,6 +11,7 @@ export async function continuePlannedChat(id: string, runTurn?: typeof import('.
   if (!await waitForPlannedChatResume(id)) return { success: false, error: CHECKPOINT_STILL_SAVING };
   const row = getPlannedChatRunDetail(id);
   if (!row || !sessionExists(row.sessionId)) return { success: false, error: 'Original chat not found.' };
+  if (row.backgroundAgent) return { success: false, error: 'Background agents continue from the chat that started them.' };
   const sid = row.sessionId;
   if (collectNeedsYouItems().some(item => item.sessionId === sid)) return { success: false, error: 'Answer the pending request in the original chat before resuming.' };
   if (row.status !== 'paused' || resuming.has(sid) || listLiveRuntimes().some(r => r.kind === 'main_chat' && r.sessionId === sid)) return { success: false, error: 'This chat is already running or is not resumable.' };

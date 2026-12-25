@@ -66,6 +66,8 @@
     { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 3 },
     { "name": "Verify the in-app browser agent pointer survives navigating clicks and scrolls, page loads return composer focus, the skills pill matches the composer and the browser panel fills a hidden chat column (mocked, no browser)", "run": "node --test electron/browser-panel-polish.test.cjs", "seconds": 1 },
     { "name": "Verify #1116 prompt answers stay main-side: preload bridge sender/document checks, one grant, CDP attestation (mocked, no browser)", "run": "node --test electron/native-dialog-bridge-1116.test.cjs", "seconds": 3 },
+    { "name": "Verify opening at sign-in: quoted Windows entry, Task Manager off state, macOS approval, unsupported setups (mocked)", "run": "node --test electron/login-startup.test.cjs", "seconds": 3 },
+    { "name": "Verify the gateway side of opening at sign-in: headless, strict boolean, older desktop app, tool capability", "run": "npx tsx src/gateway/desktop-startup.regression.ts", "seconds": 5 },
     { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 1 },
 
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
@@ -114,7 +116,8 @@
         "npx tsx src/gateway/brain/brain-continuity.regression.ts",
         "npx tsx src/runtime/context-receipt-latency.regression.ts",
         "npx tsx src/gateway/context/commentary-context.regression.ts",
-        "npx tsx src/gateway/tasks/planned-chat-live-cards.regression.ts"
+        "npx tsx src/gateway/tasks/planned-chat-live-cards.regression.ts",
+        "npx tsx src/gateway/tasks/background-agent-plan-task.regression.ts"
       ],
       "seconds": 12
     },
@@ -317,6 +320,11 @@
       "seconds": 6
     },
     {
+      "name": "Verify durable facts are routed to the right file and profile writes report misplaced or oversized memory",
+      "run": "npx tsx src/gateway/memory/memory-routing.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify memory write integrity (file enum, one-line bullets, CRLF section writes)",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/memory-write-integrity.regression.ts",
       "seconds": 2
@@ -325,6 +333,11 @@
       "name": "Verify web_fetch batch (urls[]) routing in the capability executor",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/web-fetch-batch.regression.ts",
       "seconds": 1
+    },
+    {
+      "name": "Verify resumed team members keep their team",
+      "run": "npx tsx src/gateway/agents-runtime/team-member-context.regression.ts",
+      "seconds": 4
     },
     {
       "name": "Verify team reply routing and exported chat helpers",
