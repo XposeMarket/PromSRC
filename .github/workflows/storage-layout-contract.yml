@@ -69,7 +69,7 @@ jobs:
       - run: npm rebuild better-sqlite3 --ignore-scripts=false
       - name: Start the backend typecheck beside the regressions (its result is read at the end)
         run: |
-          (npx --no-install tsc --noEmit > "$RUNNER_TEMP/tsc.log" 2>&1; echo $? > "$RUNNER_TEMP/tsc.part"; mv "$RUNNER_TEMP/tsc.part" "$RUNNER_TEMP/tsc.code") &
+          (code=0; npx --no-install tsc --noEmit > "$RUNNER_TEMP/tsc.log" 2>&1 || code=$?; echo "$code" > "$RUNNER_TEMP/tsc.part"; mv "$RUNNER_TEMP/tsc.part" "$RUNNER_TEMP/tsc.code") &
       - name: Storage layout regression
         run: npx --no-install tsx src/runtime/storage-layout.regression.ts
       - name: Storage ownership regression
@@ -89,6 +89,7 @@ jobs:
       - name: Electron storage activation contract
         run: node scripts/test-storage-layout-electron-contract.mjs
       - name: Backend typecheck
+        timeout-minutes: 5
         run: |
           while [ ! -f "$RUNNER_TEMP/tsc.code" ]; do sleep 0.5; done
           cat "$RUNNER_TEMP/tsc.log"

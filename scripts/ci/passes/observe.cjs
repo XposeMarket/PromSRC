@@ -25,7 +25,7 @@ if (dir && !globalThis.__promObserve) {
     try {
       if (fd === null) fd = openSync(path.join(dir, `${process.pid}-${isMainThread ? 0 : threadId}-${Date.now()}.log`), 'a');
       writeSync(fd, `${line.replace(/[\r\n]/g, ' ')}\n`);
-    } catch { /* passes.mjs refuses to record when the end marker is missing */ }
+    } catch { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* still in use */ } /* an incomplete observation is no observation */ }
   };
   const abs = (p) => {
     try {
@@ -53,7 +53,7 @@ if (dir && !globalThis.__promObserve) {
     Object.defineProperty(hooked, 'name', { value: original.name, configurable: true });
     Object.defineProperty(hooked, 'length', { value: original.length, configurable: true });
     for (const key of Reflect.ownKeys(original)) if (!(key in hooked)) try { Object.defineProperty(hooked, key, Object.getOwnPropertyDescriptor(original, key)); } catch { /* keep going */ }
-    try { owner[name] = hooked; } catch { /* frozen: the file stays unobserved, the end marker still tells */ }
+    try { owner[name] = hooked; } catch { /* frozen: this one stays unobserved */ }
   };
   for (const [kind, names] of Object.entries({
     R: ['readFile', 'readFileSync', 'open', 'openSync', 'createReadStream', 'copyFile', 'copyFileSync'],

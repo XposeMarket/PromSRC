@@ -28,6 +28,7 @@ export function blobId(file, { raw = false } = {}) {
 }
 
 /** The checkout's current content: git's index for unchanged files, the disk for everything else. */
+const BUILD_SCRIPT = { backend: 'build:backend', 'web-ui': 'sync:web-ui' };
 export function snapshot(root) {
   root = path.resolve(root);
   const git = (...args) => execFileSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, windowsHide: true });
@@ -69,11 +70,14 @@ export function snapshot(root) {
   const names = (prefix) => cached(`N${prefix}`, () => sha([...files.keys()].filter((rel) => !prefix || rel.startsWith(`${prefix}/`)).sort().join('\n')));
   return {
     root, files, scripts, tree, names, packageName: pkg.name,
+    // What turns sources into a built output: the npm scripts that build it and every script that is not a test.
+    producer: (output) => cached(`P${output}`, () => sha(JSON.stringify([commandKey(`npm run ${BUILD_SCRIPT[output]}`, scripts), [...files].filter(([rel]) => /^scripts\//.test(rel) && !/^scripts\/(?:ci\/|test-)|\.regression\./.test(rel)).sort()]))),
     // Only what a fresh checkout has: a path git ignores is state left by an earlier run, so it is absent.
     file: (rel) => files.get(rel) ?? (children(rel) ? 'dir' : 'absent'),
     kind: (rel) => (files.has(rel) ? 'file' : children(rel) ? 'dir' : 'absent'),
     list: (rel) => cached(`D${rel}`, () => (children(rel) ? sha([...children(rel)].sort().join('\n')) : 'absent')),
-    env: sha(JSON.stringify([VERSION, process.version, process.platform, process.arch, process.env.ImageOS, files.get('package-lock.json'), files.get('tsconfig.json'), packageFields, tree('scripts/ci/passes'), files.get('scripts/ci/run-regressions.mjs'), files.get('.github/workflows/pr-regression.yml')])),
+    // Every package.json: node reads the nearest one inside its loader, unseen, to decide how a file loads.
+    env: sha(JSON.stringify([VERSION, [...files].filter(([rel]) => rel.endsWith('/package.json')).sort(), process.version, process.platform, process.arch, process.env.ImageOS, files.get('package-lock.json'), files.get('tsconfig.json'), packageFields, tree('scripts/ci/passes'), files.get('scripts/ci/run-regressions.mjs'), files.get('.github/workflows/pr-regression.yml')])),
   };
 }
 
@@ -116,7 +120,7 @@ function onlyNode(args) {
  * nobody rebuilt may have read an old one, so it says nothing about today's sources.
  */
 export function readObservation(dir, snap, { fresh = [] } = {}) {
-  const inputs = { F: new Set(), K: new Set(), D: new Set(), T: new Set(), O: new Set(), N: new Set() };
+  const inputs = { F: new Set(), K: new Set(), D: new Set(), T: new Set(), O: new Set(), N: new Set(), P: new Set() };
   const programs = [];
   let started = false;
   const rootKey = `${slash(snap.root).toLowerCase()}/`;
@@ -150,7 +154,7 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
     }
     if (kind === 'S') { const now = snap.kind(rel); if (now !== 'file') { inputs.K.add(rel); return true; } kind = 'R'; }
     const compiled = /^dist\/(.+?)(?:\.d)?\.(?:js|ts)(?:\.map)?$/.exec(rel);
-    if (/^dist(?:\/|$)/.test(rel)) { if (!fresh.includes('backend')) return false; inputs.F.add('scripts/build-backend.mjs'); }
+    if (/^dist(?:\/|$)/.test(rel)) { if (!fresh.includes('backend')) return false; inputs.P.add('backend'); }
     if (/^generated\/public-web-ui(?:\/|$)/.test(rel) && !fresh.includes('web-ui')) return false;
     if (compiled) {
       const source = ['.ts', '.tsx'].map((ext) => `src/${compiled[1]}${ext}`).find((file) => snap.files.has(file));
@@ -160,9 +164,10 @@ export function readObservation(dir, snap, { fresh = [] } = {}) {
     if (/^dist(?:\/|$)/.test(rel)) { inputs.T.add('src'); return true; }
     const generated = /^generated\/public-web-ui(?:\/(.*))?$/.exec(rel);
     if (generated) {
+      inputs.P.add('web-ui');
       const source = /^static\/(.+)$/.exec(generated[1] || '');
       if (source && snap.files.has(`web-ui/src/${source[1]}`)) inputs.F.add(`web-ui/src/${source[1]}`);
-      else for (const input of ['web-ui', 'scripts/prepare-public-build.js', 'scripts/build-web-ui-production.mjs', 'scripts/build-thinking-orb.mjs']) inputs.T.add(input);
+      else inputs.T.add('web-ui');
       return true;
     }
     if (kind === 'R') inputs.F.add(rel); else inputs[kind].add(rel);
@@ -210,10 +215,11 @@ function describe(inputs, snap) {
   for (const rel of [...inputs.D].sort()) out[`D${rel}`] = snap.list(rel);
   for (const rel of [...inputs.T].sort()) out[`T${rel}`] = snap.tree(rel);
   for (const rel of [...inputs.N].sort()) out[`N${rel}`] = snap.names(rel);
+  for (const output of [...inputs.P].sort()) out[`P${output}`] = snap.producer(output);
   for (const file of [...inputs.O].sort()) out[`O${file}`] = blobId(file);
   return out;
 }
-const current = (key, snap) => (key[0] === 'F' ? snap.file(key.slice(1)) : key[0] === 'K' ? snap.kind(key.slice(1)) : key[0] === 'D' ? snap.list(key.slice(1)) : key[0] === 'T' ? snap.tree(key.slice(1)) : key[0] === 'N' ? snap.names(key.slice(1)) : key[0] === 'O' ? blobId(key.slice(1)) : null);
+const current = (key, snap) => (key[0] === 'F' ? snap.file(key.slice(1)) : key[0] === 'K' ? snap.kind(key.slice(1)) : key[0] === 'D' ? snap.list(key.slice(1)) : key[0] === 'T' ? snap.tree(key.slice(1)) : key[0] === 'N' ? snap.names(key.slice(1)) : key[0] === 'P' ? snap.producer(key.slice(1)) : key[0] === 'O' ? blobId(key.slice(1)) : null);
 
 /** Environment that makes a command observable, and the directory its logs land in. */
 export function observedEnv(env = process.env) {
@@ -226,7 +232,8 @@ export function observedEnv(env = process.env) {
 const recordKey = (command, snap) => sha(commandKey(command, snap.scripts));
 // Outputs a shard builds before its regressions, and what decides them. One whose inputs changed is
 // built (which is also its check: the backend build is the full type-check) even if no regression needs it.
-const BUILD_INPUTS = { backend: ['src', 'scripts/build-backend.mjs'], 'web-ui': ['web-ui', 'scripts', 'generated'] };
+const BUILD_INPUTS = { backend: 'src', 'web-ui': 'web-ui' };
+const buildId = (output, snap) => `${snap.tree(BUILD_INPUTS[output])} ${snap.producer(output)}`;
 
 /** Collects passes while a suite runs. `write` saves them for the workflow to store from main. */
 export function recorder(root) {
@@ -239,7 +246,8 @@ export function recorder(root) {
       try {
         const result = await execute(observed.env);
         if (result.code === 0) {
-          const seen = readObservation(observed.dir, snap, { fresh: [...built, ...buildsItself(command, snap.scripts)] });
+          let seen = null;
+          try { seen = readObservation(observed.dir, snap, { fresh: [...built, ...buildsItself(command, snap.scripts)] }); } catch { /* incomplete: not recorded */ }
           const edited = seen && [...seen.inputs.F].some((rel) => { try { const file = path.join(snap.root, rel); return fs.statSync(file).mtimeMs > startedAt && blobId(file) !== snap.file(rel) && blobId(file, { raw: true }) !== snap.file(rel); } catch { return false; } });
           const inputs = seen && !edited ? describe(seen.inputs, snap) : {};
           if (Object.keys(inputs).length) passes[recordKey(command, snap)] = { command, seconds: (Date.now() - startedAt) / 1000, why: seen.why, inputs };
@@ -250,7 +258,7 @@ export function recorder(root) {
       }
     },
     write(file) {
-      const builds = Object.fromEntries(Object.entries(BUILD_INPUTS).map(([name, inputs]) => [name, inputs.map((rel) => snap.tree(rel))]));
+      const builds = Object.fromEntries(Object.keys(BUILD_INPUTS).map((output) => [output, buildId(output, snap)]));
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify({ at: Date.now(), env: snap.env, builds, passes }));
       return Object.keys(passes).length;
@@ -274,7 +282,7 @@ export function loadPasses(dir, root, { now = Date.now() } = {}) {
       snap ??= snapshot(root);
       if (record.env !== snap.env || !(now - record.at < MAX_AGE_MS) || !(record.at <= now + 3_600_000)) continue;
       for (const [key, pass] of Object.entries(record.passes)) passes.set(key, pass);
-      for (const [output, ids] of Object.entries(record.builds)) if (BUILD_INPUTS[output] && JSON.stringify(BUILD_INPUTS[output].map((rel) => snap.tree(rel))) === JSON.stringify(ids)) built.add(output);
+      for (const [output, id] of Object.entries(record.builds)) if (BUILD_INPUTS[output] && buildId(output, snap) === id) built.add(output);
     } catch { /* damaged: run its commands */ }
   }
   /** Why the command must run (the first input that changed), or null when it already passed. */
