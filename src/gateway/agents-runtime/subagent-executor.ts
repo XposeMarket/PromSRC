@@ -81,7 +81,7 @@ import '../scheduling/schedule-pattern';
 import '../session';
 import { browserVisionScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
 import '../desktop-tools';
-import { normalizeDesktopWrapperTool } from '../desktop-wrappers';
+import { bindSequenceApprovals, normalizeDesktopWrapperTool, runDesktopWindowSequence, type DesktopSequenceStep } from '../desktop-wrappers';
 import { isDesktopCancellationError } from '../desktop-cancellation';
 import '../delivery-router';
 import '../delivery-screenshot.js';
@@ -187,6 +187,8 @@ export interface ExecuteToolDeps {
   /** Cooperative interruption for long-running desktop waits, macros, capture,
    * and background-worker commands. */
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
+  /** Set only for one call dispatched by a desktop_window sequence. */
+  desktopSequence?: DesktopSequenceStep;
   /** Numeric/category-only runtime timing hook owned by the enclosing turn. */
   onPerformanceStage?: (
     stage: string,
@@ -579,6 +581,21 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   const desktopWrapper = normalizeDesktopWrapperTool(name, args);
   if (desktopWrapper) {
     if (desktopWrapper.error) return { name, args, result: desktopWrapper.error, error: true };
+    if (desktopWrapper.name === 'desktop_window_sequence') {
+      if (process.platform !== 'win32') {
+        const { getPlatformUnsupportedMessage } = require('../desktop/state') as typeof import('../desktop/state');
+        return { name, args, error: true, result: getPlatformUnsupportedMessage('desktop automation') };
+      }
+      const parent = deps.abortSignal;
+      const outcome = await runDesktopWindowSequence(desktopWrapper.args, (tool, input, signal, step) => {
+        const approvals = bindSequenceApprovals(step, signal, (event) => deps.broadcastWS?.(event),
+          (id) => { getApprovalQueue().resolve(id, false, 'sequence_cancelled'); });
+        return executeTool(tool, input, workspacePath, { ...deps, desktopSequence: step, broadcastWS: approvals.broadcastWS, abortSignal: {
+          signal, get aborted() { return signal.aborted || !!parent?.aborted || !!parent?.signal?.aborted; },
+        } }, sessionId).finally(approvals.dispose);
+      }, parent);
+      return { name, args, ...outcome };
+    }
     name = desktopWrapper.name;
     args = desktopWrapper.args;
   }
@@ -1223,7 +1240,8 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     });
 
     try {
-      if (activeTaskId) {
+      // A cancelled sequence rejects its own card; that must not mark the task running again.
+      if (activeTaskId && !(deps.desktopSequence && deps.abortSignal?.aborted)) {
         updateTaskStatus(activeTaskId, 'running', { pauseReason: undefined });
         appendJournal(activeTaskId, {
           type: approved ? 'resume' : 'status_push',
@@ -1257,6 +1275,15 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       };
     }
     }
+  }
+
+  // An approval can take minutes: re-check that the desktop call is still wanted and still valid.
+  if (name.startsWith('desktop_')) {
+    if (deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) {
+      return { name, args, result: 'ERROR: [DESKTOP_CANCELLED] Desktop operation was interrupted before execution.', error: true, data: { ok: false, code: 'DESKTOP_CANCELLED', retryable: true } };
+    }
+    const refusal = await deps.desktopSequence?.beforeInput?.();
+    if (refusal) return { name, args, result: `ERROR: ${refusal}`, error: true };
   }
 
   // Policy/approval and wrapper normalization above remain authoritative.
