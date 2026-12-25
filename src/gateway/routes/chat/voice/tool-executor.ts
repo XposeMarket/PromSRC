@@ -44,10 +44,10 @@ import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHist
 import { getMemoryIndexRefreshWorkerStatus, searchMemoryIndexAsync, readMemoryRecord } from '../../../memory-index/index';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
   listMainChatTimers,
   updateMainChatTimer,
 } from '../../../timers/timer-store';
+import { createMainChatTimer } from '../../../timers/timer-create';
 import {
   browserOpen,
   browserSnapshot,

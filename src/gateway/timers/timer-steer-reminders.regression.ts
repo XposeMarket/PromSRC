@@ -21,7 +21,7 @@ async function waitFor(test: () => boolean, what: string, timeoutMs = 3000): Pro
 }
 
 async function main(): Promise<void> {
-  const store = await import('./timer-store');
+  const store = { ...await import('./timer-store'), ...await import('./timer-create') };
   const { MainChatTimerRunner } = await import('./timer-runner');
   const registry = await import('../live-runtime-registry');
   const { buildChatSteerContextBlock } = await import('../routes/chat/voice/narrator');

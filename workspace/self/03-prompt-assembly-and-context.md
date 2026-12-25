@@ -11,6 +11,8 @@
 - Subagent profiles use dedicated `[SUBAGENT_SOUL]` and assignment/team context; they do not implicitly inherit main-user `[USER]`, `[MEMORY]`, `[BUSINESS]`, notes or main memory retrieval.
 - `[MODEL_CAPABILITIES]` is injected by chat orchestration from the resolved provider/model snapshot (e.g. vision flag/source); it is turn-specific and may differ after a model switch. Chat orchestration injects `[USAGE_AWARENESS provider=...]` through `formatUsageAwarenessForPrompt()` when a snapshot is available; this is conditional and best-effort.
 - Context budgeting is model-aware: `src/gateway/context/model-context.ts` resolves tokenizer/window/output/reasoning profile and budgets; compaction/recovery and turn continuity are separate lanes.
+- Anthropic keeps the assembled system instructions intact through cache formatting. If the provider rejects an oversized request, surface that error rather than silently removing owner rules or restart context.
+
 - Runtime prompt-manifest support (`src/runtime/prompt-manifest.ts`) fingerprints prompt systems/capabilities/segments for diagnostics; it is not the prompt builder.
 - Prompt strings and list-sized inventory details change often. See [generated/source-map](generated/source-map.md), [generated/tests](generated/tests.md), and the tracked source-copy hint `workspace/self/35-native-tool-category-prompt-signals.md`; verify all claims against live code.
 

@@ -63,6 +63,7 @@ import type { ToolResult } from '../../tool-builder';
 import {
   appendAndBroadcastTeamChat,
   getTeamChatTargetMetadata,
+  findMemberTaskToPause,
   inferTeamNoteContext,
   maybeStartTeamStatusTaskMirror,
 } from './team-agent-helpers';
@@ -684,10 +685,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
             deps.broadcastWS?.({ type: 'subagent_chat_message', agentId: fromAgentId, message: subagentChatMsg });
           } catch {}
           if (waitForReply) {
-            const pausedTaskSummary = listTaskSummaries({ status: ['running', 'queued'] })
-              .filter((t: any) => t.sessionId === sessionId)
-              .sort((a: any, b: any) => Number(b.startedAt || 0) - Number(a.startedAt || 0))[0];
-            const pausedTask = pausedTaskSummary ? loadTask(pausedTaskSummary.id) : null;
+            const pausedTask = findMemberTaskToPause(sessionId);
             if (pausedTask) {
               pausedTask.status = 'awaiting_user_input';
               pausedTask.pauseReason = 'awaiting_user_input';
@@ -709,7 +707,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
             name,
             args,
             result: waitForReply
-              ? `Message sent to manager of team "${team.name}". ${sessionId.startsWith('team_dispatch_') ? 'This task is paused waiting for their reply.' : 'They can answer in the team room.'}`
+              ? `Message sent to manager of team "${team.name}". ${/^(team_dispatch_|task_)/.test(sessionId) ? 'This task is paused waiting for their reply.' : 'They can answer in the team room.'}`
               : `Message sent to manager of team "${team.name}". They will see it on their next review cycle.`,
             error: false,
           };
@@ -785,10 +783,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         });
 
         if (waitForReply) {
-          const pausedTaskSummary = listTaskSummaries({ status: ['running', 'queued'] })
-            .filter((t: any) => t.sessionId === sessionId)
-            .sort((a: any, b: any) => Number(b.startedAt || 0) - Number(a.startedAt || 0))[0];
-          const pausedTask = pausedTaskSummary ? loadTask(pausedTaskSummary.id) : null;
+          const pausedTask = findMemberTaskToPause(sessionId);
           if (pausedTask) {
             pausedTask.status = 'awaiting_user_input';
             pausedTask.pauseReason = 'awaiting_user_input';

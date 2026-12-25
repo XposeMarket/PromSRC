@@ -414,7 +414,7 @@ export class OpenAICompatAdapter implements LLMProvider {
         ? recoverLocalToolCalls(contentToString(choice?.message?.content ?? ''), choice?.message?.tool_calls, options?.tools)
         : choice?.message?.tool_calls,
     };
-	    return { message, usage: parseUsage(data) };
+	    return { message, usage: parseUsage(data), ...(choice?.finish_reason === 'length' ? { stopReason: 'max_tokens' } : {}) };
 	  }
 
 	  private async streamChatCompletions(body: any, options?: ChatOptions): Promise<ChatResult> {
@@ -443,6 +443,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    let thinking = '';
 	    const toolCalls: any[] = [];
 	    let usage: ModelUsage | undefined;
+        let truncated = false;
 
 	    const ensureToolCall = (idx: number) => {
 	      if (!toolCalls[idx]) {
@@ -470,7 +471,8 @@ export class OpenAICompatAdapter implements LLMProvider {
 	          try {
 	            const event = JSON.parse(data);
 	            if (event.usage) usage = parseUsage(event);
-	            const delta = event.choices?.[0]?.delta || {};
+	            if (event.choices?.[0]?.finish_reason === 'length') truncated = true;
+                const delta = event.choices?.[0]?.delta || {};
 	            const textDelta = delta.content || '';
 	            if (textDelta) {
 	              content += textDelta;
@@ -546,7 +548,7 @@ export class OpenAICompatAdapter implements LLMProvider {
           ? recoverLocalToolCalls(content, normalizedToolCalls, options?.tools)
           : normalizedToolCalls.length > 0 ? normalizedToolCalls : undefined,
 	    };
-	    return { message, thinking: thinking || undefined, usage };
+	    return { message, thinking: thinking || undefined, usage, ...(truncated ? { stopReason: 'max_tokens' } : {}) };
 	  }
 
 	  private buildResponsesInput(messages: ChatMessage[], model = '', account = '', turnUserOrdinal?: number): { instructions: string; input: any[] } {

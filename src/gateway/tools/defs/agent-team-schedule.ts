@@ -1341,6 +1341,21 @@ export function getAgentTeamScheduleTools(): any[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'startup_setting',
+        description: 'Read or change whether the Prometheus desktop app opens when the user signs in to the computer (after a restart). Change it only when the user asks.',
+        parameters: {
+          type: 'object',
+          required: ['action'],
+          properties: {
+            action: { type: 'string', enum: ['get', 'set'] },
+            enabled: { type: 'boolean', description: 'Required for set. true = open at sign-in.' },
+          },
+        },
+      },
+    },
 
     {
       type: 'function',
@@ -1518,14 +1533,14 @@ export function getAgentTeamScheduleTools(): any[] {
       function: {
         name: 'background_ops',
         description:
-          'Background agents. spawn starts a parallel agent (this turn cannot finalize until same-turn workers finish and their results are injected); steer guides a running worker; follow_up asks a completed worker another question in its existing conversation (same parent chat; use the returned new execution ID for wait/status); wait pauses this turn until the waited agents finish or wait_ms elapses (returns early on completion); status/progress check state; join is system-only.',
+          'Background agents. spawn starts a parallel agent (this turn cannot finalize until same-turn workers finish and their results are injected); steer guides a running worker; stop requests cancellation (wait for stopRequested to clear); restart with message continues a failed or worker-stopped execution under a new ID, never an operator cancellation; silence alone does not mean a worker stopped; follow_up asks a completed worker another question in its existing conversation (same parent chat; use the returned new execution ID for wait/status); wait pauses this turn until the waited agents finish or wait_ms elapses (returns early on completion); status/progress check state; join is system-only.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
             action: {
               type: 'string',
-              enum: ['spawn', 'follow_up', 'steer', 'status', 'progress', 'wait', 'join'],
+              enum: ['spawn', 'follow_up', 'steer', 'stop', 'restart', 'status', 'progress', 'wait', 'join'],
               description: 'Background operation to run.',
             },
             prompt: {
@@ -1538,11 +1553,11 @@ export function getAgentTeamScheduleTools(): any[] {
             },
             background_id: {
               type: 'string',
-              description: 'Background agent ID for follow_up/steer/status/progress/wait/join.',
+              description: 'Background agent ID for follow_up/steer/stop/restart/status/progress/wait/join.',
             },
             message: {
               type: 'string',
-              description: 'For follow_up: the new question or assignment. For steer: guidance for the active worker.',
+              description: 'For follow_up or restart: the new question or continuation instruction. For steer: guidance for the active worker.',
             },
             background_ids: {
               type: 'array',

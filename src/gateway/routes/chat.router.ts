@@ -317,10 +317,10 @@ import { getMemoryIndexRefreshWorkerStatus, searchMemoryIndexAsync, readMemoryRe
 import { getMemorySearchWorkerStatus } from '../memory-index/search-worker-client';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
   listMainChatTimers,
   updateMainChatTimer,
 } from '../timers/timer-store';
+import { createMainChatTimer } from '../timers/timer-create';
 
 const AGENT_TEAM_SCHEDULE_TOOL_DEF_CACHE = new Map<string, any>();
 

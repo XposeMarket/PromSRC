@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { getLocalDateStr } from './brain-state';
+import { SKILL_TOOL_NAMES } from '../skills-runtime/skill-tool-names';
 
 export interface SkillEpisodeToolResult {
   name: string;
@@ -115,27 +116,6 @@ const MUTATION_TOOL_NAMES = new Set([
   'skill_repair_metadata',
   'write_proposal',
   'memory_write',
-]);
-
-const SKILL_TOOL_NAMES = new Set([
-  'skill_list',
-  'skill_read',
-  'skill_inspect',
-  'skill_resource_list',
-  'skill_resource_read',
-  'skill_audit_all',
-  'skill_update_metadata',
-  'skill_repair_metadata',
-  'skill_manifest_write',
-  'skill_resource_write',
-  'skill_resource_delete',
-  'skill_create',
-  'skill_create_bundle',
-  'skill_import_bundle',
-  'skill_export_bundle',
-  'skill_update_from_source',
-  'skill_candidate_submit',
-  'skill_curator',
 ]);
 
 const VALIDATION_TOOL_RE = /(?:^|_)(?:validate|validation|verify|verification|test|tests|lint|check|qa|smoke|build)(?:_|$)/i;

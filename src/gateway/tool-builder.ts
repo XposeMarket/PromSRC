@@ -404,6 +404,7 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'system_diagnostics',
   'problem_reports',
+  'startup_setting',
   'gateway_restart',
 ]);
 
@@ -576,6 +577,7 @@ const SCHEMA_HIDDEN_COMPAT_TOOL_NAMES = new Set([
   'prom_repo_sync',
   'background_spawn',
   'background_follow_up',
+  'background_stop', 'background_restart',
   'background_steer',
   'background_status',
   'background_progress',
