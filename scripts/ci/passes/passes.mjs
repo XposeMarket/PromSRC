@@ -275,12 +275,17 @@ export function loadPasses(dir, root, { now = Date.now() } = {}) {
       for (const [output, ids] of Object.entries(record.builds)) if (BUILD_INPUTS[output] && JSON.stringify(BUILD_INPUTS[output].map((rel) => snap.tree(rel))) === JSON.stringify(ids)) built.add(output);
     } catch { /* damaged: run its commands */ }
   }
+  /** Why the command must run (the first input that changed), or null when it already passed. */
+  const reason = (command) => {
+    const pass = passes.size ? passes.get(recordKey(command, snap)) : null;
+    if (!pass || !Object.keys(pass.inputs).length) return 'no recorded pass';
+    const changed = Object.entries(pass.inputs).find(([key, id]) => current(key, snap) !== id);
+    return changed ? `${changed[0].slice(1) || 'any file'} changed` : null;
+  };
   return {
     size: passes.size,
-    passed(command) {
-      const pass = passes.size ? passes.get(recordKey(command, snap)) : null;
-      return pass && Object.keys(pass.inputs).length && Object.entries(pass.inputs).every(([key, id]) => current(key, snap) === id) ? pass : null;
-    },
+    passed: (command) => reason(command) === null,
+    reason,
     unchanged: (setup) => built.has(setup),
   };
 }

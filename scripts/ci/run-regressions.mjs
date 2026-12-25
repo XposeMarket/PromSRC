@@ -420,7 +420,7 @@ export async function main(argv) {
     const plan = withoutPassed(manifest, entries, passes);
     entries = plan.entries;
     always = plan.setups;
-    return { ...plan, size: passes.size };
+    return { ...plan, reasons: entries.map((entry) => `${entry.name}: ${entry.alone ? 'always runs' : passes.reason(entry.run[0])}`) };
   };
   if (args.shard) {
     const { index, count } = parseShard(args.shard);
@@ -438,7 +438,7 @@ export async function main(argv) {
     if (plan) {
       const line = `${plan.reused.length} of ${shard.entries.length} regressions already passed on main with identical inputs; ${entries.length} run here`;
       console.log(`${inActions() ? `::notice title=Reused passes ${label}::` : ''}${line}`);
-      console.log(plan.reused.map((name) => `  = ${name}`).join('\n'));
+      console.log([...plan.reused.map((name) => `  = ${name}`), ...plan.reasons.map((line) => `  > ${line}`)].join('\n'));
     }
     console.log(`Regression ${label}: ${entries.length} regressions, estimated ~${shard.estimatedSeconds}s${shard.setups.length ? ` (setups: ${shard.setups.join(', ')})` : ''}`);
   } else if (args.only) {
