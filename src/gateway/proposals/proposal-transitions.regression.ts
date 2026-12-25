@@ -105,6 +105,42 @@ async function run(): Promise<void> {
   markProposalRepairing(failed.id, 'late repair');
   assert.equal(statusOf(failed.id), 'failed', 'failed proposal cannot be reopened by repair');
 
+  // ── proposals whose work ended are closed, live ones are left alone ─────────
+  const { createTask, updateTaskStatus } = await import('../tasks/task-store.js');
+  const sweep: Record<string, string> = {};
+  // A record that exists but cannot be read is not a deleted task: its proposal stays open.
+  const unreadable = make();
+  approveProposal(unreadable.id);
+  const lockedTask = createTask({ title: 'locked', prompt: 'locked', sessionId: 'sweep_locked', channel: 'web', plan: [] } as any);
+  updateTaskStatus(lockedTask.id, 'running');
+  markProposalExecuting(unreadable.id, lockedTask.id);
+  const recordName = fs.readdirSync(root, { recursive: true }).map(String).find((file) => path.basename(file) === `${lockedTask.id}.json`);
+  assert.ok(recordName, 'task record found on disk');
+  const recordPath = path.join(root, recordName);
+  const record = fs.readFileSync(recordPath, 'utf8');
+  fs.writeFileSync(recordPath, record.slice(0, 40));
+  assert.equal(store.reconcileFinishedProposals(() => true, Date.now() + 2 * 3_600_000), 0, 'an unreadable task is not a deleted task');
+  assert.equal(statusOf(unreadable.id), 'executing');
+  fs.writeFileSync(recordPath, record);
+  for (const kind of ['running', 'paused', 'complete', 'failed', 'missing', 'unstarted', 'review']) {
+    const p = make();
+    approveProposal(p.id);
+    sweep[kind] = p.id;
+    if (kind === 'unstarted' || kind === 'review') continue;
+    const task = kind === 'missing' ? null : createTask({ title: kind, prompt: kind, sessionId: `sweep_${kind}`, channel: 'web', plan: [] } as any);
+    if (task) updateTaskStatus(task.id, kind as any, { finalSummary: `${kind} summary` });
+    markProposalExecuting(p.id, task?.id || 'task_gone');
+  }
+  const startsTask = (p: any) => p.id !== sweep.review;
+  assert.equal(store.reconcileFinishedProposals(startsTask), 0, 'fresh proposals are never swept');
+  assert.equal(store.reconcileFinishedProposals(startsTask, Date.now() + 2 * 3_600_000), 3);
+  assert.equal(statusOf(sweep.unstarted), 'approved', 'a recent approval may still start');
+  assert.equal(store.reconcileFinishedProposals(startsTask, Date.now() + 15 * 86_400_000), 1);
+  assert.deepEqual(Object.fromEntries(Object.entries(sweep).map(([kind, id]) => [kind, statusOf(id)])), {
+    running: 'executing', paused: 'executing', complete: 'executed', failed: 'failed', missing: 'failed', unstarted: 'failed', review: 'approved',
+  });
+  assert.equal(loadProposal(sweep.complete)?.executionResult, 'complete summary');
+
   // ── deny: revoke before start only ──────────────────────────────────────────
   const revoke = make();
   approveProposal(revoke.id);

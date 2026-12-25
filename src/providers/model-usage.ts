@@ -1,8 +1,8 @@
 import fs from 'fs';
 import { createHash } from 'crypto';
-import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedUsageTotalsSince, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage, scanUsageRange } from './model-usage-index';
+import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedSessionUsageSince, readIndexedUsageTotalsSince, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage, scanUsageRange } from './model-usage-index';
 import path from 'path';
-import type { UsageLifetimeTotal } from './model-usage-index';
+import type { SessionUsageCursor, UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
 import type { ChatMessage, ContentPart, ModelUsage } from './LLMProvider';
 import { estimateModelUsageCost, getPricingSnapshot, usageRowCostMicros } from './model-pricing';
@@ -590,6 +590,13 @@ export async function readModelUsageEvents(): Promise<ModelUsageEvent[]> {
 export async function readModelUsageEventsForSession(sessionId: string): Promise<ModelUsageEvent[]> {
   const wanted = String(sessionId || '').trim();
   return wanted ? readUsageOrEmpty(() => readIndexedSessionUsage(usageLogPath(), wanted), []) : [];
+}
+
+/** One session's rows after `cursor`; see readIndexedSessionUsageSince. */
+export async function readModelUsageEventsForSessionSince(sessionId: string, cursor?: SessionUsageCursor): ReturnType<typeof readIndexedSessionUsageSince> {
+  const wanted = String(sessionId || '').trim();
+  const none = { events: [], cursor: { generation: Symbol('no-ledger'), end: 0 }, fromStart: true };
+  return wanted ? readUsageOrEmpty(() => readIndexedSessionUsageSince(usageLogPath(), wanted, cursor), none) : none;
 }
 
 export async function readRecentModelUsageEvents(cutoff: number): Promise<ModelUsageEvent[]> {

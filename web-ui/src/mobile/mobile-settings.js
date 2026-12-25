@@ -1061,12 +1061,29 @@ async function renderIntegrations(content, page) {
       </div>
       <div id="pm-settings-live-status"></div>
     `, 'paperclip', 'pm-card-strong')}
-    ${card('MCP Servers', `<div class="pm-settings-list">${servers.map(s => `<div class="pm-settings-row">
+    ${card('MCP Servers', `<div class="pm-settings-list">${servers.map((s, i) => `<div class="pm-settings-row">
       <span><strong>${escapeHtml(s.name || s.id)}</strong><em>${escapeHtml(s.status || 'disconnected')} · ${escapeHtml(String(s.toolCount || 0))} tools</em></span>
-    </div>`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
+    </div>${field('Tool timeout (seconds)', input(`pm-mcp-timeout-${i}`, s.toolTimeoutSec ?? 120, 'type="number" min="1" max="3600" required'), 'Progress resets the timer.')}`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
     ${card('Extensions', `<div class="pm-settings-chip-row">${extensions.slice(0, 20).map(e => `<span class="pm-pill gray">${escapeHtml(e.name || e.id || e.title || 'Extension')}</span>`).join('') || '<span class="pm-card-body">No extensions found.</span>'}</div>`, 'spark')}
   `;
   wireToggles(page);
+  servers.forEach((server, i) => {
+    const control = page.querySelector(`#pm-mcp-timeout-${i}`);
+    control.addEventListener('change', async () => {
+      if (!control.reportValidity()) return;
+      control.disabled = true;
+      try {
+        const toolTimeoutSec = control.valueAsNumber;
+        const result = await mobileGatewayFetch('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: server.id, toolTimeoutSec }) });
+        if (!result.success) throw new Error(result.error || 'Could not save timeout');
+        server.toolTimeoutSec = toolTimeoutSec;
+        setSectionStatus(page, 'Tool timeout saved.', 'ok');
+      } catch (err) {
+        control.value = server.toolTimeoutSec ?? 120;
+        setSectionStatus(page, err.message, 'error');
+      } finally { control.disabled = false; }
+    });
+  });
   page.querySelector('#pm-generate-hooks')?.addEventListener('click', () => {
     const arr = new Uint8Array(24);
     crypto.getRandomValues(arr);
