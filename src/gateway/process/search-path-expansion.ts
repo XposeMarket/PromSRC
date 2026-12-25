@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { ARGV_SUFFIX } from './literal-command';
+import { ARGV_SUFFIX, literalNativeArgv } from './literal-command';
 
 // PowerShell hands `rg text src/*.ts` and `rg text src/{a,b}` to rg as typed. rg then refuses the
 // path, and with 2>$null that looks like "no matches". Bash would have expanded both, which is what
@@ -14,7 +14,9 @@ const VALUE_FLAGS = new Set(('after-context before-context color colors context 
   + 'type-add type-clear type-not').split(' ').map((name) => `--${name}`));
 const SHORT_VALUE_FLAG = /^-[a-zA-Z.0-9]*?([ABCEMTdefgjmrt])(.*)$/;
 const EXPANDABLE = /^[\w./\\@+=,{}*?-]+$/;
-const CHANGES_FOLDER = /(?:^|[\s;|&({])(?:cd|chdir|sl|pushd|popd|(?:Set|Push|Pop)-Location)(?![\w-])/i;
+// Any other statement could change the folder rg runs in, so its presence keeps the command as typed.
+const KEEPS_FOLDER = new RegExp('^(?:(?:rg|git)(?:\\.exe)?|select(?:-object|-string)?|measure(?:-object)?|sort(?:-object)?|group-object|out-(?:string|null|host)'
+  + '|write-(?:output|host)|echo|get-(?:content|childitem|item|location|date)|gc|gci|cat|ls|dir|pwd|test-path|format-(?:table|list)|convertto-json|head|tail|wc|%|foreach-object|where-object|\\d[\\d.]*)$', 'i'); // what is inside { } is checked as its own statement
 // Names go back into PowerShell text, so accept only characters that mean nothing inside single quotes.
 const PLAIN_NAME = /^[\p{L}\p{N}_ ./\\+=@~,()&-]+$/u;
 const MAX_PATHS = 200;
@@ -87,8 +89,21 @@ function expandBraces(text: string): string[] | null {
   }
 }
 
-/** Null when there are too many matches. */
-function expandWildcards(text: string, cwd: string): string[] | null {
+/** Null when a folder is reached through a link, is blocked or cannot be resolved. */
+function listFolder(cwd: string, base: string, isBlocked: (target: string) => boolean): fs.Dirent[] | null {
+  const folder = path.resolve(cwd, base || '.');
+  try {
+    const real = fs.realpathSync.native(folder);
+    const expected = path.join(fs.realpathSync.native(cwd), path.relative(path.resolve(cwd), folder));
+    if (path.relative(expected, real) || isBlocked(folder) || isBlocked(real)) return null;
+    return fs.readdirSync(folder, { withFileTypes: true });
+  } catch (error: any) {
+    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? [] : null;
+  }
+}
+
+/** Null when there are too many matches, or one of them leads somewhere else. */
+function expandWildcards(text: string, cwd: string, isBlocked: (target: string) => boolean): string[] | null {
   const parts = text.split(/([/\\])/); // name, separator, name, ...
   let found = [''];
   for (let i = 0; i < parts.length; i += 2) {
@@ -98,10 +113,12 @@ function expandWildcards(text: string, cwd: string): string[] | null {
     const pattern = new RegExp(`^${name.replace(/\*+/g, '*').replace(/[.+=@{}]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
     const next: string[] = [];
     for (const base of found) {
-      let entries: fs.Dirent[] = [];
-      try { entries = fs.readdirSync(path.resolve(cwd, base || '.'), { withFileTypes: true }); } catch { continue; }
+      const entries = listFolder(cwd, base, isBlocked);
+      if (!entries) return null;
       for (const entry of entries) {
-        if (!pattern.test(entry.name) || (!name.startsWith('.') && entry.name.startsWith('.')) || (separator && !entry.isDirectory())) continue;
+        if (!pattern.test(entry.name) || (!name.startsWith('.') && entry.name.startsWith('.'))) continue;
+        if (entry.isSymbolicLink()) return null; // rg follows a link it is given by name
+        if (separator && !entry.isDirectory()) continue;
         if (next.push(base + entry.name + separator) > MAX_PATHS) return null;
       }
     }
@@ -115,13 +132,21 @@ function asArgument(text: string): string {
   return /^[\w./\\+=-]+$/.test(plain) ? plain : `'${plain}'`;
 }
 
-export function expandSearchPaths(command: string, cwd: string): string {
+export function expandSearchPaths(command: string, cwd: string, isBlocked: (target: string) => boolean = () => false): string {
   if (!/\brg\b/i.test(command) || !/[*?{]/.test(command) || command.length > MAX_COMMAND) return command;
-  if (CHANGES_FOLDER.test(command)) return command; // another folder means another set of files
   // program + argv arrives with quotes this app added, so there they do not mean "keep as typed".
   const literal = command.endsWith(ARGV_SUFFIX);
   const commands = commandWords(command);
   if (!commands) return command;
+  if (!literal) {
+    // $(...) and the & call operator can run anything, even inside double quotes.
+    if (/\$\(|(?<![>&])&(?!&)/.test(command.replace(/'[^']*'/g, "''"))) return command;
+    const keepsFolder = (words: Word[]) => {
+      const [first, ...rest] = words[1]?.text === '=' && words[0].text.startsWith('$') ? words.slice(2) : words;
+      return !first || KEEPS_FOLDER.test(first.text) || (!rest.length && /^(?:'[^']*'|"[^"]*"|\$\w+)$/.test(first.text));
+    };
+    if (!commands.every(keepsFolder)) return command;
+  }
   let out = command;
   for (const statement of commands.reverse()) {
     const typed = statement[1]?.text === '=' ? statement.slice(2) : statement; // $hits = rg ...
@@ -140,19 +165,32 @@ export function expandSearchPaths(command: string, cwd: string): string {
       if (named.some((item) => !item || /^[/\\]|\.\./.test(item))) continue;
       const paths: string[] = [];
       for (const item of named) {
-        const matches = /[*?]/.test(item) ? expandWildcards(item, cwd) : [item];
+        const matches = /[*?]/.test(item) ? expandWildcards(item, cwd, isBlocked) : [item];
         if (!matches || paths.push(...matches) > MAX_PATHS) return command;
       }
       // Nothing matched: keep the text, so rg still says which path is wrong.
       if (!paths.length) continue;
-      if (!paths.every((name) => PLAIN_NAME.test(name))) return command;
+      // The permission checks saw the typed text, so a name they would refuse must not appear now.
+      if (!paths.every((name) => PLAIN_NAME.test(name) && !isBlocked(path.resolve(cwd, name)))) return command;
       out = out.slice(0, start) + paths.map(asArgument).join(' ') + out.slice(end);
     }
   }
-  return out.length > MAX_COMMAND ? command : out;
+  if (out.length > MAX_COMMAND) return command;
+  // The supervisor refuses a program + argv call it cannot read back, for example past its argument limit.
+  return literal && !literalNativeArgv(out.slice(0, -ARGV_SUFFIX.length)) ? command : out;
+}
+
+function blockedPathCheck(): (target: string) => boolean {
+  const { getConfig } = require('../../config/config') as typeof import('../../config/config');
+  const raw = (getConfig().getConfig() as any)?.tools?.permissions?.files?.blocked_paths;
+  const roots: string[] = (Array.isArray(raw) ? raw : []).map((item: unknown) => String(item || '').trim()).filter(Boolean).map((item: string) => path.resolve(item));
+  return (target) => roots.some((root) => {
+    const below = path.relative(root, target);
+    return !below || (below !== '..' && !below.startsWith(`..${path.sep}`) && !path.isAbsolute(below));
+  });
 }
 
 /** For the shells that do not expand rg's paths. Call it only after the permission checks. */
 export function expandSearchPathsForShell(command: string, cwd: string, shell: unknown): string {
-  return process.platform === 'win32' && (!shell || shell === 'auto' || shell === 'powershell') ? expandSearchPaths(command, cwd) : command;
+  return process.platform === 'win32' && (!shell || shell === 'auto' || shell === 'powershell') ? expandSearchPaths(command, cwd, blockedPathCheck()) : command;
 }

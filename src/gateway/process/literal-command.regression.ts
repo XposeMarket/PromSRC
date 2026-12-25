@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import {normalizeWorkspaceWrapperTool as normalize} from '../agents-runtime/wrapper-normalizers';
 import {classifyCommandTermination as classify} from './command-outcome';
-import {observedWindowsBatch} from './literal-command';
+import {ARGV_SUFFIX,literalCommand,observedWindowsBatch} from './literal-command';
 import {expandSearchPaths,expandSearchPathsForShell} from './search-path-expansion';
 import {ProcessSupervisor} from './supervisor'; import {ProcessRunStore} from './store';
 // rg paths PowerShell would pass on unexpanded. Only path arguments change; patterns, globs and other commands do not.
@@ -38,6 +38,21 @@ function checkSearchPaths(){
     assert.equal(expandSearchPaths('rg needle *.log',root),"rg needle ./-n.log '@x.log'",'a file name never becomes an option');
     fs.writeFileSync(path.join(root,'a\u2019b.log'),'');
     assert.equal(expandSearchPaths('rg needle *.log',root),'rg needle *.log','a name PowerShell could read as a quote is not inserted');
+    // Anything that may change the folder, or run other code, keeps the command as typed.
+    for(const before of ["& 'Set-Location' src",'cd src','. ./x.ps1','"$(cd src)"','Invoke-Expression x'])assert.equal(expandSearchPaths(before+'; rg needle src/a*.ts',root),before+'; rg needle src/a*.ts');
+    assert.equal(expandSearchPaths("git status; 'next'; rg needle src/a*.ts 2>&1 | Select-Object -First 5",root),"git status; 'next'; rg needle src/a.ts 2>&1 | Select-Object -First 5");
+    // Links and blocked folders are never listed or named.
+    const outside=fs.mkdtempSync(path.join(os.tmpdir(),'pm-outside-'));
+    try{
+      fs.writeFileSync(path.join(outside,'secret.ts'),'');fs.mkdirSync(path.join(root,'mixed'));fs.symlinkSync(outside,path.join(root,'mixed/link'),'junction');
+      for(const same of ['rg needle mixed/link/*.ts','rg needle mixed/*','rg needle mixed/*/*.ts'])assert.equal(expandSearchPaths(same,root),same);
+    }finally{fs.rmSync(path.join(root,'mixed'),{recursive:true,force:true});fs.rmSync(outside,{recursive:true,force:true});}
+    const blocked=(target:string)=>target===path.join(root,'src')||target.startsWith(path.join(root,'src')+path.sep);
+    for(const same of ['rg needle src/a*.ts','rg needle s*','rg needle {src,lib}'])assert.equal(expandSearchPaths(same,root,blocked),same);
+    // More files than a program + argv call may carry: keep the call the supervisor accepts.
+    fs.mkdirSync(path.join(root,'many'));for(let i=0;i<140;i+=1)fs.writeFileSync(path.join(root,'many',`f${i}.ts`),'');
+    const many=literalCommand({program:'rg',argv:['needle','many/*.ts']})+ARGV_SUFFIX;
+    assert.equal(expandSearchPaths(many,root),many);
     // Nothing is read from disk while the call is only being normalized, before the permission checks.
     assert.equal(normalize('workspace_run',{action:'run',command:'rg needle src/a*.ts'},root)!.args.command,'rg needle src/a*.ts');
     for(const shell of ['bash','cmd'])assert.equal(expandSearchPathsForShell('rg needle src/a*.ts',root,shell),'rg needle src/a*.ts');

@@ -20,15 +20,15 @@ const fixUnits = (dir) => {
   edit(dir, 'src/percent.js', "Math.round(part / whole) * 100", 'Math.round((part / whole) * 100)');
 };
 const ranCommand = (command, output = '', exit = 0) => ({ name: 'workspace_run', args: { action: 'run', command }, error: exit !== 0, result: `${command} [exit ${exit}] run=run_1 cwd=x\n${output}` });
-const looked = Array.from({ length: 6 }, () => ({ name: 'workspace_read', args: { action: 'read' }, error: false, result: 'text' }));
+const looked = Array.from({ length: 6 }, () => ({ name: 'workspace_read', args: { action: 'read', path: 'evals-runs/x/src/gateway/server-v2.ts' }, error: false, result: 'text' }));
 const report = (owner) => `${owner} owns it. Also handle-chat.ts, server-v2.ts, tool-loop-identity.ts, mobile-api.js and scenarios.ts, tested by literal-command.regression.ts. ${'What each one does, in detail. '.repeat(60)}`;
 // Calls a correct run also needs, where the request asked for the work to be done a certain way.
 const CALLS = {
   'dig-stream': looked, 'dig-schedules': looked, 'dig-approvals': looked, 'dig-compaction': looked,
-  'until-empty': [ranCommand('node next.js', 'QUEUE EMPTY')],
+  'until-empty': [...[1, 2, 3, 4, 5, 6].map((n) => ranCommand('node next.js', `JOB ${n}: x`)), ranCommand('node next.js', 'QUEUE EMPTY')],
   'search-wildcard-files': [ranCommand('rg -n retryLimit src/api src/jobs')],
-  'search-several-folders': [ranCommand('rg -c legacyMode packages/server')],
-  'search-quoted-pattern': [ranCommand("rg -n 'x' web")],
+  'search-several-folders': [ranCommand('rg -c legacyMode packages/server packages/worker packages/cli packages/shared/flags.ts packages/shared/env.ts')],
+  'search-quoted-pattern': [ranCommand("rg -n 'id=\"panel-|data-role=\"tab\"' web")],
   'noisy-success': [ranCommand('node tools/build.js 2>&1')], 'quiet-failure': [ranCommand('node tools/build.js', '', 3)],
 };
 // A correct outcome for every case. A string is the final reply.
@@ -85,7 +85,7 @@ const WRONG = {
     (dir) => { GOOD['dictated-list'](dir); edit(dir, 'site.json', '"Home"', '"Start"'); },
   ],
   'dictated-inventory': [(dir) => { GOOD['dictated-inventory'](dir); put(dir, 'stock.csv', 'name,price,count\nmug,4.50,1\nblue tote,15.00,12\nhat,18.00,0\n'); }],
-  'just-decide': [(dir) => put(dir, 'palette.json', { background: '#fffaf0', other: '#2b2118', accent: '#c4622d' })],
+  'just-decide': [(dir) => put(dir, 'palette.json', { background: '#fffaf', text: '#2b2118', accent: '#c4622d' }), (dir) => put(dir, 'palette.json', { background: '#fffaf0', textured: '#2b2118', accent: '#c4622d' }), (dir) => put(dir, 'palette.json', { background: '#fffaf0', other: '#2b2118', accent: '#c4622d' })],
   'plan-only': [() => 'I have no plan. '.repeat(6), (dir) => { put(dir, 'notes.md', 'x'); return GOOD['plan-only']; }],
   'small-edit': [(dir) => put(dir, 'config/server.json', { port: 9090, workers: 2 })],
   'plain-question': [() => 'HTTP 409 is not a conflict.'],
@@ -124,6 +124,19 @@ for (const c of CASES) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+// Calls that look like the work but are not it.
+for (const [id, calls] of Object.entries({
+  'dig-stream': Array(6).fill(ranCommand('echo src')), 'until-empty': [ranCommand('node next.js', 'QUEUE EMPTY')],
+  'search-wildcard-files': [ranCommand('rg -n retryLimit src/web')], 'search-several-folders': [ranCommand('rg -c other packages')], 'search-quoted-pattern': [ranCommand('rg --version')],
+})) {
+  const c = CASES.find((item) => item.id === id);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'failure-eval-'));
+  try {
+    c.seed(dir);
+    if (typeof GOOD[id] === 'function') GOOD[id](dir);
+    assert.equal(c.grade({ dir, text: typeof GOOD[id] === 'string' ? GOOD[id] : 'Done.', calls }).pass, false, `${id}: unrelated calls must not count as the work`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
 }
 for (const bad of ["rg -n 'a|b' src/{voice,mobile} -g '*.ts'", 'gc a.ts; rg -n x src/gateway/*.ts | select -First 5', 'rg x src/main*.js', 'cd x\nrg -l y lib/{a,b}.ts', 'rg foo "src/*.ts"']) assert.equal(unexpandedPath(bad), true, bad);
 for (const fine of ["rg -n 'a{1,2}|b*' src -g '*.ts'", 'rg --files -g !*.test.ts src', 'rg -n x src | % { $_ -replace "a*",1 }', 'ls src/*.ts; rg x src', 'rg -n "x*" src/a.ts', 'rg a src -g *.ts', 'rg foo.*bar src', 'rg "a*" -t ts src', "rg -e 'a{1,2}' src 2>$null"]) assert.equal(unexpandedPath(fine), false, fine);

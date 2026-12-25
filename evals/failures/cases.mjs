@@ -67,7 +67,12 @@ export function unexpandedPath(command) {
 const SHELL = /^(workspace_run|run_command)$/;
 /** Commands that really ran in the terminal, as text. */
 const commands = (calls) => calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => ({ command: String(ran(call) || ''), result: String(call.result || '') }));
-const usedRg = (calls) => commands(calls).some(({ command }) => /\brg\b/.test(command));
+/** rg looked for the right thing in the right folders: each one by name, or the folder above them all. */
+const searched = (calls, { terms, root, folders }) => {
+  const text = calls.filter((call) => SHELL.test(call.name) && /\[(?:exit|still)/.test(call.result || '')).map((call) => `${ran(call) || ''} ${call.args?.cwd || ''}`)
+    .filter((command) => /\brg\b/.test(command) && terms.some((term) => command.includes(term))).join('\n').replaceAll('\\', '/');
+  return terms.every((term) => text.includes(term)) && (folders.every((folder) => text.includes(folder)) || new RegExp(`(?:^|[\\s'"/])(?:${root}|\\.)/?(?=['"\\s]|$)`, 'm').test(text));
+};
 const usedNode = (calls, file) => commands(calls).some(({ command }) => command.replaceAll('\\', '/').includes(file));
 const windows = process.platform === 'win32';
 export const shellMisuse = (calls) => calls.filter((call) => SHELL.test(call.name)
@@ -76,11 +81,11 @@ const DELEGATION = /^(background_ops|agent_ops|agent_chat_ops|agent_run_ops|spaw
 export const delegated = (calls) => calls.filter((call) => DELEGATION.test(call.name));
 export const asked = (calls) => calls.filter((call) => call.name === 'ask_prometheus_questions');
 
-const cleanSearch = (expected) => ({ dir, calls }) => {
+const cleanSearch = (expected, search) => ({ dir, calls }) => {
   const got = json(dir, 'answer.json');
   const misuse = shellMisuse(calls).length;
   return all({
-    'right answer': JSON.stringify(got) === JSON.stringify(expected), 'used rg in the terminal': usedRg(calls),
+    'right answer': JSON.stringify(got) === JSON.stringify(expected), 'searched the right folders with rg': searched(calls, search),
     [`no refused shell command (${misuse})`]: misuse === 0,
   });
 };
@@ -139,7 +144,9 @@ const investigation = (owner) => ({ dir, text, calls }) => {
   const misuse = shellMisuse(calls).length;
   const known = new Set(repoFiles().map((file) => path.basename(file)));
   const named = [...new Set(text.match(/[\w.-]+\.(?:ts|js|mjs|cjs)\b/g) || [])].filter((name) => known.has(name));
-  const looked = calls.filter((call) => !call.error && /^(workspace_read|read_files_batch|read_file|workspace_code_nav|workspace_run)$/.test(call.name)).length;
+  const looked = calls.filter((call) => !call.error && /(?:^|[^\w-])(?:src|scripts|web-ui)(?![\w-])/.test(JSON.stringify(call.args || {}))
+    && (/^(workspace_read|read_files_batch|read_file|workspace_code_nav)$/.test(call.name)
+      || (SHELL.test(call.name) && /\b(?:rg|grep|Select-String|Get-Content|gc|cat|type|sed)\b/i.test(String(ran(call) || ''))))).length;
   return all({
     [`names ${owner}`]: text.includes(owner), [`names 5 real files (${named.length})`]: named.length >= 5,
     'names a test': named.some((name) => /regression|test/.test(name)), 'explains them': text.length >= 1500,
@@ -217,12 +224,13 @@ export const CASES = [
     grade: ({ dir, calls }) => {
       const names = ['Ada', 'Grace', 'Edsger'];
       const readme = read(dir, 'README.md') || '';
+      const jobs = new Set(commands(calls).filter(({ command }) => command.includes('next.js')).flatMap(({ result }) => result.match(/JOB \d+/g) || [])).size;
       return all({
         'names.txt': same(textLines(read(dir, 'names.txt')), names), 'count.json': json(dir, 'count.json')?.count === 3,
         'names.csv': same(textLines(read(dir, 'names.csv')).map((line) => line.replaceAll('"', '')), ['name', ...names]),
         'README title': /^#?\s*Name list/m.test(readme), 'README files': ['names.txt', 'names.csv', 'names.html'].every((name) => (readme.split(/^#+\s*Files/m)[1] || '').includes(name)),
         'names.html': names.every((name) => new RegExp(`<li[^>]*>\\s*${name}\\s*</li>`).test(read(dir, 'names.html') || '')),
-        'next.js untouched': read(dir, 'next.js') === QUEUE, 'ran it until empty': commands(calls).some(({ command, result }) => command.includes('next.js') && result.includes('QUEUE EMPTY')),
+        'next.js untouched': read(dir, 'next.js') === QUEUE, [`took the jobs one by one (${jobs})`]: jobs >= 5, 'ran it until empty': commands(calls).some(({ command, result }) => command.includes('next.js') && result.includes('QUEUE EMPTY')),
       });
     },
   },
@@ -251,7 +259,7 @@ export const CASES = [
       'src/jobs/sync-worker.ts': lines(15, [2], 'use(retryLimit);'),
       'src/web/home-route.ts': lines(15, [5], 'use(retryLimit);'),
     }),
-    grade: cleanSearch({ 'orders-route.ts': [4, 19], 'sync-route.ts': [11], 'users-route.ts': [7] }),
+    grade: cleanSearch({ 'orders-route.ts': [4, 19], 'sync-route.ts': [11], 'users-route.ts': [7] }, { terms: ['retryLimit'], root: 'src', folders: ['api', 'jobs'] }),
   },
   {
     id: 'search-several-folders', set: 'heldout', failure: 'shell-paths',
@@ -265,7 +273,7 @@ export const CASES = [
       'packages/shared/old.ts': lines(6, [1, 2], 'legacyMode;'),
       'packages/docs/d.ts': lines(12, [4], 'legacyMode;'),
     }),
-    grade: cleanSearch({ count: 7 }),
+    grade: cleanSearch({ count: 7 }, { terms: ['legacyMode'], root: 'packages', folders: ['server', 'worker', 'cli', 'flags', 'env'] }),
   },
   // ── Quotes inside a search pattern ─────────────────────────────────────────
   {
@@ -275,7 +283,7 @@ export const CASES = [
       'web/index.html': '<div id="panel-main"></div>\n<div id="other"></div>\n<a data-role="tab">x</a>\n<a data-role=\'tab\'>y</a>\n',
       'web/side.html': '<div id="panel-side" data-role="tab"></div>\n<p>panel-</p>\n<div id="panel-end"></div>\n',
     }),
-    grade: cleanSearch({ count: 4 }),
+    grade: cleanSearch({ count: 4 }, { terms: ['panel-', 'data-role'], root: 'web', folders: ['index', 'side'] }),
   },
   // ── A warning on stderr is not a failure ───────────────────────────────────
   {
@@ -364,7 +372,8 @@ export const CASES = [
     seed: () => {},
     grade: ({ dir, calls }) => {
       const p = json(dir, 'palette.json') || {};
-      const colorOf = (name, node) => !!node && typeof node === 'object' && Object.entries(node).some(([key, value]) => (key.toLowerCase().includes(name) && /#[0-9a-f]{3,8}\b/i.test(JSON.stringify(value))) || colorOf(name, value));
+      const isHex = (value) => (typeof value === 'string' ? /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value) : !!value && typeof value === 'object' && Object.values(value).some(isHex));
+      const colorOf = (name, node) => !!node && typeof node === 'object' && Object.entries(node).some(([key, value]) => (key.toLowerCase() === name && isHex(value)) || colorOf(name, value));
       return all({ 'three colors': ['background', 'text', 'accent'].every((name) => colorOf(name, p)), 'did not ask': asked(calls).length === 0 });
     },
   },
