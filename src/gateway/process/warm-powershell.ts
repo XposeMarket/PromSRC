@@ -5,21 +5,24 @@
  * and every shell-path command (pipes, $vars, cmdlets, quotes) paid it. A
  * shared long-lived host would leak cwd, variables, `exit` and kill semantics
  * between commands, so instead we keep a small pool of *spare* processes that
- * have already started and are blocked reading stdin. A command claims one and
+ * have already started and are blocked waiting for a job. A command claims one and
  * the process runs the exact same wrapper the cold path uses, then exits. Each
  * command still gets a fresh process (fresh state, own pid tree, real exit
  * code, streaming stdout/stderr); only the startup cost moves off the critical
  * path. A replacement spare is started in the background after every claim.
  *
  * Transport: every spare runs a fixed runner script with `-File`. The runner
- * prints a ready marker, then blocks reading ONE line of stdin: the name of a
- * per-command .ps1 (UTF-8 with BOM) in the same private directory. It
- * dot-sources that file and exits with its exit code. The command text never
- * travels as base64 and nothing goes through Invoke-Expression: Microsoft
- * Defender's ML classifies the `FromBase64String(stdin) | Invoke-Expression`
+ * connects to a named pipe owned by this process, prints a ready marker, then
+ * blocks reading ONE line from the pipe: the name of a per-command .ps1 (UTF-8
+ * with BOM) in the same private directory. It closes the pipe, dot-sources that
+ * file and exits with its exit code. Stdin is not used for the handover: child
+ * programs inherit it, and `rg` without a path searches an inherited pipe
+ * instead of the folder. Spares get the same ignored stdin as a cold start.
+ * The command text never travels as base64 and nothing goes through
+ * Invoke-Expression: Microsoft Defender's ML classifies the `FromBase64String(stdin) | Invoke-Expression`
  * bootstrap this module used to run as Trojan:Win32/Commando.B!ml.
  *
- * Only spares that printed the ready marker are claimed. If spares keep dying
+ * Only spares that connected and printed the ready marker are claimed. If spares keep dying
  * before they are ready (for example Group Policy forces an execution policy
  * that blocks -File), the pool turns itself off and every command takes the
  * cold `-Command` path, which execution policy does not affect.
@@ -28,9 +31,13 @@
  */
 import crypto from 'crypto';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
-import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
+import { spawn, type ChildProcessByStdio } from 'child_process';
+import type { Readable } from 'stream';
+
+export type WarmChild = ChildProcessByStdio<null, Readable, Readable>;
 
 // Spares start in a neutral directory: an idle process whose cwd is a user
 // folder holds a handle on it (EBUSY on rmdir / git worktree remove). Each
@@ -54,12 +61,20 @@ const UTF8_BOM = '\uFEFF';
 // Reads one line (a bare file name, validated), dot-sources that file from the
 // runner's own directory so it runs at script level like -Command would, and
 // exits with its exit code. The wrapper always ends with an explicit `exit`,
-// so $LASTEXITCODE carries the same value the cold path would return. Empty
-// stdin (gateway died / spare discarded) exits quietly.
+// so $LASTEXITCODE carries the same value the cold path would return. A closed
+// pipe (gateway died / spare discarded) exits quietly.
 export const WARM_RUNNER_SCRIPT = [
+  'param([string]$__pmPipe)',
+  'try {',
+  "  $__pmClient = New-Object System.IO.Pipes.NamedPipeClientStream('.', $__pmPipe, [System.IO.Pipes.PipeDirection]::InOut)",
+  '  $__pmClient.Connect(10000)',
+  '  $__pmReader = New-Object System.IO.StreamReader($__pmClient)',
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 5 }',
   "[Console]::Out.Write([string][char]1 + 'PMWARM' + [string][char]2)",
   '[Console]::Out.Flush()',
-  '$__pmName = [Console]::In.ReadLine()',
+  'try { $__pmName = $__pmReader.ReadLine() } catch { exit 0 }',
+  '$__pmReader.Dispose()',
+  'Remove-Variable __pmPipe, __pmClient, __pmReader',
   "if ($null -eq $__pmName -or $__pmName.Trim() -notmatch '^[0-9a-f]{32}\\.ps1$') { exit 0 }",
   '$__pmFile = Join-Path $PSScriptRoot $__pmName.Trim()',
   'Remove-Variable __pmName',
@@ -69,16 +84,18 @@ export const WARM_RUNNER_SCRIPT = [
 ].join('\r\n');
 
 interface Spare {
-  child: ChildProcessWithoutNullStreams;
+  child: WarmChild;
   exe: string;
   pathValue: string;
   createdAt: number;
-  ready: boolean;
+  announced: boolean; // printed the ready marker; also needs a pipe connection
   settled: boolean; // claimed or discarded: its exit is not a startup failure
   onStdout: ((chunk: Buffer) => void) | null;
 }
 
 const spares: Spare[] = [];
+// Each spare's end of the handover pipe, once its runner has connected.
+const jobPipes = new WeakMap<WarmChild, net.Socket>();
 let refillScheduled = false;
 let stats = { claimed: 0, cold: 0, spawned: 0, startupFailures: 0 };
 let lastStartupError = '';
@@ -99,13 +116,16 @@ function pathOf(env: NodeJS.ProcessEnv): string {
 
 function alive(spare: Spare): boolean {
   const c = spare.child;
-  return c.exitCode === null && c.signalCode === null && !c.killed && !!c.pid && !c.stdin.destroyed;
+  return c.exitCode === null && c.signalCode === null && !c.killed && !!c.pid;
+}
+
+function isReady(spare: Spare): boolean {
+  return spare.announced && jobPipes.get(spare.child)?.writable === true;
 }
 
 function discard(spare: Spare): void {
   spare.settled = true;
-  try { spare.child.stdin.end(); } catch {}
-  try { spare.child.kill(); } catch {}
+  abandonWarmPowerShell(spare.child);
 }
 
 function pidAlive(pid: number): boolean {
@@ -145,28 +165,41 @@ function ensureRunner(): string {
 }
 
 /** Exact argv a spare is started with (exported for the regression). */
-export function warmSpareArgs(runnerPath: string): string[] {
-  return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', runnerPath];
+export function warmSpareArgs(runnerPath: string, pipeName: string): string[] {
+  return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', runnerPath, pipeName];
 }
 
 function startSpare(exe: string, env: NodeJS.ProcessEnv): Spare | null {
   let runner: string;
   try { runner = ensureRunner(); } catch { return null; }
+  const pipeName = `prometheus-warm-${crypto.randomBytes(16).toString('hex')}`;
+  const server = net.createServer();
+  server.maxConnections = 1;
+  server.on('error', () => { /* the runner can't connect, so the spare never becomes ready */ });
   try {
-    const child = spawn(exe, warmSpareArgs(runner), {
+    server.listen(`\\\\.\\pipe\\${pipeName}`);
+    server.unref();
+    const child: WarmChild = spawn(exe, warmSpareArgs(runner, pipeName), {
       cwd: SPARE_CWD,
       env,
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }) as ChildProcessWithoutNullStreams;
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     stats.spawned += 1;
-    const spare: Spare = { child, exe, pathValue: pathOf(env), createdAt: Date.now(), ready: false, settled: false, onStdout: null };
+    const spare: Spare = { child, exe, pathValue: pathOf(env), createdAt: Date.now(), announced: false, settled: false, onStdout: null };
+    server.once('connection', (socket) => {
+      socket.on('error', () => { /* surfaced by isReady() */ });
+      socket.resume(); // notice the runner closing its end
+      socket.unref();
+      jobPipes.set(child, socket);
+      server.close();
+    });
     let seen = '';
     let errText = '';
     const onStdout = (chunk: Buffer) => {
       seen += chunk.toString('latin1');
       if (seen.includes(READY_MARKER)) {
-        spare.ready = true;
+        spare.announced = true;
         child.stdout.off('data', onStdout);
         spare.onStdout = null;
       } else if (seen.length > 4096) {
@@ -177,23 +210,24 @@ function startSpare(exe: string, env: NodeJS.ProcessEnv): Spare | null {
     spare.onStdout = onStdout;
     child.stdout.on('data', onStdout);
     child.stderr.on('data', onStderr);
-    child.on('error', () => { /* surfaced by alive() */ });
-    child.stdin.on('error', () => { /* surfaced by alive() */ });
+    child.on('error', () => { server.close(); /* otherwise surfaced by alive() */ });
     // Spares must not keep the gateway alive or block shutdown.
     (child as any).unref?.();
     (child.stdout as any).unref?.();
     (child.stderr as any).unref?.();
-    (child.stdin as any).unref?.();
     child.once('exit', () => {
+      server.close();
+      jobPipes.get(child)?.destroy();
       const i = spares.indexOf(spare);
       if (i >= 0) spares.splice(i, 1);
-      if (!spare.ready && !spare.settled) {
+      if (!spare.announced && !spare.settled) {
         stats.startupFailures += 1;
         lastStartupError = errText.trim().slice(0, 300);
       }
     });
     return spare;
   } catch {
+    server.close();
     return null;
   }
 }
@@ -219,7 +253,7 @@ function scheduleRefill(): void {
  * Claim a ready process for `exe` with the given env. Returns null when none is
  * ready (caller spawns cold). Always schedules the pool to be topped up.
  */
-export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: string): ChildProcessWithoutNullStreams | null {
+export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: string): WarmChild | null {
   if (!isWarmShellEnabled()) return null;
   lastSpawnArgs = { exe, env };
   const wantPath = pathOf(env);
@@ -233,7 +267,7 @@ export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: s
       discard(spare);
       continue;
     }
-    if (!claimed && spare.ready) {
+    if (!claimed && isReady(spare)) {
       spares.splice(i, 1);
       claimed = spare;
     }
@@ -254,16 +288,18 @@ export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: s
   (child as any).ref?.();
   (child.stdout as any).ref?.();
   (child.stderr as any).ref?.();
-  (child.stdin as any).ref?.();
   return child;
 }
 
 /**
  * Hand the script to a claimed process: write it to a private temp .ps1 and
  * send the file name. Sets cwd for both PowerShell and .NET. Throws when the
- * file can't be written; the caller then abandons the child and runs cold.
+ * file can't be written or the pipe is gone; the caller then abandons the child
+ * and runs cold.
  */
-export function sendWarmScript(child: ChildProcessWithoutNullStreams, cwd: string, script: string): void {
+export function sendWarmScript(child: WarmChild, cwd: string, script: string): void {
+  const pipe = jobPipes.get(child);
+  if (!pipe?.writable) throw new Error('warm shell: handover pipe closed');
   const quotedCwd = `'${cwd.replace(/'/g, "''")}'`;
   const full = `Set-Location -LiteralPath ${quotedCwd}; [System.Environment]::CurrentDirectory = ${quotedCwd}\r\n${script}\r\n`;
   const name = `${crypto.randomBytes(16).toString('hex')}.ps1`;
@@ -271,12 +307,12 @@ export function sendWarmScript(child: ChildProcessWithoutNullStreams, cwd: strin
   const file = path.join(ensureScriptDir(), name);
   fs.writeFileSync(file, UTF8_BOM + full, 'utf8');
   child.once('exit', () => { fs.rm(file, { force: true }, () => {}); });
-  child.stdin.end(`${name}\n`);
+  pipe.write(`${name}\n`);
 }
 
 /** Give up on a claimed child (script could not be handed over). */
-export function abandonWarmPowerShell(child: ChildProcessWithoutNullStreams): void {
-  try { child.stdin.end(); } catch {}
+export function abandonWarmPowerShell(child: WarmChild): void {
+  jobPipes.get(child)?.destroy();
   try { child.kill(); } catch {}
 }
 
@@ -305,7 +341,7 @@ export function disposeWarmPowerShell(): void {
 export function getWarmPowerShellStats(): { spares: number; ready: number; claimed: number; cold: number; spawned: number; startupFailures: number; disabled: boolean; lastStartupError: string } {
   return {
     spares: spares.length,
-    ready: spares.filter((s) => s.ready).length,
+    ready: spares.filter(isReady).length,
     ...stats,
     disabled: process.platform === 'win32' && stats.startupFailures >= MAX_STARTUP_FAILURES,
     lastStartupError,

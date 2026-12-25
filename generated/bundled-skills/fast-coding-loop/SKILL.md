@@ -40,11 +40,16 @@ rg -n "fnA|fnB|'event\.name'|CONST_X" src web-ui/src -g "*.ts" -g "*.js" | Selec
 - Add a regression test in the same batch when a test file exists.
 
 ## 4. Verify once
-One combined command; start it in the background if slow and do docs/notes/skills while it runs:
+After the edits are in, run independent checks as separate `workspace_run` calls in the same tool block, each with `parallel_safe:true` and its own `parallel_key`. Run at most 2 heavy ones (build, full typecheck, test suite) at a time:
 ```
-node --check changed.js; npx tsc --noEmit | Select-Object -Last 10; node scripts/test-x.mjs; npm run sync:web-ui; npm run check:web-ui; npm run build
+npx tsc --noEmit            # parallel_key: repo-tsc
+node scripts/test-x.mjs     # parallel_key: repo-test
 ```
-Wait once. Restart the gateway only after the build step prints exit 0.
+Chain steps in one command only when a later step needs an earlier one, and stop at the first failure (`&&` in bash/cmd):
+```
+npm run sync:web-ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run check:web-ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run build
+```
+Start slow ones in the background and do docs/notes/skills while they run. Wait once. Restart the gateway only after the build step prints exit 0.
 
 ## Delegating (background agents)
 Spawn only when the work is genuinely parallel or long. A brief must contain: exact files/dirs, the concrete questions, the output shape ("<= 15 bullets, file:line + cause + fix"), and read-only vs edit scope. Do not put a tool-call limit in the brief: agents use as many calls as the task needs. Never ask for a "full report with citations". Do useful foreground work while it runs instead of waiting in long blocks. For multi-lane implementation with worktrees see `background-coding-agent-lanes`.

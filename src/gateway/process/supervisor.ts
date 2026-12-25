@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { CommandTiming } from './command-timing';
-import { literalNativeArgv, needsCleanSearchStdin, observedWindowsBatch, ARGV_SUFFIX } from './literal-command';
+import { literalNativeArgv, observedWindowsBatch, ARGV_SUFFIX } from './literal-command';
 import fs from 'fs';
 import path from 'path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
@@ -591,17 +591,14 @@ export class ProcessSupervisor {
       return this.spawnPty(input, record, invocation, workspaceTracker);
     }
 
-    // Warm path: a pre-started powershell.exe is already blocked on stdin, so
-    // the ~400 ms startup is off the critical path. Same wrapper, fresh process
-    // per command. Only for runs that don't need stdin themselves.
+    // Warm path: a pre-started powershell.exe is already waiting for a job, so
+    // the ~400 ms startup is off the critical path. Same wrapper and same empty
+    // stdin as a cold start, fresh process per command. Only for runs that don't
+    // need stdin themselves.
     const wantsStdin = input.stdinMode === 'pipe' || input.input != null;
     const windowsPS = !directInvocation && invocation.shellKind === 'powershell' && process.platform === 'win32';
-    // A spare's bootstrap pipe is inherited even after EOF. An rg command with
-    // no path searches that pipe instead of cwd. For scripts, preserve the
-    // exact source (including intentional pipelines) and use ignored stdin.
-    const useSpare = windowsPS && !wantsStdin && !needsCleanSearchStdin(command);
     timing.launching();
-    let warmChild = useSpare
+    let warmChild = windowsPS && !wantsStdin
       ? claimWarmPowerShell(invocation.shell, commandEnv, cwd)
       : null;
     if (warmChild) {
@@ -614,14 +611,14 @@ export class ProcessSupervisor {
         warmChild = null;
       }
     }
-    const child = warmChild || spawn(invocation.shell, invocation.args, {
+    const child = (warmChild || spawn(invocation.shell, invocation.args, {
       cwd,
       env: commandEnv,
       windowsHide: true,
       // POSIX: lead a new process group so cancel/timeout can stop the whole tree.
       detached: process.platform !== 'win32',
       stdio: [wantsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    }) as ChildProcessWithoutNullStreams;
+    })) as ChildProcessWithoutNullStreams;
 
     const stdoutCapture = new BoundedOutputCapture();
     const stderrCapture = new BoundedOutputCapture();

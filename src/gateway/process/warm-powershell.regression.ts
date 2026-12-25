@@ -5,7 +5,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { ProcessSupervisor } from './supervisor';
+import { ProcessSupervisor, resolveCommandEnv } from './supervisor';
 import { ProcessRunStore } from './store';
 import {
   WARM_RUNNER_SCRIPT,
@@ -43,9 +43,15 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   process.env.PROMETHEUS_DISABLE_WARM_SHELL = '1';
   const cold: number[] = [];
   for (let i = 0; i < 3; i += 1) cold.push((await run('$x = 1; "cold $x" | Select-Object -First 1')).ms);
+  // What a program started by the command sees on stdin. rg searches an inherited
+  // pipe instead of the folder, so a spare must look exactly like a cold start.
+  fs.writeFileSync(path.join(cwdA, 'stdin-probe.js'), "const s = require('fs').fstatSync(0); process.stdin.on('data', () => {}).on('end', () => console.log('pipe=' + s.isFIFO() + ' file=' + s.isFile() + ' eof'));");
+  const stdinProbe = '$x = 1; node stdin-probe.js';
+  const coldStdin = (await run(stdinProbe, { timeoutMs: 15000 })).exit.stdout;
+  assert.equal(coldStdin, 'pipe=false file=false eof');
   delete process.env.PROMETHEUS_DISABLE_WARM_SHELL;
 
-  prewarmPowerShell('powershell.exe', process.env, cwdA);
+  prewarmPowerShell('powershell.exe', resolveCommandEnv(), cwdA);
   for (let i = 0; i < 40 && getWarmPowerShellStats().ready < 1; i += 1) await sleep(150);
   assert(getWarmPowerShellStats().ready >= 1, `prewarm should create ready spares: ${JSON.stringify(getWarmPowerShellStats())}`);
 
@@ -53,12 +59,16 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   // bootstrap. Spares now run a fixed runner file with -File; no decode-and-run anywhere.
   const dir = getWarmScriptDirForTest();
   assert(dir && fs.existsSync(path.join(dir, 'runner.ps1')), 'runner.ps1 should exist in the private dir');
-  const argLine = warmSpareArgs(path.join(dir!, 'runner.ps1')).join(' ');
+  const argLine = warmSpareArgs(path.join(dir!, 'runner.ps1'), 'pipe-name').join(' ');
   assert(argLine.includes('-File'), argLine);
   for (const bad of [/invoke-expression/i, /frombase64string/i, /encodedcommand/i, /\biex\b/i, /-Command/]) {
     assert(!bad.test(argLine), `spare argv must not match ${bad}: ${argLine}`);
     assert(!bad.test(WARM_RUNNER_SCRIPT), `runner must not match ${bad}`);
   }
+
+  const claimedAtStart = getWarmPowerShellStats().claimed;
+  assert.equal((await run(stdinProbe, { timeoutMs: 15000 })).exit.stdout, coldStdin, 'warm stdin must match a cold start');
+  assert.equal(getWarmPowerShellStats().claimed, claimedAtStart + 1, 'stdin probe should use a warm spare');
 
   // Output, pipelines and variables.
   let r = await run('$n = 2 + 3; "sum=$n" | Select-Object -First 1');
