@@ -33,7 +33,8 @@ try {
   fs.mkdirSync(root);
   git('init', '-q');
   put('.gitignore', 'dist/\nnode_modules/\n');
-  put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'node test/text.mjs' } }));
+  const pkg = { name: 'fixture', version: '1.0.0', type: 'module', scripts: { t: 'node test/text.mjs', pack: 'npm pack --dry-run' } };
+  put('package.json', JSON.stringify(pkg));
   put('package-lock.json', '{}');
   put('tsconfig.json', '{}');
   put('src/a.ts', 'safe');
@@ -52,6 +53,8 @@ try {
   put('test/shell.mjs', `import { execSync } from 'node:child_process'; execSync(process.platform === 'win32' ? 'type docs\\\\x.md' : 'cat docs/x.md');`);
   put('test/dist.mjs', "import fs from 'node:fs'; fs.readFileSync('dist/a.js');");
   put('test/edits.mjs', "import fs from 'node:fs'; fs.readFileSync('src/b.ts'); await new Promise((done) => setTimeout(done, 200)); fs.writeFileSync('src/b.ts', `edited ${Date.now()}`);");
+  // What test-embed-consumer.mjs does: a copy installed elsewhere, read there.
+  put('test/installed.mjs', "import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x-')); const at = path.join(dir, 'node_modules/fixture/src'); fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, 'a.ts'), 'safe'); fs.readFileSync(path.join(at, 'a.ts')); fs.rmSync(dir, { recursive: true });");
   put('dist/a.js', 'safe');
   git('add', '-A');
   git('commit', '-qm', 'x');
@@ -68,10 +71,12 @@ try {
     ['node test/worker.mjs', 'a file read only by a worker', () => put('src/a.ts', 'broken')],
     ['node test/git.mjs', 'anything, after a git call', () => put('docs/x.md', 'y')],
     ['node test/shell.mjs', 'anything, after a shell tool', () => put('docs/x.md', 'y')],
-    ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'exit 1' } }))],
+    ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ ...pkg, scripts: { t: 'exit 1' } }))],
     ['node test/dist.mjs', 'the source behind build output', () => put('src/a.ts', 'broken'), { built: ['backend'] }],
+    ['node test/installed.mjs', 'the source of an installed copy', () => put('src/a.ts', 'broken')],
+    ['npm run pack', 'the names npm packs', () => put('src/new.ts', '')],
     ['node test/text.mjs', 'the lockfile', () => put('package-lock.json', '{"a":1}')],
-    ['node test/text.mjs', 'a dependency in package.json', () => put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'node test/text.mjs' }, dependencies: { a: '1' } }))],
+    ['node test/text.mjs', 'a dependency in package.json', () => put('package.json', JSON.stringify({ ...pkg, dependencies: { a: '1' } }))],
     ['node test/text.mjs', 'the TypeScript settings', () => put('tsconfig.json', '{"a":1}')],
     ['node test/text.mjs', 'the runner', () => put('scripts/ci/run-regressions.mjs', '2')],
     ['node test/text.mjs', 'the workflow', () => put('.github/workflows/pr-regression.yml', '2')],
@@ -90,6 +95,10 @@ try {
   await record('node test/text.mjs');
   put('src/b.ts', 'unrelated');
   assert.ok(skips('node test/text.mjs'));
+  restore();
+  await record('npm run pack');
+  put('src/b.ts', 'npm pack copies bytes; it does not judge them');
+  assert.ok(skips('npm run pack'));
   restore();
   ok('an unrelated edit does not');
 
