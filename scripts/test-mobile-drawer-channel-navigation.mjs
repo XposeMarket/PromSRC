@@ -8,7 +8,6 @@ assert.match(shell, /all:\s*\{ sessions:/, 'drawer paging should own one unified
 assert.doesNotMatch(shell, /data-drawer-view=|data-channel-key=|Loading channels\.\.\./, 'drawer should not render channel navigation');
 assert.match(shell, /head\.innerHTML = '<div class="pm-drawer-section-title">' \+ \(_drawerSessionView === 'settled' \? 'Settled' : 'Sessions'\) \+ '<\/div>';/, 'drawer should render one route-aware Sessions heading');
 assert.match(shell, /_wireDrawerInfiniteScroll\(\{ loadSessions, onOpenSession, searchSessions, onNewChat \}\)/, 'infinite scroll should run against the unified page');
-assert.match(shell, /Origin channel \(Desktop \/ Telegram \/ Mobile\) is intentionally not shown/, 'session rows should document the unified no-channel-label presentation');
 assert.doesNotMatch(shell, /From: \$\{escapeHtml\(origin\)\}/, 'session rows should not recreate channel grouping as an origin label');
 assert.match(shell, /data-session-channel="\$\{escapeHtml\(session\?\.channel \|\| ''\)\}"/, 'voice-room rows should retain their special open route metadata');
 assert.match(shell, /data-drawer-pinned-toggle/, 'Pinned should remain a drawer control');

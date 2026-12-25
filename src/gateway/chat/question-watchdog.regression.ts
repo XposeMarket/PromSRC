@@ -18,7 +18,7 @@ function loadFunction(file: string, name: string, globals: Record<string, any>) 
 }
 const start = 1_000_000;
 const now = start + 7 * 60 * 60_000;
-function scenario(options: { status?: string; expiresAt?: number; liveWaiter?: boolean; sessionId?: string; createdAt?: number; waits?: any[]; abortRequestedAt?: number; age?: number } = {}) {
+function scenario(options: { status?: string; expiresAt?: number; liveWaiter?: boolean; sessionId?: string; createdAt?: number; waits?: any[]; abortRequestedAt?: number; age?: number; approval?: 'waiting' | 'orphaned' } = {}) {
   const aborted: string[] = [];
   const stream = { active: true, runtimeId: 'runtime', sessionId: 'session', startedAt: options.age ? now - options.age : start, lastSemanticProgressAt: start, lastSemanticEvent: 'tool_call', blockingWaits: options.waits ?? [{ name: 'ask_prometheus_questions', startedAt: start }] };
   const card = { id: 'card', sessionId: options.sessionId ?? 'session', status: options.status ?? 'pending', createdAt: new Date(options.createdAt ?? start + 10).toISOString(), expiresAt: options.expiresAt ?? start + 24 * 60 * 60_000 };
@@ -27,6 +27,7 @@ function scenario(options: { status?: string; expiresAt?: number; liveWaiter?: b
     pruneMainChatStreams() {}, mainChatStreams: new Map([['session', stream]]),
     getLiveRuntime: () => ({ id: 'runtime', status: 'running', abortRequestedAt: options.abortRequestedAt }),
     listActiveBackgroundIdsForSession: () => [], listLiveRuntimes: () => [],
+    getApprovalQueue: () => ({ listPending: () => options.approval ? [{ id: 'approval', sessionId: 'session', status: 'pending', createdAt: new Date(start + 10).toISOString() }] : [], hasResolveCallback: () => options.approval === 'waiting' }),
     getPrometheusQuestionQueue: () => ({ listPending: () => [card], hasResolveCallback: () => options.liveWaiter !== false }),
     updateLiveRuntimeCheckpoint() {}, abortLiveRuntime: (_id: string, reason: string) => aborted.push(reason),
   });
@@ -40,6 +41,8 @@ for (const invalid of [{ status: 'answered' }, { status: 'cancelled' }, { expire
 }
 assert.deepEqual(scenario({ waits: [{ name: 'await_prometheus_question_response', startedAt: now - 1000, args: { question_id: 'card' } }] }), [], 'exact resumed question');
 assert.deepEqual(scenario({ waits: [{ name: 'request_browser_login', startedAt: start }] }), [], 'login is backed by a question card');
+assert.deepEqual(scenario({ waits: [], approval: 'waiting' }), [], 'a turn waiting on an approval card is not aborted');
+assert.deepEqual(scenario({ waits: [], approval: 'orphaned' }), ['max_age_exceeded'], 'an approval nothing waits on does not keep the turn alive');
 assert.deepEqual(scenario({ abortRequestedAt: now - 1 }), [], 'explicit abort branch is not suppressed');
 const provenance = loadFunction('src/gateway/routes/chat/pipeline/restart-continuity.ts', 'describeRestartProvenance', { Date });
 for (const reason of ['semantic_progress_stall', 'max_age_exceeded']) {
