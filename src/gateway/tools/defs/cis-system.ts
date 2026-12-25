@@ -882,7 +882,7 @@ export function getCisSystemTools(): any[] {
           'matching the quick restart flow offered by Telegram, mobile, and the /restart menu. ' +
           'For source code changes that require build/sync, use prom_apply_dev_changes instead. ' +
           'The new process boots with a hot-restart context so it knows what changed. ' +
-          'If other turns are active, the restart is QUEUED instead: it runs automatically once the gateway is quiet (new scheduled/heartbeat/brain/timer runs are held meanwhile) and this chat gets one automatic follow-up turn after the new gateway boots. ' +
+          'If other turns are active, the restart is QUEUED instead: it runs automatically once the gateway is quiet, or after a bounded wait if running turns can finish on the old process (new scheduled/heartbeat/brain/timer runs are held meanwhile), and this chat gets one automatic follow-up turn after the new gateway boots. ' +
           'Never set timers or poll to retry a restart; end your turn after queuing. action:"status" shows the queued restart, action:"cancel" cancels it. ' +
           'WARNING: An immediate restart kills the current process. Only call this as your LAST action.',
         parameters: {

@@ -822,7 +822,6 @@ const mainChatTimerRunner = new MainChatTimerRunner({
     ));
   },
 });
-if (!skipInPreview('main-chat-timers')) mainChatTimerRunner.start();
 if (!skipInPreview('gateway-restart-queue')) {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const lifecycleForRestartQueue = require('./lifecycle') as typeof import('./lifecycle');
@@ -830,12 +829,14 @@ if (!skipInPreview('gateway-restart-queue')) {
     listRuntimes: () => listLiveRuntimesForWake(),
     restart: (ctx) => lifecycleForRestartQueue.gracefulRestart(ctx),
     isHandoffDraining: () => lifecycleForRestartQueue.isGatewayHandoffDraining(),
+    canCarryRunningTurns: (ctx) => lifecycleForRestartQueue.restartKeepsRunningTurns(ctx),
     deliverContinuations: () => {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const queue = require('./runtime/gateway-restart-queue') as typeof import('./runtime/gateway-restart-queue');
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const boot = require('./boot') as typeof import('./boot');
-      queue.scheduleQueuedRestartContinuations(null, boot.queuedRestartContinuationDeps());
+      // With the restart context BOOT may not have read yet, so either order wakes each chat once.
+      queue.scheduleQueuedRestartContinuations(readRestartContext(), boot.queuedRestartContinuationDeps());
     },
   });
 }
@@ -1416,6 +1417,8 @@ async function startGatewayListeners(): Promise<void> {
   } catch (err: any) {
     console.warn('[gateway-handoff] Adoption failed:', err?.message || err);
   }
+  // Only now is it known which chats still have a turn on a previous gateway.
+  if (!shuttingDown && !skipInPreview('main-chat-timers')) mainChatTimerRunner.start();
   try {
     const atomCount = warmMemoryAtomSnapshot(getConfig().getWorkspacePath());
     console.log(`[memory-atoms] Preloaded ${atomCount} durable MEMORY.md atoms.`);
