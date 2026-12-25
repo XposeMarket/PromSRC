@@ -186,12 +186,14 @@ export function durableFrontier(sessionId: string) {
 }
 
 type ReplayTail = NonNullable<ReturnType<typeof getSession>['compactionTail']>;
-function snapshotSource(input: ContextCompactorRunInput, messages: unknown[], frontier = durableFrontier(input.sessionId)) {
+/** Demand compaction covers everything saved so far. A prepared summary covers only its frozen frontier. */
+function snapshotSource(input: ContextCompactorRunInput, messages: unknown[], baseMessageCount = getSession(input.sessionId).history.length) {
   const owner = getSession(input.sessionId);
-  const baseMessageCount = Math.min(frontier, durableFrontier(input.sessionId));
-  return { ...input, owner, baseMessageCount, packets: [...(owner.workingContextPackets || [])],
+  // A streaming checkpoint row keeps changing; it does not make the source stale.
+  const fixedCount = Math.min(baseMessageCount, durableFrontier(input.sessionId));
+  return { ...input, owner, baseMessageCount, fixedCount, packets: [...(owner.workingContextPackets || [])],
     recentWindow: structuredClone(input.recentWindow), messageCount: messages.length,
-    digest: fingerprint([owner.history.slice(0, baseMessageCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages]) };
+    digest: fingerprint([owner.history.slice(0, fixedCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages]) };
 }
 type Source = ReturnType<typeof snapshotSource>;
 type Candidate = Source & { summaryText: string; passCount: number };
@@ -199,7 +201,7 @@ export type TurnPreparation = BackgroundCompaction<Candidate>;
 function validSource(source: Source, messages: unknown[]) {
   const owner = getLoadedSession(source.sessionId);
   return owner === source.owner && !source.abortSignal?.aborted && source.digest === fingerprint([
-    owner.history.slice(0, source.baseMessageCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages.slice(0, source.messageCount),
+    owner.history.slice(0, source.fixedCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages.slice(0, source.messageCount),
   ]);
 }
 
@@ -512,10 +514,9 @@ export async function maybeRunMidWorkflowCompaction(input: {
         summary_max_words: summaryMaxWords,
       },
     };
-    const source = () => snapshotSource(request, input.messages, input.frontier);
     if (!shouldCompact) {
       if (background && !background.pending && enabled() && input.routeSnapshot && hasIdleWorker()) {
-        const frozen = source();
+        const frozen = snapshotSource(request, input.messages, Math.min(input.frontier ?? Infinity, durableFrontier(input.sessionId)));
         background.start(session, pool, projectedTokens, triggerTokens, input.abortSignal?.signal, async (signal, charge) => {
           if (signal.aborted || !hasIdleWorker()) return;
           return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge);
@@ -559,7 +560,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
     if (!candidate && !(joiningPreparation && background?.limited(pool))) {
       // A concurrent checkpoint owns its new summary; never overwrite it with an older prompt.
       if (session.latestContextSummary !== originalSummary) return skip();
-      candidate = await prepareCompactionCandidate(source());
+      candidate = await prepareCompactionCandidate(snapshotSource(request, input.messages));
     }
     const staged = candidate ? stage(candidate.summaryText, tail) : [];
     if (!candidate || input.abortSignal?.aborted || !validSource(candidate, input.messages)) {

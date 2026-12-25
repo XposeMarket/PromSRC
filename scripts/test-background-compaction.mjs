@@ -107,7 +107,8 @@ for (const mode of ['baseline','off','hit','edit','route','pressure','cancel','d
   assert.equal(calls-before,['baseline','hit','peer','joining'].includes(mode)?1:2,mode);
   if (mode === 'joining') { assert.equal(result.compacted,false); continue; }
   assert.equal(result.compacted,true,mode);
-  assert.equal(session.contextStartIndex,1);
+  // Demand compaction keeps main's boundary; only a prepared summary stops at the frontier it covered.
+  assert.equal(session.contextStartIndex,mode === 'hit' ? 1 : 2,mode);
   if (mode === 'hit') {
     assert.equal(messages.at(-2),pair[0]); assert.equal(messages.at(-1),pair[1]);
     assert.equal(session.workingContextPackets[0].turnId,'new');
