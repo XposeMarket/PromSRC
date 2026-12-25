@@ -20,7 +20,7 @@ import { autoAttachChatInputResources, redactResourceText } from '../../../resou
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
-import { buildMainChatGoalCompletionReport, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
+import { buildMainChatGoalCompletionReport, buildMainChatGoalUserTurnContext, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { runWithInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { findBlockedTaskForSession, buildBlockedTaskStatusMessage, tryHandleBlockedTaskFollowup } from '../../../tasks/task-router';
@@ -681,7 +681,8 @@ export async function runInteractiveTurn(
   })();
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
-  const mergedCallerContext = [originCtx, callerContext, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
+  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');

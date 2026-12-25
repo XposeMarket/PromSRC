@@ -8,7 +8,8 @@
  *    instance, and so does a later require().
  * 2. RestartOutcome: only handoff_aborted / spawn_failed mean "still serving".
  * 3. Stall watchdog latch: released on a still-serving outcome (with cooldown),
- *    expires after a bounded wait otherwise, never while draining.
+ *    expires after a bounded wait otherwise, never while draining. A stall with
+ *    the gateway mostly off the CPU (overloaded or sleeping PC) never restarts.
  * 4. Heap-ratio memory signals fire before the V8 OOM point.
  * Isolated temp data dir; no gateway, ports, timers or live state.
  */
@@ -92,7 +93,7 @@ function stallHarness(outcome: string | Error) {
   vm.runInContext(compiled, box);
   return {
     box, events, restarts, exits,
-    stall: (now = Date.now()) => box.maybeScheduleEventLoopStallRecovery(9_000, now),
+    stall: (now = Date.now(), cpuPercent = 100) => box.maybeScheduleEventLoopStallRecovery(9_000, now, cpuPercent),
     fire: async () => { const fn = timers.shift(); assert.ok(fn, 'expected a pending timer'); await fn(); },
     pending: () => timers.length,
   };
@@ -110,6 +111,14 @@ async function stallLatch(): Promise<void> {
   assert.equal(aborted.pending(), 0, 'cooldown blocks an immediate restart loop');
   aborted.stall(Date.now() + 11 * 60_000);
   assert.equal(aborted.box._eventLoopStallRestartScheduled, true, 'stall recovery re-arms after the cooldown');
+
+  const starved = stallHarness('handoff_started');
+  starved.stall(Date.now(), 5.2);
+  assert.equal(starved.pending(), 0, 'a stall the PC caused (gateway barely on the CPU) does not restart the gateway');
+  assert.equal(starved.box._eventLoopStallRestartScheduled, false);
+  assert.deepEqual(starved.events.map((e) => e.event), ['event_loop_stall_recovery_skipped']);
+  starved.stall(Date.now(), 61);
+  assert.equal(starved.pending(), 1, 'a stall the gateway caused still restarts it');
 
   const started = stallHarness('handoff_started');
   started.stall();

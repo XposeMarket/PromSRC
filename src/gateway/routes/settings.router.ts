@@ -683,6 +683,9 @@ function getSessionDefaults() {
     mainChatGoals: {
       compactionModel: '',
       compactionReasoning: '',
+      completionVerificationEnabled: true,
+      verifierModel: '',
+      verifierReasoning: '',
     },
   };
 }
@@ -703,6 +706,9 @@ function mergeMainChatGoalRouting(incoming: any, existing: any): Record<string, 
     ...currentWithoutLegacyJudge,
     compactionModel: String(source.compactionModel ?? current.compactionModel ?? '').trim(),
     compactionReasoning: normalizeAuxReasoning(source.compactionReasoning ?? current.compactionReasoning),
+    completionVerificationEnabled: (source.completionVerificationEnabled ?? current.completionVerificationEnabled) !== false,
+    verifierModel: String(source.verifierModel ?? current.verifierModel ?? '').trim(),
+    verifierReasoning: normalizeAuxReasoning(source.verifierReasoning ?? current.verifierReasoning),
   };
 }
 

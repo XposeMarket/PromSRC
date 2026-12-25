@@ -292,6 +292,8 @@ export interface MainChatGoalState {
   lastQualityGrade?: string;
   lastUnresolvedIssues?: string[];
   lastMissingAcceptanceCriteria?: string[];
+  /** How often the independent check refused complete_goal for this objective. */
+  completionRejections?: number;
   lastVerificationGaps?: string[];
   lastEvidence?: string[];
   blockedReason?: string;
@@ -1072,6 +1074,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
     lastUnresolvedIssues: normalizeTextArray(input.lastUnresolvedIssues ?? input.last_unresolved_issues),
     lastMissingAcceptanceCriteria: normalizeTextArray(input.lastMissingAcceptanceCriteria ?? input.last_missing_acceptance_criteria),
     lastVerificationGaps: normalizeTextArray(input.lastVerificationGaps ?? input.last_verification_gaps),
+    completionRejections: Math.max(0, Math.floor(Number(input.completionRejections) || 0)),
     lastEvidence: normalizeTextArray(input.lastEvidence ?? input.last_evidence),
     blockedReason: typeof input.blockedReason === 'string' ? input.blockedReason : (typeof input.blocked_reason === 'string' ? input.blocked_reason : undefined),
     userStoppedAt: Number(input.userStoppedAt || input.user_stopped_at) || undefined,

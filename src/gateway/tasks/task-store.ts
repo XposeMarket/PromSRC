@@ -1312,6 +1312,17 @@ export function loadTask(id: string): TaskRecord | null {
   }
 }
 
+/** True only when the record is really gone. loadTask also returns null for a locked or half-written file. */
+export function isTaskDeleted(id: string): boolean {
+  const file = taskFilePath(assertSafeStorageId(id, 'task id'));
+  try {
+    fs.statSync(file);
+    return false;
+  } catch (error: any) {
+    return error?.code === 'ENOENT' && fs.existsSync(path.dirname(file));
+  }
+}
+
 export function saveTask(task: TaskRecord): void {
   // Trim journal to last 500 entries to prevent unbounded growth
   if (task.journal.length > 500) {
