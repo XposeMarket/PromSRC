@@ -5,7 +5,10 @@ import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
 import { type ToolResult } from './../tool-builder';
 import { resolvePrometheusRoot } from './../../runtime/distribution.js';
-import { getBgAgentResults, getCreativeAssets, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, hasProvidedArg } from './subagent-executor';
+import { getBgAgentResults } from './team-tool-support';
+import { getCreativeAssets } from './creative-tool-support';
+import { FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES } from './file-tool-limits';
+import { hasProvidedArg } from './tool-call-support';
 
 
 export function normalizeTypeScriptModule(mod: any): typeof import('typescript') {
@@ -385,7 +388,11 @@ export function isWorkspacePrometheusSourceCopyPath(rawPath: unknown): boolean {
 export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, workspacePath = ''): { name: string; args: any; error?: string } | null {
   if (!/^workspace_(read|edit|run|git|safety|code_nav)$/.test(name)) return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
-  const action = String(args.action || '').trim().toLowerCase();
+  let action = String(args.action || '').trim().toLowerCase();
+  // A command with no action can only mean run. Anything naming an existing process stays an error:
+  // wait and kill are not interchangeable.
+  if (!action && args.action == null && name === 'workspace_run' && !args.runId && !args.process_id
+    && [args.command, args.program, args.search?.text].some((v) => typeof v === 'string' && v.trim())) action = 'run';
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
 
@@ -622,6 +629,7 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
     if (action === 'restore') return { name: 'restore_snapshot', args };
     if (action === 'revert_last') return { name: 'revert_last_tool_change', args };
     if (action === 'scan_secrets') return { name: 'scan_secrets', args };
+    if (action === 'volume_status') return { name: 'scan_large_files', args: { volume_only: true } };
     if (action === 'scan_large_files') return { name: 'scan_large_files', args };
     return { name, args: rawArgs, error: `Unsupported workspace_safety action "${action}".` };
   }
@@ -912,6 +920,11 @@ export function normalizeExternalAppWrapperTool(name: string, rawArgs: any): { n
   delete args.action;
   const target = map[action];
   if (!target) return { name, args: rawArgs, error: `Unsupported ${name} action "${action}".` };
+  // The x_posts schema advertises `ids`; x_api_get_posts reads `post_ids`.
+  if (target === 'x_api_get_posts' && args.post_ids == null && args.ids != null) {
+    args.post_ids = args.ids;
+    delete args.ids;
+  }
   return { name: target, args: name === 'vercel_ops' ? normalizeVercelWrapperArgs(action, args) : args };
 }
 
@@ -1440,12 +1453,13 @@ export function normalizeBackgroundOpsWrapperTool(name: string, rawArgs: any): {
   if (name !== 'background_ops') return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   const action = String(args.action || args.operation || args.mode || '').trim().toLowerCase();
-  if (!action) return { name, args, error: 'background_ops requires action "spawn", "follow_up", "steer", "status", "progress", "wait", or "join".' };
+  if (!action) return { name, args, error: 'background_ops requires action "spawn", "follow_up", "steer", "stop", "restart", "status", "progress", "wait", or "join".' };
   delete args.action;
   delete args.operation;
   delete args.mode;
   if (action === 'spawn' || action === 'start') return { name: 'background_spawn', args };
   if (action === 'follow_up') return { name: 'background_follow_up', args };
+  if (action === 'stop' || action === 'restart') return { name: `background_${action}`, args };
   if (action === 'steer' || action === 'message') return { name: 'background_steer', args };
   if (action === 'status') return { name: 'background_status', args };
   if (action === 'progress') return { name: 'background_progress', args };

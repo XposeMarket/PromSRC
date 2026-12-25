@@ -92,6 +92,12 @@ async function run() {
     'manifest-owned tools must record auth health against the resolved connector id, not the extension id',
   );
 
+  assert.ok(implicitRegistry.lastConnectorAuthFailure('manifest-connector'));
+  assert.doesNotMatch(implicitRegistry.buildConnectorStatus(), /401 Unauthorized/);
+  implicitAuthFailure = false;
+  await implicitRegistry.executeTool('manifest_list_records', {});
+  assert.equal(implicitRegistry.lastConnectorAuthFailure('manifest-connector'), undefined);
+  assert.doesNotMatch(implicitRegistry.buildConnectorStatus(), /expired_or_invalid/);
   console.log('extension runtime registry performance regression passed');
 }
 

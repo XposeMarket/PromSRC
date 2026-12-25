@@ -187,7 +187,7 @@ function connectWS() {
         loadSessionApprovals();
       }
       // Always bump the nav badge regardless of session origin
-      if (typeof checkPendingProposalsBadge === 'function') checkPendingProposalsBadge();
+      window.checkPendingProposalsBadge?.();
     });
   }
   _waitForEventBus();
@@ -221,15 +221,12 @@ Object.assign(window, {
   openSearchSession,
   openSettledSession,
   queueSessionHoverPreview,
-  refreshJobDetail,
   refreshAll,
   renderImportedSourceLogo,
   renderImportedSourceMeta,
-  renderJobDetail,
   renderSessionsList,
   renameChatSession,
   saveChatSessionTitle,
-  selectJob,
   setActiveChatModelRoute,
   setAnthropicBudget,
   setAnthropicThinking,
@@ -1961,7 +1958,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const priorityStatus = (s.needsYou || s.snoozed) ? _attentionBadgeHtml(s) : isWorking
     ? '<span class="priority-chat-status priority-chat-working">Working</span>'
     : s.unread
-      ? (attention ? '<span class="session-wait-badge attn-ready">Ready</span>' : '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>')
+      ? (attention ? '<span class="session-wait-badge attn-ready">Unread</span>' : '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>')
       : '';
   const timeLabel = attention?.returnedAt ? returnedAgo(attention.returnedAt) : timeAgo(sessionTimestamp);
   const folderIcon = '<svg class="priority-chat-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path><path d="M3.5 9.5h17"></path></svg>';
@@ -2038,7 +2035,7 @@ function renderChatSessionCard(s, options = {}) {
     ? _attentionBadgeHtml(s)
     : isWorking
       ? '<span class="session-working-sr">Working</span>'
-      : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Ready</span>' : '');
+      : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Unread</span>' : '');
   const showSnooze = !isSettled && (s.snoozed === true || s.needsYou === true || (s.unread === true && !isWorking));
   const nestedClass = options.projectNested ? ' project-chat-session-card' : '';
   // Settle / move / remove-from-project live in the hover popover's options menu, not on the row.
@@ -2057,7 +2054,7 @@ function renderChatSessionCard(s, options = {}) {
       <div class="job-item-head job-item-head--pinned">
         <div class="job-item-title-wrap">
           ${unreadDot}
-          ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
+          ${renderImportedSourceLogo(s) || renderContactAgentLogo(s) || (options.projectNested && (s.chatModelRoute?.effective?.providerId || s.chatModelRoute?.providerId || s.lastModel?.providerId) ? renderPriorityProviderLogo(s) : '')}
           <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
           ${attentionInline}
         </div>
@@ -2225,7 +2222,7 @@ function _renderPriorityPanel(el) {
     sessions.length,
   )).join('');
   const attentionSections = _prioritySection('Needs you', needsHtml, attention.needs.length, { showCount: true, tone: 'needs' })
-    + _prioritySection('Ready to review', readyHtml, attention.ready.length, { showCount: true, tone: 'ready' })
+    + _prioritySection('Unread', readyHtml, attention.ready.length, { showCount: true, tone: 'ready' })
     + _prioritySection('Working', workingHtml, attention.working.length, { showCount: true, spinner: true, tone: 'working' });
   const prioritySection = attentionSections || '<div class="priority-empty">Nothing needs you.</div>';
   const snoozedSection = _prioritySection('Snoozed', snoozedHtml, attention.snoozed.length, { showCount: true, tone: 'snoozed' });
@@ -2542,7 +2539,7 @@ function _documentedReasoningCapability(provider, model) {
     const efforts = ['low','medium','high'];
     if (/^claude-(?:fable-5|mythos-5|opus-(?:5|4-(?:7|8))|sonnet-5)(?:-|$)/.test(name)) efforts.push('xhigh');
     if (!/^claude-opus-4-5(?:-|$)/.test(name)) efforts.push('max');
-    return { efforts, defaultEffort: /^claude-opus-5-5(?:-|$)/.test(name) ? 'medium' : 'high', thinkingMode: /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive' };
+    return { efforts, defaultEffort: /^claude-(?:opus-5-[56]|sonnet-5-6)(?:-|$)/.test(name) ? 'medium' : 'high', thinkingMode: /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive' };
   }
   return { efforts: [] };
 }
@@ -3477,88 +3474,6 @@ document.addEventListener('click', (e) => {
   });
 });
 
-// ---- Select job ----
-async function selectJob(jobId) {
-  selectedJobId = jobId;
-  setMode('chat');
-  renderJobsList(allJobs);
-  await refreshJobDetail(jobId);
-  clearInterval(pollInterval);
-  pollInterval = setInterval(async () => {
-    const job = allJobs.find(j => j.id === jobId);
-    if (job && ['planning', 'executing', 'verifying'].includes(job.status)) {
-      await refreshJobDetail(jobId);
-    } else {
-      clearInterval(pollInterval);
-    }
-  }, 2000);
-}
-
-async function refreshJobDetail(jobId) {
-  try {
-    const data = await api(`/api/jobs/${jobId}`);
-    renderJobDetail(data);
-  } catch {}
-}
-
-function renderJobDetail(data) {
-  const { job, tasks, artifacts, state } = data;
-  const content = document.getElementById('main-content');
-  const isRunning = ['planning','executing','verifying'].includes(job.status);
-
-  content.innerHTML = `
-    <div class="job-detail-title">${escHtml(job.title)}</div>
-    <div class="job-detail-meta">
-      <span class="badge badge-${job.status}">${isRunning ? '<span class="spinner"></span>' : ''}${job.status}</span>
-      <span>ID: ${job.id.slice(0, 12)}...</span>
-      <span>${timeAgo(job.created_at)}</span>
-    </div>
-
-    ${state ? `
-    <div class="section-title">Mission</div>
-    <div style="color:var(--muted);font-size:12px;line-height:1.7;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:12px;margin-bottom:16px">
-      ${escHtml(state.mission)}
-    </div>` : ''}
-
-    ${tasks && tasks.length > 0 ? `
-    <div class="section-title">Tasks (${tasks.length})</div>
-    ${tasks.map(t => `
-      <div class="task-card">
-        <div class="task-card-header">
-          <span class="task-card-title">${escHtml(t.title)}</span>
-          <span class="badge badge-${t.status}">${t.status}</span>
-        </div>
-        <div class="task-card-desc">${escHtml(t.description || '')}</div>
-        ${t.acceptance_criteria && t.acceptance_criteria.length > 0 ? `
-        <div class="task-criteria">
-          ${t.acceptance_criteria.map(c => `<div class="task-criteria-item">${escHtml(c)}</div>`).join('')}
-        </div>` : ''}
-      </div>
-    `).join('')}` : `
-    <div class="section-title">Tasks</div>
-    <div style="color:var(--muted);font-size:12px;padding:20px 0">
-      ${isRunning ? '<span class="spinner pulsing"></span> Planning tasks...' : 'No tasks'}
-    </div>`}
-
-    ${artifacts && artifacts.length > 0 ? `
-    <div class="section-title" style="margin-top:16px">Artifacts (${artifacts.length})</div>
-    ${artifacts.map(a => `
-      <div class="task-card">
-        <div class="task-card-header">
-          <span class="task-card-title">${escHtml(a.path || a.type)}</span>
-          <span class="badge badge-completed">${a.type}</span>
-        </div>
-        ${a.content ? `<div class="task-card-desc" style="margin-top:6px">${escHtml(a.content.slice(0, 200))}${a.content.length > 200 ? '...' : ''}</div>` : ''}
-      </div>
-    `).join('')}` : ''}
-
-    <div id="log-panel">${logLines.map(l => `<div class="log-line ${l.type}">${l.text}</div>`).join('')}</div>
-  `;
-
-  const lp = document.getElementById('log-panel');
-  if (lp) lp.scrollTop = lp.scrollHeight;
-}
-
 // ---- Stats ----
 function updateStats(jobs) {
   const totalEl = document.getElementById('r-total');
@@ -3718,8 +3633,8 @@ async function resolveSessionApproval(id, action, endpoint, bodyStr) {
     await api(endpoint, { method, body });
     // Refresh both right-column panel and proposals page
     loadSessionApprovals();
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     addProcessEntry('info', `${action === 'approve' ? '✓ Approved' : '✗ Denied'}: ${id}`);
   } catch(e) {
     showToast('Error', e.message || 'Could not resolve action', 'error');
@@ -3880,7 +3795,7 @@ const AMD_SLOTS = {
 const AMD_STATIC_MODELS = {
   openai:       ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-pro', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5-pro', 'gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-chat-latest', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o4-mini', 'o3', 'o1'],
   openai_codex: ['chatgpt', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-codex', 'gpt-5.4-codex-mini', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5.3-codex-spark', 'gpt-5.3', 'gpt-5.2-codex', 'gpt-5.2', 'gpt-5.1-codex-max', 'gpt-5.1-codex-mini', 'gpt-5.1-codex', 'gpt-5.1'],
-  anthropic:    ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+  anthropic:    ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
   perplexity:   ['sonar-pro', 'sonar', 'sonar-reasoning-pro', 'sonar-reasoning', 'sonar-deep-research'],
   gemini:       ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'],
 };
@@ -3899,7 +3814,7 @@ async function amdProviderChange(slotId) {
     let models = [];
     if (prov === 'openai') {
       models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean);
-      if (!models.length) { try { await refreshOpenAIModels(true); } catch {} models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean); }
+      if (!models.length) { try { await window.refreshOpenAIModels?.(true); } catch {} models = Array.from(document.getElementById('settings-openai-model')?.options || []).map(o => o.value).filter(Boolean); }
       if (!models.length) models = [...(AMD_STATIC_MODELS.openai)];
     } else if (prov === 'openai_codex') {
       models = Array.from(document.getElementById('settings-codex-model')?.options || []).map(o => o.value).filter(Boolean);
@@ -4643,19 +4558,6 @@ window.addEventListener('DOMContentLoaded', () => {
 // --- Integrations Tab ---------------------------------------------------------
 // ═══ Integrations (Webhooks + MCP) — EXTRACTED to SettingsPage.js ═══
 
-
-// ---------------------------------------------------------------------------
-// ERROR RESPONSE SYSTEM — Full JavaScript Implementation
-// Handles: show/hide panel, option selection, input rendering,
-// credential entry, form submission, WS event binding
-// ---------------------------------------------------------------------------
-
-// State
-let _errTaskId = null;
-let _errTemplate = null;
-let _errSelectedAction = null;
-let _errCategory = null;
-let _errBackdrop = null;
 
 // Error Response Panel — EXTRACTED to src/pages/TasksPage.js (F3d)
 

@@ -7,14 +7,8 @@ import { getFileWebMemoryTools } from '../tools/defs/file-web-memory';
 import { parseDirectExecCommand, ProcessSupervisor, resolveCommandEnv } from './supervisor';
 import { ProcessRunStore } from './store';
 import { CommandTiming } from './command-timing';
-import { needsCleanSearchStdin } from './literal-command';
 import { disposeWarmPowerShell, getWarmPowerShellStats, prewarmPowerShell } from './warm-powershell';
 import type { ProcessSpawnInput } from './types';
-
-assert.equal(needsCleanSearchStdin("cd dir; rg -n 'a|b' src -g '*.gd'; rg -F -e foo -- ."), false);
-for (const cmd of ["rg -n 'a|b' -g '*.gd'", 'rg -e foo --glob bar', 'rg -n foo src; rg bar', 'rg --unknown value kind', 'rg.exe foo | select -First 2']) {
-  assert.equal(needsCleanSearchStdin(cmd), true, cmd);
-}
 
 assert.deepEqual(parseDirectExecCommand("rg -n 'save_path|freight04.cfg' -g '*.gd' -g '!tests/**'"), ['rg','-n','save_path|freight04.cfg','-g','*.gd','-g','!tests/**']);
 assert.deepEqual(parseDirectExecCommand("node -e 'console.log(''it works'')'"), ['node','-e',"console.log('it works')"]);
@@ -101,12 +95,13 @@ async function main() {
     assert.equal(normalize(scoped.stdout), normalize(native.stdout));
     await ready();
     const ps = await run(query, {shell:'powershell'});
-    assert.equal(ps.phases.route, 'cold-ps');
+    assert.equal(ps.phases.route, 'warm-ps', 'rg without a path uses a spare');
     assert.equal(normalize(ps.stdout), normalize(native.stdout));
     assert.equal(ps.stderr, '');
     assert.notEqual(ps.phases.scriptMs, null);
     await ready();
     const mixed = await run(`Set-Location .; ${query} | Select-Object -First 2`);
+    assert.equal(mixed.phases.route, 'warm-ps');
     assert.equal(normalize(mixed.stdout), normalize(native.stdout));
     assert.equal((await run("rg 'nothing-here' -g '*.gd'")).exitCode, 1);
     assert.equal((await run("'pipeonly' | rg 'pipeonly'")).stdout, 'pipeonly');

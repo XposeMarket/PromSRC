@@ -133,7 +133,7 @@ for (const switchGateway of [true, false]) {
   const ctx = { loadMobileChatPageRenderer: () => chunk, loadMobileChatRendererRuntime() {},
     _ensureMobileQuestionController() {}, loadMobilePluginControls() {} };
   const pages = mobile('mobile-pages');
-  vm.runInNewContext(pages.slice(pages.indexOf('async function renderChatPage('), pages.indexOf('/* ---------------- VOICE ---------------- */', pages.indexOf('async function renderChatPage('))), ctx);
+  vm.runInNewContext(pages.slice(pages.indexOf('async function renderChatPage('), pages.indexOf('\nexport async function renderVoicePage(')), ctx);
   const page = { dataset: { mobilePage: 'chat' } };
   const open = sessionId => { const g = ++generation; return ctx.renderChatPage(page, { sessionId, isCurrentRender: () => g === generation }); };
   const a = open('A'), b = open('B');

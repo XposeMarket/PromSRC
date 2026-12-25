@@ -27,6 +27,14 @@ export function usageCutoffNotice(error: any, now = Date.now()): string | undefi
   const raw = String(error?.message ?? error ?? '');
   if (!/\busage_limit_reached\b|\brate_limit_(?:error|exceeded)\b|\binsufficient_quota\b|\busage limit (?:has been |was )?reached\b/i.test(raw)
     && !((Number(error?.status ?? error?.response?.status) === 429 || /\b429\b/.test(raw)) && /rate limit|usage limit|quota|exceed your account/i.test(raw))) return;
+  const { reset, retryAt } = cutoffTiming(error, now);
+  const fmt = (ms: number) => new Intl.DateTimeFormat(undefined, {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(ms);
+  const timing = reset !== undefined ? `Resets ${fmt(reset)}.` : retryAt > now && Number.isFinite(new Date(retryAt).getTime()) ? `Try again ${fmt(retryAt)}.` : 'Reset time unavailable.';
+  return `Usage limit reached. ${timing}\n\nType \`continue\` to resume.`;
+}
+
+export function cutoffTiming(error: any, now = Date.now()) {
+  const raw = String(error?.message ?? error ?? '');
   const headers = error?.rateLimitHeaders ?? {};
   const absolute = (value: unknown) => {
     if (value == null || value === '') return NaN;
@@ -40,10 +48,8 @@ export function usageCutoffNotice(error: any, now = Date.now()): string | undefi
     const key = `anthropic-ratelimit-unified-${window}`;
     if (headers[`${key}-status`] === 'rejected' || Number(headers[`${key}-utilization`]) === 1) times.push(absolute(headers[`${key}-reset`]));
   }
-  const fmt = (ms: number) => new Intl.DateTimeFormat(undefined, {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(ms);
   const reset = Math.max(...times.filter(Number.isFinite));
   const retry = headers['retry-after'];
   const retryAt = typeof retry === 'string' && /^\d+$/.test(retry) ? now + Number(retry)*1000 : absolute(retry);
-  const timing = Number.isFinite(reset) ? `Resets ${fmt(reset)}.` : retryAt > now && Number.isFinite(new Date(retryAt).getTime()) ? `Try again ${fmt(retryAt)}.` : 'Reset time unavailable.';
-  return `Usage limit reached. ${timing}\n\nType \`continue\` to resume.`;
+  return { reset: Number.isFinite(reset) ? reset : undefined, retryAt };
 }

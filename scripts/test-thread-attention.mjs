@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mod = await import(pathToFileURL(path.join(root, 'web-ui/src/features/chat/thread-attention.js')).href);
 const {
   classifyAttention, groupAttention, pickNextAttention, isEmptyNewChat, returnedAgo,
-  attentionStripText, registerUndo, runLastUndo, hasPendingUndo, resetAttentionClock, FINISH_GRACE_MS,
+  attentionCountLabel, registerUndo, runLastUndo, hasPendingUndo, resetAttentionClock, FINISH_GRACE_MS,
 } = mod;
 
 const T = 1_800_000_000_000;
@@ -47,8 +47,10 @@ const g = groupAttention(sessions, { isWorking: (s) => s.id.startsWith('w'), now
 assert.deepEqual(g.needs.map((e) => e.session.id), ['n2', 'n1']);
 assert.deepEqual(g.ready.map((e) => e.session.id), ['r1']);
 assert.deepEqual(g.working.map((e) => e.session.id), ['w2', 'w1']);
-assert.equal(attentionStripText(g), '2 need you · 1 ready · 2 working');
-assert.equal(attentionStripText({ needs: [], ready: [], working: [1] }), '', 'strip hides when nothing is waiting');
+assert.equal(attentionCountLabel('needs', g.needs.length), '2 need you');
+assert.equal(attentionCountLabel('needs', 1), '1 needs you');
+assert.equal(attentionCountLabel('ready', g.ready.length), '1 unread');
+assert.equal(attentionCountLabel('working', 1), '1 working');
 
 // 4. Next: needs before ready, skipping the open chat.
 assert.equal(pickNextAttention(sessions, 'n2', { isWorking: (s) => s.id.startsWith('w'), now: T }).id, 'n1');

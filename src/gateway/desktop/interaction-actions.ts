@@ -1554,7 +1554,10 @@ export async function desktopClick(
     const attempt = attempts[attemptIndex];
     finalX = attempt.x;
     finalY = attempt.y;
-    const checkInput = () => beforeComputerInput('Foreground', verificationOpts?.windowHandle, finalX, finalY);
+    const checkInput = async () => {
+      await beforeComputerInput('Foreground', verificationOpts?.windowHandle, finalX, finalY);
+      throwIfDesktopCancelled(verificationOpts?.signal);
+    };
     await checkInput();
     if (verificationMode === 'off') {
       await desktopPerformClickAt(finalX, finalY, btn, repeat, modifier, 0, verificationOpts?.windowHandle);

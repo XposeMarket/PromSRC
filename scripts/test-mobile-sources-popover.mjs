@@ -37,6 +37,8 @@ try {
   const nav=panel.locator('nav'); assert.equal(await nav.locator('button').count(),4);
   assert.doesNotMatch(await panel.innerText(),/Other thread secret|Save current page/);
   await panel.getByText('main',{exact:true}).first().waitFor();
+  await panel.evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)));
+
   assert(await panel.evaluate(d=>{const b=d.getBoundingClientRect();return b.width<=innerWidth&&b.right<=innerWidth+1&&b.top>=0&&b.bottom<=innerHeight+1&&d.scrollWidth<=d.clientWidth+1;}));
   const controls = await panel.locator('header button, nav button').evaluateAll(els=>els.map(el=>{const b=el.getBoundingClientRect();return {w:b.width,h:b.height,label:el.innerText||el.ariaLabel};}));
   assert(controls.every(b=>b.w>=44 && b.h>=44),JSON.stringify(controls));

@@ -2,7 +2,6 @@ import path from 'path';
 import { getConfig, getAgentById } from './../../../config/config';
 import { SubagentManager } from './../subagent-manager';
 import { appendSubagentChatMessage, getSubagentChatHistory } from './../subagent-chat-store';
-import { getResourceStore } from './../../resources/resource-store';
 import { listManagedTeams, createManagedTeam, getManagedTeam, saveManagedTeam, appendTeamChat, updateTeamMemberState, createTeamDispatchRecord, findActiveTeamDispatch, updateTeamDispatchRecord, getOrCreateTeamDirectThread, enqueueTeamDirectThreadUserMessage } from './../../teams/managed-teams';
 import { deleteAgentCompletely, deleteTeamCompletely } from './../entity-delete';
 import { summarizeTeamControlResult } from './../../teams/team-list-summary';
@@ -11,14 +10,10 @@ import { runTeamMemberDirectTurn, scheduleTeamMemberDirectWake } from './../../t
 import { routeTeamEvent } from './../../teams/team-event-router';
 import { claimAgentForTeamWorkspace } from './../../teams/team-workspace';
 import { recordAgentRun } from './../../../scheduler';
-import { getSessionChannelHint } from './../../comms/broadcaster';
-import { backgroundSpawn, backgroundJoin, backgroundFollowUp, backgroundProgress, backgroundSteer, backgroundWait, compactBackgroundToolPayload, listBackgroundStatuses } from './../../tasks/task-runner';
-import { normalizeSpawnToolCategoriesArg } from './../../tasks/spawn-tool-categories-arg';
-import { resolveBackgroundWorkDirArg } from './../background-work-dir';
 import { listTaskSummaries, loadTask, type TaskRecord } from './../../tasks/task-store';
-import { cancelInternalWatch, createInternalWatch, listInternalWatches } from './../../internal-watch/internal-watch-store';
-import { observeInternalWatchTarget, refreshInternalWatchObservation } from './../../internal-watch/internal-watch-runner';
-import { getBgAgentResults, buildTeamDispatchTaskLazy, inferTeamNoteContext, clampAgentChatTimeoutMs, getStandaloneSubagentChatSessionId, getStandaloneSubagentForChat, parseAgentRunStatusFilter, inferAgentRunOwner, agentOwnsRunTask, agentRunCanRecover, summarizeAgentRunForTool, summarizeAgentRunCompact, buildAgentRunToolSnapshot, resolveAgentRunTaskForTool, runStandaloneSubagentChatFromTool, startAgentConversationBackground, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { getBgAgentResults, buildTeamDispatchTaskLazy, inferTeamNoteContext } from '../team-tool-support';
+import { clampAgentChatTimeoutMs, getStandaloneSubagentChatSessionId, getStandaloneSubagentForChat, parseAgentRunStatusFilter, inferAgentRunOwner, agentOwnsRunTask, agentRunCanRecover, summarizeAgentRunForTool, summarizeAgentRunCompact, buildAgentRunToolSnapshot, resolveAgentRunTaskForTool, runStandaloneSubagentChatFromTool, startAgentConversationBackground } from '../agent-run-view';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleAgentsToolContext extends ReturnType<typeof createWorkspaceHelpers> {
@@ -30,7 +25,7 @@ export interface handleAgentsToolContext extends ReturnType<typeof createWorkspa
  __dirname: string;
 }
 export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
- const { name, args, workspacePath, deps, sessionId, __dirname, _isProposalSession, hasPrometheusSourceShape, candidateProjectRootsFromAllowedWorkspaces, resolveProjectRootForSourceAccess, PROM_ROOT_ALLOWED_ROOT_FILES, PROM_ROOT_ALLOWED_DIRECTORIES, PROM_ROOT_DENIED_TOP_LEVEL, normalizePromPath, isPromDeniedPath, isPromAllowedPath, promAllowlistSummary, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, writeToolResultOverflow, maybeSpoolToolOutput, renderNumberedRead, validateSyntaxFileResult, normalizeFindTextForRecovery, tokenSetForRecovery, countCommonTokensForRecovery, renderCandidateSnippetForRecovery, applyTolerantFindReplace, lineNumberAtOffset, formatPostEditContext, buildTextNotFoundRecovery, scorePathSuggestion, buildPathNotFoundRecovery, buildLineOutOfRangeRecovery, recoverWorkspacePathError, renderDirectoryEntries, normalizePathForPermissionCompare, isPathInsideForPermissions, getRuntimeDiagnosticsReadRoots, resolveAllowedWorkspacePath, resolveFilePath, resolveWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, resolveWorkspaceDirectory, quoteArg, truncateText, isSkippableWorkspaceEntry, walkFiles, countDirectoryFiles, extractPatchTargetPaths, validatePatchTargetPaths, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, getLineAndCharacterFromPos, buildCodeOutlineForFile, collectCodeSymbols, mutationScope, normalizeScopePath, isWithinAllowedDir, enforceMutationScope, resolveProposalExecutionTask, isDevSrcSelfEditProposalSession, isDevSourceWriteApprovedSession, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, getRunCommandAllowedRoots, extractAbsolutePathsFromCommand, boundaryRank, uniqueStrings, mergeCommandBoundary, envPath, userProfileRoots, isInsideUserProfile, commandBoundaryFromPatterns, applyCommandPathBoundary, analyzeRunCommandBoundary, stableToolArgsForPermission, getShellApprovalMode, maybeBlockShellTokenPolicy, normalizeUrlOrigin, buildScopedToolPermissionCandidate } = ctx;
+ const { name, args, workspacePath, deps, sessionId, __dirname } = ctx;
  switch (name) {
 
 
@@ -131,11 +126,11 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
               const deleted = await deps.handleTaskControlAction(sessionId, { action: 'delete', task_id: taskId, confirm: true }).catch(() => null);
               cleanedTask = deleted?.success === true;
             }
-            const agentDelete = deleteAgentCompletely({
+            const agentDelete = await deleteAgentCompletely({
               agentId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,
-            });
+            }).catch(() => ({ success: false }));
             cleanedAgent = agentDelete.success === true && !getAgentById(agentId);
             cleanedTask = cleanedTask && !loadTask(taskId);
             const cleanupVerified = cleanedAgent && cleanedTask;
@@ -146,11 +141,11 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
               await deps.handleTaskControlAction(sessionId, { action: 'delete', task_id: taskId, confirm: true }).catch(() => null);
               cleanedTask = !loadTask(taskId);
             }
-            const agentDelete = deleteAgentCompletely({
+            const agentDelete = await deleteAgentCompletely({
               agentId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,
-            });
+            }).catch(() => ({ success: false }));
             cleanedAgent = agentDelete.success === true && !getAgentById(agentId);
             return { name, args, result: JSON.stringify({ ok: false, agent_id: agentId, task_id: taskId || null, error: String(error?.message || error), cleanup: { agent_deleted: cleanedAgent, task_deleted: cleanedTask, verified: cleanedAgent && (!taskId || cleanedTask) } }, null, 2), error: true };
           }
@@ -1117,249 +1112,6 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
         };
       }
 
-      case 'background_spawn': {
-        try {
-          const prompt = String(args.task_prompt || args.prompt || '').trim();
-          if (!prompt) return { name, args, result: 'background_spawn requires task_prompt', error: true };
-          const requestedResourceIds = Array.isArray(args.resource_ids || args.resourceIds)
-            ? (args.resource_ids || args.resourceIds).map((value: unknown) => String(value || '').trim()).filter(Boolean).slice(0, 100)
-            : [];
-          const workDirScope = resolveBackgroundWorkDirArg(args.work_dir ?? args.workDir ?? args.cwd, workspacePath);
-          if (workDirScope.error) return { name, args, result: `background_spawn error: ${workDirScope.error}`, error: true };
-          const status = backgroundSpawn({
-            prompt,
-            spawnerSessionId: sessionId,
-            ...(workDirScope.workDir ? { workDir: workDirScope.workDir, allowedWorkPaths: workDirScope.allowedWorkPaths } : {}),
-            resourceIds: getResourceStore(workspacePath)
-              .listThreadResources(sessionId, { limit: 100, resourceIds: requestedResourceIds })
-              .map((resource) => resource.id),
-            joinPolicy: args.join_policy || 'wait_all',
-            timeoutMs: args.timeout_ms,
-            tags: args.tags,
-            modelOverride: args.model ? String(args.model) : undefined,
-            providerOverride: args.provider ? String(args.provider) : undefined,
-            reasoningEffort: args.reasoning_effort ? String(args.reasoning_effort) : undefined,
-            speed: args.speed ? String(args.speed) : (args.fast_mode === true ? 'fast' : undefined),
-            toolCategories: normalizeSpawnToolCategoriesArg(args.tool_categories),
-          });
-          return { name, args, result: JSON.stringify(status), error: false };
-        } catch (err: any) {
-          return { name, args, result: `background_spawn error: ${err.message}`, error: true };
-        }
-      }
-
-      case 'background_status':
-      case 'background_progress': {
-        const bgId = String(args.background_id || args.id || '').trim();
-        if (!bgId) {
-          // No id: list this session's background agents instead of failing.
-          const mine = listBackgroundStatuses()
-            .filter((s) => !s.spawnerSessionId || s.spawnerSessionId === sessionId)
-            .slice(0, 20)
-            .map((s) => ({ id: s.id, state: s.state, tags: s.tags, model: s.model, startedAt: s.startedAt, promptPreview: s.promptPreview }));
-          return { name, args, result: JSON.stringify({ note: 'No background_id given; listing background agents for this session (newest first).', agents: mine }), error: false };
-        }
-        const status = backgroundProgress(bgId);
-        if (!status) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-        return { name, args, result: JSON.stringify(compactBackgroundToolPayload(status)), error: false };
-      }
-
-      case 'background_follow_up': {
-        const result = backgroundFollowUp(String(args.background_id || '').trim(), String(args.message || '').trim(), {
-          spawnerSessionId: sessionId, requestId: deps.toolCallId || '', parentTurnId: deps.backgroundParentTurnId || '',
-        });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_steer': {
-        const bgId = String(args.background_id || '').trim();
-        const message = String(args.message || '').trim();
-        if (!bgId) return { name, args, result: 'background_id is required', error: true };
-        if (!message) return { name, args, result: 'message is required', error: true };
-        const result = backgroundSteer(bgId, message, { source: `background_ops_steer:${sessionId}` });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_wait': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          const bgIds = Array.isArray(args.background_ids)
-            ? args.background_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
-            : [];
-          const result = await backgroundWait({
-            backgroundId: bgId || undefined,
-            backgroundIds: bgIds,
-            spawnerSessionId: sessionId,
-            timeoutMs: args.timeout_ms ?? args.wait_ms,
-          });
-          return { name, args, result: JSON.stringify(compactBackgroundToolPayload(result)), error: false };
-        } catch (err: any) {
-          return { name, args, result: `background_wait error: ${err.message}`, error: true };
-        }
-      }
-
-      case 'background_join': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          if (!bgId) return { name, args, result: 'background_id is required', error: true };
-          const result = await backgroundJoin({
-            backgroundId: bgId,
-            joinPolicy: args.join_policy,
-            timeoutMs: args.timeout_ms,
-          });
-          if (!result) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-          return { name, args, result: JSON.stringify(result), error: result.state === 'failed' };
-        } catch (err: any) {
-          return { name, args, result: `background_join error: ${err.message}`, error: true };
-        }
-      }
-
-	      case 'internal_watch': {
-	        const action = String(args.action || '').trim().toLowerCase();
-
-	        if (action === 'list') {
-	          const watches = listInternalWatches({
-	            sessionId,
-	            includeDone: args.include_done === true || args.includeDone === true,
-	          }).map((watch) => refreshInternalWatchObservation(watch, deps.cronScheduler));
-	          return {
-	            name,
-	            args,
-	            result: JSON.stringify({ success: true, count: watches.length, watches }, null, 2),
-	            error: false,
-	          };
-	        }
-
-	        if (action === 'cancel') {
-	          const watchId = String(args.watch_id || args.watchId || args.id || '').trim();
-	          if (!watchId) return { name, args, result: 'internal_watch(cancel) requires watch_id', error: true };
-	          const existing = listInternalWatches({ sessionId, includeDone: true }).find((watch) => watch.id === watchId);
-	          if (!existing) {
-	            return { name, args, result: `Internal watch not found in this chat: ${watchId}`, error: true };
-	          }
-	          const cancelled = cancelInternalWatch(watchId);
-	          if (!cancelled) return { name, args, result: `Internal watch not found: ${watchId}`, error: true };
-	          deps.broadcastWS?.({ type: 'internal_watch_cancelled', watch: cancelled, sessionId });
-	          return {
-	            name,
-	            args,
-	            result: JSON.stringify({ success: true, action: 'cancel', watch: cancelled }, null, 2),
-	            error: false,
-	          };
-	        }
-
-	        if (action === 'create') {
-	          const targetRaw = args.target && typeof args.target === 'object' ? args.target : {};
-	          const targetType = String(targetRaw.type || args.target_type || args.targetType || '').trim();
-	          if (!['file', 'task', 'scheduled_job', 'event_queue'].includes(targetType)) {
-	            return { name, args, result: 'internal_watch(create) requires target.type: file, task, scheduled_job, or event_queue', error: true };
-	          }
-	          // Team managers are woken by dispatch completion events (team-event-router);
-	          // task-watch polling caused id mismatches and post-completion wake loops.
-	          if (targetType === 'task' && String(sessionId || '').startsWith('team_coord_')) {
-	            return {
-	              name,
-	              args,
-	              result: 'internal_watch(create task) is not used by team managers: a background dispatch_team_agent wakes you automatically when the member finishes, fails, shares an artifact, or messages you. End your turn and wait for that wake.',
-	              error: true,
-	            };
-	          }
-	          const targetConfig: Record<string, any> = { ...targetRaw };
-	          delete targetConfig.type;
-	          if (targetType === 'file') {
-	            targetConfig.path = String(targetConfig.path || args.path || '').trim();
-	            if (!targetConfig.path) return { name, args, result: 'internal_watch(create file) requires target.path', error: true };
-	            targetConfig.workspaceRoot = path.resolve(workspacePath);
-	          } else if (targetType === 'task') {
-	            targetConfig.taskId = String(targetConfig.taskId || targetConfig.task_id || args.task_id || args.taskId || '').trim();
-	            if (!targetConfig.taskId) return { name, args, result: 'internal_watch(create task) requires target.task_id', error: true };
-	          } else if (targetType === 'scheduled_job') {
-	            targetConfig.jobId = String(targetConfig.jobId || targetConfig.job_id || args.job_id || args.jobId || '').trim();
-	            if (!targetConfig.jobId) return { name, args, result: 'internal_watch(create scheduled_job) requires target.job_id', error: true };
-	          } else if (targetType === 'event_queue') {
-	            targetConfig.match = targetConfig.match || args.match || undefined;
-	            targetConfig.workspaceRoot = path.resolve(workspacePath);
-	          }
-
-	          const onMatch = String(args.on_match || args.onMatch || args.instruction || '').trim();
-	          if (!onMatch) return { name, args, result: 'internal_watch(create) requires on_match', error: true };
-	          const ttlMsRaw = Number(args.ttl_ms ?? args.ttlMs);
-	          const ttlMs = Number.isFinite(ttlMsRaw) && ttlMsRaw > 0 ? Math.floor(ttlMsRaw) : undefined;
-	          const condition = args.condition && typeof args.condition === 'object' ? args.condition : {};
-	          const actionPolicy = String(args.action_policy || args.actionPolicy || '').trim() === 'recover_same_run'
-	            ? 'recover_same_run'
-	            : String(args.action_policy || args.actionPolicy || '').trim() === 'full_rerun_allowed'
-	              ? 'full_rerun_allowed'
-	              : 'review_only';
-	          const sessionHint = getSessionChannelHint(sessionId);
-
-	          let initialObservation: any = undefined;
-	          try {
-	            initialObservation = observeInternalWatchTarget({
-	              id: 'preview',
-	              label: String(args.label || 'preview'),
-	              createdAt: new Date().toISOString(),
-	              updatedAt: new Date().toISOString(),
-	              expiresAt: new Date(Date.now() + (ttlMs || 20 * 60 * 1000)).toISOString(),
-	              ttlMs: ttlMs || 20 * 60 * 1000,
-	              origin: { sessionId },
-	              target: { type: targetType as any, config: targetConfig },
-	              condition,
-	              onMatch,
-	              actionPolicy,
-	              deliveryMode: String(args.delivery_mode || args.deliveryMode || '').trim() === 'notify_only' ? 'notify_only' : 'run_turn',
-	              maxFirings: 1,
-	              firedCount: 0,
-	              status: 'active',
-	            }, deps.cronScheduler);
-	            if (initialObservation?.text) initialObservation.text = `[${String(initialObservation.text).length} chars]`;
-	          } catch (err: any) {
-	            return { name, args, result: `internal_watch(create) target validation failed: ${err?.message || err}`, error: true };
-	          }
-
-	          const watch = createInternalWatch({
-	            id: String(args.id || '').trim() || undefined,
-	            label: String(args.label || '').trim() || undefined,
-	            ttlMs,
-	            origin: {
-	              sessionId,
-	              channel: sessionHint?.channel === 'telegram' ? 'telegram' : 'web',
-	              telegramChatId: Number.isFinite(Number(sessionHint?.chatId)) ? Number(sessionHint?.chatId) : undefined,
-	              telegramUserId: Number.isFinite(Number(sessionHint?.userId)) ? Number(sessionHint?.userId) : undefined,
-	            },
-	            target: { type: targetType as any, config: targetConfig },
-	            condition,
-	            onMatch,
-	            rationale: String(args.rationale || args.reason || '').trim() || undefined,
-	            deliverySessionId: String(args.delivery_session_id || args.deliverySessionId || '').trim() || undefined,
-	            actionPolicy,
-	            deliveryMode: String(args.delivery_mode || args.deliveryMode || '').trim() === 'notify_only' ? 'notify_only' : 'run_turn',
-	            onTimeout: String(args.on_timeout || args.onTimeout || '').trim() || undefined,
-	            maxFirings: Number(args.max_firings ?? args.maxFirings) || undefined,
-	            initialObservation,
-	          });
-	          deps.broadcastWS?.({ type: 'internal_watch_created', watch, sessionId });
-	          return {
-	            name,
-	            args,
-	            result: JSON.stringify({
-	              success: true,
-	              action: 'create',
-	              watch,
-	              message: `Internal watch created: ${watch.label} (${watch.id}), expires ${watch.expiresAt}.`,
-	            }, null, 2),
-	            error: false,
-	          };
-	        }
-
-	        return {
-	          name,
-	          args,
-	          result: 'internal_watch requires action: create, list, or cancel',
-	          error: true,
-	        };
-	      }
-
       case 'team_manage': {
         try {
           const action = String(args.action || '').trim().toLowerCase();
@@ -1395,7 +1147,7 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
             if (args.confirm !== true) {
               return { name, args, result: 'team_manage(delete) requires confirm=true because this permanently deletes the managed team, its manager agent, team workspace files, and member agents by default (delete_agents:false keeps the members).', error: true };
             }
-            const result = deleteTeamCompletely({
+            const result = await deleteTeamCompletely({
               teamId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,

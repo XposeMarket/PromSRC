@@ -670,7 +670,7 @@ body.right-canvas-open .page-title {
   font-size: 12px;
   font-family: var(--t-font-ui);
   box-shadow: 0 0 8px color-mix(in srgb, var(--t-accent) 10%, transparent);
-  transition: .18s ease;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease;
 }
 .new-chat:hover { background: color-mix(in srgb, var(--t-accent) 18%, transparent); border-color: var(--flame); }
 .new-chat .nav-icon {
@@ -737,7 +737,7 @@ body.right-canvas-open .page-title {
   border-radius: 8px;
   padding: 6px 8px;
   cursor: pointer;
-  transition: .15s ease;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
   color: var(--sidebar-text);
   font-size: 12px;
   font-weight: 500;
@@ -1323,6 +1323,12 @@ main,
   border-right: 1px solid var(--line);
 }
 
+/* Keep the shell and its controls stationary when switching pages. */
+@media (min-width: 901px) and (prefers-reduced-motion: no-preference) {
+  body:not(.pm-mobile-active) .page-view { animation: page-view-enter .14s ease-out; }
+}
+@keyframes page-view-enter { from { opacity: .84; } }
+
 /* ─── Page views: fill center column ─────────────────────────── */
 /* These views overlay the center column at body level (position:fixed) */
 .page-view {
@@ -1423,7 +1429,11 @@ body.left-collapsed .sidebar-inner {
    app header and occupies that overlay area across the full window. Browser
    and PWA surfaces keep the original center-column topbar behavior. */
 :root {
-  --window-chrome-height: 30px;
+  /* Native caption controls stay a fixed size in DIP while app zoom scales CSS
+     pixels, so the side reserves divide by the shell zoom (shell-zoom.js). The
+     band never drops below its own 24px controls: at or below 100% it covers
+     the 30 DIP caption, above 100% it stays 30 CSS px and grows with zoom. */
+  --window-chrome-height: max(30px, calc(30px / var(--shell-zoom, 1)));
 }
 
 body.electron-shell:not(.pm-mobile-active) .app {
@@ -1519,12 +1529,12 @@ body.electron-shell:not(.pm-mobile-active) #update-pill {
 /* Windows/Linux keep native controls on the right side of the overlay. */
 body.electron-win32:not(.pm-mobile-active) .topbar-right,
 body.electron-linux:not(.pm-mobile-active) .topbar-right {
-  padding-right: 148px;
+  padding-right: calc(148px / var(--shell-zoom, 1));
 }
 
 /* macOS keeps its native traffic lights on the left. */
 body.electron-darwin:not(.pm-mobile-active) .topbar-left {
-  padding-left: 76px;
+  padding-left: calc(76px / var(--shell-zoom, 1));
 }
 
 body.electron-shell:not(.pm-mobile-active) .window-sidebar-toggle {

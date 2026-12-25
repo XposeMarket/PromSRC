@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = fs.readFileSync(path.join(root, 'web-ui/index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'web-ui/src/app.js'), 'utf8');
-const chat = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+const chat = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
 const emberBlock = html.match(/<script>\s*\/\*[^*]*Ember particle effect[^*]*\*\/\s*\(\(\) => \{[\s\S]*?\}\)\(\);\s*<\/script>/)?.[0];
 assert.ok(emberBlock, 'find actual embers script');
 

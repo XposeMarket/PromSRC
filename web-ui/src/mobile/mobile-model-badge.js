@@ -48,7 +48,7 @@ const BUILTIN_LABELS = {
 const BUILTIN_STATIC_MODELS = {
   openai: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-pro', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5-pro', 'gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-chat-latest', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o4-mini', 'o3', 'o1'],
   openai_codex: ['chatgpt', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-codex', 'gpt-5.4-codex-mini', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'gpt-5.3-codex-spark', 'gpt-5.3', 'gpt-5.2-codex', 'gpt-5.2', 'gpt-5.1-codex-max', 'gpt-5.1-codex', 'gpt-5.1'],
-  anthropic: ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+  anthropic: ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
   perplexity: ['sonar-pro', 'sonar', 'sonar-reasoning-pro', 'sonar-reasoning', 'sonar-deep-research'],
   gemini: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
   xai: ['grok-4.7', 'grok-4.6', 'grok-4.5', 'grok-composer-2.5-fast', 'grok-4.3', 'grok-4.3-latest', 'grok-latest', 'grok-4.20-0309-reasoning', 'grok-4.20-0309-non-reasoning', 'grok-4.20-multi-agent-0309', 'grok-4.20-multi-agent'],
@@ -1435,7 +1435,8 @@ function _wireAgentPicks(body, state, isModel) {
   }));
 }
 
-async function _openSwitchSheet() {
+export async function _openSwitchSheet(modelsOnly) {
+  const render = modelsOnly === true ? _renderModelList : _renderAdvancedSheet;
   if (hasAgentModelContext()) return _openAgentSwitchSheet();
   const warm = !!(_llmCache && _catalogCache);
   const sheet = _openSheet('Advanced <span class="pm-msheet-chev">&rsaquo;</span>', warm ? '' : '<div class="pm-msheet-loading">Loading controls...</div>');
@@ -1443,13 +1444,14 @@ async function _openSwitchSheet() {
   document.getElementById('pm-msheet-scrim')?.classList.add('is-model-switch');
   sheet?.removeAttribute('style');
   const shownKey = warm ? _pickerStateKey() : '';
-  if (warm) _renderAdvancedSheet();
+
+  if (warm) render();
   await _refreshPickerData();
   if (!sheet?.isConnected) return;
   const body = document.getElementById('pm-msheet-body');
   if (body?.querySelector('[data-pm-view="providers"]')) { _renderProviderList(); return; }
   const stillOnAdvanced = !!body?.querySelector('.pm-advanced-panel, .pm-msheet-loading');
-  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) _renderAdvancedSheet();
+  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) render();
 }
 
 function _currentAdvancedState() {
@@ -1559,6 +1561,7 @@ function _renderProviderList() {
 
 function _renderModelList(provider, familyKey = '') {
   const { provider: activeProvider, model: activeModel } = _activeModel(_llmCache);
+  provider ??= activeProvider;
   const groups = groupModelsByFamily(provider, _modelsForProvider(provider), provider === activeProvider ? activeModel : '');
   const grouped = ['openai', 'openai_codex', 'anthropic'].includes(provider);
   const family = grouped ? groups.find((group) => group.key === familyKey) : { label: 'Model', models: _modelsForProvider(provider) };

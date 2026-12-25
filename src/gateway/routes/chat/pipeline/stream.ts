@@ -137,7 +137,11 @@ export function attachRuntimeProcessEntriesToLatestAssistant(
         content: entry?.content,
         toolName: entry?.toolName,
       })));
+      // The runtime journal spans the entire request. The frozen rows already
+      // own all entries through the last steer, including earlier continuations.
+      const boundary = msg.workflowPart === 'interruption_response' ? Number(msg.workflowBoundarySeq) : 0;
       for (const entry of processEntries) {
+        if (boundary > 0 && Number(entry.streamSeq) <= boundary) continue;
         const key = JSON.stringify({
           ts: entry?.ts,
           type: entry?.type,

@@ -15,6 +15,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
 import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
+import { backgroundExecutionIds, vetoBackgroundRestart, backgroundRestartVetoed } from './background-execution-store';
+import { confirmRemoteWorkerControl } from '../live-runtime-registry';
+import { getApprovalQueue } from '../verification-flow';
 import { formatResumeEvidence, recordToolCall, recordToolResult, shouldDeleteExecutionSnapshot, shouldScopeBackgroundRun } from './background-tool-ledger';
 import { backgroundMedia } from './background-media';
 import { recomputeFollowUpScope } from './background-follow-up-scope';
@@ -39,7 +42,7 @@ import { getConfig } from '../../config/config';
 import { normalizeReasoningEffort, normalizeSpeed, supportsFastSpeed } from '../../providers/reasoning-capabilities';
 import { registerBrowserSessionMetadata } from '../browser-tools';
 import { broadcastWS as gatewayBroadcastWS } from '../comms/broadcaster';
-import { addPendingRuntimeSteer, addPendingRuntimeSteerForBackgroundAgent, addPendingRuntimeSteerForSession, finishLiveRuntime, registerLiveRuntime, findLiveRuntime, isSteerableChatRuntimeKind } from '../live-runtime-registry';
+import { abortLiveRuntime, listLiveRuntimes, findRemoteLiveRuntimeForTask, addPendingRuntimeSteer, addPendingRuntimeSteerForBackgroundAgent, addPendingRuntimeSteerForSession, finishLiveRuntime, registerLiveRuntime, findLiveRuntime, isSteerableChatRuntimeKind } from '../live-runtime-registry';
 import { addMessage, deleteSession, getSession, getWorkspace, getActivatedToolCategories, onSessionDeleted, persistBackgroundResultMessage, replaceHistory, setActivatedToolCategories, setWorkspace } from '../session';
 import { normalizeToolCategory } from '../tool-builder';
 import { getActiveAllowedWorkspaces, getActiveWorkspace, hasActiveWorkspaceScope, runWithWorkspace } from '../../tools/workspace-context';
@@ -56,6 +59,7 @@ import {
   type BackgroundAgentStreamState,
 } from './background-agent-stream';
 import { appendBackgroundSseTrace } from './background-agent-trace';
+import { finishPlannedChatRun, recordPlannedChatActivity, recordPlannedChatProgress, resumePlannedChatRun } from './planned-chat-runs';
 import {
   canExecuteToolCallsInParallel,
   executeToolCallsInParallel,
@@ -101,6 +105,11 @@ export type BackgroundJoinPolicy = 'wait_all' | 'wait_until_timeout' | 'best_eff
 export type EphemeralBackgroundState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'timed_out';
 
 export interface EphemeralBackgroundStatus {
+  restoredFromReceipt?: boolean;
+  restartableStop?: boolean;
+  lastProgressAt?: number;
+  hostedRemotely?: boolean;
+  stopRequested?: boolean;
   id: string;
   state: EphemeralBackgroundState;
   joinPolicy: BackgroundJoinPolicy;
@@ -219,6 +228,9 @@ interface EphemeralBackgroundRecord extends EphemeralBackgroundStatus {
   completedToolEvidence?: Array<{ id: string; name: string; result: any }>;
   scopedWorkDir?: boolean;
   operatorCancelled?: boolean;
+  workerStopRequested?: boolean;
+  workerStoppedAt?: number;
+  lastProgressAt?: number;
   deliveredAt?: number;
   /** Root execution id of the worker conversation this round belongs to (follow-ups only). */
   conversationId?: string;
@@ -230,6 +242,10 @@ interface EphemeralBackgroundRecord extends EphemeralBackgroundStatus {
   parentTurnId?: string;
   /** Bounded, labelled prior tool evidence frozen at admission. */
   priorEvidence?: string;
+  /** Declared plan, saved with the execution so a restarted run keeps its place. */
+  plan?: BgPlanState;
+  /** Tasks-page record for that plan (one per run attempt). */
+  planRuntimeId?: string;
   /** Parent chat was deleted: never persist or deliver this record again. */
   parentDeleted?: boolean;
 }
@@ -488,7 +504,16 @@ function needsForegroundDelivery(record: EphemeralBackgroundRecord): boolean {
  * a real workspace, all before the listener bound). Only repair what a crash
  * between those writes can leave stale, then retry delivery exactly as before.
  */
+// Wake an interrupted owner without delivering a cancellation as a worker result.
+function wakeAfterWorkerStop(record: EphemeralBackgroundRecord): void {
+  if (!record.workerStopRequested || !record.workerStoppedAt || record.parentDeleted || !record.spawnerSessionId || backgroundRestartVetoed(record.id)) return;
+  try { backgroundCompletionWake?.(record.spawnerSessionId); } catch (error) {
+    console.warn(`[Background Agent] ${record.id} could not wake its interrupted owner:`, error);
+  }
+}
+
 function recoverTerminalBackgroundRecord(record: EphemeralBackgroundRecord, receipts: Map<string, BackgroundSpawnReceipt>): void {
+  wakeAfterWorkerStop(record);
   syncBackgroundConversation(record);
   if (record.spawnerSessionId && !record.parentDeleted) {
     const receipt = receipts.get(record.id);
@@ -709,8 +734,9 @@ function emitBackgroundAgentDone(
 }
 
 // ─── Background Agent Plan State ─────────────────────────────────────────────
-// Isolated per-bg-session plan tracking. Never touches main plan panel or task
-// records — lives entirely in memory, keyed by bg session ID (background_{id}).
+// Isolated per-bg-session plan tracking, keyed by bg session ID (background_{id}).
+// Never touches the main plan panel. startBackgroundExecution mirrors it to the
+// Tasks page through the planned-run store.
 interface BgPlanState {
   steps: string[];
   currentStep: number; // 0-indexed, -1 = not started
@@ -742,6 +768,46 @@ export function bgPlanAdvance(sessionId: string, note?: string): string {
 
 export function getBgPlan(sessionId: string): BgPlanState | null {
   return _bgAgentPlans.get(sessionId) || null;
+}
+
+const planAgent = (record: EphemeralBackgroundRecord) => ({
+  id: record.id, chatSessionId: record.spawnerSessionId,
+  providerId: record.providerId, model: record.model, reasoningEffort: record.reasoningEffort,
+});
+
+/** Give the Tasks card the run's outcome. A recovered run may still belong to the gateway that died. */
+function finishBackgroundPlan(record: EphemeralBackgroundRecord): void {
+  if (!record.plan || !record.planRuntimeId || !isBackgroundTerminal(record)) return;
+  const cancelled = record.operatorCancelled || record.error === 'Aborted by operator.';
+  finishPlannedChatRun(record.planRuntimeId, cancelled ? 'cancelled' : record.state === 'completed' ? 'completed' : 'failed', cancelled ? undefined : record.error, record.resumed);
+}
+
+/** A new run attempt continues its saved plan, or starts without one. */
+function restoreBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: string, sessionId: string): void {
+  _bgAgentPlans.delete(sessionId);
+  if (!record.plan) return;
+  if (record.plan.currentStep < record.plan.steps.length) _bgAgentPlans.set(sessionId, { ...record.plan });
+  if (record.planRuntimeId) resumePlannedChatRun(record.planRuntimeId, runtimeId, sessionId, planAgent(record), record.prompt);
+  record.planRuntimeId = runtimeId;
+}
+
+/** Show a declared background plan on the Tasks page and keep it current. */
+function trackBackgroundPlan(record: EphemeralBackgroundRecord, runtimeId: string, sessionId: string, event: string, data: any): void {
+  const name = String(data?.action || data?.name || '');
+  if (event === 'tool_result' && !data?.error && (name === 'bg_plan_declare' || name === 'bg_plan_advance')) {
+    const live = _bgAgentPlans.get(sessionId);
+    // The live entry is dropped when the last step completes.
+    record.plan = live ? { ...live } : record.plan && { ...record.plan, currentStep: record.plan.steps.length };
+    if (!record.plan) return;
+    record.planRuntimeId = runtimeId;
+    const { steps, currentStep } = record.plan;
+    const prompt = String(record.prompt || '').trim();
+    recordPlannedChatProgress(runtimeId, sessionId, {
+      source: 'declared',
+      activeIndex: currentStep,
+      items: steps.map((text, i) => ({ text, status: i < currentStep ? 'completed' : i === currentStep ? 'in_progress' : 'pending' })),
+    }, prompt.split('\n', 1)[0], undefined, prompt, planAgent(record));
+  } else if (record.plan) recordPlannedChatActivity(runtimeId, event, data);
 }
 
 function clampBackgroundTimeoutMs(raw: number | undefined): number {
@@ -826,6 +892,7 @@ function createBackgroundPrompt(prompt: string): any[] {
 
 function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: string): Promise<void> {
   let runtimeAdmissionLease: RuntimeAdmissionLease | null = null;
+  let runtimeId = '';
   // Every worker round (spawn, follow-up, steer continuation, resume after a
   // restart) starts here, so the worker identity is registered per round,
   // before any tool call, and released below when this round settles.
@@ -850,6 +917,22 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
       phase: 'queued',
       message: 'Background agent queued.',
     }, runtimeSessionId);
+    runtimeId = registerLiveRuntime({
+      deferTerminalCleanup: true, kind: 'background_agent', label: 'Background agent',
+      sessionId: runtimeSessionId, taskId: record.id, source: 'background_spawn',
+      recoveryData: { ownerSessionId: record.spawnerSessionId, ...(record.conversationId ? { conversationId: record.conversationId, parentTurnId: record.parentTurnId } : {}) },
+      detail: String(prompt || '').slice(0, 160), abortSignal,
+      onAbort: () => {
+        const workerStop = (abortSignal as any).reason === 'background_worker_stop';
+        if (!workerStop) vetoBackgroundRestart(record.id);
+        record.workerStopRequested ||= workerStop;
+        record.operatorCancelled = true;
+        record.state = 'failed';
+        record.error = 'Aborted by operator.';
+        record.completedAt = Date.now();
+        try { persistBackgroundReceipt(record); } finally { abortController.abort(); }
+      },
+    });
     try {
       runtimeAdmissionLease = await gatewayRuntimeAdmission.acquire({
         lane: 'background',
@@ -858,6 +941,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         metadata: { sessionId: runtimeSessionId, backgroundId: record.id },
       });
     } catch (error: any) {
+      if (record.operatorCancelled || record.parentDeleted) return;
       record.state = 'failed';
       record.error = String(error?.message || error || 'Background runtime admission failed');
       record.completedAt = Date.now();
@@ -870,29 +954,10 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
       return;
     }
     // Parent deleted while waiting for runtime admission: release the lease and never dispatch.
-    if (record.parentDeleted) return;
-    const runtimeId = registerLiveRuntime({
-      kind: 'background_agent',
-      label: 'Background agent',
-      sessionId: runtimeSessionId,
-      // Public background_ops IDs are the registry lookup key for live steering.
-      taskId: record.id,
-      recoveryData: { ownerSessionId: record.spawnerSessionId, ...(record.conversationId ? { conversationId: record.conversationId, parentTurnId: record.parentTurnId } : {}) },
-      source: 'background_spawn',
-      detail: String(prompt || '').slice(0, 160),
-      abortSignal,
-      onAbort: () => {
-        record.operatorCancelled = true;
-        abortController.abort();
-        if (!isBackgroundTerminal(record)) {
-          record.state = 'failed';
-          record.error = 'Aborted by operator.';
-          record.completedAt = Date.now();
-          persistBackgroundReceipt(record);
-        }
-      },
-    });
+    if (record.parentDeleted || record.operatorCancelled) return;
+    if (backgroundRestartVetoed(record.id)) { backgroundAbort(record.id); return; }
     record.state = 'in_progress';
+    restoreBackgroundPlan(record, runtimeId, runtimeSessionId);
     persistBackgroundReceipt(record);
     emitBackgroundAgentEvent(record, 'status', {
       state: 'in_progress',
@@ -918,6 +983,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
           setWorkspace(sessionId, record.workDir!);
           if (record.continuationHistory) replaceHistory(sessionId, record.continuationHistory as any, { historyChangeSource: 'replace_history' });
         } else if (record.followUp) {
+          if (record.continuationHistory?.length) replaceHistory(sessionId, record.continuationHistory as any, { historyChangeSource: 'replace_history' });
           // Same worker conversation, original scope. Never re-inherit the
           // parent's current workspace or newly granted resources.
           setWorkspace(sessionId, record.workDir!);
@@ -943,12 +1009,11 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
           }
         }
       } catch (err: any) {
-        if (record.resumed) {
+        if (record.resumed || record.continuationHistory?.length) {
           record.state = 'failed';
           record.error = 'Recovery blocked: saved session/tool context could not be restored safely.';
           record.completedAt = Date.now();
           queueBackgroundResultForForeground(record);
-          finishLiveRuntime(runtimeId);
           return;
         }
         console.warn(`[Background Agent] ${record.id} could not inherit session tool context: ${err?.message || err}`);
@@ -1056,8 +1121,10 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
       }
 
       let executionError = '';
+      let partial = '';
       // Forward every SSE event to the spawner's UI session so the user sees activity in real time
       const sendSSE = (event: string, data: any) => {
+        record.lastProgressAt = Date.now();
         if (event === 'error') executionError = String(data?.message || data?.error || 'Background execution interrupted');
         const name = String(data?.action || data?.name || data?.tool || '');
         const callId = String(data?.toolCallId || data?.tool_call_id || data?.callId
@@ -1069,6 +1136,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
           record.outstandingTools = ledger.outstanding;
           record.completedToolEvidence = ledger.evidence;
         }
+        trackBackgroundPlan(record, runtimeId, sessionId, event, data);
         record.toolCategories = Array.from(getActivatedToolCategories(sessionId));
         record.toolCeiling = intersectToolCeiling(getSessionToolCeiling(sessionId), record.toolCeiling);
         const forceCheckpoint = event === 'tool_call' || event === 'tool_result';
@@ -1140,7 +1208,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         ));
         record.fileChanges = (chatResult as any)?.fileChanges || undefined;
         // handleChat returns a ChatResult object — extract .text, not the whole object
-        const finalText = backgroundMedia(String((chatResult as any)?.text ?? chatResult ?? '').trim(), record.workDir, getConfig().getWorkspacePath());
+        const finalText = backgroundMedia(String(typeof chatResult === 'string' ? chatResult : (chatResult as any)?.text ?? '').trim(), record.workDir, getConfig().getWorkspacePath());
         if (abortSignal.aborted && (abortSignal as any).reason && !record.operatorCancelled) {
           record.continuationHistory = getSession(sessionId).history.slice();
           persistBackgroundReceipt(record);
@@ -1157,11 +1225,15 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
           // foreground owner that the user explicitly stopped.
           persistBackgroundReceipt(record);
           emitBackgroundAgentDone(record, 'failed', { error: record.error }, sessionId);
-          finishLiveRuntime(runtimeId);
           return;
         }
 
+        partial = finalText;
         if (executionError) throw new Error(executionError);
+        const failure = (chatResult as any)?.terminalFailure || (chatResult as any)?.noResultFailure || (!finalText && 'missing final answer');
+        if (failure || ['max_tokens', 'length'].includes((chatResult as any)?.stopReason)) {
+          throw new Error(`Incomplete background response (${failure || 'output limit'}). Review the checkpoint before continuing.`);
+        }
         const toolSummary = toolCallLog.length > 0
           ? `\n\n---\n**Tool calls made:**\n${toolCallLog.join('\n')}`
           : '';
@@ -1179,7 +1251,6 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         if (record.operatorCancelled) {
           persistBackgroundReceipt(record);
           finishBackgroundAgentStream(record.backgroundStream);
-          finishLiveRuntime(runtimeId);
           return;
         }
         if (abortSignal.aborted && (abortSignal as any).reason && !record.operatorCancelled) {
@@ -1190,14 +1261,13 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         record.error = String(err?.message || err || 'Background execution failed');
         record.state = 'failed';
         record.completedAt = Date.now();
-        persistBackgroundSessionCheckpoint(true, '', '');
+        persistBackgroundSessionCheckpoint(true, partial, '');
         finishBackgroundAgentStream(record.backgroundStream);
         persistBackgroundVoiceWorker(record);
         queueBackgroundResultForForeground(record);
         console.log(`[Background Agent] ${record.id} failed: ${record.error}`);
         emitBackgroundAgentDone(record, 'failed', { error: record.error }, sessionId);
       }
-      finishLiveRuntime(runtimeId);
       return;
     }
 
@@ -1212,7 +1282,9 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         usageContext: { sessionId: record.id, agentId: 'background_agent' },
       });
       const text = String(out?.message?.content || '').trim();
-      record.result = backgroundMedia(text, record.workDir, getConfig().getWorkspacePath()) || 'Background task completed with no textual output.';
+      if (record.operatorCancelled) return;
+      if (!text || ['length', 'max_tokens'].includes(out?.stopReason || '')) throw new Error('Incomplete background response.');
+      record.result = backgroundMedia(text, record.workDir, getConfig().getWorkspacePath());
       record.state = 'completed';
       record.completedAt = Date.now();
       emitBackgroundAgentEvent(record, 'final', { text: record.result }, runtimeSessionId);
@@ -1230,13 +1302,20 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
     } finally {
       persistBackgroundVoiceWorker(record);
       queueBackgroundResultForForeground(record);
-      finishLiveRuntime(runtimeId);
     }
   })();
   return execution.finally(() => {
     // Runs whether the round completed, failed, was cancelled or threw.
     releaseWorkerSession();
     runtimeAdmissionLease?.release();
+    try {
+      if (record.workerStopRequested && !record.parentDeleted) {
+        record.workerStoppedAt = Date.now();
+        persistBackgroundReceipt(record);
+      }
+    } finally { if (runtimeId) finishLiveRuntime(runtimeId); }
+    wakeAfterWorkerStop(record);
+    finishBackgroundPlan(record);
     // A finished round closes the in-app browser tabs it opened (the tab on
     // screen stays). Fire and forget; a follow-up round reopens what it needs.
     if (['completed', 'failed', 'cancelled'].includes(String(record.state))) {
@@ -1279,17 +1358,23 @@ export function recoverBackgroundExecutions(options: {
       const conv = readBackgroundConversation(String(saved.conversationId || ''));
       if (!conv || !conv.rounds.some((round) => round.executionId === envelope.id)) { deleteBackgroundExecution(envelope.id); continue; }
     }
-    if (!terminal) {
+    if (!terminal || (saved.workerStopRequested && !saved.workerStoppedAt)) {
       // The claim re-reads the snapshot under its lock. Act on that record, not
       // the boot prefetch: a draining previous gateway may have finished it since.
       const claimed = claimBackgroundExecutionRecord(envelope);
       if (!claimed) continue;
       saved = claimed.record;
+      if (saved.workerStopRequested || backgroundRestartVetoed(envelope.id)) {
+        Object.assign(saved, { state: 'failed', error: 'Aborted by operator.', operatorCancelled: true, completedAt: Date.now(),
+          workerStopRequested: !backgroundRestartVetoed(envelope.id), workerStoppedAt: Date.now() });
+        saveBackgroundExecution(saved);
+      }
       terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
     }
     const record = { ...saved, promise: Promise.resolve(), backgroundStream: createBackgroundAgentStream(), resumed: true } as EphemeralBackgroundRecord;
     _ephemeralBackgroundRuns.set(record.id, record);
     if (terminal) {
+      finishBackgroundPlan(record);
       // Retry until the parent commits the full result to durable history.
       // Queue identity dedupes pending retries; the parent's ACK survives restart.
       if (!record.mergedAt) {
@@ -1303,6 +1388,7 @@ export function recoverBackgroundExecutions(options: {
       record.state = 'failed';
       record.error = 'Recovery blocked: original working directory is unavailable; execution scope was not changed.';
       record.completedAt = Date.now();
+      finishBackgroundPlan(record);
       persistBackgroundReceipt(record);
       queueBackgroundResultForForeground(record);
       continue;
@@ -1313,6 +1399,7 @@ export function recoverBackgroundExecutions(options: {
         ? 'Recovery blocked: custom tool functions cannot be restored safely.'
         : `Recovery blocked: unknown tool outcome (${record.outstandingTools.map((call) => call.id).join(', ')}). Reconcile operation/checkpoint evidence externally before retrying; approvals are not reusable.`;
       record.completedAt = Date.now();
+      finishBackgroundPlan(record);
       persistBackgroundReceipt(record);
       queueBackgroundResultForForeground(record);
       continue;
@@ -1489,7 +1576,7 @@ function ensureBackgroundConversation(addressedId: string): BackgroundConversati
  * original and the requester's CURRENT tool ceiling. Approvals and parent
  * resources are never reused or re-copied. No model call is spent on rejection.
  */
-export function backgroundFollowUp(backgroundId: string, message: string, options: BackgroundFollowUpOptions = {}): BackgroundFollowUpResult {
+export function backgroundFollowUp(backgroundId: string, message: string, options: BackgroundFollowUpOptions = {}, restart = false): BackgroundFollowUpResult {
   const addressedId = String(backgroundId || '').trim();
   const text = String(message || '').trim();
   const owner = String(options?.spawnerSessionId || '').trim();
@@ -1502,7 +1589,7 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
   if (!owner) return reject('invalid_request', 'Follow-up requires the owning chat session.');
   // A missing tool-call id is allowed: identity then falls back to turn + message digest.
   if (!parentTurnId) return reject('invalid_request', 'Follow-up requires the requesting parent turn.');
-  const admissionKey = followUpAdmissionKey({ parentTurnId, toolCallId: requestId, message: text });
+  const admissionKey = followUpAdmissionKey({ parentTurnId, toolCallId: requestId, message: restart ? `restart:${addressedId}:${text}` : text });
   if (!admissionKey) return reject('invalid_request', 'Follow-up requires the requesting parent turn.');
   if (!_bgDeps?.handleChat || isPreviewMode()) return reject('executor_unavailable', 'Follow-up blocked: the full background executor is unavailable.');
 
@@ -1531,16 +1618,21 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
       }
       const headId = conv.headId;
       const headRound = conv.rounds.find((entry) => entry.executionId === headId);
-      const head = liveOrSavedRecord(headId);
+      const head = readBackgroundExecution(headId)?.record || liveOrSavedRecord(headId);
+      if (backgroundRestartVetoed(headId)) throw new FollowUpRejection('cancelled', 'Operator cancellation is final.');
       const headState = String(head?.state || headRound?.state || '');
       if (headState === 'queued' || headState === 'in_progress'
         || findLiveRuntime((runtime) => runtime.kind === 'background_agent' && runtime.taskId === headId)) {
         throw new FollowUpRejection('busy', `Background conversation is busy: execution ${headId} is still running. Wait for it (or steer it live) before following up.`);
       }
-      if (head?.operatorCancelled || (headRound as any)?.operatorCancelled || head?.error === 'Aborted by operator.') {
+      if (restart && (!head || addressedId !== headId || headState !== 'failed')) {
+        throw new FollowUpRejection('head_not_completed', 'Restart requires the latest failed execution. Stop a running worker first and wait for confirmation.');
+      }
+      if ((head?.operatorCancelled || (headRound as any)?.operatorCancelled || head?.error === 'Aborted by operator.')
+        && !(restart && head?.workerStopRequested && head.workerStoppedAt)) {
         throw new FollowUpRejection('cancelled', `Latest execution ${headId} was cancelled by the operator; cancelled work cannot be continued.`);
       }
-      if (headState !== 'completed') {
+      if (!restart && headState !== 'completed') {
         throw new FollowUpRejection('head_not_completed', `Latest execution ${headId} is ${headState || 'unavailable'}; resume that failed execution with steer first, or spawn a fresh agent.`);
       }
       const unresolved = Array.isArray(head?.outstandingTools) ? head!.outstandingTools.length : Number((headRound as any)?.unresolvedTools || 0);
@@ -1568,7 +1660,8 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
       });
       if (!scope.ok) throw new FollowUpRejection(scope.code, scope.error);
       const sessionId = `background_${conv.rootId}`;
-      if (!getSession(sessionId).history.length) {
+      const checkpoint = restart ? head?.continuationHistory : undefined;
+      if (!checkpoint?.length && !getSession(sessionId).history.length) {
         throw new FollowUpRejection('context_unavailable', 'Follow-up blocked: the saved worker conversation is unavailable.');
       }
       if (conv.rounds.length >= MAX_CONVERSATION_ROUNDS) throw new FollowUpRejection('round_limit', 'Follow-up blocked: this background conversation reached its round limit; spawn a fresh agent with a handoff.');
@@ -1610,6 +1703,8 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
         followUpRequestId: requestId,
         parentTurnId,
         priorEvidence: formatResumeEvidence(conv.evidence),
+        ...(checkpoint?.length && { continuationHistory: checkpoint }),
+        ...(restart && head?.plan && { plan: head.plan, planRuntimeId: head.planRuntimeId }),
       };
       // Executable envelope first: recovery deletes an envelope its
       // conversation never admitted, so a crash between writes is harmless.
@@ -1736,8 +1831,13 @@ export const BACKGROUND_INTERRUPTED_BY_RESTART_ERROR =
   'Interrupted by a gateway restart before finishing. Its partial work is not recoverable; re-spawn it if the result is still needed.';
 
 export function backgroundStatusFromReceipt(backgroundId: string): EphemeralBackgroundStatus | null {
-  const durable = readBackgroundExecutions().find((item) => item.id === backgroundId)?.record;
-  if (durable) return backgroundPublicStatus({ ...durable, backgroundStream: createBackgroundAgentStream() } as EphemeralBackgroundRecord);
+  const envelope = readBackgroundExecution(backgroundId);
+  if (envelope) {
+    const status = backgroundPublicStatus(envelope.record as EphemeralBackgroundRecord);
+    const host = findRemoteLiveRuntimeForTask(backgroundId);
+    return { ...status, restoredFromReceipt: true, lastProgressAt: envelope.record.lastProgressAt || envelope.record.startedAt,
+      hostedRemotely: !!host, stopRequested: !!host?.abortRequestedAt || status.stopRequested };
+  }
   const id = String(backgroundId || '').trim();
   if (!id) return null;
   let receipt: ReturnType<typeof readBackgroundSpawnReceipts>[number] | undefined;
@@ -1801,6 +1901,9 @@ function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgr
     reasoningEffort: rec.reasoningEffort,
     executor_reasoning_effort: rec.reasoningEffort,
     stream: backgroundAgentStreamSummary(rec.backgroundStream),
+    lastProgressAt: rec.lastProgressAt || rec.startedAt,
+    restartableStop: !!rec.workerStopRequested && !!rec.workerStoppedAt && !backgroundRestartVetoed(rec.id),
+    stopRequested: !!rec.workerStopRequested && !rec.workerStoppedAt,
     startedAt: rec.startedAt,
     completedAt: rec.completedAt,
     // Also repair pre-fix executions when reopening an agent sheet.
@@ -1811,6 +1914,26 @@ function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgr
 }
 
 export const backgroundProgress = backgroundStatus;
+
+/** Bound for the UI status prompt; real assignments are a few KB. */
+const UI_STATUS_PROMPT_MAX_CHARS = 64_000;
+
+/**
+ * Status for the chat UI's agent sheet (GET /api/background/:id/status).
+ * Tool polls keep the 160-char promptPreview (backgroundStatus above), but the
+ * sheet renders the assignment as a user message, so it needs the whole text.
+ * Reading it here costs no model context.
+ */
+export function backgroundUiStatus(backgroundId: string): EphemeralBackgroundStatus | null {
+  const id = String(backgroundId || '').trim();
+  const status = backgroundStatus(id);
+  if (!status) return null;
+  let prompt = String(_ephemeralBackgroundRuns.get(id)?.prompt || '');
+  if (!prompt) {
+    try { prompt = String(readBackgroundExecutions().find((item) => item.id === id)?.record?.prompt || ''); } catch { prompt = ''; }
+  }
+  return prompt ? { ...status, prompt: prompt.slice(0, UI_STATUS_PROMPT_MAX_CHARS) } : status;
+}
 
 const TOOL_PAYLOAD_MAX_FILE_CHANGES = 40;
 
@@ -1870,9 +1993,17 @@ export function backgroundAgentStreamReplay(backgroundId: string, after = 0): {
 }
 
 export function listBackgroundStatuses(): EphemeralBackgroundStatus[] {
-  return Array.from(_ephemeralBackgroundRuns.values())
-    .map(statusFromRecord)
-    .sort((a, b) => b.startedAt - a.startedAt);
+  const statuses = Array.from(_ephemeralBackgroundRuns.values()).map(statusFromRecord);
+  const ids = new Set(backgroundExecutionIds());
+  for (const runtime of listLiveRuntimes()) {
+    if (runtime.kind === 'background_agent' && runtime.remoteHostPid && runtime.taskId) ids.add(runtime.taskId);
+  }
+  for (const id of ids) {
+    if (_ephemeralBackgroundRuns.has(id)) continue;
+    const status = backgroundStatusFromReceipt(id);
+    if (status && (workerPending(status) || status.restartableStop)) statuses.push(status);
+  }
+  return statuses.sort((a, b) => b.startedAt - a.startedAt);
 }
 
 /**
@@ -1885,7 +2016,7 @@ export function backgroundSteer(backgroundId: string, message: string, options: 
   kind?: 'correction' | 'question' | 'constraint' | 'cancel' | 'pause' | 'continue' | 'clarification';
 } = {}): EphemeralBackgroundSteerResult {
   const rec = _ephemeralBackgroundRuns.get(String(backgroundId || '').trim());
-  if (!rec) return { id: String(backgroundId || '').trim(), state: 'failed', queued: false, error: 'Background agent not found.' };
+  if (!rec) return { id: backgroundId, state: 'failed', queued: false, error: 'Worker not hosted here.' };
   if (isBackgroundTerminal(rec) && findLiveRuntime(runtime => runtime.taskId === rec.id && runtime.kind === 'background_agent')) {
     return { id: rec.id, state: rec.state, queued: false, error: 'The prior execution is still settling. Retry after it stops.' };
   }
@@ -1893,6 +2024,14 @@ export function backgroundSteer(backgroundId: string, message: string, options: 
     if (rec.state === 'completed' || rec.operatorCancelled || rec.error === 'Aborted by operator.') return { id: rec.id, state: rec.state, queued: false, error: `Background agent is already ${rec.state}; completed or cancelled work cannot be resumed.` };
     if (!String(message || '').trim()) return { id: rec.id, state: rec.state, queued: false, error: 'A continuation message is required.' };
     if (!_bgDeps?.handleChat || rec.customTools || rec.outstandingTools.length || !rec.workDir || !safeBackgroundDirectory(rec.workDir)) return { id: rec.id, state: rec.state, queued: false, error: rec.outstandingTools.length ? 'Resume blocked: unresolved tool outcomes must be reconciled before any action can be replayed.' : 'Resume blocked: original tools or working directory unavailable.' };
+    const reserved = withBackgroundConversationLock(() => {
+      const conv = findBackgroundConversation(rec.id);
+      const saved = readBackgroundExecution(rec.id)?.record;
+      if ((conv && conv.headId !== rec.id) || !saved || saved.state !== rec.state || saved.operatorCancelled || backgroundRestartVetoed(rec.id)) return false;
+      saveBackgroundExecution({ ...saved, state: 'queued', resumed: true });
+      return true;
+    });
+    if (!reserved) return { id: rec.id, state: rec.state, queued: false, error: 'Cannot resume a superseded execution.' };
     rec.resumed = true;
     rec.state = 'queued';
     delete rec.error; delete rec.result; delete rec.completedAt; delete rec.mergedAt; delete rec.deliveredAt;
@@ -1980,12 +2119,54 @@ export function backgroundSteer(backgroundId: string, message: string, options: 
   };
 }
 
-export function backgroundAbort(backgroundId: string): { ok: boolean; status?: EphemeralBackgroundStatus; error?: string } {
+function workerPending(s: EphemeralBackgroundStatus): boolean {
+  return !!s.hostedRemotely || !!s.stopRequested || s.state === 'queued' || s.state === 'in_progress';
+}
+
+export function backgroundStopBlocked(id: string): boolean {
+  const rec = _ephemeralBackgroundRuns.get(id);
+  return !rec || getApprovalQueue().listPending().some(a => a.sessionId === backgroundRuntimeSessionId(rec));
+}
+
+export async function requestWorkerStop(id: string) {
+  const remote = findRemoteLiveRuntimeForTask(id);
+  if (!remote) return backgroundAbort(id, true);
+  return confirmRemoteWorkerControl(remote.id, 'runtime_abort', { reason: 'background_worker_stop' });
+}
+
+export async function requestWorkerSteer(id: string, message: string, options: Parameters<typeof backgroundSteer>[2]): Promise<EphemeralBackgroundSteerResult> {
+  const remote = findRemoteLiveRuntimeForTask(id);
+  if (!remote) return backgroundSteer(id, message, options);
+  const state = backgroundStatus(id)?.state || 'failed';
+  if (!message.trim() || state !== 'in_progress') return { id, state, queued: false, error: 'No steerable worker or message.' };
+  const sent = await confirmRemoteWorkerControl(remote.id, 'runtime_steer', { input: { ...options, message, requiresWorkerResponse: true, clientRequestId: crypto.randomUUID() } });
+  return { id, state, queued: sent.ok, error: sent.error };
+}
+
+export function backgroundAbort(backgroundId: string, workerStop = false): { ok: boolean; status?: EphemeralBackgroundStatus; error?: string } {
   const rec = _ephemeralBackgroundRuns.get(String(backgroundId || '').trim());
+  const runtime = findLiveRuntime(r => r.kind === 'background_agent' && r.taskId === backgroundId);
+  if (workerStop && backgroundStopBlocked(backgroundId)) return { ok: false, error: 'Resolve pending approval before stopping this worker.' };
+  const detached = !workerStop && !rec && !runtime ? backgroundStatusFromReceipt(backgroundId) : null;
+  if (!workerStop && (runtime || rec?.workerStopRequested || (rec && !isBackgroundTerminal(rec)) || (detached && (workerPending(detached) || detached.restartableStop)))) {
+    // The veto controls future admission; only the executing owner may acknowledge cleanup.
+    vetoBackgroundRestart(backgroundId);
+    if (rec?.workerStopRequested) return { ok: true, status: statusFromRecord(rec) };
+    if (detached) {
+      const status = { ...detached, restartableStop: false };
+      return workerPending(status) ? { ok: false, status, error: 'Restart blocked; worker unreachable, stop unconfirmed.' } : { ok: true, status };
+    }
+  }
+  if (runtime && (!rec || workerStop)) {
+    const { ok, error } = abortLiveRuntime(runtime.id, workerStop ? 'background_worker_stop' : 'operator_abort');
+    return { ok, error, status: backgroundStatus(backgroundId) || undefined };
+  }
   if (!rec) return { ok: false, error: 'Background agent not found.' };
   if (isBackgroundTerminal(rec)) {
     return { ok: false, status: statusFromRecord(rec), error: `Background agent is already ${rec.state}.` };
   }
+  rec.operatorCancelled = true;
+  rec.workerStopRequested = workerStop;
   if (rec.abortSignal) rec.abortSignal.aborted = true;
   rec.abortController?.abort();
   rec.state = 'failed';
@@ -2007,10 +2188,16 @@ function isBackgroundTerminal(rec: EphemeralBackgroundRecord): boolean {
 // chat session — used so the main chat abort/stop-now can cancel everything it
 // spawned, not just the foreground turn.
 export function listActiveBackgroundIdsForSession(spawnerSessionId: string): string[] {
+  if (!spawnerSessionId?.trim()) return [];
+  return listBackgroundStatuses().filter(s => s.spawnerSessionId === spawnerSessionId.trim() && workerPending(s)).map(s => s.id);
+}
+
+/** Operator Stop can also veto a settled worker's restart without blocking parent recovery. */
+export function listStoppableBackgroundIdsForSession(spawnerSessionId: string): string[] {
   const sid = String(spawnerSessionId || '').trim();
   if (!sid) return [];
-  return Array.from(_ephemeralBackgroundRuns.values())
-    .filter((rec) => rec.spawnerSessionId === sid && !isBackgroundTerminal(rec))
+  return listBackgroundStatuses()
+    .filter(rec => rec.spawnerSessionId === sid && (workerPending(rec) || rec.restartableStop))
     .map((rec) => rec.id);
 }
 
@@ -2031,7 +2218,7 @@ function listBackgroundRecordsForWait(input: {
   const spawnerSessionId = String(input?.spawnerSessionId || '').trim();
   if (!spawnerSessionId) return [];
   return Array.from(_ephemeralBackgroundRuns.values())
-    .filter((rec) => rec.spawnerSessionId === spawnerSessionId && !isBackgroundTerminal(rec));
+    .filter((rec) => rec.spawnerSessionId === spawnerSessionId && (!isBackgroundTerminal(rec) || (rec.workerStopRequested && !rec.workerStoppedAt)));
 }
 
 function statusFromRecord(rec: EphemeralBackgroundRecord): EphemeralBackgroundStatus {
@@ -2052,6 +2239,9 @@ function statusFromRecord(rec: EphemeralBackgroundRecord): EphemeralBackgroundSt
     reasoningEffort: rec.reasoningEffort,
     executor_reasoning_effort: rec.reasoningEffort,
     stream: backgroundAgentStreamSummary(rec.backgroundStream),
+    lastProgressAt: rec.lastProgressAt || rec.startedAt,
+    restartableStop: !!rec.workerStopRequested && !!rec.workerStoppedAt && !backgroundRestartVetoed(rec.id),
+    stopRequested: !!rec.workerStopRequested && !rec.workerStoppedAt,
     startedAt: rec.startedAt,
     completedAt: rec.completedAt,
     result: rec.result,
@@ -2089,7 +2279,10 @@ export async function backgroundWait(input: {
   // settled from their durable receipts instead of being silently dropped,
   // which used to make a resumed parent wait the full timeout for nothing.
   const liveIds = new Set(records.map((rec) => rec.id));
+  const remoteIds = !input.backgroundId && !input.backgroundIds?.length && input.spawnerSessionId
+    ? listActiveBackgroundIdsForSession(input.spawnerSessionId) : [];
   const restoredStatuses = [
+    ...remoteIds,
     String(input?.backgroundId || '').trim(),
     ...(Array.isArray(input?.backgroundIds) ? input.backgroundIds.map((id) => String(id || '').trim()) : []),
   ]
@@ -2098,19 +2291,27 @@ export async function backgroundWait(input: {
     .filter(Boolean) as EphemeralBackgroundStatus[];
   const timeoutMs = clampBackgroundTimeoutMs(input?.timeoutMs);
   const startedAt = Date.now();
-  if (records.length === 0 && restoredStatuses.length > 0) {
-    // Nothing live to wait on: answer immediately from the receipts.
-  } else if (records.length > 0) {
-    // Returns as soon as every waited agent settles; timeoutMs is only a cap.
-    await waitForSettledOrTimeout(records.map((rec) => rec.promise), timeoutMs);
-  } else if (timeoutMs > 0) {
+  if (records.length) await waitForSettledOrTimeout(records.map(rec => rec.promise), timeoutMs);
+  if (restoredStatuses.length) {
+    // Poll only the addressed envelopes, using the same deadline as local workers.
+    for (;;) {
+      const remaining = startedAt + timeoutMs - Date.now();
+      const pending = restoredStatuses.filter(workerPending);
+      for (const status of pending) {
+        const current = backgroundStatus(status.id);
+        if (current) Object.assign(status, { hostedRemotely: false, stopRequested: false }, current);
+      }
+      if (remaining <= 0 || !pending.some(workerPending)) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(750, remaining)));
+    }
+  } else if (!records.length && !input.backgroundId && !input.backgroundIds?.length && timeoutMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, timeoutMs));
   }
   const waitedMs = Date.now() - startedAt;
   const statuses = [...records.map(statusFromRecord), ...restoredStatuses];
-  const completed = statuses.filter((status) => status.state === 'completed').length;
-  const failed = statuses.filter((status) => status.state === 'failed').length;
-  const running = statuses.filter((status) => status.state === 'in_progress' || status.state === 'queued').length;
+  const completed = statuses.filter(s => !workerPending(s) && s.state === 'completed').length;
+  const failed = statuses.filter(s => !workerPending(s) && s.state === 'failed').length;
+  const running = statuses.filter(workerPending).length;
   return {
     waitedMs,
     timedOut: running > 0,
@@ -2123,13 +2324,13 @@ export async function backgroundWait(input: {
 }
 
 async function waitForBackgroundWithTimeout(rec: EphemeralBackgroundRecord, timeoutMs: number): Promise<boolean> {
-  if (rec.state === 'completed' || rec.state === 'failed' || rec.state === 'timed_out') return true;
+  if (isBackgroundTerminal(rec) && !(rec.workerStopRequested && !rec.workerStoppedAt)) return true;
   const winner = await Promise.race([
     rec.promise.then(() => 'done'),
     new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), timeoutMs)),
   ]);
   if (winner === 'timeout') {
-    rec.state = 'timed_out';
+    // A caller deadline is not proof that execution stopped.
     return false;
   }
   return true;
@@ -2142,7 +2343,24 @@ export async function backgroundJoin(input: {
 }): Promise<EphemeralBackgroundJoinResult | null> {
   let rec = _ephemeralBackgroundRuns.get(String(input?.backgroundId || '').trim());
   if (!rec) {
-    const saved = readBackgroundExecutions().find((item) => item.id === String(input?.backgroundId || '').trim())?.record;
+    const id = String(input.backgroundId || '').trim();
+    const initial = backgroundStatusFromReceipt(id);
+    if (!initial) return null;
+    const policy = input.joinPolicy || initial.joinPolicy;
+    const deadline = Date.now() + clampBackgroundTimeoutMs(input.timeoutMs ?? initial.timeoutMs);
+    let current = initial;
+    while (workerPending(current)) {
+      const remaining = policy === 'wait_all' ? 750 : deadline - Date.now();
+      if (policy === 'best_effort_merge' || remaining <= 0) {
+        return { id, joinPolicy: policy, state: 'in_progress', merged: false, timedOut: policy !== 'best_effort_merge' };
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 750)));
+      const updated = backgroundStatus(id);
+      if (!updated) return null;
+      current = updated;
+    }
+    if (_ephemeralBackgroundRuns.has(id)) return backgroundJoin(input);
+    const saved = readBackgroundExecution(id)?.record;
     if (saved && ['completed', 'failed', 'timed_out'].includes(saved.state)) {
       rec = { ...saved, promise: Promise.resolve(), backgroundStream: createBackgroundAgentStream() } as EphemeralBackgroundRecord;
       _ephemeralBackgroundRuns.set(rec.id, rec);
@@ -2158,7 +2376,7 @@ export async function backgroundJoin(input: {
       joinPolicy: restored.joinPolicy,
       state: restored.state,
       merged: false,
-      timedOut: false,
+      timedOut: input.joinPolicy !== 'best_effort_merge' && ['queued', 'in_progress'].includes(restored.state),
       result: restored.result,
       error: restored.error,
     };
@@ -2170,7 +2388,7 @@ export async function backgroundJoin(input: {
       : (rec.joinPolicy || 'wait_until_timeout');
   const timeoutMs = clampBackgroundTimeoutMs(input?.timeoutMs ?? rec.timeoutMs);
 
-  let completed = rec.state === 'completed' || rec.state === 'failed';
+  let completed = isBackgroundTerminal(rec) && !(rec.workerStopRequested && !rec.workerStoppedAt);
   let timedOut = false;
 
   if (!completed) {
@@ -2182,13 +2400,21 @@ export async function backgroundJoin(input: {
     }
   }
 
+  if (rec.workerStopRequested && !rec.workerStoppedAt) {
+    return { id: rec.id, state: 'in_progress', joinPolicy: policy, merged: false, timedOut };
+  }
   const terminal = rec.state === 'completed' || rec.state === 'failed';
-  const canMerge = terminal && !rec.mergedAt;
+  const canMerge = terminal && !rec.mergedAt && !rec.operatorCancelled && !rec.deliveredAt;
   if (canMerge) {
     if (rec.spawnerSessionId) persistBackgroundResultMessage(rec.spawnerSessionId, rec.id,
       `[BACKGROUND AGENT RESULT]\nAgent id: ${rec.id}\nState: ${rec.state}\nAgent final response:\n${rec.result || rec.error || '(no output)'}\n[/BACKGROUND AGENT RESULT]`);
     rec.mergedAt = Date.now();
-    persistBackgroundReceipt(rec);
+    // A joining gateway is not the checkpoint owner. Only merge metadata into
+    // the latest terminal snapshot, never local session history or stale evidence.
+    const latest = readBackgroundExecution(rec.id)?.record;
+    if (latest && latest.state === rec.state && latest.completedAt === rec.completedAt) {
+      saveBackgroundExecution({ ...latest, mergedAt: rec.mergedAt });
+    }
   }
   console.log(`[Background Agent] join ${rec.id}: state=${rec.state} merged=${canMerge} timedOut=${timedOut}`);
 

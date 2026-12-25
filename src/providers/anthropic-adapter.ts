@@ -301,18 +301,23 @@ function canCarryCacheControl(block: any): boolean {
  * timers and steers may not be stored as user messages. Every turn then
  * re-wrote the whole conversation (2026-12-09: 200-280k tokens per turn start
  * in long chats). Every request of a turn carries the anchor at the same
- * position, which keeps it fresh, and the next turn's anchor sits a few blocks
- * later, inside Anthropic's lookback window, so prior history is read back.
+ * position, which keeps it fresh (a screenshot rewrite may need that slot for
+ * one request), and the next turn's anchor sits a few blocks later, inside
+ * Anthropic's lookback window, so prior history is read back.
  *
  * Applied to the final assembled body. Never mutates stored replay blocks,
  * never exceeds 4 breakpoints, and never orders a 1h entry after a 5m one.
  */
 export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'): boolean {
   const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
-  // Injected [SYSTEM: ...] user messages only count when no earlier real input
-  // exists; otherwise browser/desktop turns moved the anchor every tool round.
+  // Stored history carries no tool calls, so the first one marks this turn.
+  // User messages after it (steers, media observations, background results)
+  // arrived mid-turn and must not move the anchor.
+  const firstToolCall = messages.findIndex(message => message?.role === 'assistant'
+    && Array.isArray(message.content) && message.content.some((block: any) => block?.type === 'tool_use'));
+  // Injected [SYSTEM: ...] user messages only count when no earlier real input exists.
   let inputIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
+  for (let i = (firstToolCall > 0 ? firstToolCall : messages.length) - 1; i >= 0; i -= 1) {
     if (!isUserInputMessage(messages[i])) continue;
     if (inputIndex < 0) inputIndex = i;
     if (!isInjectedSystemUserMessage(messages[i])) { inputIndex = i; break; }
@@ -360,11 +365,15 @@ export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'):
   return true;
 }
 
-export function applyAnthropicStableCacheTtl(body: any, workload?: string): void {
+export function applyAnthropicStableCacheTtl(body: any, workload?: string, officialRoute = true): void {
   if (anthropicStableCacheTtl(workload) !== '1h') return;
-  // Cache hierarchy is tools -> system -> messages. Longer TTLs must come first.
-  // Both stable breakpoints use 1h; per-turn context/history remains 5m.
-  for (const block of [...(body.tools || []), ...(body.system || [])]) {
+  // Every breakpoint shares one TTL. A 1h breakpoint does not read what a 5m one
+  // wrote, so mixing them re-wrote the whole turn whenever the 1h anchor moved
+  // (2026-12-24: 605 of 617 mid-turn cache losses), and waits over 5 minutes
+  // (tests, workers) would drop a 5m rolling entry anyway. Custom endpoints keep
+  // the default on messages, since some reject `ttl`.
+  const content = (officialRoute && body.messages || []).flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
+  for (const block of [...(body.tools || []), ...(body.system || []), ...content]) {
     if (block.cache_control) block.cache_control = { type: 'ephemeral', ttl: '1h' };
   }
 }
@@ -425,11 +434,13 @@ export const ANTHROPIC_MODELS = [
   'claude-mythos-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-7',
   'claude-opus-4-6',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
   'claude-sonnet-4-6',
@@ -919,69 +930,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   // --- Chat -------------------------------------------------------------------
 
-  // Trim system prompt progressively to fit within Anthropic's 200k token limit.
-  // Anthropic counts system + messages + tools together.
-  // Use 3.5 chars/token (code-heavy content tokenizes denser than plain text).
-  // Target 180k tokens to leave a 20k headroom for response + overhead.
-  // Strips in order: TODAY_NOTES ? tools policy blocks ? USER section ? SOUL truncation.
-  private trimSystemForBudget(system: string, bodyWithoutSystem: string, model = ''): string {
-    // The budget used to be a flat 180k tokens for every model. Opus 5.x /
-    // Sonnet 4.6+ have a 1M window, so once a chat passed ~180k tokens the
-    // budget went negative and the ENTIRE system prompt was dropped (logged
-    // systemChars=57): no memory, notes, or restart-recovery context.
-    const SAFE_TOKEN_BUDGET = Math.floor(anthropicContextWindowTokens(model) * 0.9);
-    const CHARS_PER_TOKEN   = 3.5;
-    const SAFE_CHAR_BUDGET  = Math.floor(SAFE_TOKEN_BUDGET * CHARS_PER_TOKEN); // 630_000
-
-    const bodyChars = bodyWithoutSystem.length;
-    if (bodyChars + system.length <= SAFE_CHAR_BUDGET) return system; // fits � no trim needed
-
-    let s = system;
-    const budget = () => SAFE_CHAR_BUDGET - bodyChars;
-
-    // Pass 1: strip [TODAY_NOTES] block
-    if (s.length > budget()) {
-      s = s.replace(/\[TODAY_NOTES[^\]]*\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-    }
-
-    // Pass 2: strip the [MODEL ROUTING] + per-category tool policy blocks
-    if (s.length > budget()) {
-      s = s.replace(/\[MODEL ROUTING\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-      s = s.replace(/(?:WEB|BROWSER|DESKTOP|FILE|TASK|SCHEDULE|SHELL|MEMORY|DEBUG|TEAMS|INTEGRATIONS) TOOLS:[\s\S]*?(?=\n\n(?:[A-Z]{2,}[ A-Z]+ TOOLS:|$))/g, '').trim();
-    }
-
-    // Pass 3: remove the entire [USER] block
-    if (s.length > budget()) {
-      s = s.replace(/\[USER\][\s\S]*?(?=\n\n\[|\s*$)/g, '').trim();
-    }
-
-    // Pass 4: truncate [SOUL] to its first 800 chars, keeping the header
-    if (s.length > budget()) {
-      s = s.replace(/(\[SOUL\]\n)([\s\S]{800})[\s\S]*?(?=\n\n\[|\s*$)/, '$1$2\n[... soul truncated for context budget ...]').trim();
-    }
-
-    // Pass 5: hard truncate whatever remains to fit.
-    // If budget is negative (messages+tools alone fill the limit), strip system entirely
-    // so the API at least gets a valid request.
-    // Never lose the restart/continuation context: it is the only thing that
-    // tells a resumed turn what it already did. Re-attach it after truncation.
-    const protectedBlocks = (s.match(/\[(GATEWAY RESTART RECOVERY|HOT RESTART CONTEXT)\][\s\S]*?\[\/\1\]/g) || []).join('\n\n');
-    if (s.length > Math.max(0, budget())) {
-      const limit = budget() - protectedBlocks.length;
-      if (protectedBlocks) {
-        const rest = s.replace(/\[(GATEWAY RESTART RECOVERY|HOT RESTART CONTEXT)\][\s\S]*?\[\/\1\]/g, '').trim();
-        return (limit > 0 ? rest.slice(0, limit) + '\n[... system prompt truncated for context budget ...]\n\n' : '') + protectedBlocks;
-      }
-      s = limit <= 0
-        ? ''
-        : s.slice(0, limit) + '\n[... system prompt truncated for Anthropic 200k context limit ...]';
-    }
-
-    return s;
-  }
-
-  // Build the Anthropic `system` block array from a (already budget-trimmed)
-  // system string. Splits on the cache marker so the STABLE prefix
+  // Split on the cache marker so the STABLE prefix
   // (persona/memory/tool-policy) is cached while the VOLATILE tail
   // (today's notes, retrieved memory, skill turn-context) stays uncached.
   // For OAuth the Claude Code preamble MUST remain the first block (subscription
@@ -1112,11 +1061,12 @@ export class AnthropicAdapter implements LLMProvider {
     const anthropicCfg = raw.llm?.providers?.[this.id] || raw.llm?.providers?.anthropic || {};
     const configuredEffort = this.normalizeEffort((anthropicCfg as any).reasoning_effort, model);
     const requestedEffort = this.normalizeEffort(options?.think, model);
-    const effort = requestedEffort || configuredEffort;
-    // 5.2 thinking is always on, including automation's legacy think:false hint.
-    const extendedThinkingEnabled = /^claude-(?:fable|mythos)-5-2(?:-|$)/.test(model) || (options?.think !== false
-      && options?.think !== 'none'
-      && (anthropicCfg.extended_thinking === true || !!options?.think));
+    const thinkingRequested = options?.think !== false && options?.think !== 'none'
+      && (anthropicCfg.extended_thinking === true || !!options?.think);
+    // Always-on models need an explicit thinking block for the replay binding guard.
+    const alwaysThinking56 = /^claude-(?:opus|sonnet)-5-6(?:-|$)/.test(model);
+    const extendedThinkingEnabled = thinkingRequested || alwaysThinking56 || /^claude-(?:fable|mythos)-5-2(?:-|$)/.test(model);
+    const effort = requestedEffort || configuredEffort || (alwaysThinking56 && !thinkingRequested ? 'low' : undefined);
 
     const fastSpeed = normalizeSpeed('anthropic', model, options?.speed || anthropicCfg.speed || (anthropicCfg.fast_mode === true ? 'fast' : 'standard')) === 'fast';
     const vaultTokens = !this.directConfig && this.configDir
@@ -1140,31 +1090,22 @@ export class AnthropicAdapter implements LLMProvider {
     // which account or usage pool Anthropic applied.
     const isOAuth = !this.directConfig && !!headers['Authorization'];
     const claudeCodePreamble = { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." };
-    const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, isOAuth || isOfficialAnthropicRoute(this.directConfig));
+    const officialRoute = isOAuth || isOfficialAnthropicRoute(this.directConfig);
+    const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, officialRoute);
 
     if (system) {
-      // Base64 image payloads are not tokens at 3.5 chars/token: a 1.8MB body
-      // that was mostly screenshots drove the budget negative and stripped the
-      // ENTIRE system prompt (logged 2026-09-23/24 as systemChars=57). Count
-      // each image at a flat ~1,600 tokens instead of its base64 length.
-      let imageCount = 0;
-      const bodyWithoutSystem = JSON.stringify({ ...body, system: undefined }, (key, value) => {
-        if (key === 'data' && typeof value === 'string' && value.length > 1000) { imageCount += 1; return ''; }
-        return value;
-      }) + ' '.repeat(Math.min(imageCount * 5_600, 400_000));
-      const trimmed = this.trimSystemForBudget(system, bodyWithoutSystem, model);
-      if (trimmed.length < system.length) {
-        console.warn(`[anthropic] system prompt trimmed ${system.length} -> ${trimmed.length} chars for ${model} (body ${bodyWithoutSystem.length} chars)`);
-      }
+      // The gateway budgets and compacts history. A character estimate cannot
+      // safely identify optional instructions. Surface a real context overflow
+      // rather than silently sending a request without the owner's restrictions.
       // Prompt-cache order is tools -> system -> messages. A per-turn volatile
       // tail left in `system` invalidates the cached prefix for the ENTIRE
       // conversation history on every new user turn (measured 2026-10-13:
       // 20-43k tokens re-written per turn). Move it onto the current user turn
       // so tools + stable system + prior history stay a cache hit. Opt out with
       // anthropic.volatile_context_in_system: true.
-      let systemForBlocks = trimmed;
+      let systemForBlocks = system;
       if ((anthropicCfg as any).volatile_context_in_system !== true) {
-        const { stable, volatile } = splitOnCacheMarker(trimmed);
+        const { stable, volatile } = splitOnCacheMarker(system);
         if (volatile.trim() && stable.trim() && attachVolatileContextToUserTurn(anthropicMessages, volatile)) {
           systemForBlocks = stable;
         }
@@ -1182,7 +1123,7 @@ export class AnthropicAdapter implements LLMProvider {
       throw new Error('Claude setup-token request is missing its first system block.');
     }
 
-    applyAnthropicStableCacheTtl(body, cacheWorkload);
+    applyAnthropicStableCacheTtl(body, cacheWorkload, officialRoute);
 
     // `output_config.effort` only goes to models that accept it natively
     // (nativeEffort). Manual-thinking-only models (Sonnet 4.5, Haiku 4.5,
@@ -1201,7 +1142,6 @@ export class AnthropicAdapter implements LLMProvider {
       body.speed = 'fast';
     }
 
-    // Thinking: enabled via config setting, suppressed for automation turns (think === false).
     // Claude Opus 4.7+ rejects manual budgets; Claude Opus/Sonnet 4.6 support
     // adaptive thinking and deprecate manual budgets, so prefer adaptive there too.
     if (extendedThinkingEnabled) {
@@ -1467,7 +1407,7 @@ export class AnthropicAdapter implements LLMProvider {
             body.messages = anthropicMessages;
             body.system = requestedSystem;
             body.tools = result.tools;
-            applyAnthropicStableCacheTtl(body, cacheWorkload);
+            applyAnthropicStableCacheTtl(body, cacheWorkload, officialRoute);
             applyAnthropicHistoryAnchor(body, anthropicStableCacheTtl(cacheWorkload));
             const notice = buildSlimRetryNotice(result);
             if (Array.isArray(body.system)) {

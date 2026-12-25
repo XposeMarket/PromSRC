@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { readPageSource } from './lib/page-source.cjs';
 
 const source = fs.readFileSync('web-ui/src/features/chat/multi-chat-workspace-v2.js', 'utf8');
 const listeners = new Map();
@@ -146,7 +147,7 @@ dragListeners.get('dragstart')({ target: { closest: () => row }, dataTransfer: {
 dragListeners.get('dragend')();
 await new Promise((resolve) => setImmediate(resolve));
 assert.equal(replayed.length, 1, 'ended drag must not resurrect drop zones');
-const page = fs.readFileSync('web-ui/src/pages/ChatPage.js', 'utf8');
+const page = readPageSource('web-ui/src/pages/ChatPage.js');
 assert.ok(page.includes("dispatchDesktopChatLifecycle('chat-session-deleted', { sessionId: id })"));
 assert.ok(page.includes("import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js'"));
 const lifecycle = fs.readFileSync('web-ui/src/features/chat/lifecycle.js', 'utf8');

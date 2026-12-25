@@ -15,7 +15,11 @@
  * supervisor's drain guard kills A from outside once its drain beats stop, and
  * B releases the turn A held instead of holding it forever.
  *
+ * With --queued, nobody forces the restart: it is queued while the runtime keeps
+ * the gateway busy, and must run on its own once the wait limit passes.
+ *
  *   npm run test:gateway-handoff-e2e
+ *   npm run test:gateway-handoff-queued-e2e
  *   npm run test:gateway-handoff-hung-e2e
  */
 import assert from 'node:assert/strict';
@@ -48,6 +52,8 @@ const exitDiagnosticsPath = path.join(root, '.prometheus', 'logs', 'gateway-exit
 const HUNG = process.argv.includes('--hung') || process.env.PROMETHEUS_HANDOFF_E2E_SCENARIO === 'hung';
 const HUNG_AFTER_DRAIN_TICKS = 20;
 const HUNG_STALL_MS = 8_000;
+const QUEUED = process.argv.includes('--queued') && !HUNG;
+const QUEUED_WAIT_MS = 15_000;
 const SEVEN = process.argv.includes('--seven') && !HUNG;
 const SYNTHETIC_MS = HUNG ? 600_000 : SEVEN ? 90_000 : 45_000;
 const port = await findFreePort();
@@ -129,7 +135,7 @@ function openWs() {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const received = [];
     ws.on('message', (raw) => {
-      try { received.push(JSON.parse(String(raw))); } catch {}
+      try { received.push({ ...JSON.parse(String(raw)), receivedAt: Date.now() }); } catch {}
     });
     ws.once('open', () => resolve({ ws, received }));
     ws.once('error', reject);
@@ -168,6 +174,10 @@ try {
       PROMETHEUS_GATEWAY_STALL_AUTORESTART: '0',
       PROMETHEUS_GATEWAY_MEMORY_AUTORESTART: '0',
       PROMETHEUS_STARTUP_MEMORY_REFRESH: '0',
+      ...(QUEUED ? {
+        PROMETHEUS_HANDOFF_SYNTHETIC_QUEUE_RESTART: '1',
+        PROMETHEUS_RESTART_QUIET_WAIT_MS: String(QUEUED_WAIT_MS),
+      } : {}),
       ...(HUNG ? {
         PROMETHEUS_HANDOFF_SYNTHETIC_HANG_AFTER_DRAIN_TICKS: String(HUNG_AFTER_DRAIN_TICKS),
         PROMETHEUS_GATEWAY_HANDOFF_DRAIN_BEAT_MS: '1000',
@@ -211,13 +221,19 @@ try {
   await waitFor('ticks from A over WS', () => wsA.received.some((m) => m.type === 'handoff_synthetic_tick'), 10_000);
   const closedA = new Promise((resolve) => wsA.ws.once('close', resolve));
 
-  const restart = await fetch(`${base}/api/voice-agent/restart-gateway-quick`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ reason: 'handoff e2e', sessionId: 'default' }),
-  });
-  assert.equal(restart.status, 202, 'quick restart accepted');
-  log('quick restart requested while the synthetic runtime is live');
+  if (QUEUED) {
+    const pending = JSON.parse(fs.readFileSync(path.join(stateDir, 'pending-gateway-restart.json'), 'utf-8'));
+    assert.equal(pending.gatewayPid, pidA);
+    log(`restart ${pending.id} is queued behind the synthetic runtime`);
+  } else {
+    const restart = await fetch(`${base}/api/voice-agent/restart-gateway-quick`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'handoff e2e', sessionId: 'default' }),
+    });
+    assert.equal(restart.status, 202, 'quick restart accepted');
+    log('quick restart requested while the synthetic runtime is live');
+  }
 
   await closedA;
   log('A terminated its WebSocket clients (expected)');
@@ -291,6 +307,21 @@ try {
   assert.ok(logLines.some((line) => /is handing off/.test(line)), 'supervisor logged the handoff notice');
   assert.ok(logLines.some((line) => /Drained gateway .* exited/.test(line)), 'supervisor logged the drained exit without relaunching');
   assert.ok(!logLines.some((line) => /Gateway exited \((42|0)\)\./.test(line) && /Scheduling gateway restart/.test(line)), 'no relaunch was scheduled for the drained gateway');
+
+  if (QUEUED) {
+    assert.ok(logLines.some((line) => /Gateway still busy after .*running queued restart/.test(line)), 'the wait limit fired the queued restart');
+    assert.equal(fs.existsSync(path.join(stateDir, 'pending-gateway-restart.json')), false, 'the queue record is settled');
+    const doneAt = wsB.received.find((m) => m.type === 'handoff_synthetic_done').receivedAt;
+    const followUp = await waitFor('the follow-up runs after the carried turn', () => {
+      const timers = JSON.parse(fs.readFileSync(path.join(stateDir, 'timers', 'timers.json'), 'utf-8')).timers
+        .filter((timer) => timer.origin?.restartQueueKey);
+      assert.equal(timers.length, 1, 'the requester gets exactly one follow-up');
+      return timers[0].firedAt ? timers[0] : null;
+    }, 30_000);
+    assert.ok(Date.parse(followUp.dueAt) < doneAt, 'the follow-up was due while the turn still ran');
+    assert.ok(Date.parse(followUp.firedAt) >= doneAt - 1_000, 'and waited for it');
+    log(`follow-up due ${followUp.dueAt}, turn done ${new Date(doneAt).toISOString()}, fired ${followUp.firedAt}`);
+  }
 
   wsB.ws.close();
   console.log('gateway handoff e2e: ok');

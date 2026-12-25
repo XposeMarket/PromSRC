@@ -1,16 +1,19 @@
 import fs from 'fs';
+import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
 import { execFile } from 'child_process';
 import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
-import { executeAnalyzeVideo } from './../../../tools/media-analysis';
 import { listWorkspaceHistory, restoreWorkspaceCheckpoint, restoreWorkspaceSnapshot } from './../../../workspace-history';
 import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { getProcessSupervisor } from './../../process/supervisor';
+import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
+import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
+import { onRuntimeSteerQueued } from './../../live-runtime-registry';
 import type { ProcessRunExit } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
@@ -22,8 +25,11 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
-import { appendEntityEvent, listEntities, readEntity, writeEntity } from './../../business/entity-store';
-import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, devServerProcesses, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
+import { devServerProcesses } from '../tool-call-support';
+import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
+import { rejectInvalidSourceEdit, normalizeWorkspacePatchOp, inferWorkspacePatchOp, coerceBatchFileList, normalizeWorkspacePatchsetArgs } from '../wrapper-normalizers';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
 
 export interface handleMiscToolContext extends ReturnType<typeof createWorkspaceHelpers> {
@@ -35,7 +41,13 @@ export interface handleMiscToolContext extends ReturnType<typeof createWorkspace
  __dirname: string;
 }
 export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
- let { name, args, workspacePath, deps, sessionId, __dirname, _isProposalSession, hasPrometheusSourceShape, candidateProjectRootsFromAllowedWorkspaces, resolveProjectRootForSourceAccess, PROM_ROOT_ALLOWED_ROOT_FILES, PROM_ROOT_ALLOWED_DIRECTORIES, PROM_ROOT_DENIED_TOP_LEVEL, normalizePromPath, isPromDeniedPath, isPromAllowedPath, promAllowlistSummary, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, writeToolResultOverflow, maybeSpoolToolOutput, renderNumberedRead, validateSyntaxFileResult, normalizeFindTextForRecovery, tokenSetForRecovery, countCommonTokensForRecovery, renderCandidateSnippetForRecovery, applyTolerantFindReplace, lineNumberAtOffset, formatPostEditContext, buildTextNotFoundRecovery, scorePathSuggestion, buildPathNotFoundRecovery, buildLineOutOfRangeRecovery, recoverWorkspacePathError, renderDirectoryEntries, normalizePathForPermissionCompare, isPathInsideForPermissions, getRuntimeDiagnosticsReadRoots, resolveAllowedWorkspacePath, resolveFilePath, resolveWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, resolveWorkspaceDirectory, quoteArg, truncateText, isSkippableWorkspaceEntry, walkFiles, countDirectoryFiles, extractPatchTargetPaths, validatePatchTargetPaths, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, getLineAndCharacterFromPos, buildCodeOutlineForFile, collectCodeSymbols, mutationScope, normalizeScopePath, isWithinAllowedDir, enforceMutationScope, resolveProposalExecutionTask, isDevSrcSelfEditProposalSession, isDevSourceWriteApprovedSession, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, getRunCommandAllowedRoots, extractAbsolutePathsFromCommand, boundaryRank, uniqueStrings, mergeCommandBoundary, envPath, userProfileRoots, isInsideUserProfile, commandBoundaryFromPatterns, applyCommandPathBoundary, analyzeRunCommandBoundary, stableToolArgsForPermission, getShellApprovalMode, maybeBlockShellTokenPolicy, normalizeUrlOrigin, buildScopedToolPermissionCandidate } = ctx;
+ let { name, args, workspacePath, deps, sessionId, __dirname, resolveProjectRootForSourceAccess, isPromAllowedPath, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, maybeSpoolToolOutput, renderNumberedRead, buildTextNotFoundRecovery, buildPathNotFoundRecovery, renderDirectoryEntries, resolveAllowedWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, quoteArg, truncateText, walkFiles, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, collectCodeSymbols, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, analyzeRunCommandBoundary, maybeBlockShellTokenPolicy } = ctx;
+ const wakeOnExit = args.wake_on_exit === true || args.wakeOnExit === true;
+ const armExitWake = (runId: string): string => {
+   const { timer, created } = wakeChatOnProcessExit(sessionId, runId);
+   if (created) deps.broadcastWS?.({ type: 'timer_created', timer, sessionId });
+   return `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.`;
+ };
  switch (name) {
 
       case 'declare_plan': {
@@ -1117,103 +1129,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         };
       }
 
-      case 'list_entities': {
-        try {
-          const rows = listEntities(workspacePath, args?.type);
-          return { name, args, result: JSON.stringify({ count: rows.length, entities: rows }, null, 2), error: false };
-        } catch (err: any) {
-          return { name, args, result: `list_entities failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'read_entity': {
-        try {
-          const entity = readEntity(workspacePath, args?.type, args?.id);
-          return { name, args, result: JSON.stringify(entity.summary, null, 2) + `\n\n${entity.content}`, error: false };
-        } catch (err: any) {
-          return { name, args, result: `read_entity failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'write_entity': {
-        try {
-          const out = writeEntity(workspacePath, args?.type, args?.id, args?.content);
-          return {
-            name,
-            args,
-            result: `${out.created ? 'Created' : 'Updated'} entity ${out.summary.type}/${out.summary.id} at ${out.summary.path}`,
-            error: false,
-          };
-        } catch (err: any) {
-          return { name, args, result: `write_entity failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-      case 'append_entity_event': {
-        try {
-          const out = appendEntityEvent(workspacePath, args?.type, args?.id, args?.event, {
-            displayName: args?.display_name || args?.displayName,
-            source: args?.source,
-            confidence: args?.confidence,
-          });
-          return {
-            name,
-            args,
-            result: `${out.created ? 'Created' : 'Updated'} entity ${out.summary.type}/${out.summary.id} at ${out.summary.path}\n${out.appended}`,
-            error: false,
-          };
-        } catch (err: any) {
-          return { name, args, result: `append_entity_event failed: ${String(err?.message || err)}`, error: true };
-        }
-      }
-
-	      case 'clone_repo': {
-	        const { executeCloneRepo } = await import('./../../../tools/repo-tools.js');
-	        const toolResult = await executeCloneRepo({
-	          repo: String(args.repo || ''),
-	          dest: args.dest != null ? String(args.dest) : undefined,
-	          ref: args.ref != null ? String(args.ref) : undefined,
-	          branch: args.branch != null ? String(args.branch) : undefined,
-	          depth: args.depth != null ? Number(args.depth) : undefined,
-	          paths: Array.isArray(args.paths) ? args.paths.map((p: any) => String(p)) : (args.paths != null ? String(args.paths) : undefined),
-	          overwrite: args.overwrite === true,
-	        });
-	        return {
-	          name,
-	          args,
-	          result: toolResult.success
-	            ? JSON.stringify(toolResult.data || { message: toolResult.stdout || 'clone_repo complete' }, null, 2)
-	            : `ERROR: ${toolResult.error || 'clone_repo failed'}`,
-	          error: toolResult.success !== true,
-	        };
-	      }
-
-      case 'video_analyze_imported_video': {
-        const toolResult = await executeAnalyzeVideo({
-          file_path: String(args.file_path || ''),
-          prompt: args.prompt != null ? String(args.prompt) : undefined,
-          sample_count: args.sample_count != null ? Number(args.sample_count) : undefined,
-          output_dir: args.output_dir != null ? String(args.output_dir) : undefined,
-          extract_audio: args.extract_audio !== false,
-          transcribe: args.transcribe !== false,
-          signal: deps.abortSignal?.signal,
-          onProgress: (progress) => deps.sendSSE?.('tool_progress', {
-            action: name, name, message: progress.message, phase: progress.phase,
-            current: progress.current, total: progress.total,
-            ratio: progress.total ? Number(progress.current || 0) / progress.total : undefined,
-            show_pill: true,
-          }),
-        });
-        return {
-          name,
-          args,
-          result: toolResult.success
-            ? JSON.stringify(toolResult.data || { message: toolResult.stdout || 'video_analyze_imported_video complete' }, null, 2)
-            : `ERROR: ${toolResult.error || 'video_analyze_imported_video failed'}`,
-          error: toolResult.success !== true,
-        };
-      }
-
       case 'open_pr': {
         try {
           const cmd = [
@@ -1374,6 +1289,10 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
       }
 
       case 'scan_large_files': {
+        if (args.volume_only === true) {
+          const volume = volumeStatus(workspacePath);
+          return { name, args, result: JSON.stringify(volume ?? { state: 'unknown' }), error: !volume };
+        }
         try {
           const dir = args.path ? resolveAllowedWorkspacePath(String(args.path), { requireDirectory: true }).absPath : workspacePath;
           const minBytes = Math.max(1, Number(args.min_bytes || 5_000_000));
@@ -1507,7 +1426,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             error: true,
           };
         }
-        const normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
+        let normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         let commandCwd: { cwd: string; displayCwd: string };
         try {
           commandCwd = resolveRunCommandCwd(args.cwd);
@@ -1518,6 +1437,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (commandBoundary.blocked) return commandBoundary.blocked;
         const shellTokenPolicyBlock = maybeBlockShellTokenPolicy(rawCmd, normalizedCmd);
         if (shellTokenPolicyBlock) return shellTokenPolicyBlock;
+        normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
         try {
           const rawNoOutput = args.noOutputTimeoutMs ?? args.no_output_timeout_ms;
           let noOutputTimeoutMs: number | undefined;
@@ -1543,10 +1463,15 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
           });
+          let wakeNote = '';
+          if (wakeOnExit) {
+            try { wakeNote = `\n${armExitWake(run.runId)}`; }
+            catch (err: any) { wakeNote = `\nStarted, but the wake was not set: ${err?.message || err}`; }
+          }
           return {
             name,
             args,
-            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}`,
+            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${wakeNote}`,
             error: false,
             extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };
@@ -1627,11 +1552,17 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (!supervisor.get(runId)) return { name, args, result: `No process found for ${runId}`, error: true };
         const waitDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
         if (waitDenied) return { name, args, result: waitDenied, error: true };
+        const finished = () => supervisor.get(runId)?.state === 'exited';
+        if (wakeOnExit && !finished()) {
+          try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true } }; }
+          catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
+        }
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
         const observation = await boundedProcessWait<ProcessRunExit>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
           subscribe: (complete, fail) => supervisor.observeExit(runId, complete, fail),
+          interrupt: finished() ? undefined : { subscribe: (stop) => onRuntimeSteerQueued(sessionId, stop) },
           onProgress: (elapsedMs) => deps.sendSSE?.('tool_progress', {
             toolCallId: deps.toolCallId, action: name, name, phase: 'waiting',
             // User-facing: no internal run id. The tool row already shows a live
@@ -1648,18 +1579,22 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           name, args, result: `Completion unavailable for ${runId}; inspect process_status before retrying.`,
           error: true, extra: { runId, unavailable: true, waitMs },
         };
-        if (observation.kind === 'deadline') {
+        if (observation.kind === 'deadline' || observation.kind === 'interrupted') {
+          const interrupted = observation.kind === 'interrupted';
           const run = supervisor.get(runId);
           if (!run) return { name, args, result: `Process ${runId} is unavailable.`, error: true, extra: { runId, unavailable: true, waitMs } };
           const tail = capCommandOutput(supervisor.logPage(runId), { maxChars: args.maxChars ?? args.max_chars, runId });
           return {
             name, args,
-            result: `${runId} is ${run?.state || 'running'} after ${Math.round(waitMs / 1000)}s.\n${tail || '(no output yet)'}\nUse process_status/process_log for progress or call process_wait again.`,
+            result: interrupted
+              ? `Stopped waiting early: a new message arrived in this chat. ${runId} is still ${run.state}.\n${tail || '(no output yet)'}\nHandle the message first, then wait again if you still need the result.`
+              : `${runId} is ${run.state} after ${Math.round(waitMs / 1000)}s.\n${tail || '(no output yet)'}\nWait again with a timeout that covers the time left, up to 30 minutes. If nothing else is left to do, wait with wake_on_exit:true and end your turn.`,
             error: false,
-            extra: { runId, stillRunning: run.state !== 'exited', waitMs, ...(run.waitingForInputHint ? { waitingForInputHint: true } : {}) },
+            extra: { runId, stillRunning: run.state !== 'exited', waitMs, ...(interrupted ? { interrupted: true } : {}), ...(run.waitingForInputHint ? { waitingForInputHint: true } : {}) },
           };
         }
         const exit = observation.value;
+        cancelProcessExitWakes(runId, sessionId);
         const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
@@ -1689,7 +1624,10 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const killDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
         if (killDenied) return { name, args, result: killDenied, error: true };
         const killed = supervisor.cancel(runId);
-        if (killed) return { name, args, result: `Killed ${runId}`, error: false };
+        if (killed) {
+          cancelProcessExitWakes(runId, sessionId);
+          return { name, args, result: `Killed ${runId}`, error: false };
+        }
         if (supervisor.isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down. It can't be stopped from here; use process_status or process_wait until it finishes.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         // Killing a process that already finished is the desired end state, not
         // a failure (20% of process_kill calls were this case).
@@ -1713,16 +1651,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (!ok && getProcessSupervisor().isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down; it takes no input from here. Use process_status or process_wait.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         return { name, args, result: ok ? `Submitted input to ${runId}` : `Could not write to ${runId}`, error: !ok };
       }
-
-	  case 'task_control': {
-	        const out = await deps.handleTaskControlAction(sessionId, args);
-	        return {
-	          name,
-          args,
-          result: JSON.stringify(out, null, 2),
-          error: out.success !== true,
-	        };
-	      }
 
       case 'switch_model': {
         const tier = String(args.tier || '').trim().toLowerCase();

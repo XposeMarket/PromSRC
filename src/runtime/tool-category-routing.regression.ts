@@ -293,6 +293,9 @@ const report = {
 const filesBlock = String(TOOL_BLOCKS.files || '');
 assert.ok(filesBlock.includes('CODING SPEED'), 'files block keeps the batching guidance');
 assert.ok(filesBlock.includes('There is no tool-call limit'), 'files block says there is no tool-call limit');
+// One bundled verify command hides an early failure and runs independent checks one after another.
+assert.ok(!/one combined command/i.test(filesBlock), 'files block must not ask for one combined verify command');
+assert.ok(/parallel_safe:true/.test(filesBlock) && /stop at the first failure/.test(filesBlock), 'files block asks for parallel independent checks and fail-fast chains');
 // Guard the two removed cap clauses by their wording. A general "number next to calls" pattern
 // either misses rewordings or rejects ordinary batching text, so it is not used here.
 assert.ok(!/calls before the first edit/i.test(filesBlock), 'files block must not bring back the calls-before-first-edit target');

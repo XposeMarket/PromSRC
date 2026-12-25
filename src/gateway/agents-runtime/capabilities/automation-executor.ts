@@ -1,5 +1,6 @@
 import path from 'path';
-import { backgroundJoin, backgroundFollowUp, backgroundProgress, backgroundSpawn, backgroundSteer, backgroundWait, compactBackgroundToolPayload, listBackgroundStatuses } from '../../tasks/task-runner';
+import { backgroundSpawn, listBackgroundStatuses } from '../../tasks/task-runner';
+import { executeBackgroundControl } from '../background-control';
 import { normalizeSpawnToolCategoriesArg } from '../../tasks/spawn-tool-categories-arg';
 import { resolveBackgroundWorkDirArg } from '../background-work-dir';
 import {
@@ -16,7 +17,7 @@ import { validateCronExpression, validateScheduleTimezone } from '../../scheduli
 import { normalizeScheduleSpec } from '../../scheduling/schedule-pattern';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
+  isAutomatedSessionId,
   getMainChatTimerMode,
   listMainChatTimers,
   parseMainChatTimerModeArg,
@@ -24,6 +25,7 @@ import {
   withMainChatTimerMode,
   MAIN_CHAT_TIMER_MODE_ERROR as TIMER_MODE_ERROR,
 } from '../../timers/timer-store';
+import { createMainChatTimer } from '../../timers/timer-create';
 import {
   cancelInternalWatch,
   createInternalWatch,
@@ -46,6 +48,7 @@ import { checkScheduleReasoning } from '../../scheduling/schedule-reasoning';
 import { systemDiagnosticsTool } from '../../diagnostics/system-diagnostics';
 import { createDiagnosticPacket, getDiagnosticPacket, listDiagnosticPackets, updateDiagnosticPacketStatus } from '../../diagnostics/diagnostic-packet-store';
 import { addProblemReport, clearProblemReports, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports } from '../../diagnostics/problem-reports';
+import { getDesktopStartup, setDesktopStartup } from '../../desktop-startup';
 import { isRegisteredToolName } from '../../tool-builder';
 import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../../threads/thread-ops';
 import { executePrometheusRequestOps } from '../../requests/request-ops';
@@ -56,6 +59,7 @@ import { executeTriggerOps } from '../../triggers/trigger-rule-input';
 const AUTOMATION_TOOL_NAMES = new Set([
   'background_spawn',
   'background_follow_up',
+  'background_stop', 'background_restart',
   'background_steer',
   'background_status',
   'background_progress',
@@ -80,6 +84,7 @@ const AUTOMATION_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'report_tool_problem',
   'problem_reports',
+  'startup_setting',
 ]);
 
 /** Map a background_<id> worker session back to the main chat that spawned it. */
@@ -88,7 +93,7 @@ export function resolveBackgroundTimerOwnerSession(sessionId: string): string | 
   if (!match) return null;
   const record = listBackgroundStatuses().find((status) => status.id === match[1]);
   const owner = String(record?.spawnerSessionId || '').trim();
-  if (!owner || /^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(owner)) return null;
+  if (!owner || isAutomatedSessionId(owner)) return null;
   return owner;
 }
 
@@ -135,71 +140,9 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         }
       }
 
-      case 'background_status':
-      case 'background_progress': {
-        const bgId = String(args.background_id || args.id || '').trim();
-        if (!bgId) {
-          // No id: list this session's background agents instead of failing.
-          const mine = listBackgroundStatuses()
-            .filter((s) => !s.spawnerSessionId || s.spawnerSessionId === sessionId)
-            .slice(0, 20)
-            .map((s) => ({ id: s.id, state: s.state, tags: s.tags, model: s.model, startedAt: s.startedAt, promptPreview: s.promptPreview }));
-          return { name, args, result: JSON.stringify({ note: 'No background_id given; listing background agents for this session (newest first).', agents: mine }), error: false };
-        }
-        const status = backgroundProgress(bgId);
-        if (!status) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-        return { name, args, result: JSON.stringify(compactBackgroundToolPayload(status)), error: false };
-      }
-
-      case 'background_follow_up': {
-        const result = backgroundFollowUp(String(args.background_id || '').trim(), String(args.message || '').trim(), {
-          spawnerSessionId: sessionId, requestId: deps.toolCallId || '', parentTurnId: deps.backgroundParentTurnId || '',
-        });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_steer': {
-        const bgId = String(args.background_id || '').trim();
-        const message = String(args.message || '').trim();
-        if (!bgId) return { name, args, result: 'background_id is required', error: true };
-        if (!message) return { name, args, result: 'message is required', error: true };
-        const result = backgroundSteer(bgId, message, { source: `background_ops_steer:${sessionId}` });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_wait': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          const bgIds = Array.isArray(args.background_ids)
-            ? args.background_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
-            : [];
-          const result = await backgroundWait({
-            backgroundId: bgId || undefined,
-            backgroundIds: bgIds,
-            spawnerSessionId: sessionId,
-            timeoutMs: args.timeout_ms ?? args.wait_ms,
-          });
-          return { name, args, result: JSON.stringify(compactBackgroundToolPayload(result)), error: false };
-        } catch (err: any) {
-          return { name, args, result: `background_wait error: ${err.message}`, error: true };
-        }
-      }
-
-      case 'background_join': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          if (!bgId) return { name, args, result: 'background_id is required', error: true };
-          const result = await backgroundJoin({
-            backgroundId: bgId,
-            joinPolicy: args.join_policy,
-            timeoutMs: args.timeout_ms,
-          });
-          if (!result) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-          return { name, args, result: JSON.stringify(result), error: result.state === 'failed' };
-        } catch (err: any) {
-          return { name, args, result: `background_join error: ${err.message}`, error: true };
-        }
-      }
+      case 'background_status': case 'background_progress': case 'background_wait': case 'background_join':
+      case 'background_steer': case 'background_stop': case 'background_restart': case 'background_follow_up':
+        return executeBackgroundControl(name, args, sessionId, deps);
 
       case 'trigger_ops': {
         const [result, isError] = await executeTriggerOps(args || {}, sessionId);
@@ -226,8 +169,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         // that spawned the agent. Cron, task, team and other automated
         // sessions stay blocked.
         const timerOwnerSession = resolveBackgroundTimerOwnerSession(String(sessionId || ''));
-        const mainChatOnly = !!timerOwnerSession
-          || !/^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(String(sessionId || ''));
+        const mainChatOnly = !!timerOwnerSession || !isAutomatedSessionId(sessionId);
         if (!mainChatOnly) {
           return {
             name,
@@ -1157,6 +1099,17 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           return { name, args, result: `Unsupported problem_reports action: ${action}`, error: true };
         } catch (err: any) {
           return { name, args, result: `problem_reports error: ${err.message}`, error: true };
+        }
+      }
+
+      case 'startup_setting': {
+        try {
+          const action = String(args.action || '');
+          if (action !== 'get' && action !== 'set') return { name, args, result: 'startup_setting action must be get or set.', error: true };
+          const startup = action === 'set' ? await setDesktopStartup(args.enabled) : await getDesktopStartup();
+          return { name, args, result: JSON.stringify(startup), error: false };
+        } catch (err: any) {
+          return { name, args, result: `startup_setting error: ${err.message}`, error: true };
         }
       }
 

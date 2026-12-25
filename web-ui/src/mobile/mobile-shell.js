@@ -3,7 +3,7 @@ import { mobileNavTabs, mobileDrawerItems } from './mobile-data.js';
 import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
 import { timeAgo } from '../utils.js';
-import { canvasDocumentStyle, isCanvasMarkdown, renderCanvasMarkdown } from './mobile-canvas-markdown.js';
+const isCanvasMarkdown = ext => ext === 'md' || ext === 'markdown';
 import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
 let shareModulePromise;
@@ -402,7 +402,7 @@ let _drawerRenderDeferTimer = null;
 let _drawerRenderSeq = 0;
 let _drawerStateCache = null;
 let _drawerPinnedCollapsed = false;
-let _drawerProjectsCollapsed = false;
+let _drawerProjectsCollapsed = true;
 let _mobileNoSelectGuardInstalled = false;
 let _drawerGatewayFilterCleanup = null;
 let _drawerSwipeCleanup = null;
@@ -658,16 +658,27 @@ function _wireDrawerSwipeGesture() {
   document.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true });
   document.addEventListener('click', onClick, true);
 
+  // iOS can suspend a swipe without touchcancel. A leftover transform makes
+  // the transcript, not the viewport, the fixed tab bar's containing block.
+  const resetSwipe = () => {
+    gesture = null;
+    suppressClickUntil = 0;
+    clearTimeout(settleTimer);
+    flushProgress();
+    clearInline();
+  };
+  const onVisibility = () => { if (document.hidden) resetSwipe(); };
+  window.addEventListener('pagehide', resetSwipe);
+  document.addEventListener('visibilitychange', onVisibility);
   _drawerSwipeCleanup = () => {
+    window.removeEventListener('pagehide', resetSwipe);
+    document.removeEventListener('visibilitychange', onVisibility);
     document.removeEventListener('touchstart', onTouchStart, true);
     document.removeEventListener('touchmove', onTouchMove, true);
     document.removeEventListener('touchend', onTouchEnd, true);
     document.removeEventListener('touchcancel', onTouchCancel, true);
     document.removeEventListener('click', onClick, true);
-    clearTimeout(settleTimer);
-    flushProgress();
-    clearInline();
-    gesture = null;
+    resetSwipe();
   };
 }
 export async function refreshMobileDrawerSessions({ force = false } = {}) {
@@ -694,94 +705,22 @@ export async function refreshMobileDrawerSessions({ force = false } = {}) {
   }
 }
 
-// Drag-down-to-refresh for the drawer session list. Installed PWAs in iOS
-// standalone mode have no native pull-to-refresh, so this gives the user a way
-// to force-reload sessions by dragging the panel down from the top.
-let _pullToRefreshBound = false;
-function _wireDrawerPullToRefresh() {
-  if (!_drawerEl || _pullToRefreshBound) return;
-  _pullToRefreshBound = true;
-
-  // Inject the spinner keyframes once (avoids depending on the CSS bundle).
-  if (!document.getElementById('pm-ptr-style')) {
-    const st = document.createElement('style');
-    st.id = 'pm-ptr-style';
-    st.textContent = '@keyframes pm-ptr-spin{to{transform:rotate(360deg)}}';
-    document.head.appendChild(st);
-  }
-
-  const THRESHOLD = 64;   // px of pull needed to trigger a refresh
-  const MAX_PULL = 96;    // clamp so the indicator never overshoots
-  let startY = 0;
-  let pulling = false;
-  let armed = false;
-
-  // Lightweight spinner shown above the list while pulling/refreshing.
-  const indicator = document.createElement('div');
-  indicator.className = 'pm-drawer-ptr';
-  indicator.setAttribute('aria-hidden', 'true');
-  indicator.style.cssText = [
-    'position:absolute', 'top:0', 'left:0', 'right:0',
-    'display:flex', 'align-items:center', 'justify-content:center',
-    'height:0', 'overflow:hidden', 'pointer-events:none',
-    'opacity:0', 'transition:opacity .15s ease', 'z-index:5',
-  ].join(';');
-  indicator.innerHTML = '<span class="pm-drawer-ptr-spinner" style="width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:var(--pm-orange,#ea6a1f);display:inline-block"></span>';
-  try { _drawerEl.appendChild(indicator); } catch {}
-
-  const setPull = (dist) => {
-    const d = Math.max(0, Math.min(MAX_PULL, dist));
-    indicator.style.height = `${d}px`;
-    indicator.style.opacity = d > 4 ? '1' : '0';
-    const spin = indicator.firstElementChild;
-    if (spin) spin.style.transform = `rotate(${d * 4}deg)`;
-  };
-
-  const reset = () => {
-    pulling = false;
-    armed = false;
-    indicator.style.transition = 'height .2s ease, opacity .15s ease';
-    setPull(0);
-    setTimeout(() => { indicator.style.transition = 'opacity .15s ease'; }, 200);
-  };
-
-  const spin = (on) => {
-    const el = indicator.firstElementChild;
-    if (el) el.style.animation = on ? 'pm-ptr-spin .7s linear infinite' : '';
-  };
-
-  const scrollEl = _drawerEl.querySelector('.pm-drawer-scroll') || _drawerEl;
-  scrollEl.addEventListener('touchstart', (e) => {
-    if (_drawerSearch) return;
-    if (scrollEl.scrollTop > 0) return;
-    startY = e.touches?.[0]?.clientY || 0;
-    pulling = true;
-    armed = false;
-  }, { passive: true });
-
-  scrollEl.addEventListener('touchmove', (e) => {
-    if (!pulling) return;
-    if (scrollEl.scrollTop > 0) { setPull(0); return; }
-    const y = e.touches?.[0]?.clientY || 0;
-    const dist = y - startY;
-    if (dist <= 0) { setPull(0); return; }
-    indicator.style.transition = 'opacity .15s ease';
-    setPull(dist * 0.5);
-    armed = dist * 0.5 >= THRESHOLD;
-  }, { passive: true });
-
-  scrollEl.addEventListener('touchend', () => {
-    if (!pulling) return;
-    if (armed) {
-      setPull(THRESHOLD);
-      spin(true);
-      Promise.resolve(refreshMobileDrawerSessions({ force: true }))
-        .catch(() => {})
-        .finally(() => { spin(false); reset(); });
-    } else {
-      reset();
-    }
-  }, { passive: true });
+// Drag-down-to-refresh for the drawer session list (mobile-drawer-pull-refresh.js).
+// Rebound to each new drawer: createMobileShell builds a new drawer whenever
+// #mobile-root was cleared, and a module-wide "already bound" flag left every
+// later drawer without the gesture.
+let _drawerPullRefreshCleanup = null;
+async function _wireDrawerPullToRefresh() {
+  _drawerPullRefreshCleanup?.();
+  _drawerPullRefreshCleanup = null;
+  const drawer = _drawerEl;
+  if (!drawer) return;
+  const gestures = await import('./mobile-drawer-pull-refresh.js').catch(() => null);
+  if (!gestures || drawer !== _drawerEl || _drawerPullRefreshCleanup) return;
+  _drawerPullRefreshCleanup = gestures.attachDrawerPullToRefresh(drawer, {
+    isEnabled: () => !_drawerSearch && _isDrawerOpen() && !window.__pmMobilePairingActive,
+    onRefresh: () => refreshMobileDrawerSessions({ force: true }),
+  });
 }
 
 const PM_DRAWER_STATE_KEY = 'pm_mobile_drawer_sessions_view';
@@ -1136,7 +1075,7 @@ function _positionTabIndicator(tabbar, tabId, { animate = true } = {}) {
   const place = () => {
     const left = target.offsetLeft;
     const width = target.offsetWidth;
-    if (!width) { window.requestAnimationFrame(place); return; }
+    if (!width) return; // ResizeObserver handles the bar becoming visible.
     indicator.style.setProperty('--pm-ind-x', `${left}px`);
     indicator.style.setProperty('--pm-ind-w', `${width}px`);
     // Glue the magnify lens center to the resting pill center.
@@ -1496,7 +1435,7 @@ function _saveDrawerState(state) {
 }
 
 function _loadDrawerLayoutState() {
-  const fallback = { pinnedCollapsed: false, projectsCollapsed: false, expandedProjectIds: [] };
+  const fallback = { pinnedCollapsed: false, expandedProjectIds: [] };
   try {
     const raw = JSON.parse(localStorage.getItem(PM_DRAWER_LAYOUT_STATE_KEY) || '{}');
     const expandedProjectIds = Array.isArray(raw?.expandedProjectIds)
@@ -1504,7 +1443,6 @@ function _loadDrawerLayoutState() {
       : [];
     return {
       pinnedCollapsed: raw?.pinnedCollapsed === true,
-      projectsCollapsed: raw?.projectsCollapsed === true,
       expandedProjectIds,
     };
   } catch {
@@ -1515,7 +1453,7 @@ function _loadDrawerLayoutState() {
 function _restoreDrawerLayoutState() {
   const state = _loadDrawerLayoutState();
   _drawerPinnedCollapsed = state.pinnedCollapsed;
-  _drawerProjectsCollapsed = state.projectsCollapsed;
+  _drawerProjectsCollapsed = true;
   _drawerExpandedProjectIds.clear();
   state.expandedProjectIds.forEach((id) => _drawerExpandedProjectIds.add(id));
 }
@@ -1524,7 +1462,6 @@ function _saveDrawerLayoutState() {
   try {
     localStorage.setItem(PM_DRAWER_LAYOUT_STATE_KEY, JSON.stringify({
       pinnedCollapsed: _drawerPinnedCollapsed,
-      projectsCollapsed: _drawerProjectsCollapsed,
       expandedProjectIds: Array.from(_drawerExpandedProjectIds),
     }));
   } catch {}
@@ -2098,20 +2035,28 @@ export function createMobileShell({ activeTab, onNavigate, onNewChat, onOpenSess
       _positionTabIndicator(tabbar, activeTab, { animate: false });
     }
   });
+  const syncTabs = () => {
+    const bar = document.querySelector('.pm-tabbar');
+    if (!bar || !bar.offsetWidth) return;
+    if (_shellActiveTab) _positionTabIndicator(bar, _shellActiveTab, { animate: false });
+    for (const t of bar.querySelectorAll('.pm-tab')) {
+      t.style.setProperty('--pm-tab-left-px', `${t.offsetLeft}px`);
+    }
+  };
   if (!_tabResizeHandlerBound) {
     _tabResizeHandlerBound = true;
-    window.addEventListener('resize', () => {
-      const bar = document.querySelector('.pm-tabbar');
-      const active = bar?.querySelector('.pm-tab.active')?.getAttribute('data-tab');
-      if (bar && active) _positionTabIndicator(bar, active, { animate: false });
-      // Refresh per-tab left-offset custom props so the inverse lens mask stays aligned.
-      if (bar) {
-        bar.querySelectorAll('.pm-tab').forEach(t => {
-          t.style.setProperty('--pm-tab-left-px', `${t.offsetLeft}px`);
-        });
-      }
-    }, { passive: true });
+    const resumeTabs = () => { if (!document.hidden) requestAnimationFrame(syncTabs); };
+    window.addEventListener('resize', syncTabs, { passive: true });
+    window.addEventListener('pageshow', resumeTabs);
+    document.addEventListener('visibilitychange', resumeTabs);
   }
+  // WebKit may restore the bar's real width after the last window resize.
+  let lastWidth = tabbar.offsetWidth;
+  new ResizeObserver(() => {
+    if (!tabbar.isConnected || lastWidth === tabbar.offsetWidth) return;
+    lastWidth = tabbar.offsetWidth;
+    syncTabs();
+  }).observe(tabbar);
 
   initMobileCanvasSheet();
 
@@ -2468,6 +2413,24 @@ function _renderDrawerPinnedSessions(pageState, pinnedOverride = null) {
     '</div>';
 }
 
+// WebKit cannot consistently interpolate a hidden list to its natural height.
+// Measure only on a tap, and reverse from the visible height on a second tap.
+function _discloseDrawerList(content, collapsed) {
+  if (!content) return;
+  const from = content.getBoundingClientRect().height;
+  content.getAnimations?.().find(a => a.id === 'drawer-list')?.cancel();
+  if (!content.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches || window.PROM_READING?.reduceMotion?.()) {
+    content.hidden = collapsed;
+    return;
+  }
+  content.hidden = false;
+  const to = collapsed ? 0 : content.scrollHeight;
+  const motion = content.animate([
+    { height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' },
+  ], { id: 'drawer-list', duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' });
+  motion.onfinish = () => { content.hidden = collapsed; motion.cancel(); };
+}
+
 function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSessions, onNewChat }) {
   _drawerEl.querySelector('[data-drawer-pinned-toggle]')?.addEventListener('click', (event) => {
     event.preventDefault();
@@ -2477,17 +2440,16 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
     const toggle = event.currentTarget;
     const content = _drawerEl.querySelector('#pm-drawer-pinned-content');
     toggle.setAttribute('aria-expanded', String(!_drawerPinnedCollapsed));
-    if (content) content.hidden = _drawerPinnedCollapsed;
+    _discloseDrawerList(content, _drawerPinnedCollapsed);
   });
   _drawerEl.querySelector('[data-drawer-project-toggle]')?.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
     _drawerProjectsCollapsed = !_drawerProjectsCollapsed;
-    _saveDrawerLayoutState();
     const toggle = event.currentTarget;
     const content = _drawerEl.querySelector('#pm-drawer-project-content');
     toggle.setAttribute('aria-expanded', String(!_drawerProjectsCollapsed));
-    if (content) content.hidden = _drawerProjectsCollapsed;
+    _discloseDrawerList(content, _drawerProjectsCollapsed);
   });
   _drawerEl.querySelector('[data-session-load-more]')?.addEventListener('click', () => _loadNextDrawerSessionPage({ loadSessions, onOpenSession, searchSessions, onNewChat }));
   _drawerEl.querySelector('[data-settled-session-view]')?.addEventListener('click', () => {
@@ -2778,14 +2740,10 @@ function _mobileSessionTimeLabel(session) {
 function _projectSessionRows(project) {
   const sessions = Array.isArray(project?.sessions) ? project.sessions : [];
   if (!_drawerExpandedProjectIds.has(String(project?.id || ''))) return '';
-  // A pinned project chat lives in the Pinned section instead of its project
-  // group; unpinning returns it here.
-  const rows = _hydrateDrawerSessionStates(sessions
-    .filter((session) => !_isPinned(session?.drawerId || session?.id) && !_isPinned(session?.id))
-    .map((session) => {
-      const row = { ...session, projectId: project.id, projectName: project.name };
-      return row;
-    }));
+  // Pinned is a shortcut, not a replacement for project membership.
+  const rows = _hydrateDrawerSessionStates(sessions.map((session) => ({
+    ...session, projectId: project.id, projectName: project.name,
+  })));
   return '<div class="pm-project-chat-list">' + rows.map((session) => _sessionButtonHtml(session, { projectChild: true })).join('') + '</div>';
 }
 
@@ -3578,6 +3536,15 @@ export function openDrawer() {
     _drawerCloseResetTimer = null;
     _resetDrawerSearch();
   }
+  if (!_isDrawerOpen() && !_drawerProjectsCollapsed) {
+    _drawerProjectsCollapsed = true;
+    _drawerEl.querySelector('[data-drawer-project-toggle]')?.setAttribute('aria-expanded', 'false');
+    const projects = _drawerEl.querySelector('#pm-drawer-project-content');
+    if (projects) {
+      projects.getAnimations?.().find(a => a.id === 'drawer-list')?.cancel();
+      projects.hidden = true;
+    }
+  }
   // A newly mounted shell has no previous DOM to slide in. Restore the
   // known tree immediately, without probing the network during the slide.
   if (_projectScope && _projectScope !== _currentProjectScope()) _clearDrawerProjects();
@@ -4261,7 +4228,17 @@ function highlightCodeLine(line, ext) {
 // - For code: syntax-highlighted, line-numbered rows, optional changed-line accent,
 //   and optional edited-regions-only collapse with gap markers.
 // - For other text: scrollable escaped <pre>.
-function canvasTextDocHtml(ext, content, opts = {}) {
+async function loadCanvasDocument(bodyEl) {
+  const loading = bodyEl.firstElementChild;
+  try {
+    const renderer = await import('./mobile-canvas-markdown.js');
+    if (loading === bodyEl.firstElementChild) return canvasTextDocHtml.bind(null, renderer);
+  } catch {
+    if (loading === bodyEl.firstElementChild) loading.textContent = 'Could not load preview. Reopen the file to retry.';
+  }
+}
+
+function canvasTextDocHtml({ canvasDocumentStyle, renderCanvasMarkdown }, ext, content, opts = {}) {
   const e = String(ext || '').toLowerCase();
 
   let inner;
@@ -4308,6 +4285,8 @@ async function renderCanvasCodePreview(bodyEl, tab) {
   const path = String(tab.path || '');
   if (!path) return;
   bodyEl.innerHTML = '<div class="pm-canvas-sheet-empty">Loading diff\u2026</div>';
+  const canvasTextDocHtml = await loadCanvasDocument(bodyEl);
+  if (!canvasTextDocHtml) return;
   const renderDoc = (docHtml) => {
     bodyEl.innerHTML = `<div class="pm-canvas-textframe-wrap"><iframe class="pm-canvas-textframe" title="${escapeHtml(tab.name || 'File')}" sandbox></iframe></div>`;
     const frame = bodyEl.querySelector('iframe.pm-canvas-textframe');
@@ -4368,12 +4347,14 @@ async function renderCanvasCodePreview(bodyEl, tab) {
 }
 
 // Fetch a workspace text file and render it as a scrollable srcdoc iframe.
-function renderCanvasTextInto(bodyEl, tab) {
+async function renderCanvasTextInto(bodyEl, tab) {
   if (!bodyEl || !tab) return;
   const sheetEl = document.getElementById('pm-canvas-sheet');
   bodyEl.innerHTML = '<div class="pm-canvas-sheet-empty">Loading\u2026</div>';
   const ext = getCanvasFileExt(tab);
   const path = String(tab.path || '');
+  const canvasTextDocHtml = await loadCanvasDocument(bodyEl);
+  if (!canvasTextDocHtml) return;
   const show = (docHtml) => {
     bodyEl.innerHTML = `<div class="pm-canvas-textframe-wrap"><iframe class="pm-canvas-textframe" title="${escapeHtml(tab.name || 'File')}" sandbox></iframe></div>`;
     const frame = bodyEl.querySelector('iframe.pm-canvas-textframe');

@@ -110,7 +110,7 @@ export const platformCapabilityExecutor: CapabilityExecutor = {
         try {
           const { isManagedMcpToolAvailable } = await import('../../../connections/runtime.js');
           if (!isManagedMcpToolAvailable(serverId, toolName)) return { name, args, result: `MCP tool "${toolName}" is blocked by the connection tool-availability policy. Enable it from Plugins before use.`, error: true };
-          const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {});
+          const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
           const text = mcpResult.content
             .map((c: any) => c.text || c.data || '')
             .join('\n')
@@ -271,6 +271,8 @@ export const platformCapabilityExecutor: CapabilityExecutor = {
             id,
             name: args.name || id,
             enabled: args.enabled !== false,
+            toolTimeoutSec: args.toolTimeoutSec,
+            startupTimeoutSec: args.startupTimeoutSec,
             transport: args.transport || args.type || 'stdio',
             command: args.command,
             args: args.args,

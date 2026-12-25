@@ -6,11 +6,12 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const root = path.resolve(import.meta.dirname, '..');
-const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const read = file => readPageSource(path.join(root, file));
 function load(file, resolve = createRequire(path.join(root, file))) {
   const exports = {};
   const source = ts.transpileModule(read(file), {
@@ -79,8 +80,8 @@ try {
   fs.writeFileSync(file, 'second screenshot');
   const second = await snapshotAnalysisVisual(directory, file);
   assert.notEqual(first.path, second.path);
-  assert.equal(fs.readFileSync(first.path, 'utf8'), first.bytes.toString());
-  assert.equal(fs.readFileSync(second.path, 'utf8'), second.bytes.toString());
+  assert.equal(readPageSource(first.path), first.bytes.toString());
+  assert.equal(readPageSource(second.path), second.bytes.toString());
   assert.equal((await snapshotAnalysisVisual(directory, file)).path, second.path, 'identical captures reuse their immutable artifact');
   let visionMessages;
   let visionCallCount = 0;
@@ -154,7 +155,7 @@ try {
   const input = analyzed.data.visual_inputs[0];
   const seenBytes = visionMessages[1].content.find(part => part.type === 'image_url').image_url.url.split(',')[1];
   assert.equal(fs.readFileSync(input.path).toString('base64'), seenBytes, 'actual image analysis previews the exact bytes sent to vision');
-  assert.notEqual(fs.readFileSync(file, 'utf8'), fs.readFileSync(input.path, 'utf8'));
+  assert.notEqual(readPageSource(file), readPageSource(input.path));
   const observed = await executeAnalyzeImage({ file_path: file, direct_observation: true });
   assert.equal(observed.success, true, observed.error);
   assert.equal(visionCallCount, 1, 'direct inspection must make zero extra model calls');
@@ -205,7 +206,7 @@ try {
   assert.notEqual(fallback.data.output_dir, videoResult.data.output_dir);
   assert.equal(fs.existsSync(path.join(directory, videoResult.data.analysis_manifest)), true);
   assert.equal(fs.existsSync(path.join(directory, fallback.data.analysis_manifest)), true);
-  const manifest = JSON.parse(fs.readFileSync(path.join(directory, fallback.data.analysis_manifest), 'utf8'));
+  const manifest = JSON.parse(readPageSource(path.join(directory, fallback.data.analysis_manifest)));
   assert.equal(manifest.observationMode, 'direct');
   assert.equal(manifest.transcript.available, false);
   assert.equal(manifest.analysis, undefined);

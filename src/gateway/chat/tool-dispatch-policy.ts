@@ -77,6 +77,7 @@ export const BACKGROUND_WORKER_WITHHELD_TOOL_NAMES: readonly string[] = [
 const BACKGROUND_WORKER_WITHHELD_DISPATCH = new Set<string>([
   ...BACKGROUND_WORKER_WITHHELD_TOOL_NAMES,
   'background_spawn', 'background_follow_up', 'background_steer', 'background_status',
+  'background_stop', 'background_restart',
   'background_progress', 'background_wait', 'background_join',
 ]);
 

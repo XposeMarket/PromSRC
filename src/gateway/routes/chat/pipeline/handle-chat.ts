@@ -20,7 +20,7 @@ import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat
 import { shouldRecordWorkerBatchTiming } from '../../../chat/worker-batch-timing';
 import { goalReminderForTool } from '../../../chat/goal-reminder';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from '../../../chat/model-response-recovery';
-import { presentProviderCallFailure, usageCutoffNotice } from '../../../chat/provider-error-presentation';
+import { presentProviderCallFailure, usageCutoffNotice, cutoffTiming } from '../../../chat/provider-error-presentation';
 import { attemptModelDigest, buildDeterministicTurnDigest, describeTurnCutoffCause } from '../../../chat/degraded-turn-finish';
 import { fitToolDefinitionsToBudget } from '../../../tools/schema-compaction';
 import { currentTrace, recordTurnActivity, recordSpan, runInTrace, withSpan } from '../../../observability/turn-trace';
@@ -31,7 +31,7 @@ import { normalizeManifestToolCategory } from '../../../../runtime/tool-category
 import { getWorkspaceToolMode } from '../../../../runtime/workspace-tool-mode';
 import { buildOperatingInstructions } from '../../../../runtime/operating-instructions';
 import { buildExecutionModeRules, buildResponseStyleRule } from '../../../../runtime/role-instructions';
-import { digestCanonicalToolArgs, digestPollResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs } from '../../../chat/tool-loop-identity';
+import { digestCanonicalToolArgs, digestPollResult, digestRepeatResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs, REPEAT_PROGRESS_LIMIT, repeatsCountByResult } from '../../../chat/tool-loop-identity';
 import { assembleCacheAwareSystemPrompt } from '../../../prompt-cache';
 import { runWithContextBuildPermit } from '../../../chat/context-build-limiter';
 import { getConfig } from '../../../../config/config';
@@ -78,7 +78,8 @@ import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirro
 import { BackgroundTaskRunner } from '../../../tasks/background-task-runner';
 import { addVoiceWorkgroupWorker, loadVoiceWorkgroup } from '../../../voice/voice-workgroup-store';
 import { decidePostActionObservation, summarizeBrowserObservationState, summarizeDesktopObservationState, type PostActionObservationDecision, type BrowserObservationPageState, type DesktopObservationPacketState } from '../../../observation-policy';
-import { blockMainChatGoalFromOwner, findResumableGoalTurnPlan, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
+import { blockMainChatGoalFromOwner, findResumableGoalTurnPlan, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner, recordMainChatGoalCheckRejection } from '../../../main-chat-goals';
+import { checkMainChatGoalCompletion, MAX_GOAL_CHECK_REJECTIONS } from '../../../goal-completion-check';
 import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { canExecuteToolCallsInParallel, executeToolCallsInParallel, findRepeatedToolCalls, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
@@ -92,6 +93,7 @@ import { separateThinkingFromContent, sanitizeFinalReply, stripExplicitThinkTags
 import { handleTaskControlAction } from '../../../tasks/task-router';
 import { makeBroadcastForTask } from '../.././tasks.router';
 import { sanitizeAgentId, normalizeAgentsForSave } from '../../../agents/agent-normalize';
+import { attributedMessageContent, steerBatchHeading } from '../../../threads/peer-message-label';
 import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRuntimeSteersDelivered, type RuntimeSteerEvent } from '../../../live-runtime-registry';
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
@@ -239,7 +241,7 @@ export async function handleChatUntraced(
    * sized bubble splitting. Errors thrown by this callback are swallowed.
    */
   callerOnToken?: (token: string) => void,
-  runtimeOptions?: { offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
+  runtimeOptions?: { goalOwner?: { id: string; goal: string }; offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
 ): Promise<HandleChatResult> {
   const latencyStartAt = Date.now();
   // Stable key for this turn's cross-turn edit-log entries. Restart-resumed
@@ -406,11 +408,18 @@ export async function handleChatUntraced(
   };
   sendSSE('ui_preflight', { message: 'Preparing Prometheus runtime...' });
   htime('runtime_preflight_sent');
-  const isHandleChatGoalContinuation = isMainChatGoalContinuation(message);
+  const isHandleChatGoalContinuation = !!runtimeOptions?.goalOwner && isMainChatGoalContinuation(message);
   const activeGoalAtTurnStart = snapshotMainChatGoal(sessionId);
   const turnOwnsActiveGoal = activeGoalAtTurnStart?.status === 'active';
+  const goalOwner = runtimeOptions?.goalOwner;
+  const ownsGoal = () => {
+    const live = snapshotMainChatGoal(sessionId);
+    return isHandleChatGoalContinuation && !abortSignal?.aborted && live?.status === 'active'
+      && live.id === goalOwner?.id && live.goal === goalOwner.goal;
+  };
   let goalLifecycleClosed = false;
-  const goalPlanReminder = 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
+  // complete_goal and block_goal exist only on the Goal's own turns.
+  const goalPlanReminder = !isHandleChatGoalContinuation ? 'Finish the active step, then answer the user. The Goal continues by itself after this reply.' : 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
   const handleChatGoalPolicy = isHandleChatGoalContinuation ? resolveMainChatGoalPolicy() : null;
   const handleChatGoalExecutionPolicy = isHandleChatGoalContinuation ? {
     mode: 'goal_autonomous' as const,
@@ -827,7 +836,7 @@ export async function handleChatUntraced(
     type: 'function',
     function: {
       name: 'complete_goal',
-      description: 'Complete the active Goal immediately. Prometheus owns this decision, and completion supersedes stale, overly broad, or still-open declared plan items. Include a completion note and the concrete steps taken to finish the Goal. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
+      description: 'Close the Goal only after checking every requested outcome and amendment against actual results. Call separately after reviewing required tool and worker results. Include verification in steps_taken. An independent check reads the closeout and can send it back with what is still missing. Stale plan bookkeeping does not prevent completion. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
       parameters: {
         type: 'object',
         required: ['note', 'steps_taken'],
@@ -847,9 +856,9 @@ export async function handleChatUntraced(
         type: 'object',
         required: ['reason', 'missing_requirement', 'attempted_alternatives'],
         properties: {
-          reason: { type: 'string', description: 'The concrete blocker and why work cannot continue.' },
+          reason: { type: 'string', minLength: 20, description: 'The concrete blocker and why work cannot continue. A pending check is not a blocker.' },
           missing_requirement: { type: 'string', description: 'The exact authority, credential, choice, external state, or policy change required.' },
-          attempted_alternatives: { type: 'array', items: { type: 'string' }, description: 'Safe alternatives already attempted or ruled out.' },
+          attempted_alternatives: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Safe alternatives already attempted or ruled out.' },
         },
       },
     },
@@ -1977,7 +1986,8 @@ export async function handleChatUntraced(
   const seenToolCalls = new Map<string, number>();
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
-    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args);
+    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args)
+    || loopContinueAllowed.has(`${name}:${hashArgs(args)}`);
   // Only list_files is safe to replay from cache — read_file must always re-execute
   // because a write tool (replace_lines, edit, write_file, etc.) may have changed
   // the file between the first read and the verification read.
@@ -2013,16 +2023,30 @@ export async function handleChatUntraced(
   const recentToolCalls: Array<{ name: string; argsDigest: string }> = [];
   const hashArgs = (args: any): string => digestCanonicalToolArgs(args);
   const pollStaleCounts = new Map<string, number>();
-  const pollLastResultDigest = new Map<string, string>();
-  const notePollResult = (toolName: string, args: any, resultText: unknown): void => {
-    if (!isPollingToolCall(toolName, args)) return;
-    const sig = `${toolName}:${hashArgs(args)}`;
-    const digest = digestPollResult(resultText);
-    if (pollLastResultDigest.get(sig) === digest) {
-      pollStaleCounts.set(sig, (pollStaleCounts.get(sig) ?? 0) + 1);
-    } else {
-      pollLastResultDigest.set(sig, digest);
-      pollStaleCounts.set(sig, 0);
+  const lastResultDigest = new Map<string, string>();
+  const repeatRuns = new Map<string, number>();
+  const forgetLoopCalls = (toolName: string, argsDigest: string): void => {
+    for (let i = recentToolCalls.length - 1; i >= 0; i--) {
+      if (recentToolCalls[i].name === toolName && recentToolCalls[i].argsDigest === argsDigest) recentToolCalls.splice(i, 1);
+    }
+  };
+  const noteRepeatableResult = (toolName: string, args: any, resultText: unknown): void => {
+    const polling = isPollingToolCall(toolName, args);
+    if (!polling && !repeatsCountByResult(toolName, args)) return;
+    const argsDigest = hashArgs(args);
+    const sig = `${toolName}:${argsDigest}`;
+    const digest = polling ? digestPollResult(resultText) : digestRepeatResult(resultText);
+    const changed = lastResultDigest.get(sig) !== digest;
+    lastResultDigest.set(sig, digest);
+    const runs = (repeatRuns.get(sig) ?? 0) + 1;
+    repeatRuns.set(sig, runs);
+    if (polling) {
+      pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
+    } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
+      // This call is the first with the new result; earlier repeats no longer count.
+      seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
+      forgetLoopCalls(toolName, argsDigest);
+      recordLoopCall(recentToolCalls, toolName, argsDigest);
     }
   };
   // Read-only evaluation against `recent` (the live window or a preflight copy).
@@ -2803,7 +2827,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
   }
 
   for (const msg of history) {
-    messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: msg.content });
+    messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: attributedMessageContent(msg) });
     if (msg === history[0] && msg.channel === 'system' && recoveryTail?.length) {
       messages.push({ role: 'user', content: COMPACTION_CONTINUATION }, ...recoveryTail);
     }
@@ -4204,7 +4228,7 @@ Do not produce prose. Use the canonical thread tool now.` });
                   // ChatGPT received them here; keep them out of a later replay.
                   messages.splice(before);
                   if (steerTexts.length) {
-                    bridgeResultText += `\n\n[NEW MESSAGE FROM THE USER, sent while you were working. It takes priority over the original request where they conflict. Read it and adjust right now]\n${steerTexts.join('\n\n')}`;
+                    bridgeResultText += `\n\n${steerBatchHeading(undeliveredChatSteers)}\n${steerTexts.join('\n\n')}`;
                     markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
                   }
                 }
@@ -4444,12 +4468,13 @@ Do not produce prose. Use the canonical thread tool now.` });
             toolResults: preservedToolResults,
           };
         }
-        const usageNotice = runtimeOptions?.mainChatUsageNotice && !abortSignal?.aborted ? usageCutoffNotice(err) : undefined;
+        const cutoff = runtimeOptions?.mainChatUsageNotice && !abortSignal?.aborted ? usageCutoffNotice(err) : undefined;
+        const usageNotice = goalOwner ? cutoff?.replace('`continue`', '`/goal resume`') : cutoff;
         if (usageNotice && progressState.source === 'declared') emitProgressState('usage_limit_paused');
         return {
           type: 'chat',
           terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
-          ...(usageNotice ? { usageLimitPaused: true } : {}),
+          ...(usageNotice ? { usageLimitPaused: true, usageResetAt: cutoffTiming(err).reset } : {}),
           text: usageNotice ?? (preservedToolResults && !abortSignal?.aborted
             ? await finishDegradedTurn('provider_failure', String(err?.message || err).slice(0, 140), lastPartialText,
               isUsageLimitError(err) || [401, 403, 429].includes(Number(err?.status || err?.statusCode || err?.response?.status))
@@ -4490,6 +4515,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Discard decisions generated against the screen from before the handoff.
       continue;
     }
+    if (runtimeOptions?.goalOwner && !goalLifecycleClosed && !ownsGoal()) return { type: 'execute', text: '', toolResults: allToolResults };
     let toolCalls = response.tool_calls;
 
     const recovery = modelResponseRecovery.inspect(response, responseStopReason, abortSignal?.aborted, responseIncompleteCause);
@@ -4968,7 +4994,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         // Results belong to the internal inbox and worker details. The synthesis
         // gate above consumes them; exhausting its guard must never concatenate
         // unreviewed worker output into the parent's user-facing answer.
-        if (joinedResults.some(Boolean)) {
+        if (joinedResults.length === spawnedBgRuns.length && joinedResults.every(r => r && ['completed', 'failed'].includes(r.state))) {
           sendSSE('info', { message: 'Background agents settled; results available in agent details.' });
         }
       }
@@ -5326,6 +5352,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     resetProgressRoundStats();
 
     for (const call of toolCalls) {
+      if (runtimeOptions?.goalOwner && !goalLifecycleClosed && !ownsGoal()) return { type: 'execute', text: '', toolResults: allToolResults };
       const toolCallId = String((call as any)?.id || '').trim();
       const toolName = call.function?.name || 'unknown';
       const toolArgs = normalizeToolArgsForTool(toolName, call.function?.arguments);
@@ -5466,12 +5493,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           loopGateToolActive = false;
           loopWarnNudged.delete(targetSig);
           loopBlockNudged.delete(targetSig);
-          const argsDigest = hashArgs(targetArgs);
-          for (let i = recentToolCalls.length - 1; i >= 0; i--) {
-            if (recentToolCalls[i]?.name === targetToolName && recentToolCalls[i]?.argsDigest === argsDigest) {
-              recentToolCalls.splice(i, 1);
-            }
-          }
+          forgetLoopCalls(targetToolName, hashArgs(targetArgs));
         }
         const gateResult: ToolResult = makeInstrumentedToolResult(toolName, toolArgs, resultText, !ok);
         allToolResults.push(gateResult);
@@ -5703,7 +5725,7 @@ Do not produce prose. Use the canonical thread tool now.` });
             tool_call_id: toolCallId || undefined,
             content: toolName === 'declare_plan'
               ? 'Plan already declared for this turn. Do not call declare_plan again. Continue the current incomplete step, then call complete_plan_step with concrete evidence when that step is actually done.'
-              : `Already ran this exact call ${callCount} times. Use the previous result and move on.`,
+              : `Not run: this exact call already ran ${repeatRuns.get(`${toolName}:${hashArgs(toolArgs)}`) ?? 'several'} times. Use the previous result, or if the task really needs it again, call tool_loop_continue with the same tool_name and args, then retry.`,
           });
           continue;
         }
@@ -5728,6 +5750,19 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       // ── Goal lifecycle: Prometheus owns completion and blocking. ───────────
+      if (toolName === 'complete_goal' || toolName === 'block_goal') {
+        const refusal = !ownsGoal() ? 'This turn no longer owns the active objective. Do not close it.'
+          : toolCalls.some((other: typeof call) => other !== call && !['complete_plan_step', 'step_complete'].includes(other.function?.name || ''))
+            ? 'Review the other tool results before deciding. Submit the lifecycle call separately.'
+            : pendingReviewerRounds(allToolResults, backgroundResultInjectedIds).length
+              ? 'Wait for background results and review them before deciding whether to close the Goal.' : '';
+        if (refusal) {
+          allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, refusal, true));
+          sendSSE('tool_result', { action: toolName, result: refusal, error: true, stepNum: allToolResults.length });
+          messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: refusal });
+          continue;
+        }
+      }
       if (toolName === 'complete_goal') {
         const activeGoal = snapshotMainChatGoal(sessionId);
         const note = String(toolArgs?.note || '').trim();
@@ -5750,13 +5785,34 @@ Do not produce prose. Use the canonical thread tool now.` });
           messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: failText });
           continue;
         }
-        sendSSE('info', { message: 'Saving Prometheus Goal completion...' });
+        sendSSE('info', { message: 'Checking the finished work against the Goal...' });
+        const check = await checkMainChatGoalCompletion({
+          sessionId, goal: activeGoal, note, stepsTaken, toolResults: allToolResults,
+          chatRoute: admittedRouteSnapshot ? { model: admittedRouteSnapshot.model, provider: admittedRouteSnapshot.provider } : undefined,
+          signal: (abortSignal as any)?.signal,
+        });
+        // The check takes a moment: the user may have stopped or revised the Goal meanwhile.
+        const refusal = !ownsGoal() ? 'The Goal changed while the finished work was being checked. Do not close it.'
+          : check.verdict === 'fail' && (activeGoal.completionRejections || 0) < MAX_GOAL_CHECK_REJECTIONS
+            ? `Goal not closed. An independent check found unfinished work:\n${check.missing.map((item) => `- ${item}`).join('\n')}\nFinish each item, or show concrete evidence that it is already done, then call complete_goal again.` : '';
+        if (refusal) {
+          if (ownsGoal()) {
+            recordMainChatGoalCheckRejection(sessionId, activeGoal.id, check.missing, check.reason);
+            broadcastMainChatGoalState(sessionId, 'completion_refused', { message: 'Goal check found unfinished work. Continuing.' });
+          }
+          allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, refusal, true));
+          sendSSE('tool_result', { action: toolName, result: refusal, error: true, stepNum: allToolResults.length });
+          messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: refusal });
+          continue;
+        }
+        const openConcerns = check.verdict === 'fail' ? check.missing : [];
         const completion = await completeMainChatGoalFromOwner(sessionId, activeGoal.id, {
           note,
           stepsTaken,
+          openConcerns,
         });
         const resultText = completion.accepted
-          ? `Goal completed by Prometheus. ${completion.verification.reason}`
+          ? `Goal completed by Prometheus. ${completion.verification.reason}${openConcerns.length ? `\nThe independent check still disputes these points. Tell the user about them plainly in your final reply:\n${openConcerns.map((item) => `- ${item}`).join('\n')}` : ''}`
           : `Goal completion could not be saved because the active Goal changed. ${completion.verification.reason}`;
         allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, resultText, !completion.accepted));
         sendSSE('tool_result', { action: toolName, result: resultText, error: !completion.accepted, stepNum: allToolResults.length, extra: { accepted: completion.accepted, goal: completion.goal } });
@@ -5839,7 +5895,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         allToolResults.push(makeInstrumentedToolResult(toolName, planArgs, planSummary, false));
         sendSSE('tool_result', { action: toolName, result: planSummary, error: false, stepNum: allToolResults.length });
         const planActiveBehavior = plannedSteps.length >= 2
-          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn.' + (turnOwnsActiveGoal
+          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn.' + (turnOwnsActiveGoal && isHandleChatGoalContinuation
             ? ' Once the Goal objective is verified, call complete_goal with the note and steps_taken even if stale plan items remain. Use block_goal only for genuine blockers after exhausting safe alternatives.'
             : ' Finish only after every step is complete.')
           : '';
@@ -6129,7 +6185,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 	      const preObservationContext = await captureObservationPreContext(toolName, toolArgs);
 	      if (!parallelToolResults.has(call)) await runLazyParallelGroupFor(call);
 	      const toolResult = parallelToolResults.get(call) || await executeToolWithTelemetry(toolName, toolArgs, toolCallId);
-      notePollResult(toolName, toolArgs, toolResult?.result);
+      noteRepeatableResult(toolName, toolArgs, toolResult?.result);
       if (canReplayReadOnlyCall(toolName)) cachedReadOnlyToolResults.set(callKey, toolResult);
       // After any write tool, invalidate cached reads for that file so a
       // subsequent read_file gets fresh content instead of the stale cached version.

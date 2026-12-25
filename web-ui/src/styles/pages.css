@@ -1406,7 +1406,8 @@
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.45} }
 
 /* -- Canvas Panel ------------------------------- */
-#canvas-panel { box-shadow: -4px 0 24px rgba(16,32,64,0.08); overflow:hidden; height:100%; min-height:0; }
+/* Inset already defines both edges, including the Electron titlebar in fullscreen. */
+#canvas-panel { box-shadow: -4px 0 24px rgba(16,32,64,0.08); overflow:hidden; min-height:0; }
 #canvas-panel.canvas-drag-over { outline: 2px dashed var(--brand); outline-offset: -4px; }
 .right-panel-mode-rail,
 .canvas-mode-rail {
@@ -3433,7 +3434,22 @@
   position: relative;
 }
 #chat-file-staging .chat-file-pill.is-previewable {
-  max-width: min(172px, 100%);
+  flex: 0 0 64px;
+  height: 64px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.chat-file-pill.is-previewable .pill-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 70%);
+  color: white;
+  font-size: 16px;
 }
 .chat-file-pill .pill-preview {
   display: flex;
@@ -3450,12 +3466,9 @@
   text-align: left;
   cursor: zoom-in;
 }
-.chat-file-pill .pill-preview:hover .pill-name {
-  text-decoration: underline;
-}
 .chat-file-pill .pill-preview:focus-visible {
   outline: 2px solid var(--brand);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .chat-file-pill .pill-icon {
   font-size: 16px;
@@ -3476,8 +3489,8 @@
   mask-size: contain;
 }
 .chat-file-pill .pill-thumb {
-  width: 34px;
-  height: 34px;
+  width: 64px;
+  height: 64px;
   object-fit: cover;
   border-radius: 8px;
   flex-shrink: 0;
@@ -4322,6 +4335,11 @@
   min-width: min(100%, 352px);
   max-width: 440px;
 }
+/* Columns opened by a late goal refresh take no layout space, so the ones being read keep
+   their width. The negative margin cancels the board gap. They show after, or on scroll. */
+.bgt-late-cols { display: flex; gap: 12px; flex: 0 0 0; width: 0; margin-inline-end: -12px; }
+.bgt-late-cols > .bgt-col { flex: 0 0 264px; min-width: 0; }
+.bgt-late-cols > .bgt-col:has(> [data-bgt-drop-status="needs_assistance"]) { flex-basis: 352px; min-width: 0; }
 .bgt-ny-entry { grid-template-columns: minmax(0, 1fr); }
 .bgt-ny-entry-head { flex-wrap: wrap; }
 .bgt-ny-entry-title { flex-basis: 10ch; }

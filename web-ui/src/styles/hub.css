@@ -219,14 +219,16 @@
 .hub-skill-card-body {
   max-height: 0;
   overflow: hidden;
-  transition: max-height 0.2s ease;
   border-top: 1px solid transparent;
-  padding: 0 14px;
+  padding: 0 12px;
+  scrollbar-gutter: stable;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hub-skill-card-body { transition: max-height .2s ease, padding-block .2s ease, border-color .2s ease; }
 }
 .hub-skill-card.open .hub-skill-card-body {
   max-height: min(440px, 62vh);
   overflow-y: auto;
-  scrollbar-gutter: stable;
   border-top-color: var(--line);
   padding: 10px 12px 12px;
 }

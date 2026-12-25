@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { readPageSource } from './lib/page-source.cjs';
 
 
-const source = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+const source = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
 function section(start, end) {
   const from = source.indexOf(`function ${start}(`);
   const to = source.indexOf(`function ${end}(`, from + 1);

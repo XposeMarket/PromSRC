@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { boundedProcessWait, processWaitBudget, type WaitClock } from './bounded-wait';
+import { boundedProcessWait, processWaitBudget, MAX_PROCESS_WAIT_MS, MAX_RUN_YIELD_MS, type WaitClock } from './bounded-wait';
+import { BLOCKING_WAIT_CAP_MS } from '../chat/main-chat-execution-owner';
+import { ROUND_TOOL_WINDOW_CAP_MS } from '../tasks/round-activity-window';
 import { getFileWebMemoryTools } from '../tools/defs/file-web-memory';
 import { normalizeWorkspaceWrapperTool } from '../agents-runtime/wrapper-normalizers';
 import { CompletionObservers } from './completion-observers';
@@ -24,11 +26,13 @@ class Clock implements WaitClock {
   }
 }
 async function main() {
-  for (const [raw, expected] of [[undefined, 10000], [NaN, 10000], [Infinity, 10000], [0, 1000], [-1, 1000], [1000, 1000], [300000, 300000], [900000, 300000]]) assert.equal(processWaitBudget(raw), expected);
+  for (const [raw, expected] of [[undefined, 10000], [NaN, 10000], [Infinity, 10000], [0, 1000], [-1, 1000], [1000, 1000], [300000, 300000], [1800000, 1800000], [9000000, 1800000]]) assert.equal(processWaitBudget(raw), expected);
   assert.equal(processWaitBudget(undefined, 30000), 30000);
   assert.equal(processWaitBudget(NaN, 30000), 30000);
   assert.equal(processWaitBudget(90000, 30000), 90000);
-  assert.equal(processWaitBudget(900000, 30000), 300000);
+  assert.equal(processWaitBudget(900000, 30000, MAX_RUN_YIELD_MS), 300000);
+  assert.equal(MAX_PROCESS_WAIT_MS, BLOCKING_WAIT_CAP_MS, 'the chat watchdog must allow the longest wait');
+  assert.ok(ROUND_TOOL_WINDOW_CAP_MS >= MAX_PROCESS_WAIT_MS, 'the task watchdog must allow the longest wait');
   const runSchema = getFileWebMemoryTools().find(tool => tool.function.name === 'workspace_run');
   assert.equal(runSchema.function.parameters.properties.yield_time_ms.maximum, 300000);
   const run = normalizeWorkspaceWrapperTool('workspace_run', { action: 'run', command: 'node test.js', yield_time_ms: 90000, timeout_ms: 180000 });
@@ -95,6 +99,11 @@ async function main() {
   const heartbeat = [...lateClock.jobs.values()].find((j) => j.repeat === 15000)!;
   lateClock.time = 300001; heartbeat.fn();
   assert.equal((await late).kind, 'deadline'); assert.equal(lateProgress, 0); assert.equal(lateClock.jobs.size, 0);
+  // A message that is already waiting still gives a foreground command its grace period.
+  const graceClock = new Clock(); let listening = 0;
+  const graced = boundedProcessWait({ timeoutMs: 60000, subscribe: () => () => {}, interrupt: { afterMs: 5000, subscribe: (stop) => { listening++; stop(); return () => { listening--; }; } } }, graceClock);
+  await graceClock.tick(4999); assert.equal(listening, 0);
+  await graceClock.tick(1); assert.equal((await graced).kind, 'interrupted'); assert.equal(listening, 0); assert.equal(graceClock.jobs.size, 0);
   console.log('PASS bounds, >30s early completion, native/flag/pre-abort, fixed deadline, transport failure, rejection, observer retention and races');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

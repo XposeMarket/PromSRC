@@ -5,7 +5,7 @@ export function pendingReviewerRounds(rows: ReadonlyArray<{name: string; args?: 
   for (const row of rows) {
     if (row.error) continue;
     const action = row.name === 'background_ops' ? String(row.args?.action || '').toLowerCase() : row.name;
-    if (!['background_spawn', 'spawn', 'start', 'background_follow_up', 'follow_up'].includes(action)) continue;
+    if (!['background_spawn', 'spawn', 'start', 'background_follow_up', 'follow_up', 'background_restart', 'restart'].includes(action)) continue;
     try {
       const result = JSON.parse(row.result);
       if (action.endsWith('follow_up') && !(result.newExecution === true && result.queued === true)) continue;

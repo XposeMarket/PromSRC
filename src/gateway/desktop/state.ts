@@ -278,6 +278,8 @@ export interface DesktopActionVerificationOptions {
   allowRetryOnLikelyNoop?: boolean;
   /** Exact HWND to re-activate immediately before native input injection. */
   windowHandle?: number;
+  /** Checked immediately before the click is sent. */
+  signal?: AbortSignal;
 }
 
 

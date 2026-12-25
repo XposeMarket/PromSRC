@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
+const read = (...parts) => readPageSource(path.join(root, ...parts));
 
 const interactions = read('web-ui', 'src', 'components', 'creative', 'compositionInteractions.js');
 const publicInteractions = read('generated', 'public-web-ui', 'static', 'components', 'creative', 'compositionInteractions.js');
@@ -80,7 +81,7 @@ assert.equal(bridge.getComposition().clips[1].id, right.id);
 
 // The agent timeline command and desktop bridge traverse one reversible history.
 state.normalizeCreativeMode = () => 'video';
-runInNewContext(section(desktop, 'function applyCreativeTimelineCommand(', '// ── Composition (multi-clip timeline)'), state);
+runInNewContext(section(desktop, 'function applyCreativeTimelineCommand(', 'async function handleCreativeCommandMessage('), state);
 context.applyCreativeTimelineCommand = state.applyCreativeTimelineCommand;
 const history = action => command('timeline', {action: `composition_${action}`});
 const snap = () => JSON.stringify(bridge.getComposition().clips);

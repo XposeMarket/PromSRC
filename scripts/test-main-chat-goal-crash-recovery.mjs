@@ -22,6 +22,7 @@ const crashDevEditId = `dev_edit_crash_${Date.now()}`;
 const plannedDevEditId = `${crashDevEditId}_planned`;
 
 const childSetup = String.raw`
+const assert = require('node:assert/strict');
 const goals = require('./dist/gateway/main-chat-goals.js');
 const sessions = require('./dist/gateway/session.js');
 const approvals = require('./dist/gateway/dev-source-approvals.js');
@@ -83,9 +84,13 @@ runtimes.updateLiveRuntimeCheckpoint(pausedRuntimeId, {
   message: 'Read-only inspection was in flight when the owner watchdog paused the goal.',
 });
 // A user-issued /goal pause must never auto-resume. Exercise the actual watchdog instead.
-const boundary = goals.recordMainChatGoalContinuationBoundary(pausedSessionId, pausedStarted.goal.id, {
-  successfulToolCalls: 0, meaningfulToolCalls: 0, failedToolCalls: 0,
-});
+let boundary;
+for (let turn = 1; turn <= goals.resolveMainChatGoalPolicy().maxNoProgressTurns; turn++) {
+  boundary = goals.recordMainChatGoalContinuationBoundary(pausedSessionId, pausedStarted.goal.id, {
+    successfulToolCalls: 0, meaningfulToolCalls: 0, failedToolCalls: 0,
+  });
+  if (turn < goals.resolveMainChatGoalPolicy().maxNoProgressTurns) assert.ok(boundary.shouldContinue);
+}
 if (boundary.goal?.status !== 'paused' || boundary.reason !== 'no_measurable_progress' || boundary.goal.userStoppedAt) throw new Error('Expected an automatic watchdog pause');
 sessions.flushSession(pausedSessionId);
 runtimes.markActiveRuntimesInterrupted('gateway_crash');

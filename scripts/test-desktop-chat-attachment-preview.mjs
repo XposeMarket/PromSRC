@@ -61,8 +61,10 @@ try {
   assert.equal(await imageButton.count(), 1, 'a pasted image chip should have a dedicated preview action');
   const name = await chips.first().getAttribute('title');
   assert.match(name, /^pasted-screenshot-/);
-  assert.ok((await chips.first().boundingBox()).width <= 174, 'image chip should be compact');
-  assert.ok(await chips.first().locator('.pill-name').evaluate(el => el.scrollWidth > el.clientWidth), 'long title should ellipsize');
+  const { width, height } = await chips.first().boundingBox();
+  assert.deepEqual([width, height], [64, 64], 'image staging uses a square thumbnail');
+  assert.equal(await imageButton.getAttribute('aria-label'), `Preview ${name}`, 'retain the full name without a visible caption');
+  assert.equal(await chips.first().locator('.pill-name').count(), 0);
 
   const corner = () => page.evaluate(() => {
     const shell = document.querySelector('.main-shell-wrap');

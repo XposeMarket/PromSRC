@@ -2,6 +2,21 @@ import { escHtml as E } from '../utils.js';
 import { formatModelDisplayName } from '../model-display.js';
 import { I } from './desktop-sources-icons.js';
 
+// Measure only user-driven changes. Streaming refreshes must not replay the transition.
+export function resizeSources(body, update) {
+  if (!body?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return update();
+  const from = getComputedStyle(body).height;
+  body.getAnimations().find(a => a.id === 'sources-resize')?.cancel();
+  update();
+  const to = getComputedStyle(body).height;
+  if (from !== to && from.endsWith('px') && to.endsWith('px')) {
+    body.animate([{ height: from }, { height: to }], {
+      id: 'sources-resize', duration: 190, easing: 'cubic-bezier(.2,.8,.2,1)',
+    });
+  }
+}
+
+
 const origins = new Map(
   Object.entries({
     user_upload: ['Uploaded by you', 'You', 'upload'],

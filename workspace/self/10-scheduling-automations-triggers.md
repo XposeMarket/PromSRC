@@ -21,7 +21,7 @@
 | Recurring/scheduled jobs | `src/gateway/scheduling/cron-scheduler.ts` → `CronScheduler`, `CronJob` | Schedule validation, persistence, execution/locking, run history, owner/team routing. |
 | Schedule admin/detail | `src/gateway/scheduling/schedule-admin-tools.ts`, `schedule-memory.ts`, `schedule-archive.ts` | History/output inspection, run notes, completed archive handling. |
 | Heartbeat timer and instructions | `src/gateway/scheduling/heartbeat-runner.ts` → `SubagentHeartbeatManager` | Config store, per-agent heartbeat setup, reads `<agent workspace>/HEARTBEAT.md`, active-hour and interval behavior. |
-| One-shot timers | `src/gateway/timers/timer-store.ts` → `createMainChatTimer`, `getDueMainChatTimers`; `timer-runner.ts` → `MainChatTimerRunner` | Main-chat timer state and due-turn delivery. |
+| One-shot timers | `src/gateway/timers/timer-create.ts` → `createMainChatTimer`; `timer-store.ts` → `getDueMainChatTimers`; `timer-runner.ts` → `MainChatTimerRunner` | Main-chat timer state and due-turn delivery. |
 | Event trigger contract | `src/gateway/triggers/trigger-types.ts` → `TriggerEvent`, `TriggerRule`, `TriggerAction` | Versioned event/rule/action data model. |
 | Matching and dedupe | `src/gateway/triggers/trigger-engine.ts` → `normalizeTriggerEvent`, `matchesTriggerMatcher`, `TriggerEngine` | Conditions, matcher, reservations/idempotency. |
 | Trigger execution | `trigger-service.ts` → `initTriggerService`; `trigger-runtime.ts` → `PrometheusTriggerRuntime` | Retry/transient failure and action execution bridge. |
@@ -166,6 +166,8 @@ Timer states are `pending`, `due_waiting`, `running`, `completed`, `cancelled`, 
 ## Separation of scheduling, triggers and goals
 
 The main user goal system (`src/gateway/main-chat-goals.ts`, `src/gateway/goal-decomposer.ts`, `src/gateway/chat/goal-reminder.ts` and `src/gateway/routes/goals.router.ts`) is not a cron job, not a team goal, and not an internal watch. A main-chat goal holds a user-directed target and can drive an interactive/autonomous chat continuation; it has its own durable state, approval/completion controls and session continuity. Team focus/completion is owned by Teams; scheduled agent work is owned by CronScheduler; event conditions/action are owned by TriggerEngine. Use the subsystem matching the lifecycle rather than translating one state model into another.
+
+When a Goal calls `complete_goal`, `src/gateway/goal-completion-check.ts` makes one fresh model call against the objective, later user messages and the recorded work. It can refuse twice with named missing items; the next closeout is accepted with the dispute recorded. It fails open on errors and timeouts. Setting: Models & providers > Other jobs > Goal check (`session.mainChatGoals.verifierModel`, `verifierReasoning`, `completionVerificationEnabled`), or `set_agent_model` type `goal_verifier`. `continueMainChatGoalAfterUserTurn` revives a Goal left `restarting` for under 24 hours.
 
 A scheduled job can produce a trigger source event, and an internal watch can observe a job/task result. Those are integration edges, not ownership transfer: the schedule's run result remains in schedule history/task records; the watch has its own expiry/delivery state; the trigger has a rule/run record. When diagnosing duplicate work, correlate all three IDs and look for retried delivery/rescheduling rather than deleting one data source prematurely.
 

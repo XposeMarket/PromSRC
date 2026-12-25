@@ -4,7 +4,7 @@ import { mainChatTurnCoordinator } from '../../../chat/turn-coordinator';
 import { getPrometheusQuestionQueue } from '../../../prometheus-questions';
 import { getApprovalQueue } from '../../../verification-flow';
 import { type TurnFileTouch } from '../../../file-change-summary';
-import { buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
+import { pauseMainChatGoalForUsageLimit, buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, canReviveInterruptedMainChatGoal, mayAutoResumeAfterRestart, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { broadcastWS, setModelBusy } from '../../../comms/broadcaster';
 import { registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../../../live-runtime-registry';
 import { type HandleChatResult } from '../../../chat/chat-helpers';
@@ -83,10 +83,11 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         });
         const prompt = buildMainChatGoalContinuationPrompt(current);
         const abortController = new AbortController();
-        const abortSignal = { aborted: false, signal: abortController.signal };
+        const abortSignal = { aborted: false, signal: abortController.signal, reason: '' };
         (abortSignal as any).abort = (reason?: string) => {
           const normalizedReason = String(reason || 'operator_abort').slice(0, 160);
-          if (normalizedReason === 'operator_abort') stopMainChatGoalByUser(sid);
+          const owner = snapshotMainChatGoal(sid);
+          if (normalizedReason === 'operator_abort' && owner?.id === current.id && owner.goal === current.goal && owner.status === 'active') stopMainChatGoalByUser(sid);
           abortSignal.aborted = true;
           if (!abortSignal.signal.aborted) abortController.abort(normalizedReason);
         };
@@ -98,7 +99,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           detail: current.goal.slice(0, 160),
           abortSignal,
           deferTerminalCleanup: true,
-          onAbort: () => (abortSignal as any).abort?.('operator_abort'),
+          onAbort: () => (abortSignal as any).abort?.(abortSignal.reason || 'operator_abort'),
         });
         const runtimeGoalTurnNumber = Math.max(1, Number(current.restartCheckpoint?.turnNumber || current.turnsUsed + 1));
         const runtimeGoalIterationNumber = Math.max(1, Number(current.currentIteration || 1));
@@ -128,6 +129,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         let runtimeNarrationTail = '';
         let lastRuntimeNarrationCheckpointAt = 0;
 
+        const watchdogAbort = () => abortSignal.aborted && ['semantic_progress_stall', 'max_age_exceeded'].includes(abortSignal.reason);
         let result: HandleChatResult | null = null;
         try {
           result = await runInteractiveTurn(
@@ -194,8 +196,11 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
             undefined,
             undefined,
             undefined,
-            { syntheticGoalContinuation: true, runtimeId } as any,
-          );
+            { syntheticGoalContinuation: true, goalOwner: { id: current.id, goal: current.goal }, runtimeId, mainChatUsageNotice: true },
+          ).catch((error): HandleChatResult => {
+            if (!watchdogAbort()) throw error;
+            return { type: 'execute', text: '' };
+          });
           const goalTurnNumber = Math.max(1, Number(current.restartCheckpoint?.turnNumber || current.turnsUsed + 1));
           const goalIterationNumber = Math.max(1, Number(current.currentIteration || 1));
           attachRuntimeProcessEntriesToLatestAssistant(sid, runtimeProcessEntries, {
@@ -203,25 +208,37 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
             goalTurnNumber,
             goalTurnId: `${current.id}:turn:${goalTurnNumber}:iteration:${goalIterationNumber}`,
           });
-          if (abortSignal.aborted || result.usageLimitPaused || hasHumanWait(sid)) return;
-          if (result.terminalFailure === 'missing_final' && result.emptyResponseExhausted) {
+          if (hasHumanWait(sid) || snapshotMainChatGoal(sid)?.goal !== current.goal) return;
+          if (result.usageLimitPaused && !abortSignal.aborted) {
+            const paused = pauseMainChatGoalForUsageLimit(sid, current.id, result.text);
+            broadcastMainChatGoalState(sid, 'continuation_suppressed', { reason: 'usage_limit', goal: paused });
+            return;
+          }
+          const watchdog = watchdogAbort();
+          if (abortSignal.aborted && !watchdog) return;
+          const failureKind = watchdog ? 'watchdog' : result.terminalFailure === 'provider_failure' ? 'provider_failure'
+            : result.terminalFailure === 'missing_final' && result.emptyResponseExhausted ? 'empty_response' : null;
+          if (failureKind) {
             // Stay inside this runtime and the single runner claim through backoff.
             // Restart recovery can therefore see the owner even while asleep.
             const ownsRetry = () => {
               const state = snapshotMainChatGoal(sid);
               return state?.id === current.id && state.status === 'active' && canAutomaticallyResumeMainChatGoal(state)
-                && !abortSignal.aborted && !mainChatTurnCoordinator.isActive(sid) && !hasHumanWait(sid)
+                && state.goal === current.goal && (!abortSignal.aborted || (watchdog && watchdogAbort()))
+                && !mainChatTurnCoordinator.isActive(sid) && !hasHumanWait(sid)
                 && !hasNewInput(sid, turnStartedAt) && !getSessionExternalAgent(sid);
             };
             if (!ownsRetry()) return;
-            const failure = recordMainChatGoalRuntimeFailure(sid, current.id, 'Model returned no answer after retries', 'empty_response');
+            const detail = watchdog ? `Goal runtime interrupted by watchdog: ${abortSignal.reason}`
+              : failureKind === 'provider_failure' ? 'Provider request failed before a final answer' : 'Model returned no answer after retries';
+            const failure = recordMainChatGoalRuntimeFailure(sid, current.id, detail, failureKind);
             if (!failure || failure.id !== current.id) return;
             const durable = flushSession(sid);
             const retryMs = Math.min(30_000, 1500 * 2 ** (failure.consecutiveRuntimeFailures - 1));
             const retry = durable && failure.status === 'active';
             const message = !durable ? 'Could not save the Goal checkpoint. Automatic recovery stopped.'
               : retry ? `${failure.lastReason} Continuing from saved progress in ${retryMs / 1000}s.` : failure.failureReason;
-            broadcastMainChatGoalState(sid, retry ? 'continuation_scheduled' : 'runtime_failure', { goal: failure, message, reason: 'empty_response' });
+            broadcastMainChatGoalState(sid, retry ? 'continuation_scheduled' : 'runtime_failure', { goal: failure, message, reason: failureKind });
             broadcastWS({ type: 'main_chat_goal_sse', sessionId: sid, event: 'info', message });
             if (!retry) return;
             await delayMs(retryMs);
@@ -229,7 +246,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
             continue;
           }
         } catch (err: any) {
-          if (abortSignal.aborted || hasHumanWait(sid) || hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
+          if (abortSignal.aborted || hasHumanWait(sid) || hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid) || snapshotMainChatGoal(sid)?.goal !== current.goal) return;
           const failed = recordMainChatGoalRuntimeFailure(sid, current.id, err?.message || String(err));
           broadcastMainChatGoalState(sid, 'runtime_failure', { error: err?.message || String(err), goal: failed });
           if (!failed || failed.status !== 'active') return;
@@ -248,10 +265,6 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         }
 
         const toolResults = Array.isArray(result?.toolResults) ? result.toolResults : [];
-        const completionVerificationRan = toolResults.some((entry: any) => (
-          String(entry?.name || '').trim() === 'complete_goal'
-          && /Goal completion (?:accepted|was not accepted)/i.test(String(entry?.result || entry?.content || ''))
-        ));
         const lifecycleOnlyTools = new Set([
           'declare_plan', 'complete_plan_step', 'step_complete',
           'request_tool_category', 'switch_model', 'set_current_model',
@@ -272,25 +285,15 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           return;
         }
 
-        // A rejected complete_goal already recorded verifier feedback and the
-        // next directive. Continue from that result without a second lifecycle
-        // decision or another judge call.
-        if (!completionVerificationRan) {
-          const boundary = recordMainChatGoalContinuationBoundary(sid, latest.id, {
-            successfulToolCalls,
-            meaningfulToolCalls,
-            failedToolCalls,
-            responseText: String(result?.text || ''),
-          });
-          broadcastMainChatGoalState(sid, boundary.shouldContinue ? 'continuation_scheduled' : 'continuation_suppressed', {
-            reason: boundary.reason,
-            toolStats: { successfulToolCalls, meaningfulToolCalls, failedToolCalls },
-            goal: boundary.goal,
-          });
-          if (!boundary.shouldContinue) return;
-        } else {
-          broadcastMainChatGoalState(sid, 'completion_rejected_continue', { goal: latest });
-        }
+        // Accepted closeouts already left the active state. Tool prose is not lifecycle authority.
+        const toolStats = { successfulToolCalls, meaningfulToolCalls, failedToolCalls };
+        const boundary = recordMainChatGoalContinuationBoundary(sid, latest.id, {
+          ...toolStats, responseText: String(result?.text || ''),
+        });
+        broadcastMainChatGoalState(sid, boundary.shouldContinue ? 'continuation_scheduled' : 'continuation_suppressed', {
+          reason: boundary.reason, toolStats, goal: boundary.goal,
+        });
+        if (!boundary.shouldContinue) return;
 
         const summarized = await maybeSummarizeMainChatGoal(sid);
         if (summarized?.lastSummaryAt && summarized.goalSummaryTurn === summarized.turnsUsed) {
@@ -310,6 +313,22 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
       } else broadcastMainChatGoalState(sid, 'runner_idle');
     }
   })();
+}
+
+/**
+ * A user turn just ended: let the Goal carry on. A restart can leave a Goal in
+ * `restarting` because the user wrote first, and nothing else would pick it up.
+ */
+export function continueMainChatGoalAfterUserTurn(sessionId: string): void {
+  const wake = setTimeout(() => {
+    if (canReviveInterruptedMainChatGoal(snapshotMainChatGoal(sessionId))
+      && !activeMainChatGoalRuns.has(sessionId) && !mainChatTurnCoordinator.isActive(sessionId) && !hasHumanWait(sessionId)) {
+      const { goal } = handleMainChatGoalCommand(sessionId, '/goal resume', 'startup');
+      broadcastMainChatGoalState(sessionId, 'post_user_turn_resume', { goal });
+    }
+    if (snapshotMainChatGoal(sessionId)?.status === 'active') startMainChatGoalRunner(sessionId, 'post_user_turn');
+  }, 450);
+  wake.unref?.();
 }
 
 function hasNewInput(sid: string, since: number): boolean {
@@ -340,7 +359,7 @@ export function resumeMainChatGoalsInterruptedForRestart(targetSessionIds?: stri
     if ((record as any)?.current === false) continue;
     const sessionId = String((record as any)?.sessionId || goal?.sessionId || '').trim();
     if (requested.size > 0 && !requested.has(sessionId)) continue;
-    if (!canAutomaticallyResumeMainChatGoal(goal)) continue;
+    if (!mayAutoResumeAfterRestart(goal)) continue;
     if (!sessionId || !['restarting', 'paused'].includes(String(goal?.status || ''))) continue;
     const pausedReason = String(goal?.pausedReason || goal?.paused_reason || '').toLowerCase();
     const checkpointReason = String(goal?.restartCheckpoint?.reason || '').toLowerCase();

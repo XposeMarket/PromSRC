@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 const html=fs.readFileSync('web-ui/index.html','utf8');
-const js=fs.readFileSync('web-ui/src/pages/SettingsPage.js','utf8');
+const js=readPageSource('web-ui/src/pages/SettingsPage.js');
 for(const id of ['notifications','storage','developer']) assert.ok(html.includes(`id="settings-tab-${id}"`),id);
 for(const id of ['settings-ch-notify-enabled','settings-channel-select','settings-external-import','settings-auto-settle-after','sk-fold-system-dev']) assert.equal(html.split(`id="${id}"`).length,2,id);
 assert.ok(js.includes("wireKit(document.getElementById('settings-panel-system'))"), 'General must still wire its developer fold after Chat moves');

@@ -382,6 +382,7 @@ export interface AgentModelDefaultTemplate {
 // Config Types
 
 export interface PrometheusConfig {
+  managedChromeCacheMiB?: number;
   version: string;
   gateway: {
     port: number;
@@ -556,6 +557,11 @@ export interface PrometheusConfig {
       summaryMaxWords?: number;
       compactionModel?: string;
       compactionReasoning?: ReasoningEffort;
+      /** A second model checks a Goal before it closes. On unless set to false. */
+      completionVerificationEnabled?: boolean;
+      /** "provider/model" for that check. Empty uses the main chat's model. */
+      verifierModel?: string;
+      verifierReasoning?: ReasoningEffort;
       maxConsecutiveRuntimeFailures?: number;
       maxIterations?: number;
       maxNoProgressTurns?: number;

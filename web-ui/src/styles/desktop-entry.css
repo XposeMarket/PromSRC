@@ -14,10 +14,12 @@
 @import './onboarding.css';
 @import './pages.css';
 @import './projects.css';
+@import './project-rail-card.css';
 @import './hub.css';
 @import './themes.css';
 @import './settings.css';
 @import './settings-kit.css';
+@import './effort-picker.css';
 @import './agents-imports.css';
 @import './external-agents.css';
 @import './new-chat-glance.css';
@@ -33,6 +35,7 @@
 @import './page-rhythm.css';
 @import './chat-panels-rhythm.css';
 @import './settings-interior-rhythm.css';
+@import './chat-results.css';
 
 @media (min-width: 769px) {
   #chat-messages .chat-paint-paused *,

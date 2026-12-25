@@ -1,12 +1,12 @@
 // Plain Node behavioral regression runner; --baseline executes exact origin/main functions.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
 const baseline = process.argv.includes('--baseline');
-const read = (path) => baseline ? execFileSync('git', ['show', `origin/main:${path}`], { encoding: 'utf8', maxBuffer: 8e6 }) : fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const read = (path) => baseline ? execFileSync('git', ['show', `origin/main:${path}`], { encoding: 'utf8', maxBuffer: 8e6 }) : readPageSource(new URL(`../${path}`, import.meta.url));
 const parse = (text) => ts.createSourceFile('fixture.js', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 function declaration(text, name) {
   let found;

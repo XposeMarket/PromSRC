@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = path.join(root, 'web-ui');
 const generatedRoot = path.join(root, 'generated', 'public-web-ui', 'static');
-const read = (file) => fs.readFileSync(file, 'utf8');
+const read = (file) => readPageSource(file);
 const source = (relative) => path.join(sourceRoot, 'src', relative);
 const generated = (relative) => path.join(generatedRoot, relative);
 
@@ -76,8 +77,8 @@ for (const [module, owner] of [
   assert.match(code, /mobile-style-owners\.js/, `${module} must import its style-owner module`);
   assert.match(code, new RegExp(`${owner}\\(\\)`), `${module} must activate ${owner}`);
 }
-assert.match(read(source('mobile/mobile-pages.js')), /mobile-style-owners\.js/,
-  'mobile-pages must import the style-owner module for its route runtime');
+assert.match(read(source('mobile/mobile-chat-page-runtime.js')), /from '\.\/mobile-style-owners\.js'/,
+  'the mobile chat route must import the style-owner module');
 assert.match(read(source('mobile/mobile-chat-page-runtime.js')), /ensureMobileChatStyles\(\)/,
   'the extracted mobile chat route must activate its style owner');
 for (const module of ['mobile/mobile-status-bar-theme.js', 'mobile/mobile-hamburger-liquid-glass.js']) {

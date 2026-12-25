@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { clearMobileRecoveryPlaceholder, MOBILE_CONNECTION_RECOVERY_PLACEHOLDER } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
-import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
-import fs from 'node:fs';
+import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { createTimelineEntries, createWeightedTimelineController } from '../web-ui/src/features/chat/timeline/weighted-timeline.js';
 import { reconcileKeyedTimelineRows } from '../web-ui/src/features/chat/timeline/keyed-dom.js';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'prior' }, 'current'), false,
   'recovery must not replay a new request into the prior answer');
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'current' }, 'current'), true);
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'prior', _pmAdmissionPending: true }, 'current'), true);
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 
 const api = read('web-ui/src/mobile/mobile-api.js');
 const pages = [
@@ -579,7 +579,9 @@ assert.match(pages, /mobileRecoveryOwners/, 'mobile recovery ownership must surv
 assert.match(pages, /const isMobileRecoveryOwner = \(\) => !mobileRecoveryDisposed[\s\S]{0,160}mobileRecoveryOwners/, 'a stale page recovery must stop mutating the current chat');
 assert.match(pages, /const mobilePageInstanceToken = `mobile_page_/, 'mobile page renders must have an instance ownership fence');
 assert.match(pages, /const isCurrentMobilePage = \(\) => !mobilePageDisposed[\s\S]{0,180}mobilePageInstanceToken/, 'same-session remounts must invalidate stale initial hydration');
-const initialHydrationStart = pages.indexOf('gatewayExecutionRefresh.then(() => loadMobileChatSession');
+// The first page fetch is shared with the "Load earlier messages" retry (fix/mobile-chat-load).
+assert.match(pages, /const fetchMobileFirstHistoryPage = \(\) => loadMobileChatSession\(requestedSession,/);
+const initialHydrationStart = pages.indexOf('gatewayExecutionRefresh.then(fetchMobileFirstHistoryPage)');
 const initialHydrationOwnerGuard = pages.indexOf('if (!isMobileRecoveryOwner()) return;', initialHydrationStart);
 assert.ok(initialHydrationStart >= 0 && initialHydrationOwnerGuard > initialHydrationStart, 'initial session hydration must be owned by the current page recovery instance');
 assert.match(pages, /function scheduleMobileRunRecovery\([\s\S]{0,260}if \(!isMobileRecoveryOwner\(\)\) return;/, 'a stale page recovery must not replace the current page timer');

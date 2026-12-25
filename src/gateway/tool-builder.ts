@@ -404,6 +404,7 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'system_diagnostics',
   'problem_reports',
+  'startup_setting',
   'gateway_restart',
 ]);
 
@@ -576,6 +577,7 @@ const SCHEMA_HIDDEN_COMPAT_TOOL_NAMES = new Set([
   'prom_repo_sync',
   'background_spawn',
   'background_follow_up',
+  'background_stop', 'background_restart',
   'background_steer',
   'background_status',
   'background_progress',
@@ -1317,6 +1319,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
             title: { type: 'string', description: 'Optional human-readable title for UI command cards.' },
             stdin: { type: 'boolean', description: 'If true, keep stdin open so process_submit can answer prompts.' },
             noOutputTimeoutMs: { type: 'number', description: 'Optional no-output timeout in milliseconds.' },
+            wake_on_exit: { type: 'boolean', description: 'Main chat only: wake this chat when the process exits, so you can end your turn. For long jobs, not servers or watchers.' },
           },
         },
       },
@@ -1355,13 +1358,14 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       type: 'function',
       function: {
         name: 'process_wait',
-        description: 'Wait for a supervised process to finish; returns immediately on completion. Default 10 seconds, explicit maximum 5 minutes. Prefer one longer wait when no other work is ready instead of repeated polling. Timeout or cancellation ends observation, not the process; use process_kill to terminate it.',
+        description: 'Wait for a supervised process to finish; returns immediately on completion. Default 10 seconds, explicit maximum 30 minutes. Also returns early when a new message arrives in the chat. Prefer one longer wait when no other work is ready instead of repeated polling. Timeout or cancellation ends observation, not the process; use process_kill to terminate it.',
         parameters: {
           type: 'object',
           required: ['runId'],
           properties: {
             runId: { type: 'string', description: 'Process run id.' },
-            timeoutMs: { type: 'number', description: 'Maximum observation wait in milliseconds, 1000–300000. Default 10000. Does not kill on timeout.' },
+            timeoutMs: { type: 'number', description: 'Maximum observation wait in milliseconds, 1000–1800000. Default 10000. Does not kill on timeout.' },
+            wake_on_exit: { type: 'boolean', description: 'Main chat only: return now and wake this chat when the process exits, so you can end your turn.' },
           },
         },
       },

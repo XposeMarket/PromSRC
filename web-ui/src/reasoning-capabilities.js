@@ -64,8 +64,7 @@ export function reasoningCapability(provider, model) {
     const efforts = ['low','medium','high'];
     if (/^claude-(?:fable-5|mythos-5|opus-(?:5|4-(?:7|8))|sonnet-5)(?:-|$)/.test(name)) efforts.push('xhigh');
     if (!/^claude-opus-4-5(?:-|$)/.test(name)) efforts.push('max');
-    // Opus 5.5 is the only effort model whose API default is medium.
-    return { efforts, defaultEffort: /^claude-(?:opus-5-5|haiku-5-5)(?:-|$)/.test(name) ? 'medium' : 'high', thinkingMode: /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive', nativeEffort: true };
+    return { efforts, defaultEffort: /^claude-(?:opus-5-[56]|sonnet-5-6|haiku-5-5)(?:-|$)/.test(name) ? 'medium' : 'high', thinkingMode: /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive', nativeEffort: true };
   }
   if (id === 'perplexity') return { efforts: ['low','medium','high'] };
   // Same model list as shouldSendReasoningEffort in openai-compat-adapter.ts: other Grok slugs
@@ -109,8 +108,8 @@ export function supportsFastSpeed(provider, model) {
   const id = String(provider || '').trim().toLowerCase();
   const raw = String(model || '').trim().toLowerCase();
   const name = raw.includes('/') ? raw.split('/').filter(Boolean).pop() : raw;
-  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (removed on Opus 4.7 and 4.8).
-  if (id === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-|$)/.test(name);
+  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (Opus 4.7, 4.8 and 5.6 reject it).
+  if (id === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-\d{6,}.*|$)/.test(name);
   if (id === 'openai' || id === 'openai_codex') return /^(?:gpt-6(?:\.[123])?-(?:astra|sol|luna)|gpt-5\.6(?:-(?:sol|terra|luna))?|gpt-5\.5|gpt-5\.4(?:-mini)?|gpt-5\.2|gpt-5\.1|gpt-5(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-4o(?:-mini)?|o3|o4-mini)(?:-\d{4}.*|$)/.test(name);
   return false;
 }

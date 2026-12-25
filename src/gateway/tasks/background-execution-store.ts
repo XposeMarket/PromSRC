@@ -22,6 +22,15 @@ function alive(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid < 1) return true; // unknown ownership fails closed
   try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code !== 'ESRCH'; }
 }
+/** Windows briefly refuses to replace a file another handle (AV, indexer, reader) has open. */
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; } catch (error: any) {
+      if (attempt >= 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(String(error?.code))) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+    }
+  }
+}
 export function saveBackgroundExecution(record: Record<string, any>): void {
   fs.mkdirSync(root(), { recursive: true, mode: 0o700 });
   const file = target(record.id);
@@ -36,14 +45,22 @@ export function saveBackgroundExecution(record: Record<string, any>): void {
     fs.writeFileSync(fd, JSON.stringify(envelope)); fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
     // Never delete/copy over authoritative executable state.
-    fs.renameSync(temp, file);
+    renameWithRetry(temp, file);
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* preserve original error */ } }
     try { fs.unlinkSync(temp); } catch { /* renamed or failed creation */ }
   }
 }
 /** Removes a pruned execution snapshot; a missing file is already pruned. */
+// Separate, monotone operator veto: never race a draining owner's envelope write.
+export function vetoBackgroundRestart(id: string): void {
+  fs.mkdirSync(root(), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${target(id)}.cancel`, '', { mode: 0o600 });
+}
+export function backgroundRestartVetoed(id: string): boolean { return fs.existsSync(`${target(id)}.cancel`); }
+
 export function deleteBackgroundExecution(id: string): void {
+  fs.rmSync(`${target(id)}.cancel`, { force: true });
   try { fs.unlinkSync(target(id)); } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
 }
 
@@ -102,6 +119,12 @@ function parseExecutionEnvelope(file: string, raw: string): BackgroundExecutionE
         || !r.outstandingTools.every((v: any) => v && typeof v.id === 'string' && typeof v.name === 'string')) return null;
       return item as BackgroundExecutionEnvelope;
   } catch { return null; } /* Corrupt/unsupported state is never executable. */
+}
+
+// List without consuming the boot prefetch or parsing local workers' checkpoint histories.
+export function backgroundExecutionIds(): string[] {
+  try { return fs.readdirSync(root()).filter(name => EXECUTION_FILE.test(name)).map(name => name.slice(0, -5)); }
+  catch { return []; }
 }
 
 export function readBackgroundExecutions(): BackgroundExecutionEnvelope[] {

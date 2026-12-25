@@ -1,4 +1,4 @@
-import { buildNeedsYouItems, type NeedsYouItem } from './needs-you';
+import { buildNeedsYouItems, buildTaskDecisions, type TaskDecision, type NeedsYouItem } from './needs-you';
 import { getPrometheusQuestionQueue, serializePrometheusQuestionForClient } from './prometheus-questions';
 import { getApprovalQueue } from './verification-flow';
 import { listProposals } from './proposals/proposal-store';
@@ -13,7 +13,7 @@ function safeWorkspace(): string[] {
 }
 
 /** Reads the same live stores the chat/approval/proposal endpoints use, then normalizes them. */
-export function collectNeedsYouItems(): NeedsYouItem[] {
+export function collectNeedsYouItems(decisions?: TaskDecision[]): NeedsYouItem[] {
   const safe = <T>(fn: () => T, fallback: T): T => {
     try { return fn(); } catch { return fallback; }
   };
@@ -31,6 +31,7 @@ export function collectNeedsYouItems(): NeedsYouItem[] {
     ...record,
     sourceSessionId: record.sessionId,
   })), [] as any[]);
+  if (decisions) decisions.push(...buildTaskDecisions(approvals, questions));
   const proposals = safe(() => listProposals('pending') as any[], [] as any[]);
   const supervisions = safe(() => listThreadSupervisions({ status: 'blocked', includeTerminal: false, limit: 200 }) as any[], [] as any[]);
   const teams = safe(() => listManagedTeams() as any[], [] as any[]);

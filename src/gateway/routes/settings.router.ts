@@ -1,5 +1,6 @@
-import { requireProtectedOwner } from './secure-access.router';
+import { requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requirePluginSetup } from './plugin-setup-access';
+import { validCacheBudget } from '../browser/storage-controls';
 import { nativeAppSetup } from '../../connections/native-app-setup';
 import { getConnectionRuntime as getPluginConnectRuntime } from '../../connections/runtime';
 import { setPluginCredentialState } from '../../security/plugin-credential-state';
@@ -21,6 +22,7 @@ import { getCredentialHandler } from '../../security/credential-handler';
 import { hasReasoningCapabilityPolicy, normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
 import { resolveConfiguredAgentModel } from '../../agents/model-routing.js';
 import { EXTRA_SEARCH_PROVIDERS, searchProviderCatalog } from '../../tools/search-provider-registry.js';
+import { registerStorageInventory } from './storage-inventory';
 import { registerProblemReports } from './problem-reports';
 
 /** Copy new extra-provider credential fields from a request body. Masked/blank keys keep the stored value; url fields accept '' to clear. */
@@ -89,6 +91,7 @@ import {
 import { addSessionAllowedPath, addPersistentAllowedPath } from '../path-permissions';
 import { appendAuditEntry } from '../audit-log';
 import { requireGatewayAuth as sharedRequireGatewayAuth } from '../gateway-auth';
+import { getDesktopStartup, setDesktopStartup } from '../desktop-startup';
 import { listProviderDescriptors, listProviderSecretFieldPaths } from '../../providers/provider-registry.js';
 import { listCredentialedModelProviderIds, PROVIDER_OAUTH_VAULT_KEYS, providerAccountVaultKey, providerOAuthVaultKey } from '../../providers/usage-awareness';
 import { broadcastWS, getLastMainSessionId } from '../comms/broadcaster';
@@ -201,6 +204,7 @@ export function initSettingsRouter(deps: { requireGatewayAuth: any }): void {
 }
 const requireGatewayAuth = (...args: any[]) => _requireGatewayAuth ? _requireGatewayAuth(...args) : (sharedRequireGatewayAuth as any)(...args);
 registerProblemReports(router);
+registerStorageInventory(router, requireGatewayAuth);
 
 // ─── Settings API ────────────────────────────────────────────────────────────────
 
@@ -433,6 +437,19 @@ router.post('/api/usage/reset-credits/consume', async (req, res) => {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
 });
+router.get('/api/settings/managed-cache', requireGatewayAuth, (req, res) => {
+  const value = getConfig().getConfig().managedChromeCacheMiB;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ mib: validCacheBudget(value) ? value : 0, editable: ownerSurfaceState(req).canApprove });
+});
+router.post('/api/settings/managed-cache', requireGatewayAuth, (req, res) => {
+  if (!secureInputTransportAllowed(req) || !ownerSurfaceState(req).canApprove) { res.sendStatus(403); return; }
+  const mib = req.body?.mib;
+  if (!validCacheBudget(mib)) { res.sendStatus(400); return; }
+  getConfig().updateConfig({ managedChromeCacheMiB: mib });
+  res.json({ mib });
+});
+
 // GET /api/settings/usage-budgets - manual monthly token budgets per provider.
 router.get('/api/settings/usage-budgets', (_req, res) => {
   try {
@@ -649,6 +666,7 @@ router.delete('/api/installed-apps/aliases', async (req, res) => {
 });
 
 // ─── Model / Ollama Settings API ──────────────────────────────────────────────────
+import { MAIN_CHAT_GOAL_ROUTING_DEFAULTS, mergeMainChatGoalRouting } from './settings-goal-routing';
 
 function getSessionDefaults() {
   return {
@@ -663,29 +681,7 @@ function getSessionDefaults() {
     rollingCompactionModel: '',
     autoSettleAfterDays: 0,
     autoSettleAfterMs: 0,
-    mainChatGoals: {
-      compactionModel: '',
-      compactionReasoning: '',
-    },
-  };
-}
-
-function normalizeAuxReasoning(value: unknown): string {
-  const effort = String(value || '').trim().toLowerCase();
-  if (effort === 'none' || effort === 'minimal') return 'low';
-  return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort) ? effort : '';
-}
-
-function mergeMainChatGoalRouting(incoming: any, existing: any): Record<string, any> {
-  const source = incoming && typeof incoming === 'object' ? incoming : {};
-  const current = existing && typeof existing === 'object' ? existing : {};
-  const currentWithoutLegacyJudge = { ...current };
-  delete currentWithoutLegacyJudge.judgeModel;
-  delete currentWithoutLegacyJudge.judgeReasoning;
-  return {
-    ...currentWithoutLegacyJudge,
-    compactionModel: String(source.compactionModel ?? current.compactionModel ?? '').trim(),
-    compactionReasoning: normalizeAuxReasoning(source.compactionReasoning ?? current.compactionReasoning),
+    mainChatGoals: { ...MAIN_CHAT_GOAL_ROUTING_DEFAULTS },
   };
 }
 
@@ -706,6 +702,23 @@ router.get('/api/settings/features', (_req, res) => {
   res.json({
     creativeEditorEnabled: cfg?.creative_editor?.enabled === true,
   });
+});
+
+router.get('/api/settings/startup', requireGatewayAuth, async (_req, res) => {
+  try {
+    res.json({ success: true, startup: await getDesktopStartup() });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/api/settings/startup', requireGatewayAuth, async (req, res) => {
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ success: false, error: 'enabled must be true or false.' });
+  try {
+    res.json({ success: true, startup: await setDesktopStartup(req.body.enabled) });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: err.message });
+  }
 });
 
 router.post('/api/settings/context-window', async (req, res) => {
@@ -757,7 +770,7 @@ router.get('/api/settings/session', async (_req, res) => {
       effectiveCompactionThreshold: contextBudget.compactionTriggerTokens / contextProfile.contextWindowTokens,
       memoryFlushThreshold: toBoundedFloat(cfg.memoryFlushThreshold, 0.5, 0.98, d.memoryFlushThreshold),
       compactionMinMessages: toBoundedInt(cfg.compactionMinMessages ?? cfg.rollingCompactionMessageCount, 2, 120, d.compactionMinMessages),
-      backgroundCompaction: cfg.backgroundCompaction !== false,
+      backgroundCompaction: cfg.backgroundCompaction === true,
       backgroundCompactionRatio: toBoundedFloat(cfg.backgroundCompactionRatio, 0.5, 0.95, 0.75),
       rollingCompactionEnabled: cfg.rollingCompactionEnabled !== false,
       rollingCompactionMessageCount: toBoundedInt(cfg.rollingCompactionMessageCount, 10, 120, d.rollingCompactionMessageCount),
@@ -777,7 +790,7 @@ router.get('/api/settings/session', async (_req, res) => {
 import { cancelPreparation } from '../context/background-compaction';
 function backgroundSettings(body: Record<string, unknown>, existing: Record<string, unknown>) {
   return {
-    backgroundCompaction: (body.backgroundCompaction ?? existing.backgroundCompaction) !== false,
+    backgroundCompaction: (body.backgroundCompaction ?? existing.backgroundCompaction) === true,
     backgroundCompactionRatio: toBoundedFloat(body.backgroundCompactionRatio ?? existing.backgroundCompactionRatio, 0.5, 0.95, 0.75),
   };
 }

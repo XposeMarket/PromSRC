@@ -51,7 +51,9 @@ abort.abort();
 assert.equal(await waiting, undefined);
 assert.equal(peer.pending, false);
 const successfulCall = getOllamaClient().chatWithThinking;
-for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete','limited','peer','joining']) {
+const { getConfig } = require('../src/config/config.ts');
+const settings = getConfig().getConfig();
+for (const mode of ['baseline','off','hit','edit','route','pressure','cancel','delete','limited','peer','joining']) {
   const sessionId = `replay_${mode}`;
   const session = sessions.getSession(sessionId);
   const content = 'Check the implementation and preserve the evidence. '.repeat(2000);
@@ -61,6 +63,13 @@ for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete'
   const observed = { providerId:profile.providerId, model:profile.model, messageCount:2, promptTokens:75000, outputTokens:0 };
   const input = {sessionId, messages, frontier: durableFrontier(sessionId), toolResults:[], routeSnapshot, observed, sendSSE:()=>{}, timing:(outcome,ms)=>times.push({mode,outcome,ms})};
   const before = calls;
+  settings.session = { ...settings.session, backgroundCompaction: mode === 'off' ? undefined : true };
+  if (mode === 'off') {
+    await run({ ...input, background });
+    assert.equal(background.pending, false, 'nothing is prepared, or spent, unless the user turns it on');
+    assert.equal(calls, before);
+    continue;
+  }
   if (mode !== 'baseline') {
     input.background = background;
     if (mode === 'joining') input.routeSnapshot = { ...routeSnapshot, accountId:'second' };

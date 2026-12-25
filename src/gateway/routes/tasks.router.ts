@@ -9,6 +9,7 @@ import { continuePlannedChat } from '../tasks/planned-chat-resume';
 import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
   markActivitySendUndispatched, isActivitySendUndispatched, beginActivitySendDispatch } from '../tasks/activity-target';
 import { listLiveRuntimes } from '../live-runtime-registry';
+import { HEARTBEAT_SILENCE_RULE } from '../agents-runtime/subagent-manager';
 
 function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
   return isImmutableCompletedAgentTask(task) ? null : activityTarget(task, listLiveRuntimes(), BackgroundTaskRunner.isRunning(task.id));
@@ -35,10 +36,12 @@ import * as path from 'path';
 import { getWorkspace } from '../session';
 import { hookBus } from '../hooks';
 import { updateResumeContext, type TaskStatus } from '../tasks/task-store';
+import { reopenFailedProposal } from '../proposals/proposal-store';
 import { getErrorAudit } from '../../security/error-audit';
 import { handleTaskRecoveryMessage, isImmutableCompletedAgentTask, steerTask } from '../tasks/task-router';
 import { buildTaskPauseSnapshot, formatTaskPauseSnapshot } from '../tasks/task-recovery';
 import { isStorageBoundaryError } from '../storage/storage-paths';
+import type { TaskDecision } from '../needs-you';
 import { collectNeedsYouItems } from '../needs-you-collect';
 import { notifyNeedsYouChanged } from '../comms/broadcaster';
 import { getIndexedSessionModelRef } from '../session';
@@ -183,11 +186,6 @@ function readHeartbeatInstructions(): string {
     return '';
   }
 }
-
-const HEARTBEAT_SILENCE_RULE = [
-  '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. This is the silence token and must not notify the user.',
-  '- When creating or editing any HEARTBEAT.md for yourself or another agent, always keep this HEARTBEAT_OK silence rule in that file.',
-].join('\n');
 
 function ensureHeartbeatSilenceRule(content: string): string {
   const raw = String(content || '').trimEnd();
@@ -435,11 +433,12 @@ router.post('/api/heartbeat/agents/:agentId/tick', async (req, res) => {
   }
 });
 // Needs-you inbox: every pending record that is blocked on Raul, normalized for the Tasks page.
-router.get('/api/needs-you', (_req, res) => {
+router.get('/api/needs-you', (req, res) => {
   try {
-    const items = collectNeedsYouItems();
+    const decisions: TaskDecision[] | undefined = req.query.history === '1' ? [] : undefined;
+    const items = collectNeedsYouItems(decisions);
     notifyNeedsYouChanged(items.map((item) => item.id).sort().join('|'));
-    res.json({ success: true, items, count: items.length, generatedAt: new Date().toISOString() });
+    res.json({ success: true, items, decisions, count: items.length, generatedAt: new Date().toISOString() });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to load needs-you items' });
   }
@@ -705,8 +704,10 @@ router.get('/api/background', (req, res) => {
 });
 
 router.get('/api/background/:id/status', (req, res) => {
-  const { backgroundStatus } = getTaskRunnerRuntime();
-  const status = backgroundStatus(String(req.params.id || ''));
+  // The agent sheet renders the assignment, so this UI route carries the full
+  // prompt; model tool polls use backgroundStatus (preview only).
+  const { backgroundUiStatus } = getTaskRunnerRuntime();
+  const status = backgroundUiStatus(String(req.params.id || ''));
   if (!status) { res.status(404).json({ success: false, error: 'Background task not found' }); return; }
   res.json({ success: true, status });
 });
@@ -966,6 +967,7 @@ router.post('/api/bg-tasks/:id/restart', (req, res) => {
     approvedAction: 'rerun',
   };
   saveTask(task);
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   appendJournal(task.id, { type: 'resume', content: 'Failed task restarted with previous-run context.' });
   launchTaskRunner(task.id);
   res.json({ success: true });
@@ -1092,6 +1094,7 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
   });
 
   // Requeue and relaunch
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   updateTaskStatus(task.id, 'queued', { pauseReason: undefined });
   const runner = new BackgroundTaskRunner(task.id, _handleChat, _makeBroadcastForTask(task.id), _telegramChannel);
   runner.start().catch((err: any) => console.error(`[ErrorResponse] Task ${task.id} resume error:`, err.message));

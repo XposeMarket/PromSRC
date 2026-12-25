@@ -6,7 +6,7 @@ import { handleChat, handleChatUntraced, editRerunAbortResetSessions, configureH
 export { handleChatUntraced, editRerunAbortResetSessions } from './chat/pipeline/handle-chat';
 import { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGenerationOverride, isGrokGreetingLikeMessage, INVISIBLE_FILLER_RUN, hasRunawayInvisibleTail, stripInvisibleFillerRuns, trimGrokRunawayRepetition, getParentheticalRuns, isLikelyGrokInlineLoop, trimGrokInlineLoop, shouldCheckBlockedTaskFollowup } from './chat/pipeline/text-guards';
 export { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGenerationOverride, isGrokGreetingLikeMessage, INVISIBLE_FILLER_RUN, hasRunawayInvisibleTail, stripInvisibleFillerRuns, trimGrokRunawayRepetition, getParentheticalRuns, isLikelyGrokInlineLoop, trimGrokInlineLoop, shouldCheckBlockedTaskFollowup } from './chat/pipeline/text-guards';
-import { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart, configureGoalRunnerDependencies } from './chat/pipeline/goal-runner';
+import { startMainChatGoalRunner, continueMainChatGoalAfterUserTurn, resumeMainChatGoalsInterruptedForRestart, configureGoalRunnerDependencies } from './chat/pipeline/goal-runner';
 export { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart } from './chat/pipeline/goal-runner';
 
 import { runInteractiveTurn, configureInteractiveTurnDependencies } from './chat/pipeline/interactive-turn';
@@ -23,6 +23,7 @@ import { registerEmailComposerRoutes } from './chat/email-composer';
 import { splitComposerEmailList, findStoredEmailComposerArtifact, buildSentEmailComposerArtifact } from './chat/email-composer';
 import { applyChatSteer, registerSteerRoutes } from './chat/steer';
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../chat/manual-compact-state';
+import { usagePauseHttp } from '../chat/usage-pause';
 import { manualCompactHttp } from './chat/manual-compact';
 import { registerMobileMainChatQueue, mobileQueueBlocksNewTurn, pauseMobileMainChatQueue } from './chat/mobile-queue';
 import { isMobileQueueRequestId } from '../chat/mobile-main-chat-queue';
@@ -316,10 +317,10 @@ import { getMemoryIndexRefreshWorkerStatus, searchMemoryIndexAsync, readMemoryRe
 import { getMemorySearchWorkerStatus } from '../memory-index/search-worker-client';
 import {
   cancelMainChatTimer,
-  createMainChatTimer,
   listMainChatTimers,
   updateMainChatTimer,
 } from '../timers/timer-store';
+import { createMainChatTimer } from '../timers/timer-create';
 
 const AGENT_TEAM_SCHEDULE_TOOL_DEF_CACHE = new Map<string, any>();
 
@@ -1555,7 +1556,7 @@ import {
   formatScheduleMemoryForPrompt,
 } from '../scheduling/schedule-memory';
 import { BackgroundTaskRunner } from '../tasks/background-task-runner';
-import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../threads/thread-ops';
+import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps, setThreadSteerDelivery } from '../threads/thread-ops';
 import {
   addVoiceWorkgroupWorker,
   createVoiceWorkgroup,
@@ -2128,6 +2129,7 @@ registerDispatchVoiceRoutes(router, requireSafeSessionParam);
 registerEmailComposerRoutes(router);
 
 registerSteerRoutes(router, { getMainChatStream });
+setThreadSteerDelivery((body, internal) => applyChatSteer(body, getMainChatStream, internal));
 export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   isBusy: (sid) => reconcileMainChatTurn(sid).active || mainChatTurnCoordinator.isActive(sid),
   steer: (body) => applyChatSteer(body, getMainChatStream),
@@ -2144,7 +2146,7 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
 });
 
 registerPushRoutes(router);
-
+router.post('/api/chat/usage-pause', usagePauseHttp);
 router.post('/api/chat/manual-compact', manualCompactHttp);
 router.post('/api/chat', async (req, res) => {
   if (isCompactCommand(req.body?.message)) return manualCompactHttp(req, res);
@@ -2669,6 +2671,7 @@ async function runAdmittedMainChatTurn({
       // persist only when a new block starts or every 2s.
       if (!__firstContentLogged) { __firstContentLogged = true; __turnTimingLog(`FIRST_CONTENT(${event})`); }
       const started = appendRuntimeReasoningDelta(runtimeProcessEntries, String(data?.text ?? data?.summary ?? ''));
+      if (started) runtimeProcessEntries[runtimeProcessEntries.length - 1].streamSeq = chatStream.nextSeq - 1;
       const now = Date.now();
       const persist = now - lastRuntimeThinkingCheckpointAt >= 2000;
       if (persist) lastRuntimeThinkingCheckpointAt = now;
@@ -2703,7 +2706,10 @@ async function runAdmittedMainChatTurn({
       return;
     }
     if (event === 'tool_call' && runtimeNarrationTail.trim()) {
+      const previous = runtimeProcessEntries.at(-1);
       appendRuntimeNarrationBoundary(runtimeProcessEntries, runtimeNarrationTail);
+      const narration = runtimeProcessEntries.at(-1);
+      if (narration && narration !== previous) narration.streamSeq = chatStream.nextSeq - 1;
       runtimeNarrationTail = '';
     }
     if (event === 'ui_preflight') __turnTimingLog(`preflight: ${String(data?.message || '').slice(0, 60)}`);
@@ -2722,6 +2728,7 @@ async function runAdmittedMainChatTurn({
     if (runtimeNarrationTail) checkpoint.narrationTail = runtimeNarrationTail;
     const processEntry = runtimeProcessEntryFromSseEvent(event, data);
     if (processEntry) {
+      processEntry.streamSeq = chatStream.nextSeq - 1;
       runtimeProcessEntries.push(processEntry);
       if (runtimeProcessEntries.length > 12_000) {
         runtimeProcessEntries.splice(0, runtimeProcessEntries.length - 12_000);
@@ -2940,11 +2947,7 @@ async function runAdmittedMainChatTurn({
       }
     }
     setModelBusy(false); // release busy guard — cron scheduler may now run
-    const goalAfterUserTurn = snapshotMainChatGoal(resolvedSessionId);
-    if (goalAfterUserTurn?.status === 'active') {
-      const resumeTimer = setTimeout(() => startMainChatGoalRunner(resolvedSessionId, 'post_user_turn'), 450);
-      resumeTimer.unref?.();
-    }
+    continueMainChatGoalAfterUserTurn(resolvedSessionId);
     if (res && !res.destroyed && !res.writableEnded) res.end();
   }
   return abortSignal.aborted ? 'aborted' : modelUnavailable ? 'not_started' : plannedRunFailed ? 'failed' : 'finished';

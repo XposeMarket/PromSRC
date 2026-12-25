@@ -270,6 +270,7 @@ const WhatsappConfigSchema = z.object({
 // ─── Top-Level Config Schema ─────────────────────────────────────────────────
 
 export const PrometheusConfigSchema = z.object({
+  managedChromeCacheMiB: z.number().int().nonnegative().optional(),
   version: z.string(),
 
   gateway: z.object({
@@ -444,6 +445,9 @@ export const PrometheusConfigSchema = z.object({
       summaryMaxWords: z.number().int().min(120).max(1200).optional(),
       compactionModel: z.string().optional(),
       compactionReasoning: OptionalReasoningEffortSchema,
+      completionVerificationEnabled: z.boolean().optional(),
+      verifierModel: z.string().optional(),
+      verifierReasoning: OptionalReasoningEffortSchema,
       maxConsecutiveRuntimeFailures: z.number().int().min(1).max(20).optional(),
       maxIterations: z.number().int().min(1).max(500).optional(),
       maxNoProgressTurns: z.number().int().min(1).max(50).optional(),

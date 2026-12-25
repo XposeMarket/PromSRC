@@ -53,6 +53,7 @@ const ROLES = [
 ].map(([role, label, desc]) => ({ kind: 'amd', key: `subagent-${role}`, label, desc, inherit: 'Same as New agents' }));
 const SYSTEM = [
   { kind: 'goal', key: 'compactor', label: 'Compaction Model', desc: 'Shortens long goal runs so they fit' },
+  { kind: 'goal', key: 'verifier', label: 'Goal check', desc: 'Looks over finished work before a goal closes', toggle: true },
   { kind: 'amd', key: 'proposal-high', label: 'Approved proposals · higher risk', desc: 'Carries out a proposal after you approve it' },
   { kind: 'amd', key: 'proposal-low', label: 'Approved proposals · lower risk', desc: 'For small, easily undone changes' },
   { kind: 'brain', key: 'thought', label: 'Brain Thought', desc: 'Thinks on its own between chats', toggle: true },
@@ -327,8 +328,9 @@ function slotRow(def, { inset = false } = {}) {
     return `<div class="sk-row sk-job"><div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon(def.icon)}</span><div class="sk-copy"><div class="sk-name">${esc(def.label)}</div><div class="sk-desc">${esc(def.desc)}</div></div></div>${control}<span class="sk-na" aria-hidden="true">—</span></div>`;
   }
   const toggle = def.toggle ? (() => {
-    const box = $(`brain-${def.key}-enabled`);
-    return `<span class="sk-slot">${skSwitch({ checked: !!box?.checked, label: `Turn ${def.label} on or off`, attrs: `data-brain-toggle="${esc(def.key)}"` })}</span>`;
+    const owner = def.kind === 'goal' ? 'goal' : 'brain';
+    const box = $(`${owner}-${def.key}-enabled`);
+    return `<span class="sk-slot">${skSwitch({ checked: !!box?.checked, label: `Turn ${def.label} on or off`, attrs: `data-${owner}-toggle="${esc(def.key)}"` })}</span>`;
   })() : (SYSTEM.includes(def) ? '<span class="sk-slot"></span>' : '');
   const lead = def.icon ? `<span class="sk-tile" aria-hidden="true">${skIcon(def.icon)}</span>` : toggle;
   const who = `<div class="sk-who">${lead}<div class="sk-copy"><div class="sk-name">${esc(def.label)}</div><div class="sk-desc">${esc(def.desc)}</div></div></div>`;
@@ -377,7 +379,7 @@ function renderMemoryRows() {
     html += `<div class="sk-row sk-subrow sk-ack${ctx.ack ? '' : ' needs'}"><div class="sk-who"><span class="sk-tile warn" aria-hidden="true">${skIcon('warn')}</span><div class="sk-copy"><div class="sk-name">Uses more allowance</div><div class="sk-desc">${esc(warning)}</div></div></div>`
       + `<label class="sk-check"><input type="checkbox" data-ctx-ack${ctx.ack ? ' checked' : ''}> I understand extended context may use more allowance or cost more.</label></div>`;
   }
-  html += skRow({ label: 'Background compaction', desc: 'Uses tokens even if never needed.', control: skSwitch({ checked: ctx.backgroundCompaction, label: 'Background compaction', attrs: 'data-bg-compact' }) });
+  html += skRow({ label: 'Background compaction', desc: 'Prepares the summary early so long chats pause less. Uses tokens even if never needed.', control: skSwitch({ checked: ctx.backgroundCompaction, label: 'Background compaction', attrs: 'data-bg-compact' }) });
   if (ctx.backgroundCompaction) {
     const options = Array.from({ length: 10 }, (_, i) => 50 + i * 5);
     html += skRow({ cls: 'sk-subrow', label: 'Start preparing', desc: 'Share of the compaction threshold', forId: 'sk-bg-ratio', control: `<select class="sk-select" id="sk-bg-ratio">${options.map(n => `<option value="${n / 100}"${n === Math.round(ctx.backgroundCompactionRatio * 100) ? ' selected' : ''}>${n}%</option>`).join('')}</select>` });
@@ -420,7 +422,7 @@ function renderJobs() {
   const jobs = JOBS.map((def) => slotRow(def)).join('');
   const roles = skFold({ id: 'roles', label: 'By role', desc: `Planner, Researcher, Builder and 4 more · ${roleSet ? `${roleSet} ${roleSet === 1 ? 'has its' : 'have their'} own model` : 'all follow New agents'}`, open: foldState.roles, cls: 'inset' })
     + skFoldBody('roles', ROLES.map((def) => slotRow(def, { inset: true })).join(''), { open: foldState.roles });
-  const system = skFold({ id: 'system', label: 'System', desc: `Compaction, approved proposals and Brain · Brain is ${brainOn ? 'on' : 'off'}`, icon: skIcon('cog'), open: foldState.system })
+  const system = skFold({ id: 'system', label: 'System', desc: `Compaction, goal check, approved proposals and Brain · Brain is ${brainOn ? 'on' : 'off'}`, icon: skIcon('cog'), open: foldState.system })
     + skFoldBody('system', SYSTEM.map((def) => slotRow(def)).join('') + skNote('Brain runs use your model allowance and are off by default. The Brain switches take effect right away.'), { open: foldState.system, cls: 'sys' });
   return skSection({ title: 'Other jobs', hint: 'Leave on "Same as main chat" unless you want something different.', right: presetButton() })
     + skCard(head + jobs + roles + system, { cls: 'sk-jobs' });
@@ -665,7 +667,7 @@ function loadContextState() {
   const c = contextChoices(data.profile);
   ctx = { profile: data.profile, mode: c.mode, tokens: c.selected, ack: c.selected > c.standard };
   ctx.loaded = { mode: ctx.mode, tokens: ctx.tokens };
-  ctx.backgroundCompaction = data.backgroundCompaction !== false;
+  ctx.backgroundCompaction = data.backgroundCompaction === true;
   ctx.backgroundCompactionRatio = data.backgroundCompactionRatio ?? 0.75;
 }
 
@@ -741,6 +743,16 @@ function onSwitch(event) {
   const el = event.target;
   if (el.matches('[data-bg-compact]')) return changePreparation('backgroundCompaction', event.detail.checked);
   if (el.matches('[data-main-fast]')) { writeFast(defFor('main'), event.detail.checked); return; }
+  const goal = el.getAttribute('data-goal-toggle');
+  if (goal) {
+    const box = $(`goal-${goal}-enabled`);
+    if (!box) return;
+    const before = box.checked;
+    box.checked = event.detail.checked;
+    tracker.track(`goal-toggle:${goal}`, defFor(`goal:${goal}`).label, before, box.checked);
+    deps.onChange?.();
+    return;
+  }
   const brain = el.getAttribute('data-brain-toggle');
   if (brain) {
     const box = $(`brain-${brain}-enabled`);

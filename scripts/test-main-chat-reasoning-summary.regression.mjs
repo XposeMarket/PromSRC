@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { readPageSource } from './lib/page-source.cjs';
 const ref = process.argv.includes('--ref') ? process.argv[process.argv.indexOf('--ref') + 1] : null;
-const read = (path) => ref ? execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }) : fs.readFileSync(path, 'utf8');
+const read = (path) => ref ? execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 }) : readPageSource(path);
 function extract(source, name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `missing ${name}`);

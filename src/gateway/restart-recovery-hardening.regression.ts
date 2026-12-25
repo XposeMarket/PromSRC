@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { isPlannedRestartCheckpointAwaitingBoot } from './live-runtime-registry';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 // ── 1. A planned-restart checkpoint must always carry a restartEpoch ─────────
 //
@@ -39,7 +40,7 @@ assert.ok(
 // restored after reconnect/restart does not. Matching on a single "best" key
 // meant the two copies never matched and the tool stream was duplicated.
 
-const pages = readFileSync(path.join(__dirname, '..', '..', 'web-ui', 'src', 'mobile', 'mobile-pages.js'), 'utf8');
+const pages = readPageSource(path.join(__dirname, '..', '..', 'web-ui', 'src', 'mobile', 'mobile-pages.js'));
 const start = pages.indexOf('function _mergeMobileAssistantTurnDetails(');
 assert.ok(start > 0, 'merge function must exist');
 const mergeListStart = pages.indexOf('const mergeList = (key) => {', start);

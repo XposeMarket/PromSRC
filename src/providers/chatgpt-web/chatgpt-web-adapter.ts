@@ -44,8 +44,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
   });
 }
-/** ChatGPT caps a single message; keep the system block well under it. */
-const MAX_SYSTEM_CHARS = 60_000;
+/** Bound transcript entries, never the system policy. */
 const MAX_MESSAGE_CHARS = 40_000;
 
 export interface ChatGPTWebBridgeSource {
@@ -158,7 +157,7 @@ export function buildChatGPTWebMessages(messages: ChatMessage[], bridge: boolean
       'Sending files: to show the user an image or video, embed it in your answer with markdown and its workspace path, e.g. ![caption](games/snake/screenshot.png). To push a file to their phone or another channel, call delivery_send with action "present_file" or attachmentPath.',
     ].join('\n')
     : '[PROMETHEUS BRIDGE]\nYou are running inside Prometheus through the ChatGPT backend. The Prometheus tool bridge is not connected for this chat, so you cannot act on the user\'s computer; say so plainly if a request needs local tools. Files you create in your python sandbox are copied to the user when you link them as sandbox:/mnt/data/<name>.';
-  const system = [clip(systemText, MAX_SYSTEM_CHARS), bridgeNote].filter(Boolean).join('\n\n');
+  const system = [systemText, bridgeNote].filter(Boolean).join('\n\n');
   push('system', system, { is_visually_hidden_from_conversation: true });
 
   for (const m of messages) {

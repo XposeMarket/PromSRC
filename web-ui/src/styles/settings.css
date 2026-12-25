@@ -261,6 +261,13 @@
   font-size: 11px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  #settings-modal .settings-page-main > [id^="settings-panel-"], #settings-mobile-home {
+    animation: settings-pane-enter .14s ease-out;
+  }
+}
+@keyframes settings-pane-enter { from { opacity: .8; } }
+
 #settings-modal .settings-page-main > [id^="settings-panel-"] {
   width: min(100%, 980px);
   max-width: 980px;
@@ -2222,6 +2229,14 @@
   line-height: 1.4;
 }
 
+/* App zoom is an accessibility control: keep its helper, value and status
+   text at body contrast on every theme. */
+#settings-modal #shell-zoom-row .appearance-control-copy span,
+#settings-modal #shell-zoom-row output,
+#settings-modal #shell-zoom-status {
+  color: var(--text);
+}
+
 #settings-modal .appearance-color-control,
 #settings-modal .appearance-range-control {
   display: flex;
@@ -2293,6 +2308,11 @@
   transition: background .16s ease, box-shadow .16s ease;
 }
 
+#settings-modal .appearance-switch:disabled {
+  cursor: not-allowed;
+  opacity: .42;
+}
+
 #settings-modal .appearance-switch.is-on {
   background: var(--brand);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 24%, transparent);
@@ -2347,6 +2367,7 @@
   }
 
   /* Switch rows stay label-left / switch-right, like iOS Settings. */
+  #settings-modal .settings-row:has(> .appearance-switch),
   #settings-modal .appearance-control-row:has(> .appearance-switch) {
     flex-direction: row;
     align-items: center;

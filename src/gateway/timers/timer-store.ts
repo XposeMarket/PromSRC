@@ -1,10 +1,13 @@
 import fs from 'fs';
 import path from 'path';
-import crypto from 'crypto';
 import { getConfig } from '../../config/config';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from '../state-file-quarantine';
-import { getMainChatGoal, getSessionExternalAgent } from '../session';
 import { isPidAlive } from '../runtime/recovery-claims';
+
+/** Cron, task, agent and team sessions. A timer turn cannot run in these. */
+export function isAutomatedSessionId(sessionId: unknown): boolean {
+  return /^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(String(sessionId || '').trim());
+}
 
 export type MainChatTimerStatus = 'pending' | 'due_waiting' | 'running' | 'completed' | 'cancelled' | 'failed';
 
@@ -175,7 +178,7 @@ export function recoverStrandedMainChatTimers(
   return recovered;
 }
 
-function loadStore(): TimerStoreData {
+export function loadStore(): TimerStoreData {
   const p = getTimerStorePath();
   if (!fs.existsSync(p)) return defaultStore();
   try {
@@ -187,7 +190,14 @@ function loadStore(): TimerStoreData {
       timers,
       updatedAt: String(parsed?.updatedAt || new Date().toISOString()),
     };
-    if (recoverStrandedMainChatTimers(store.timers)) saveStore(store);
+    if (recoverStrandedMainChatTimers(store.timers)) {
+      // A reader must not save its copy over another gateway's newer one: recover again under the lock.
+      if (storeLocked) saveStore(store);
+      else {
+        // A busy lock is not a damaged file: this read is already recovered, and the next one saves it.
+        try { mutateTimerStore(() => undefined); } catch (err: any) { console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
+      }
+    }
     return store;
   } catch (err) {
     // Preserve the damaged file before the next save replaces it with defaults.
@@ -196,7 +206,7 @@ function loadStore(): TimerStoreData {
   }
 }
 
-function saveStore(store: TimerStoreData): void {
+export function saveStore(store: TimerStoreData): void {
   const dir = getTimerDir();
   fs.mkdirSync(dir, { recursive: true });
   store.updatedAt = new Date().toISOString();
@@ -204,44 +214,28 @@ function saveStore(store: TimerStoreData): void {
   writeFileAtomicSync(getTimerStorePath(), JSON.stringify(store, null, 2));
 }
 
-export function createMainChatTimer(input: {
-  sessionId: string;
-  instruction: string;
-  dueAt: Date;
-  label?: string;
-  fromGoalTurn?: boolean;
-  origin?: Record<string, any>;
-  delivery?: Record<string, any>;
-}): MainChatTimer {
-  const instruction = String(input.instruction || '').trim();
-  const goal = getMainChatGoal(input.sessionId);
-  const origin = input.fromGoalTurn === true && goal?.status === 'active' && !goal.userStoppedAt
-    ? { ...input.origin, goalId: goal.id } : input.origin;
-  const sessionId = String(input.sessionId || '').trim();
-  if (!sessionId) throw new Error('sessionId is required');
-  if (getSessionExternalAgent(sessionId)) {
-    throw new Error("Timers don't apply here: this chat is run by a connected agent (Codex), not Prometheus.");
-  }
-  if (!instruction) throw new Error('instruction is required');
-  if (!Number.isFinite(input.dueAt.getTime())) throw new Error('dueAt must be valid');
+let storeLocked = false;
 
-  const now = new Date().toISOString();
-  const timer: MainChatTimer = {
-    id: `timer_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
-    sessionId,
-    label: String(input.label || instruction.slice(0, 60) || 'Timer').trim(),
-    instruction,
-    dueAt: input.dueAt.toISOString(),
-    status: 'pending',
-    createdAt: now,
-    updatedAt: now,
-    origin: origin && typeof origin === 'object' ? origin : undefined,
-    delivery: input.delivery && typeof input.delivery === 'object' ? input.delivery : undefined,
-  };
-  const store = loadStore();
-  store.timers.push(timer);
-  saveStore(store);
-  return timer;
+/**
+ * Load, change and save the timers as one step. Two gateways share this file
+ * during a warm handoff, so each change holds a cross-process SQLite write lock
+ * (released by the OS if the holder dies). Throws without changing anything when
+ * the lock is unavailable. `fn` calls `save` when it changed something.
+ */
+export function mutateTimerStore<T>(fn: (store: TimerStoreData, save: () => void) => T): T {
+  if (storeLocked) throw new Error('timer store changes cannot be nested');
+  fs.mkdirSync(getTimerDir(), { recursive: true });
+  const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+  const db = new Database(path.join(getTimerDir(), 'timers.lock.sqlite'), { timeout: 2000 });
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    storeLocked = true;
+    const store = loadStore();
+    return fn(store, () => saveStore(store));
+  } finally {
+    storeLocked = false;
+    try { db.close(); } catch { /* closing releases the lock */ }
+  }
 }
 
 export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: boolean }): MainChatTimer[] {
@@ -257,6 +251,8 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
   const nowMs = now.getTime();
   return loadStore().timers
     .filter((timer) => timer.status === 'pending' || timer.status === 'due_waiting')
+    // A command-exit wake waits for the exit, not for its placeholder time (process/exit-wake.ts).
+    .filter((timer) => !timer.origin?.processRunId || timer.origin.processExited === true)
     .filter((timer) => new Date(timer.dueAt).getTime() <= nowMs)
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
@@ -269,39 +265,38 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
 export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString()): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
-  const store = loadStore();
-  const idx = store.timers.findIndex((timer) => timer.id === timerId);
-  if (idx < 0) return null;
-  const current = store.timers[idx];
-  if (current.status !== 'pending' && current.status !== 'due_waiting') return null;
-  store.timers[idx] = {
-    ...current,
+  return updateMainChatTimer(timerId, {
     status: 'running',
     firedAt,
     ownerPid: timerOwnerPid,
     ownerStartedAt: timerOwnerStartedAt,
-    updatedAt: new Date().toISOString(),
-  };
-  saveStore(store);
-  return store.timers[idx];
+  }, { onlyIfWaiting: true });
 }
 
-export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>): MainChatTimer | null {
+/**
+ * `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled.
+ * `ifRunningSince`: unchanged unless this firing still runs, so a late retry cannot undo a newer change.
+ */
+export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean; ifRunningSince?: string } = {}): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
-  const store = loadStore();
-  const idx = store.timers.findIndex((timer) => timer.id === timerId);
-  if (idx < 0) return null;
-  // A settling async timer turn must not undo an owner's cancellation.
-  if (store.timers[idx].status === 'cancelled' && patch.status && patch.status !== 'cancelled') return store.timers[idx];
-  store.timers[idx] = {
-    ...store.timers[idx],
-    ...patch,
-    id: store.timers[idx].id,
-    updatedAt: new Date().toISOString(),
-  };
-  saveStore(store);
-  return store.timers[idx];
+  return mutateTimerStore((store, save) => {
+    const idx = store.timers.findIndex((timer) => timer.id === timerId);
+    if (idx < 0) return null;
+    const current = store.timers[idx];
+    if (options.onlyIfWaiting && current.status !== 'pending' && current.status !== 'due_waiting') return null;
+    if (options.ifRunningSince && (current.status !== 'running' || current.firedAt !== options.ifRunningSince)) return current;
+    // A settling async timer turn must not undo an owner's cancellation.
+    if (current.status === 'cancelled' && patch.status && patch.status !== 'cancelled') return current;
+    store.timers[idx] = {
+      ...current,
+      ...patch,
+      id: current.id,
+      updatedAt: new Date().toISOString(),
+    };
+    save();
+    return store.timers[idx];
+  });
 }
 
 export function cancelMainChatTimer(id: string): MainChatTimer | null {
@@ -313,16 +308,18 @@ export function cancelMainChatTimer(id: string): MainChatTimer | null {
 
 /** Cancel only timers with explicit goal ownership, never ordinary reminders. */
 export function cancelMainChatGoalTimers(sessionId: string, goalId: string, reason = 'goal stopped'): void {
-  const store = loadStore();
-  let changed = false;
-  for (const timer of store.timers) {
-    if (timer.sessionId !== sessionId || timer.origin?.goalId !== goalId
-      || !['pending', 'due_waiting', 'running'].includes(timer.status)) continue;
-    timer.status = 'cancelled';
-    timer.error = reason;
-    timer.completedAt = new Date().toISOString();
-    timer.updatedAt = timer.completedAt;
-    changed = true;
-  }
-  if (changed) saveStore(store);
+  // Stopping a goal must not fail on a busy timer store: the runner checks the goal again before firing.
+  try { mutateTimerStore((store, save) => {
+    let changed = false;
+    for (const timer of store.timers) {
+      if (timer.sessionId !== sessionId || timer.origin?.goalId !== goalId
+        || !['pending', 'due_waiting', 'running'].includes(timer.status)) continue;
+      timer.status = 'cancelled';
+      timer.error = reason;
+      timer.completedAt = new Date().toISOString();
+      timer.updatedAt = timer.completedAt;
+      changed = true;
+    }
+    if (changed) save();
+  }); } catch (err: any) { console.warn('[MainChatTimers] goal timers not cancelled yet:', err?.message || err); }
 }

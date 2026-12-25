@@ -134,7 +134,7 @@ export class OllamaAdapter implements LLMProvider {
             content: fullContent,
             ...(recoverLocalToolCalls(fullContent, tool_calls, options?.tools) ? { tool_calls: recoverLocalToolCalls(fullContent, tool_calls, options?.tools) } : {}),
           };
-          return { message, thinking: fullThinking || undefined, usage: parseOllamaUsage(lastChunk) };
+          return { message, thinking: fullThinking || undefined, usage: parseOllamaUsage(lastChunk), ...(lastChunk?.done_reason === 'length' ? { stopReason: 'max_tokens' } : {}) };
         }
 
         // ── Non-streaming mode (no onToken callback) ─────────────────────────
@@ -170,7 +170,7 @@ export class OllamaAdapter implements LLMProvider {
           content: fullContent,
           ...(recoverLocalToolCalls(fullContent, tool_calls, options?.tools) ? { tool_calls: recoverLocalToolCalls(fullContent, tool_calls, options?.tools) } : {}),
         };
-        return { message, thinking: fullThinking || undefined, usage: parseOllamaUsage(lastChunk) };
+        return { message, thinking: fullThinking || undefined, usage: parseOllamaUsage(lastChunk), ...(lastChunk?.done_reason === 'length' ? { stopReason: 'max_tokens' } : {}) };
       } catch (error: any) {
         lastError = error;
         const msg = String(error?.message || error || '');

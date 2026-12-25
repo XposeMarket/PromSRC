@@ -28,7 +28,7 @@
 | Model setup | `web-ui/src/onboarding/model-picker.js` | Provider/model selection and validation. |
 | Meet and memory | `web-ui/src/onboarding/meet-panel.js`, `memory-confirm.js` | Session intro, review and explicit memory confirmation. |
 | Tutorial and reset | `web-ui/src/onboarding/tutorial-overlay.js`, `redo-onboarding.js` | Tour and destructive redo flow. |
-| Settings placement | `web-ui/src/pages/SettingsPage.js` | Replay/dev-test/redo controls in system settings. |
+| Settings placement | `web-ui/src/pages/settings/onboarding-tools.js` | Replay/dev-test/redo controls in system settings. |
 | Provider auth | `src/auth/{anthropic-oauth,openai-oauth,xai-oauth}.ts` and account pools | Provider auth is distinct from product account login. |
 | Intended one-click Claude connector | `src/auth/anthropic-cli-connect.ts` | **Pending in PR #567**; file absent from inspected main tree. |
 

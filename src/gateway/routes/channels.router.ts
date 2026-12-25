@@ -2103,13 +2103,15 @@ router.put('/api/agents/:id', (req, res) => {
   res.json({ success: true, agent: merged });
 });
 
-router.delete('/api/agents/:id', (req, res) => {
+router.delete('/api/agents/:id', async (req, res) => {
   const targetId = _sanitizeAgentId(req.params.id);
-  const result = deleteAgentCompletely({
-    agentId: targetId,
-    cronScheduler: _cronScheduler,
-    broadcastTeamEvent,
-  });
+  let result;
+  try {
+    result = await deleteAgentCompletely({ agentId: targetId, cronScheduler: _cronScheduler, broadcastTeamEvent });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+    return;
+  }
   if (!result.success) {
     const status = targetId === 'main' ? 403 : (String(result.error || '').includes('not found') ? 404 : 400);
     res.status(status).json(result);

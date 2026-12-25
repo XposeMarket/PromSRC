@@ -295,6 +295,17 @@ export function createMobileChatRuntimeAdapter({
   }
 
   function syncInitial(sessionId, session, history) {
+    // Count gateway rows, not optimistic rows retained during reconciliation.
+    const count = Array.isArray(session?.history) ? session.history.length : 0;
+    const state = getState();
+    state.historyPagination ??= {};
+    state.historyPagination[sessionId] = {
+      loading: false,
+      loadedHistoryCount: count,
+      totalHistoryCount: Number(session?.totalHistoryCount) || count,
+      historyTruncated: session?.historyTruncated === true,
+      olderCursor: String(session?.historyPage?.olderCursor || '').trim() || null,
+    };
     return sync(sessionId, {
       history,
       session,

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { ensureAgentWorkspace, getAgentById, getConfig } from '../../config/config';
 import { ensureAgentPromptFile } from '../../agents/agent-prompt-file.js';
+import { sanitizeAgentId } from '../agents/agent-normalize';
 
 export interface EnsureScheduleOwnerAgentOptions {
   scheduleId: string;
@@ -13,14 +14,6 @@ export interface EnsureScheduleOwnerAgentOptions {
 export interface ScheduleOwnerAgentResult {
   agentId: string;
   created: boolean;
-}
-
-function sanitizeAgentId(value: string): string {
-  return String(value || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
 }
 
 function shortHash(value: string): string {
