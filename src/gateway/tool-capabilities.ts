@@ -197,6 +197,7 @@ interface ActionToolCapabilities {
  */
 const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>> = Object.freeze({
   problem_reports: { read: ['list'], write: ['dismiss'], destructive: ['clear'] },
+  startup_setting: { read: ['get'], write: ['set'] },
   prometheus_thread_ops: {
     read: ['list', 'find', 'search', 'read', 'status', 'supervisions', 'list_projects'],
     // supervision_wait leases the pending review and updates its counters.
