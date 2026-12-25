@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-voice-runtime.js', 'web-ui/src/mobile/mobile-voice-realtime-runtime.js'].map((rel) => fs.readFileSync(path.join(root, rel), 'utf8')).join('\n');
+const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-voice-runtime.js', 'web-ui/src/mobile/mobile-voice-realtime-runtime.js'].map((rel) => readPageSource(path.join(root, rel))).join('\n');
 const chatRouter = readChatRouterSource();
 
 const state = mobile.slice(

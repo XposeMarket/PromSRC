@@ -73,7 +73,7 @@ async function main(): Promise<void> {
     const routerSource = readChatRouterSource();
     const retriggerStart = routerSource.indexOf('export function retriggerInterruptedMainChat(');
     assert.ok(retriggerStart >= 0, 'retriggerInterruptedMainChat must exist');
-    const retriggerBody = routerSource.slice(retriggerStart, retriggerStart + 4000);
+    const retriggerBody = routerSource.slice(retriggerStart, routerSource.indexOf('\n}', retriggerStart));
     assert.match(retriggerBody, /\.\.\.stripInheritedRecoveryMarks\(recoveryData\)/,
       'retriggerInterruptedMainChat must strip inherited recovery marks before registering the replacement runtime');
     assert.doesNotMatch(retriggerBody, /recoveryData:\s*\{\s*\.\.\.recoveryData,/,

@@ -41,6 +41,7 @@ import {
 } from './runtime/gateway-handoff-bridge';
 import { GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE, GATEWAY_HANDOFF_IPC_MESSAGE_TYPE, isGatewayHandoffDrainBeatRequest, type GatewayHandoffLauncherNotice } from './runtime/gateway-handoff-protocol';
 import { setLongTimeout } from './runtime/long-timeout';
+import { queueGatewayRestart } from './runtime/gateway-restart-queue';
 import {
   HANDOFF_RESTART_REQUEST, HANDOFF_RESTART_RESULT, acceptHandoffRestart, isHandoffRestartRequest,
   isHandoffRestartResult, shouldForwardHandoffRestart, type HandoffRestartRequest,
@@ -204,7 +205,11 @@ export interface RestartContext {
     id: string;
     requestedAt: number;
     requesters: Array<{ sessionId: string; reason: string; continuation?: string; requestedAt: number }>;
+    /** The queue runner fired it, so no running turn is waiting on this restart. */
+    firedByQueue?: boolean;
   };
+  /** Internal: a draining host asks its replacement to queue this restart for the given chat. */
+  queueRequester?: { sessionId: string; reason: string; continuation?: string; requestedAt: number };
   originChannel?: 'web' | 'mobile' | 'telegram' | 'discord' | 'whatsapp' | 'unknown';
   respondToTelegram?: boolean;
   previousTelegramChatId?: string;
@@ -914,6 +919,15 @@ function handleHandoffRestartMessage(value: unknown): void {
     sendResult(false, 'Replacement is itself draining or the request lacks a single-hop marker');
     return;
   }
+  if (value.context.queueRequester) {
+    try {
+      queueGatewayRestart({ ctx: value.context, requester: value.context.queueRequester });
+      sendResult(true);
+    } catch (error: any) {
+      sendResult(false, `Could not queue the restart: ${error?.message || error}`);
+    }
+    return;
+  }
   sendResult(true);
   setImmediate(() => {
     void gracefulRestart(value.context).catch((error) =>
@@ -1057,6 +1071,9 @@ export async function drainAndCompleteHost(ids: string[],
 
 /** The runtime that owns the restart request must not keep running on the old code. */
 export function isRestartInitiatingRuntime(runtime: LiveRuntimeSnapshot, ctx: RestartContext): boolean {
+  // Requesters of a queued restart get a follow-up turn after boot. A turn that
+  // merely queued, checked or cancelled one must not be interrupted as its owner.
+  if (ctx.queuedRestart?.firedByQueue) return false;
   const toolName = String(runtime.checkpoint?.toolName || '').trim();
   if (toolName === 'gateway_restart' || toolName === 'prom_apply_dev_changes') return true;
   if (ctx.taskId && runtime.taskId && runtime.taskId === ctx.taskId) return true;
@@ -1106,6 +1123,27 @@ export function planGatewayHandoff(ctx: RestartContext): GatewayHandoffPlan {
   const carried = listLocalRunningRuntimes().filter((runtime) => !isRestartInitiatingRuntime(runtime, ctx));
   if (!carried.length) return none('no_runtimes_to_carry');
   return { eligible: true, reason: 'carrying_live_runtimes', launcher, carried };
+}
+
+function withRestartLauncher(ctx: RestartContext): RestartContext {
+  const electronManaged = process.env.PROMETHEUS_ELECTRON_MANAGED === '1';
+  const externallySupervised = process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD === '1';
+  return {
+    ...ctx,
+    restartLauncher: electronManaged ? 'electron' : externallySupervised ? 'external_supervisor' : 'prom_gateway_start',
+    electronManaged,
+  };
+}
+
+/**
+ * True when this restart would interrupt nobody: a warm handoff carries every
+ * local turn, or only a previous gateway's turns are left (they keep running
+ * there and the next gateway adopts them again).
+ */
+export function restartKeepsRunningTurns(ctx: RestartContext): boolean {
+  if (listCoordinatedRestartBlockers().length) return false;
+  const plan = planGatewayHandoff(withRestartLauncher(ctx));
+  return plan.eligible || plan.reason === 'no_runtimes_to_carry';
 }
 
 function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | null = process.pid) {
@@ -1493,12 +1531,10 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
   const electronManaged = process.env.PROMETHEUS_ELECTRON_MANAGED === '1';
   const externallySupervised = process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD === '1';
   const fallbackPreviousSessionId = String(ctx.previousSessionId || getLastMainSessionId?.() || '').trim();
-  const restartCtx: RestartContext = {
+  const restartCtx = withRestartLauncher({
     ...ctx,
     previousSessionId: fallbackPreviousSessionId || ctx.previousSessionId,
-    restartLauncher: electronManaged ? 'electron' : externallySupervised ? 'external_supervisor' : 'prom_gateway_start',
-    electronManaged,
-  };
+  });
   console.log(`[lifecycle] Launcher: ${restartCtx.restartLauncher}`);
 
   const handoffPlan = planGatewayHandoff(restartCtx);

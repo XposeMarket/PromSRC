@@ -2,27 +2,35 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const read = (relative) => readPageSource(path.join(root, relative));
 const sourcePages = read('web-ui/src/mobile/mobile-pages.js');
 const sourcePageRuntime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
 const sourceRuntime = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const sourceMessageRenderer = read('web-ui/src/mobile/mobile-chat-message-renderer.js');
-const generatedPages = read('generated/public-web-ui/static/mobile/mobile-pages.js');
 const generatedPageRuntime = read('generated/public-web-ui/static/mobile/mobile-chat-page-runtime.js');
 const generatedRuntime = read('generated/public-web-ui/static/mobile/mobile-chat-renderer-runtime.js');
 const generatedMessageRenderer = read('generated/public-web-ui/static/mobile/mobile-chat-message-renderer.js');
 const manifest = JSON.parse(read('generated/public-web-ui/asset-manifest.json'));
 const assets = new Map(manifest.assets.map((asset) => [asset.path, asset]));
 
-assert.equal(generatedPages, sourcePages, 'generated mobile-pages.js must mirror source');
+// Compare the real files: the joined source hides broken imports between modules.
+const raw = (relative) => fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n');
+const modules = (folder) => fs.readdirSync(path.join(root, folder), { recursive: true }).map((name) => name.split(path.sep).join('/')).filter((name) => name.endsWith('.js')).sort();
+const chatModules = modules('web-ui/src/mobile/chat');
+assert.ok(chatModules.length > 0, 'the mobile chat modules must exist');
+assert.deepEqual(modules('generated/public-web-ui/static/mobile/chat'), chatModules, 'generated mobile chat modules must match source');
+for (const name of ['mobile-pages.js', ...chatModules.map((name) => `chat/${name}`)]) {
+  assert.equal(raw(`generated/public-web-ui/static/mobile/${name}`), raw(`web-ui/src/mobile/${name}`), `generated ${name} must mirror source`);
+}
 assert.equal(generatedPageRuntime, sourcePageRuntime, 'generated mobile-chat-page-runtime.js must mirror source');
 assert.equal(generatedRuntime, sourceRuntime, 'generated mobile-chat-renderer-runtime.js must mirror source');
 assert.equal(generatedMessageRenderer, sourceMessageRenderer, 'generated mobile-chat-message-renderer.js must mirror source');
 assert.match(sourcePages, /import\('\.\/mobile-chat-renderer-runtime\.js'\)/, 'Chat must lazy-load its renderer runtime');
 assert.doesNotMatch(sourcePages, /from ['"]\.\/mobile-chat-renderer-runtime\.js['"]/, 'Chat must not statically import its renderer runtime');
-assert.match(sourcePageRuntime, /return async function renderChatPage/, 'Chat route must await renderer hydration');
+assert.match(sourcePageRuntime, /export async function renderChatPage/, 'Chat route must await renderer hydration');
 assert.match(sourcePageRuntime, /await loadMobileChatRendererRuntime\(\)/, 'Chat route must hydrate before the first render');
 assert.match(sourcePages, /function _renderChatMessageHtml\(\.\.\.args\) \{ return _mobileChatRendererInvoke\('_renderChatMessageHtml', args\); \}/, 'rich-message construction must be a renderer facade');
 assert.match(sourcePages, /function _renderThread\(\.\.\.args\) \{ return _mobileChatRendererInvoke\('_renderThread', args\); \}/, 'transcript rendering must be a renderer facade');

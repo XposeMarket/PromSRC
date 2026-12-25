@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const pages = fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8');
+const { readPageSource } = require('./lib/page-source.cjs');
+const pages = readPageSource('web-ui/src/mobile/mobile-pages.js');
 const runtime = fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8');
 function extract(source, name) {
   const start = source.indexOf(`function ${name}(`);

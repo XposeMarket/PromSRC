@@ -9,6 +9,7 @@ import { continuePlannedChat } from '../tasks/planned-chat-resume';
 import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
   markActivitySendUndispatched, isActivitySendUndispatched, beginActivitySendDispatch } from '../tasks/activity-target';
 import { listLiveRuntimes } from '../live-runtime-registry';
+import { HEARTBEAT_SILENCE_RULE } from '../agents-runtime/subagent-manager';
 
 function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
   return isImmutableCompletedAgentTask(task) ? null : activityTarget(task, listLiveRuntimes(), BackgroundTaskRunner.isRunning(task.id));
@@ -35,6 +36,7 @@ import * as path from 'path';
 import { getWorkspace } from '../session';
 import { hookBus } from '../hooks';
 import { updateResumeContext, type TaskStatus } from '../tasks/task-store';
+import { reopenFailedProposal } from '../proposals/proposal-store';
 import { getErrorAudit } from '../../security/error-audit';
 import { handleTaskRecoveryMessage, isImmutableCompletedAgentTask, steerTask } from '../tasks/task-router';
 import { buildTaskPauseSnapshot, formatTaskPauseSnapshot } from '../tasks/task-recovery';
@@ -184,11 +186,6 @@ function readHeartbeatInstructions(): string {
     return '';
   }
 }
-
-const HEARTBEAT_SILENCE_RULE = [
-  '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. This is the silence token and must not notify the user.',
-  '- When creating or editing any HEARTBEAT.md for yourself or another agent, always keep this HEARTBEAT_OK silence rule in that file.',
-].join('\n');
 
 function ensureHeartbeatSilenceRule(content: string): string {
   const raw = String(content || '').trimEnd();
@@ -970,6 +967,7 @@ router.post('/api/bg-tasks/:id/restart', (req, res) => {
     approvedAction: 'rerun',
   };
   saveTask(task);
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   appendJournal(task.id, { type: 'resume', content: 'Failed task restarted with previous-run context.' });
   launchTaskRunner(task.id);
   res.json({ success: true });
@@ -1096,6 +1094,7 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
   });
 
   // Requeue and relaunch
+  reopenFailedProposal(task.proposalExecution?.proposalId, task.id);
   updateTaskStatus(task.id, 'queued', { pauseReason: undefined });
   const runner = new BackgroundTaskRunner(task.id, _handleChat, _makeBroadcastForTask(task.id), _telegramChannel);
   runner.start().catch((err: any) => console.error(`[ErrorResponse] Task ${task.id} resume error:`, err.message));

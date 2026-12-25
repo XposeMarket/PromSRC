@@ -139,18 +139,25 @@ export function createMobileDurableQueue({ panel, target, pinFetch, report, esca
     try {
       const fingerprint = await draftFingerprint(message, files, skills);
       const retry = readRetries().find(entry => entry?.key === queueKey && entry.fingerprint === fingerprint);
-      if (!attempt.id) attempt.id = retry?.id || `mq_${crypto.randomUUID()}`;
+      // Two open copies of the app can hold the same unfinished send. Its uploads give it
+      // one id, so the gateway takes it once.
+      const uploadIds = files.map(file => file?.uploadId).filter(Boolean);
+      const shared = uploadIds.length ? `mq_${(await digest(encode(JSON.stringify([uploadIds, fingerprint])))).slice(0, 40)}` : '';
+      if (!attempt.id) attempt.id = retry?.id || shared || `mq_${crypto.randomUUID()}`;
       const queuePath = `${ROUTE}?sessionId=${encodeURIComponent(value.sessionId)}`;
-      if (retry?.id === attempt.id) {
+      const alreadyQueued = async () => {
         const saved = await fetch(`${queuePath}&receiptId=${encodeURIComponent(attempt.id)}`);
-        if (saved?.id === attempt.id && Array.isArray(saved.items)) {
-          if (attempt.invalidated || (guard && !guard())) throw new Error('This message was queued in the original chat. Your new draft was not changed.');
-          pending = null;
-          saveRetry(null, attempt.id);
-          ++generation;
-          adopt({ ...value, key: queueKey }, saved);
-          return saved;
-        }
+        if (saved?.id !== attempt.id || !Array.isArray(saved.items)) return null;
+        if (attempt.invalidated || (guard && !guard())) throw new Error('This message was queued in the original chat. Your new draft was not changed.');
+        pending = null;
+        saveRetry(null, attempt.id);
+        ++generation;
+        adopt({ ...value, key: queueKey }, saved);
+        return saved;
+      };
+      if (retry?.id === attempt.id || shared === attempt.id) {
+        const saved = await alreadyQueued();
+        if (saved) return saved;
       }
       if (!attempt.payload) {
         // Capability check before copying attachments to a gateway that cannot queue them.
@@ -167,8 +174,17 @@ export function createMobileDurableQueue({ panel, target, pinFetch, report, esca
       if (attempt.invalidated || (guard && !guard())) throw new Error('The draft changed or you left this chat. Nothing new was queued.');
       // Keep only an opaque lookup ID and draft fingerprint across reloads, never payload or media.
       saveRetry({ key: queueKey, id: attempt.id, fingerprint }, attempt.id);
-      await noteUploadQueueId(value.gatewayId, value.sessionId, attempt.id);
-      const receipt = await fetch(ROUTE, { method: 'POST', body: JSON.stringify(attempt.payload) });
+      if (!await noteUploadQueueId(value.gatewayId, value.sessionId, attempt.id, files)) {
+        saveRetry(null, attempt.id);
+        throw new Error('Another open copy of Prometheus is sending this message.');
+      }
+      let receipt;
+      try { receipt = await fetch(ROUTE, { method: 'POST', body: JSON.stringify(attempt.payload) }); } catch (error) {
+        // The other copy got there first with its own copies of the small attachments.
+        const saved = error?.status === 409 && shared === attempt.id ? await alreadyQueued() : null;
+        if (saved) return saved;
+        throw error;
+      }
       if (receipt?.id !== attempt.id || !Array.isArray(receipt.items)) throw new Error('The gateway did not confirm this message. Retry the same draft.');
       pending = null;
       ++generation;

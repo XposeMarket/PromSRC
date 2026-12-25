@@ -2,13 +2,13 @@
 // must wait while the user is dictating or typing. Also covers the dictation
 // accumulator that keeps earlier words when iOS restarts the result list.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const read = (name) => readPageSource(path.join(root, name));
 const strip = (src) => src.replace(/^\s*import\s.+$/gm, '').replace(/\bexport\s+/g, '');
 
 let clock = 1_000_000;

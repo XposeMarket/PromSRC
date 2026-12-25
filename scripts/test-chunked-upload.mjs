@@ -4,8 +4,12 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, u
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { webkit } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import express from 'express';
+
+// CI installs Chromium only; WebKit (the phone engine) runs where present.
+const engine = existsSync(webkit.executablePath()) ? webkit : chromium;
+const launchOptions = engine === chromium ? { channel: 'chromium' } : {};
 
 // Real client module in WebKit against the real chunk receiver.
 const { receiveUploadChunk } = await import('../src/gateway/uploads/chunked-upload.ts');
@@ -33,7 +37,7 @@ app.post('/api/canvas/upload-chunk', async (req, res) => {
 });
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
-const browser = await webkit.launch();
+const browser = await engine.launch(launchOptions);
 try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -221,6 +225,20 @@ async function claimChecks(a, b) {
     await window.resume(false);
     return window.sent;
   }), ['req-4'], 'the saved send is still there for its owner');
+  // The takeover lands between the upload and the queue post: the old owner must not post.
+  const post = (id) => a.evaluate(async (queueId) => {
+    const files = [{ name: 'v.mov', uploadId: 'up_takeover_test_01', file: new File([new Uint8Array(4 << 20)], 'v.mov') }];
+    window.files ||= files;
+    if (queueId === 'mq_first') await window.m.rememberUploadSend({ gatewayId: 'g', sessionId: 's', message: 'look', options: {}, clientRequestId: '', files: window.files });
+    return [await window.m.noteUploadQueueId('g', 's', queueId, window.files), await window.m.noteUploadQueueId('g', 's', queueId, [{ uploadId: 'up_another_message_1' }])];
+  }, id);
+  assert.deepEqual(await post('mq_first'), [true, true]);
+  await claim(b, 'other page');
+  assert.deepEqual(await post('mq_second'), [false, true], 'only the send that was taken over is refused');
+  assert.equal(await b.evaluate(() => new Promise((resolve) => {
+    const open = indexedDB.open('pm-unsent-uploads', 1);
+    open.onsuccess = () => { const read = open.result.transaction('sends').objectStore('sends').get('queue:["g","s"]'); read.onsuccess = () => { open.result.close(); resolve(read.result); }; };
+  })), 'mq_first', 'the new owner still finds the id that may have been posted');
 }
 
 // The phone's saved-send module in two tabs of one browser profile.
@@ -228,7 +246,7 @@ async function recoveryChecks() {
   const url = `http://127.0.0.1:${server.address().port}/`;
   for (const locks of [true, false]) {
     // Private WebKit windows cannot store files, so use a real profile like the phone does.
-    const context = await webkit.launchPersistentContext(join(workspace, `profile-${locks}`));
+    const context = await engine.launchPersistentContext(join(workspace, `profile-${locks}`), launchOptions);
     if (!locks) await context.addInitScript(() => Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined }));
     const [a, b] = [await context.newPage(), await context.newPage()];
     for (const tab of [a, b]) {
@@ -260,14 +278,14 @@ async function recoveryChecks() {
     const recover = (queued) => a.evaluate(async (inQueue) => {
       const m = window.m;
       await window.save('');
-      await m.noteUploadQueueId('g', 's', 'mq_saved');
+      await m.noteUploadQueueId('g', 's', 'mq_saved', []);
       await m.releaseUploadSend('g', 's');
       const asked = [];
       window.__pmMobileActiveGatewayId = 'g';
       window.ws = { readyState: 1 };
       m.createMobileUploads({ send: async () => [], isShown: () => false, setStatus() {}, pin: () => async (path) => { asked.push(path); return { id: inQueue ? 'mq_saved' : undefined, items: [] }; } });
       let sends = 0;
-      const detach = m.attachUploadRecovery({ page: document.body, gatewayId: () => 'g', sessionId: () => 's', thread: () => [], showStatus() {}, send: async () => { sends += 1; await window.save(''); await m.forgetUploadSend('g', 's'); } });
+      const detach = m.attachUploadRecovery({ page: document.body, gatewayId: () => 'g', sessionId: () => 's', thread: () => [], showStatus() {}, send: async (_message, options) => { sends += options.queueId === 'mq_saved' ? 1 : 100; await window.save(''); await m.forgetUploadSend('g', 's'); } });
       await new Promise((r) => setTimeout(r, 600));
       window.__pmMobileResumeUpload();
       await new Promise((r) => setTimeout(r, 300));

@@ -1,13 +1,13 @@
 // Regression for the fresh-install UI audit (GR computer, IMG_2139-2146).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = (rel) => path.join(root, 'web-ui', rel);
 const load = (rel) => import(pathToFileURL(web(rel)).href);
-const read = (rel) => fs.readFileSync(web(rel), 'utf8');
+const read = (rel) => readPageSource(web(rel));
 
 // 1. The onboarding control block never shows in chat, closed or mid-stream.
 const { stripOnboardingControlBlock } = await load('src/onboarding/onboarding-block.js');

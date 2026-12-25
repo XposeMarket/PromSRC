@@ -10,8 +10,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
-const pagesSource = fs.readFileSync('web-ui/src/mobile/mobile-pages.js', 'utf8');
+const pagesSource = readPageSource('web-ui/src/mobile/mobile-pages.js');
 const source = ts.createSourceFile('mobile-pages.js', pagesSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = new Set(['_trimMobileThreadCacheToBudget', '_mobileAdjacentRepliesAreSameTurn', '_dedupeMobileAdjacentAssistantReplies']);
 const functions = source.statements

@@ -1,5 +1,6 @@
 import path from 'path';
 import { compactLabels } from '../../../chat/manual-compact-state';
+import { attributedMessageContent } from '../../../threads/peer-message-label';
 import { getConfig } from '../../../../config/config';
 import { getOllamaClient } from '../../../../agents/ollama-client';
 import { getUsageCalibration, resolveProviderPromptTokens } from '../../../../providers/model-usage';
@@ -56,7 +57,7 @@ export function extractLastCompactionSummary(history: Array<any>): string {
 export function formatCompactionMessageBody(message: any, maxChars = Number.MAX_SAFE_INTEGER): string {
   const body = Array.isArray(message?.content)
     ? message.content.map((part: any) => part?.type === 'text' ? String(part.text || '') : '[image]').join('\n').trim()
-    : String(message?.content || '').trim();
+    : String(attributedMessageContent(message || {}) || '').trim();
   return appendDurableCommentaryContext(body, message, maxChars);
 }
 

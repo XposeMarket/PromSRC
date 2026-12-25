@@ -1,12 +1,12 @@
 // Manual /compact frontend proof (desktop + mobile native chat).
 // Run: node scripts/test-manual-compact-ui.mjs
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const read = (name) => readPageSource(path.join(root, name));
 const mod = (name) => import(pathToFileURL(path.join(root, name)).href);
 
 // The mobile page is importable without browser globals. Its command transport loads

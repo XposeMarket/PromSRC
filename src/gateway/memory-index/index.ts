@@ -26,6 +26,7 @@ import {
   searchSqliteMemoryIndex,
   syncSqliteMemoryIndex,
 } from './sqlite-store.js';
+import { terms, uniqTop, lineAtOffset } from './index-text';
 export { getOperationalRecord } from './operational.js';
 export { autoBackfillSqliteMemoryEmbeddings, backfillSqliteMemoryEmbeddings, closeSqliteMemoryConnections, getSqliteMemoryStatus } from './sqlite-store.js';
 export { backfillMemoryEmbeddingsInWorker, getMemoryIndexRefreshWorkerStatus, refreshMemoryIndexInWorker, shutdownMemoryIndexRefreshWorker } from './refresh-worker-client.js';
@@ -238,7 +239,6 @@ const CHUNK_OVERLAP = 180;
 const EMBEDDING_DIM = 96;
 const MAX_SOURCE_BYTES = 450000;
 const MAX_RECORDS_FOR_FULL_SEMANTIC_RELATIONS = 900;
-const STOP = new Set(['a','an','and','are','as','at','be','by','for','from','had','has','have','i','if','in','is','it','its','of','on','or','that','the','their','them','they','this','to','was','we','were','what','when','where','who','why','will','with','you','your']);
 const ROOT_DIRS = ['chats', 'tasks', 'cron', 'teams', 'proposals', 'memory', 'projects', 'schedules', 'obsidian'] as const;
 const WORKSPACE_FILE_PREFIX = 'workspace/files/';
 const WORKSPACE_EXCLUDED_DIRS = new Set(['.git', 'node_modules', '.next', '.nuxt', 'dist', 'build', 'out', 'coverage', '.cache', '.parcel-cache', '.turbo', 'tmp', 'temp', 'memory-archive']);
@@ -463,19 +463,12 @@ function rel(abs: string, root: string): string { return path.relative(root, abs
 function id(prefix: string, input: string): string { return `${prefix}_${crypto.createHash('sha1').update(input).digest('hex').slice(0, 16)}`; }
 function norm(s: string): string { return String(s || '').replace(/\r/g, '\n').replace(/\n{3,}/g, '\n\n').trim(); }
 function contentHash(s: string): string { return crypto.createHash('sha1').update(String(s || '')).digest('hex'); }
-function lineAtOffset(text: string, offset: number): number {
-  const capped = Math.max(0, Math.min(String(text || '').length, offset));
-  return String(text || '').slice(0, capped).split('\n').length;
-}
 function markdownSectionAtOffset(text: string, offset: number): string | undefined {
   const before = String(text || '').slice(0, Math.max(0, offset));
   const matches = [...before.matchAll(/^#{1,4}\s+(.+)$/gm)];
   const last = matches[matches.length - 1]?.[1]?.trim();
   return last || undefined;
 }
-function stem(t: string): string { let x = t.toLowerCase(); if (x.endsWith('ing') && x.length > 5) x = x.slice(0, -3); else if (x.endsWith('ed') && x.length > 4) x = x.slice(0, -2); else if (x.endsWith('s') && x.length > 3) x = x.slice(0, -1); return x; }
-function terms(s: string): string[] { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(/\s+/).map(v => stem(v.trim())).filter(v => v.length > 2 && !STOP.has(v)); }
-function uniqTop(arr: string[], n: number): string[] { const m = new Map<string, number>(); for (const a of arr) m.set(a, (m.get(a) || 0) + 1); return [...m.entries()].sort((a,b) => b[1]-a[1]).slice(0, n).map(([k]) => k); }
 function hashToDim(token: string): number {
   const h = crypto.createHash('md5').update(token).digest();
   const n = (h[0] << 8) + h[1];

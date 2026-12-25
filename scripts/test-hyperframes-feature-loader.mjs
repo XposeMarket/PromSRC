@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 
 const file = 'web-ui/src/pages/ChatPage.js';
-const page = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const page = ts.createSourceFile(file, readPageSource(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const functions = page.statements.filter(node => ts.isFunctionDeclaration(node) &&
   (node.name.text === 'ensureHyperframesFeature' || /apply.*ExtractionToElement/.test(node.name.text)));
 const live = { meta: { name: 'Clip' } };

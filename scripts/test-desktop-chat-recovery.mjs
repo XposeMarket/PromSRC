@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -7,9 +6,10 @@ import {
   normalizeRecoveredTraceEntry,
 } from '../web-ui/src/features/chat/runtime/recovered-trace.js';
 import { coalesceToolActivityEntries } from '../web-ui/src/tool-activity.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const read = (relativePath) => readPageSource(path.join(root, relativePath));
 const desktop = read('web-ui/src/pages/ChatPage.js');
 
 assert.match(desktop, /features\/chat\/runtime\/recovered-trace\.js/, 'desktop must use the recovered trace normalizer');

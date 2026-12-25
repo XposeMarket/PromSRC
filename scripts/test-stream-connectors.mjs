@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { foldMobileReasoningSummaryGroups as fold, mobileReasoningSummaryTitle as title } from '../web-ui/src/mobile/mobile-reasoning-summary-fold.js';
+import { readPageSource } from './lib/page-source.cjs';
 const mobile=fs.readFileSync('web-ui/src/mobile/mobile-chat-renderer-runtime.js','utf8');
-const desktop=fs.readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+const desktop=readPageSource('web-ui/src/pages/ChatPage.js');
 function extract(s,start,end){const a=s.indexOf(start),b=s.indexOf(end,a);assert(a>=0&&b>a);return s.slice(a,b);}
 const classify=e=>['preamble','reasoning_summary'].includes(e.type);
 const kind=e=>e.type==='reasoning_summary'?'summary':'full_thought';

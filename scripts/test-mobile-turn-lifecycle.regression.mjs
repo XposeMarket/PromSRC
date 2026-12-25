@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import {
   MOBILE_STREAM_IDLE_TIMEOUT_MS,
   readChunkWithIdleTimeout,
@@ -13,8 +12,9 @@ import {
   resolveDrawerActiveRun,
   createMobileSilenceBackstop,
 } from '../web-ui/src/mobile/mobile-turn-lifecycle.js';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+const read = (p) => readPageSource(new URL(`../${p}`, import.meta.url));
 const api = read('web-ui/src/mobile/mobile-api.js');
 const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
 const pages = read('web-ui/src/mobile/mobile-pages.js');
@@ -352,7 +352,7 @@ async function runLoop(reader, timers, { idleMs = MOBILE_STREAM_IDLE_TIMEOUT_MS,
 
 // drawer wiring (source contract)
 {
-  const en = pages.slice(pages.indexOf('async function enrichMobileSessionGroupsForDrawer('), pages.indexOf('function _startMobileNewChat('));
+  const en = pages.slice(pages.indexOf('async function enrichMobileSessionGroupsForDrawer(')).split('\n}\n')[0];
   assert.match(en, /_applyMobileStaleRunReconcile\(status\.activeSessionIds\)/, 'enrich reconciles instead of re-seeding all local busy runs');
   assert.doesNotMatch(en, /Object\.entries\(__pmChat\.activeRuns \|\| \{\}\)\.filter\(\(\[, run\]\) => run\?\.busy\)/);
   assert.match(pages, /_clearMobileLiveRunForSession\(sid\)/);

@@ -2,10 +2,10 @@
 // restart the gateway (2026-12-08: a status-less history timeout was labeled
 // "gateway unavailable" and Retry called prometheusGateway.restart()).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
+import { readPageSource } from './lib/page-source.cjs';
 
-const source = fs.readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+const source = readPageSource(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url));
 const start = source.indexOf('async function probeDesktopGatewayHealth(');
 const end = source.indexOf('async function openSession(');
 assert.ok(start > 0 && end > start, 'retry/restart helpers must sit before openSession');

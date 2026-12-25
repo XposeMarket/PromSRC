@@ -45,7 +45,7 @@ Mobile `.md` and `.markdown` file tabs load the Markdown libraries on demand. Th
 | Shell/navigation | `web-ui/src/mobile/mobile-shell.js` | Main shell, drawer and navigation semantics. |
 | API/WebSocket | `web-ui/src/mobile/mobile-api.js`, `web-ui/src/ws.js`, `web-ui/src/api.js` | Paired token handling is shared with API/WS wrappers. |
 | Session gateway catalog | `web-ui/src/mobile/mobile-gateway-catalog.js` | Gateway and target namespacing; paired or remote gateway selection. |
-| Chat page/render | `web-ui/src/mobile/mobile-pages.js`, `mobile-chat-page-runtime.js`, `mobile-chat-message-renderer.js` | Chat and voice still share some page/runtime state. |
+| Chat page/render | `web-ui/src/mobile/chat/` (by feature), `mobile-chat-page-runtime.js`, `mobile-chat-renderer-runtime.js`, `mobile-chat-message-renderer.js` | `mobile-pages.js` is the route entry only. Folder map: `web-ui/src/features/chat/OWNERSHIP.md`. Chat files import what they use; the voice runtimes still take a context object. |
 | Recovery | `web-ui/src/mobile/mobile-chat-recovery-state.js`, `mobile-restart-continuity.js`, `mobile-background-trace-merge.js` | Reconcile live streams after restarts/reconnects. |
 | Pairing UI | `web-ui/src/mobile/mobile-pairing-page.js` | QR/manual challenge and claim flow. |
 | Pairing persistence/auth | `src/gateway/pairing/pairing-store.ts`, `pairing-admin-auth.ts`; `src/gateway/routes/pairing.router.ts` | Persistent paired-device store, challenge claims, desktop authority. |
@@ -123,7 +123,7 @@ Mobile styles are spread across `styles/mobile*.css`, component/page files and m
 The router's route owner map is the starting point for feature ownership. Current route keys include:
 - `pair` → `mobile-pairing-page.js`.
 - `gateways` → `mobile-gateways-page.js`.
-- `chat` and `voice` → `mobile-pages.js` shared runtime.
+- `chat` and `voice` → `mobile-pages.js` (entry); the code is in `web-ui/src/mobile/chat/`.
 - `schedule` → `mobile-schedule-pages.js`.
 - `teams` → `mobile-teams-pages.js`.
 - `tasks` → `mobile-tasks-pages.js`.

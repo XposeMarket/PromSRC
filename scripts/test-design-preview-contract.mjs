@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const source = fs.readFileSync(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'), 'utf8');
+const source = readPageSource(path.join(root, 'web-ui', 'src', 'pages', 'ChatPage.js'));
 
 assert.match(source, /const isDesignMode = normalizeCreativeMode\(window\.currentCreativeMode\) === 'design';/);
 assert.match(

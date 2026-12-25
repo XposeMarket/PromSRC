@@ -5,13 +5,14 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import ts from 'typescript';
+import { readPageSource } from './lib/page-source.cjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = path.join(root, 'web-ui');
 const out = path.join(root, '.pr/screenshots');
 await fs.mkdir(out, { recursive: true });
 // Extract real renderer declarations, without bootstrapping unrelated app services.
 async function declarations(file, names) {
-  const text = await fs.readFile(path.join(web, file), 'utf8');
+  const text = readPageSource(path.join(web, file));
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   return ast.statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name?.text)).map(n => n.getText(ast)).join('\n');
 }

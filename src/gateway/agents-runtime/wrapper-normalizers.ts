@@ -5,7 +5,10 @@ import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
 import { type ToolResult } from './../tool-builder';
 import { resolvePrometheusRoot } from './../../runtime/distribution.js';
-import { getBgAgentResults, getCreativeAssets, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, hasProvidedArg } from './subagent-executor';
+import { getBgAgentResults } from './team-tool-support';
+import { getCreativeAssets } from './creative-tool-support';
+import { FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES } from './file-tool-limits';
+import { hasProvidedArg } from './tool-call-support';
 
 
 export function normalizeTypeScriptModule(mod: any): typeof import('typescript') {
@@ -385,7 +388,11 @@ export function isWorkspacePrometheusSourceCopyPath(rawPath: unknown): boolean {
 export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, workspacePath = ''): { name: string; args: any; error?: string } | null {
   if (!/^workspace_(read|edit|run|git|safety|code_nav)$/.test(name)) return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
-  const action = String(args.action || '').trim().toLowerCase();
+  let action = String(args.action || '').trim().toLowerCase();
+  // A command with no action can only mean run. Anything naming an existing process stays an error:
+  // wait and kill are not interchangeable.
+  if (!action && args.action == null && name === 'workspace_run' && !args.runId && !args.process_id
+    && [args.command, args.program, args.search?.text].some((v) => typeof v === 'string' && v.trim())) action = 'run';
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
 
@@ -913,6 +920,11 @@ export function normalizeExternalAppWrapperTool(name: string, rawArgs: any): { n
   delete args.action;
   const target = map[action];
   if (!target) return { name, args: rawArgs, error: `Unsupported ${name} action "${action}".` };
+  // The x_posts schema advertises `ids`; x_api_get_posts reads `post_ids`.
+  if (target === 'x_api_get_posts' && args.post_ids == null && args.ids != null) {
+    args.post_ids = args.ids;
+    delete args.ids;
+  }
   return { name: target, args: name === 'vercel_ops' ? normalizeVercelWrapperArgs(action, args) : args };
 }
 

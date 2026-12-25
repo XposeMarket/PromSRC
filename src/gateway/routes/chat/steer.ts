@@ -5,7 +5,7 @@ import { createVoiceNarrator, classifyVoiceInterruption, buildVoiceInterruptionC
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../../durable-chat-trace';
 import { assertSafeStorageId, isStorageBoundaryError } from '../../storage/storage-paths.js';
-import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, requestWorkerSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
+import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, requestWorkerSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../../tasks/task-runner';
 import { getVerificationFlowManager, getApprovalQueue } from '../../verification-flow';
 import { getPrometheusQuestionQueue } from '../../prometheus-questions';
 import { notifySecureAccessSteer } from '../../../security/secure-access-waits';
@@ -64,6 +64,10 @@ import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
 export interface ChatSteerInternalOptions {
   kind?: RuntimeSteerEvent['kind'];
   contextSummary?: string;
+  /** Already in the runtime's inbox: only save and show it. */
+  acceptedEvent?: RuntimeSteerEvent;
+  requiresWorkerResponse?: boolean;
+  responseMode?: RuntimeSteerEvent['responseMode'];
   channel?: 'web' | 'mobile' | 'system';
   channelLabel?: string;
   workflowLabel?: string;
@@ -115,7 +119,7 @@ export function applyChatSteer(
     if (!activeRuntime?.id) {
       return { status: 409, body: { ok: false, success: false, error: 'No active steerable chat turn for this session.' } };
     }
-    const steer = addPendingRuntimeSteer(activeRuntime.id, {
+    const steer: ReturnType<typeof addPendingRuntimeSteer> = internal.acceptedEvent ? { ok: true, event: internal.acceptedEvent } : addPendingRuntimeSteer(activeRuntime.id, {
       ...(internal.pinRecipient ? { recipientRuntimeId: activeRuntime.id } : {}),
       sessionId,
       message,
@@ -125,6 +129,8 @@ export function applyChatSteer(
       attachmentPreviews: steerAttachmentPreviews,
       ...(internal.kind ? { kind: internal.kind } : {}),
       ...(internal.contextSummary ? { contextSummary: internal.contextSummary } : {}),
+      ...(internal.requiresWorkerResponse ? { requiresWorkerResponse: true } : {}),
+      ...(internal.responseMode ? { responseMode: internal.responseMode } : {}),
     });
     if (!steer.ok || !steer.event) {
       return { status: 409, body: { ok: false, success: false, error: steer.error || 'Could not queue steer event.' } };
@@ -238,7 +244,11 @@ export function applyChatSteer(
       workflowStreamId: durableSteer?.workflowStreamId,
       timestamp: durableSteer?.timestamp,
       clientSteerId: clientSteerId || undefined,
-      displayMessage: String(durableSteer?.content || '').slice(0, 500),
+      channel: durableSteer?.channel,
+      channelLabel: durableSteer?.channelLabel,
+      workflowLabel: durableSteer?.workflowLabel,
+      // This is the row other devices render, so it must match the saved text.
+      displayMessage: String(durableSteer?.content || ''),
       message: message.slice(0, 500),
       attachments: steerAttachments,
       attachmentPreviews: steerAttachmentPreviews,
@@ -279,12 +289,14 @@ router.post('/api/bg-tasks/:id/turn/steer', async (req, res) => {
     res.status(409).json({ success: false, error: 'Turn changed.' }); return;
   }
   const status = await steerPlannedRun(id, clientSteerId, message, run => {
+    if (run.backgroundAgent) return backgroundStatus(run.backgroundAgent.id)?.state === 'in_progress';
     const stream = deps.getMainChatStream(run.sessionId);
     if (!stream?.active || stream.runtimeId !== id || !stream.streamId || stream.blockingWaits?.length) return false;
     const session = getSession(run.sessionId);
     const rows = linkedTurnMessages(run, session.id, session.history);
     return !!rows && rows[0].taskTurnStreamId === stream.streamId && rows[rows.length - 1].role === 'user';
-  }, run => applyChatSteer({ sessionId: run.sessionId, expectedRuntimeId: id, message, source: 'task_activity' },
+  }, run => run.backgroundAgent ? backgroundSteer(run.backgroundAgent.id, message, { source: 'web_background_agent_chat' }).queued
+    : applyChatSteer({ sessionId: run.sessionId, expectedRuntimeId: id, message, source: 'task_activity' },
     deps.getMainChatStream, { localRuntimeOnly: true, notifyWaiters: false, pinRecipient: true }).status === 200).catch(() => 503);
   res.status(status).json(status === 200 ? { success: true } : { success: false, error: 'Delivery not confirmed. Check Activity before sending again.' });
 });

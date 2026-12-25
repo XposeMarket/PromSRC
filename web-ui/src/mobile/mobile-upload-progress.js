@@ -53,6 +53,13 @@ const KEEP_MS = 24 * 60 * 60 * 1000;
 const MAX_RESUMES = 10;
 const RESUMES_KEY = 'pm.mobile.upload-resumes:';
 const held = new Map();
+// Sends another open copy of the app took over from this one, by their upload ids.
+const lost = new Map();
+const idsOf = (files) => files.map((file) => file?.uploadId || '').join();
+function lose(key, entry) {
+  lost.set(key, entry.ids);
+  if (held.get(key) === entry) held.delete(key);
+}
 const sendKey = (gatewayId, sessionId) => JSON.stringify([gatewayId, sessionId]);
 
 function savedSends(mode, act) {
@@ -101,10 +108,15 @@ async function claimWithoutLocks(key) {
     return false;
   }
   // False once another copy took over while this one was suspended; a storage error is not that.
-  const renew = () => update((claim, store) => claim?.owner === owner && write(store)).catch(() => true);
+  // `also` is written in the same transaction, only while this copy owns the send.
+  const renew = (also) => update((claim, store) => {
+    if (claim?.owner !== owner) return false;
+    also?.(store);
+    return write(store);
+  }).catch(() => true);
   const timer = setInterval(async () => {
     if (await renew() || held.get(key) !== entry) return;
-    held.delete(key);
+    lose(key, entry);
     clearInterval(timer);
     active.get(JSON.parse(key)[1])?.controller.abort();
   }, CLAIM_MS / 3);
@@ -120,10 +132,11 @@ async function claimWithoutLocks(key) {
 }
 
 /** False when another copy of the app took this chat's unfinished send over. */
-async function stillOwned(sessionId) {
+async function stillOwned(sessionId, files) {
+  for (const [key, ids] of lost) if (JSON.parse(key)[1] === sessionId && ids === idsOf(files)) return false;
   for (const [key, owner] of held) {
     if (JSON.parse(key)[1] !== sessionId || !owner.renew || await owner.renew()) continue;
-    if (held.get(key) === owner) held.delete(key);
+    lose(key, owner);
     void owner.release();
     return false;
   }
@@ -149,16 +162,30 @@ export async function rememberUploadSend({ gatewayId, sessionId, message, files,
   const key = sendKey(gatewayId, sessionId);
   if (held.get(key)?.saved || !await hold(key)) return;
   const send = { message, options, clientRequestId, at: Date.now(), files: files.map((f) => ({ ...f })) };
+  held.get(key).ids = idsOf(files);
   // Copying a large video takes a moment; the upload does not wait for it.
   held.get(key).saved = saved ? Promise.resolve(true)
     : savedSends('readwrite', (store) => { store.delete(queueKey(key)); return store.put(send, key); }).then(() => true, () => false);
 }
 
 const queueKey = (key) => `queue:${key}`;
-/** Keep the gateway queue id with a saved send before posting it, so a crash after the gateway answers cannot queue it twice. */
-export async function noteUploadQueueId(gatewayId, sessionId, queueId) {
+/**
+ * Keep the gateway queue id with a saved send before posting it, so a crash after the gateway answers
+ * cannot queue it twice. False when another copy of the app owns the send now: do not post it.
+ */
+export async function noteUploadQueueId(gatewayId, sessionId, queueId, files) {
   const key = sendKey(gatewayId, sessionId);
-  if (await held.get(key)?.saved) await savedSends('readwrite', (store) => store.put(queueId, queueKey(key)));
+  const owner = held.get(key);
+  const note = await owner?.saved ? (store) => store.put(queueId, queueKey(key)) : undefined;
+  if (lost.has(key) && lost.get(key) === idsOf(files)) return false;
+  if (!owner?.renew) {
+    if (note) await savedSends('readwrite', note);
+    return true;
+  }
+  if (await owner.renew(note)) return true;
+  lose(key, owner);
+  void owner.release();
+  return false;
 }
 
 async function dropSaved(key) {
@@ -260,7 +287,7 @@ export function attachUploadRecovery({ page, gatewayId, sessionId, thread, send,
       const rows = thread();
       const stale = saved.clientRequestId ? rows.findIndex((turn) => turn?.role === 'user' && turn._clientRequestId === saved.clientRequestId) : -1;
       if (stale >= 0) rows.splice(stale, 1);
-      return send(saved.message, { ...saved.options, attachments: saved.files, resumedUpload: true, clientRequestId: saved.clientRequestId });
+      return send(saved.message, { ...saved.options, attachments: saved.files, resumedUpload: true, clientRequestId: saved.clientRequestId, queueId: saved.queueId });
     }, async (saved) => {
       if (saved.queueId) {
         const queue = await uploadFetchFor(gateway)(`/api/chat/mobile-queue?sessionId=${encodeURIComponent(sid)}&receiptId=${encodeURIComponent(saved.queueId)}`);
@@ -325,7 +352,7 @@ export function createMobileUploads({ send, isShown, setStatus, pin, fetch }) {
           else globalThis.__pmMobileShowUpload?.(sessionId, entry.text);
         },
       });
-      return await stillOwned(sessionId) ? { results, stopped: false } : { results: [], stopped: true };
+      return await stillOwned(sessionId, files) ? { results, stopped: false } : { results: [], stopped: true };
     } catch (error) {
       if (!options.controller.signal.aborted) throw error;
       return { results: [], stopped: true };

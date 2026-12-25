@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -11,7 +11,7 @@ async function importSource(relativePath) {
 
 // Exercise the actual persistence ladder with a controllable clock and quota.
 {
-  const source = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+  const source = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
   const ladder = source.slice(source.indexOf('let lastSavedChatSessions ='), source.indexOf('function isSessionTitleCommandMessage'));
   let now = 1, attempts = 0, saved;
   const flush = new Function('window', 'localStorage', 'Date', 'console', 'createSessionPersistenceScheduler', 'sanitizeChatSessionsForStorage', 'releaseBackgroundAgentWorkQuota', 'CHAT_SESSIONS_KEY', ladder + '\nreturn saveChatSessions;')(
@@ -32,8 +32,8 @@ const pairs = [
 
 for (const [sourcePath, generatedPath] of pairs) {
   assert.equal(
-    fs.readFileSync(path.join(root, sourcePath), 'utf8').replace(/\r\n/g, '\n'),
-    fs.readFileSync(path.join(root, generatedPath), 'utf8').replace(/\r\n/g, '\n'),
+    readPageSource(path.join(root, sourcePath)).replace(/\r\n/g, '\n'),
+    readPageSource(path.join(root, generatedPath)).replace(/\r\n/g, '\n'),
     `${sourcePath} must match its public mirror`,
   );
 }
@@ -252,7 +252,7 @@ for (const [wrapper, target] of [
   ['web-ui/src/chat-slash-commands.js', './features/chat/core/slash-commands.js'],
   ['web-ui/src/background-agent-work.js', './features/chat/core/background-agent-work.js'],
 ]) {
-  const content = fs.readFileSync(path.join(root, wrapper), 'utf8');
+  const content = readPageSource(path.join(root, wrapper));
   assert.match(content, new RegExp(target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 }
 

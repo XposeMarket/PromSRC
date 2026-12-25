@@ -17,15 +17,16 @@ import {
 } from './lifecycle';
 import { markDevSourceEditContinuationComplete, type DevSourceEditContinuation } from './dev-source-approvals';
 import { markCoordinatedDevApplyBatch } from './dev-edit-coordinator';
-import { scheduleQueuedRestartContinuations, type ContinuationDeps } from './runtime/gateway-restart-queue';
-import { createMainChatTimer, listMainChatTimers } from './timers/timer-store';
+import { restartFollowUpCovers, scheduleQueuedRestartContinuations, type ContinuationDeps } from './runtime/gateway-restart-queue';
+import { listMainChatTimers } from './timers/timer-store';
+import { createMainChatTimer } from './timers/timer-create';
 
 /** Timer-store adapter for queued-restart wake-ups (idempotent by restartQueueKey). */
 export function queuedRestartContinuationDeps(): ContinuationDeps {
   return {
     createTimer: (input) => createMainChatTimer(input),
     hasTimer: (key, sessionId) => listMainChatTimers({ sessionId, includeDone: true })
-      .some((timer) => timer.origin?.restartQueueKey === key),
+      .some((timer) => restartFollowUpCovers(timer.origin?.restartQueueKey, key)),
     // A queued app relaunch preempted by a gateway-only restart stays queued.
     restartStillNeeded: (pending) => !isGatewayHandoffDraining() && queuedAppRelaunchStillPending(pending),
   };

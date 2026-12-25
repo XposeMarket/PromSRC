@@ -408,6 +408,63 @@ try {
   assert.equal(persistentFlags?.supervisionOwnerSessionId, 'owner_persistent');
   assert.equal(ownerChatCalls, 0);
 
+  // A persistent supervisor that decides `wait` parks in supervision_wait.
+  // tick() must return while it is parked, and a later tick must observe the
+  // target and wake it instead of letting every wait time out.
+  makeSession('owner_parked', 'Parked owner');
+  makeSession('target_parked', 'Parked target');
+  const parked = supervisionApi.createThreadSupervision({
+    ownerSessionId: 'owner_parked', targetSessionId: 'target_parked',
+    objective: 'Wait for the revision.', minReviewIntervalMs: 1,
+  });
+  addAssistant('target_parked', 'First pass finished; the revision is still in progress.');
+  let parkedTurns = 0;
+  let parkedWake: any = null;
+  let parkedSecondEventId = '';
+  let parkedDone!: () => void;
+  const parkedLoop = new Promise<void>((resolve) => { parkedDone = resolve; });
+  const parkedController = new controllerApi.ActiveThreadSupervisionController({
+    persistentSupervisorLoop: true,
+    pollIntervalMs: 60_000,
+    runInteractiveTurn: async (...args: any[]) => {
+      // The store also holds earlier cases; only drive this supervision.
+      if (String(args[1] || '') !== `prom_supervision_${parked.id}`) return { type: 'execute', text: '' };
+      parkedTurns += 1;
+      const current = supervisionApi.getThreadSupervision(parked.id)!;
+      const reviewEventId = current.leasedEventId!;
+      supervisionApi.resolveThreadSupervisionReview({
+        ownerSessionId: 'owner_parked', supervisionId: parked.id, reviewEventId,
+        decision: 'wait', progressMade: false, reason: 'The revision is not done yet.', evidence: [],
+      });
+      parkedWake = await supervisionApi.waitForThreadSupervisionUpdate({
+        ownerSessionId: 'owner_parked', supervisionId: parked.id, afterEventId: reviewEventId, timeoutMs: 1_000,
+      });
+      // Production supervision_wait leases the new event; end without deciding it.
+      parkedSecondEventId = String(parkedWake?.supervision?.pendingEvent?.id || '');
+      assert.ok(supervisionApi.leaseThreadSupervisionReview({
+        ownerSessionId: 'owner_parked', supervisionId: parked.id, eventId: parkedSecondEventId,
+      }));
+      parkedDone();
+      return { type: 'execute', text: '' };
+    },
+  });
+  await parkedController.tick();
+  assert.equal(parkedWake, null, 'tick must return while the persistent supervisor is parked');
+  addAssistant('target_parked', 'Revision landed and the focused regression passes.');
+  await parkedController.tick();
+  await parkedLoop;
+  // The earlier null assertion narrows the type; the closure reassigns it.
+  assert.equal((parkedWake as any)?.ready, true, 'a later tick must observe the target and wake the parked supervisor');
+  assert.equal(parkedTurns, 1, 'a parked supervisor must not be started twice');
+  await new Promise((resolve) => setImmediate(resolve));
+  const parkedAfter = supervisionApi.getThreadSupervision(parked.id)!;
+  assert.ok(parkedSecondEventId, 'the wake must carry the newer target event');
+  assert.equal(parkedAfter.reviewInFlight, false, 'an undecided later lease must not stay stuck in flight');
+  assert.equal(parkedAfter.leasedEventId, undefined);
+  assert.equal(parkedAfter.pendingReview, true);
+  assert.equal(parkedAfter.pendingEvent?.id, parkedSecondEventId, 'only the open later lease is requeued, not the decided event');
+  supervisionApi.updateThreadSupervision(parked.id, { status: 'cancelled', pendingReview: false, reviewInFlight: false });
+
   // When the owner has an active Voice Agent, the managed-thread event must
   // re-enter AVAS and must never fall through to the owner chat Worker.
   makeSession('owner_voice', 'Voice owner');

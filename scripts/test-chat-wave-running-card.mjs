@@ -1,7 +1,8 @@
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+﻿import assert from 'node:assert/strict';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { readPageModuleWithHooks } from './lib/page-source.cjs';
 
 const root = path.resolve('web-ui'), origin = 'http://chat-wave.test';
 const out = process.env.WAVE_SHOTS;
@@ -21,7 +22,7 @@ try {
     })[p] || {} });
     const f = path.resolve(root, '.' + (p === '/' ? '/index.html' : p.replace(/^\/static\/assets\//, '/src/assets/')));
     if (!f.startsWith(root + path.sep) || !existsSync(f)) return route.fulfill({ status: 404, body: '' });
-    if (p === '/src/pages/ChatPage.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(f, 'utf8') + '\nwindow.waveTestRender = renderChatMessages;' });
+    if (/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(p)) return route.fulfill({ contentType: 'text/javascript', body: readPageModuleWithHooks(f, { waveFixture: ['renderChatMessages'] }) });
     return route.fulfill({ path: f });
   });
   await page.goto(origin + '/?desktop=1');
@@ -38,14 +39,14 @@ try {
   await page.evaluate(async glance => {
     const { loadNewChatGlance } = await import('/src/chat/new-chat-glance.js');
     await loadNewChatGlance(async () => ({running: [...glance.running, {provider: 'openai', title: 'Compare results'}]}), {force: true});
-    window.waveTestRender();
+    window.waveFixture.renderChatMessages();
   }, glance);
   assert.equal(await row.locator('.pm-glance-av').count(), 2); assert.equal(await gap(), 8);
   await page.evaluate(() => {
     const id = 'wave-preview';
     const topics = ['Welcome screen', 'Provider logos', 'Running tasks', 'Message previews', 'Keyboard focus', 'Theme colors', 'Reading position', 'Navigation', 'Reduced motion', 'Spacing', 'Desktop layout', 'Final checks'];
     const messages = topics.flatMap((topic,i) => [{role:'user',content:topic,ts:1e12+i*2000},{role:'assistant',content:`Review ${topic.toLowerCase()} on the desktop layout.`,ts:1e12+i*2000+1000}]);
-    window.chatSessions = [{id, title:'Desktop polish', messages, processLog:[]}]; window.activeChatSessionId = id; window.chatHistory = messages; window.waveTestRender();
+    window.chatSessions = [{id, title:'Desktop polish', messages, processLog:[]}]; window.activeChatSessionId = id; window.chatHistory = messages; window.waveFixture.renderChatMessages();
   });
   const rail = page.locator('.chat-message-navigator'), bars = rail.locator('button');
   await rail.waitFor();

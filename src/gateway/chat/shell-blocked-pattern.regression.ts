@@ -11,6 +11,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import { commandContainsBlockedPattern } from '../agents-runtime/tool-call-support';
 
 let failures = 0;
 function check(name: string, fn: () => void): void {
@@ -23,33 +24,13 @@ function check(name: string, fn: () => void): void {
   }
 }
 
-/** Mirror of the shipped matcher, verified against source below. */
-function commandContainsBlockedPattern(command: string, blockedPatterns: string[] | undefined): string | null {
-  const cmd = String(command || '').toLowerCase();
-  const boundary = '(?:^|[\\s;&|()])';
-  const endBoundary = '(?:$|[\\s;&|()])';
-  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const rawBlocked of blockedPatterns || []) {
-    const blocked = String(rawBlocked || '').trim().toLowerCase();
-    if (!blocked) continue;
-    const parts = blocked.split(/\s+/).filter(Boolean);
-    if (!parts.length) continue;
-    const sequence = parts.map(escape).join('(?:[\\s]+[^\\s;&|()]+){0,3}?[\\s]+');
-    const pattern = parts.length === 1
-      ? `${boundary}${sequence}${endBoundary}`
-      : `${boundary}${sequence}`;
-    if (new RegExp(pattern, 'i').test(cmd)) return blocked;
-  }
-  return null;
-}
-
 const repoRoot = process.cwd();
 const helpersSource = fs.readFileSync(
   path.join(repoRoot, 'src', 'gateway', 'chat', 'chat-helpers.ts'),
   'utf-8',
 );
-const executorSource = fs.readFileSync(
-  path.join(repoRoot, 'src', 'gateway', 'agents-runtime', 'subagent-executor.ts'),
+const matcherSource = fs.readFileSync(
+  path.join(repoRoot, 'src', 'gateway', 'agents-runtime', 'tool-call-support.ts'),
   'utf-8',
 );
 
@@ -66,7 +47,7 @@ check('pattern list contains no bare vocabulary words', () => {
 
 check('matcher no longer strips whitespace from patterns', () => {
   assert.ok(
-    !/const token = blocked\.replace\(\/\\s\+\/g, ''\)/.test(executorSource),
+    !/const token = blocked\.replace\(\/\\s\+\/g, ''\)/.test(matcherSource),
     'whitespace-stripping made multi-token patterns unmatchable',
   );
 });

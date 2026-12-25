@@ -47,9 +47,14 @@
 
 `memory(action:"write")` takes `file`, `category`, and `content`; it appends a dated bullet to a category heading in the selected Markdown file. `update` replaces an exact category bullet, `read` reads a selected file, and `search`/`recall` use retrieval rather than full-file dumping. `file` names are `user`, `soul`, or `memory` and map to `USER.md`, `SOUL.md`, `MEMORY.md`. Use `memory_browse(file)` for category context before adding a bullet when unsure.
 
-- **USER**: durable facts about Raul, preferences, roles, projects, identity and recurring expectations.
+`write` and `update` never remove or edit another fact. The result lists up to three similar entries by id, and the caller decides whether to delete one. `update` and `delete` move the old text to `memory-archive/<FILE>.archive.md`, which is never injected or searched. `restore` without an `id` lists archived facts (optional `query`), and with an `id` brings one back with its original date and category; entries archived before categories were recorded need `category`. `delete` with `permanent:true` and an `id` also erases the archived copies, but not mentions in chats, notes or backups. Quarantined text is never listed or restored. The unattended learner is stricter: it does not add a fact that may contradict an existing one.
+
+The routing rule has one source, `MEMORY_ROUTING_GUIDE` in `src/gateway/memory/memory-routing.ts`. `src/config/soul.md` carries the same text and `memory-routing.regression.ts` fails if they differ. `memory(action:"write")` requires `file` in the main chat. A main-chat write to USER.md or SOUL.md also returns advice, and never moves or blocks anything: the project's AGENTS.md, CLAUDE.md or notes path when the chat belongs to a project, and a cleanup note when the file is over 16,000 characters.
+
+- **USER**: who the user is, plus preferences and standing rules for most chats. Loaded in full into every main chat, so no project rules, status, history or runbooks.
+- **AGENTS.md in a project's folder**: lasting rules for working in that folder. Loaded in chats of a project linked to it, cut at 6,000 characters per file, and read by other coding agents. Create it only when there is a lasting rule and no AGENTS.md or CLAUDE.md.
 - **SOUL**: stable persona/voice/operating principles and user-specific operating rules.
-- **MEMORY**: decisions, prior outcomes, runbooks, operational corrections and history that will matter later.
+- **MEMORY**: decisions, prior outcomes, environment facts and lessons that will matter later. Only entries matching the topic are recalled.
 - **BUSINESS**: company/entity facts and product/project context. Enable `business_context_mode` only while the session actively needs automatic `[BUSINESS]` injection; disable afterward if it should not remain live.
 - **Entity files**: company-level facts stay in BUSINESS; specific clients, people, vendors, social accounts and project entities live under `entities/`, per the workspace routing convention.
 - **Project `CONTEXT.md`**: working knowledge scoped to a project, refreshed from related sessions; don't move it to global MEMORY unless it is truly broadly useful.
@@ -204,7 +209,8 @@ Learning analytics are not a memory authority: `turn-recorder.ts` records learni
 
 When a new fact or work update arrives, classify it before choosing a tool:
 
-1. **Is it a fact about Raul or a recurring personal preference?** Add/update a user-profile bullet in `USER.md` under a specific category.
+0. **Does it only matter in one project?** Put a lasting rule in that folder's `AGENTS.md` and decisions or status in the project notes, never in `USER.md`.
+1. **Is it about the user, or a preference that applies in most chats?** Add/update a user-profile bullet in `USER.md` under a specific category.
 2. **Is it an assistant behavioral rule or long-lived exception?** Put it in `SOUL.md` (operating voice/rule), or in `MEMORY.md` when it is a historical decision/runbook correction. Preserve scope: user preference does not become a product invariant.
 3. **Is it about company structure, products, or an entity?** Use `BUSINESS.md` for generic company truths; entity/business tool for client/person/vendor/social-account specifics; project workspace for client/project execution knowledge.
 4. **Will it be obsolete when the current task ends?** Write an `info` or `open` intraday note with a concise `thread` key and optional `task_id`; use a durable memory file only if the lesson or decision will matter across future work.

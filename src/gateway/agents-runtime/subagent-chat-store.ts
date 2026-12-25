@@ -39,7 +39,7 @@ const MAX_MESSAGES_PER_AGENT = 500;
 export const AGENT_CHAT_TRACE_STORAGE_VERSION = 1;
 const TRACE_FIELDS = ['processEntries', 'liveTraceEntries'] as const;
 
-function sanitizeAgentId(agentId: string): string {
+export function sanitizeSubagentChatId(agentId: string): string {
   return String(agentId || '').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 120) || 'agent';
 }
 
@@ -52,7 +52,7 @@ function legacyChatDir(): string {
 }
 
 function chatPath(agentId: string, dir = chatDir()): string {
-  return path.join(dir, `${sanitizeAgentId(agentId)}.json`);
+  return path.join(dir, `${sanitizeSubagentChatId(agentId)}.json`);
 }
 
 /** The agent's chat files (primary, then the legacy workspace copy when distinct). Read-only path resolution. */
@@ -196,7 +196,7 @@ function writeChatFileSafely(agentId: string, messages: SubagentChatMessage[], s
   try {
     writeChatFile(agentId, messages, state);
   } catch (err: any) {
-    console.warn(`[agent-chat] write skipped for ${sanitizeAgentId(agentId)} (original kept): ${err?.message || err}`);
+    console.warn(`[agent-chat] write skipped for ${sanitizeSubagentChatId(agentId)} (original kept): ${err?.message || err}`);
   }
 }
 

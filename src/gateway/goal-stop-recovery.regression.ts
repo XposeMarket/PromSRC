@@ -20,13 +20,15 @@ process.env.PROMETHEUS_WORKSPACE_DIR = dir;
 const sessionId = `goal-stop-${Date.now()}`;
 try {
   const { getConfig } = await import('../config/config');
+  // require(): tsx import() can give this file and the gateway separate registry instances.
   // session before main-chat-goals: the two import each other, and loading
   // main-chat-goals first leaves it with an unfinished session binding.
-  const { getMainChatGoal, updateMainChatGoal, flushSession, getSessionStorageDirectory } = await import('./session');
-  const { handleMainChatGoalCommand, finalizeMainChatGoalCrashRecovery, canAutomaticallyResumeMainChatGoal } = await import('./main-chat-goals');
-  const { registerLiveRuntime, finishLiveRuntime } = await import('./live-runtime-registry');
-  const { MainChatTimerRunner } = await import('./timers/timer-runner');
-  const { createMainChatTimer, listMainChatTimers, updateMainChatTimer } = await import('./timers/timer-store');
+  const { getMainChatGoal, updateMainChatGoal, flushSession, getSessionStorageDirectory, addMessage, listMainChatGoalRecords } = require('./session') as typeof import('./session');
+  const { handleMainChatGoalCommand, finalizeMainChatGoalCrashRecovery, canAutomaticallyResumeMainChatGoal, recordActiveMainChatGoalsInterruptedForRestart } = require('./main-chat-goals') as typeof import('./main-chat-goals');
+  const { registerLiveRuntime, finishLiveRuntime, upsertRemoteLiveRuntime, dropRemoteLiveRuntimesForHost } = require('./live-runtime-registry') as typeof import('./live-runtime-registry');
+  const { MainChatTimerRunner } = require('./timers/timer-runner') as typeof import('./timers/timer-runner');
+  const { listMainChatTimers, updateMainChatTimer } = require('./timers/timer-store') as typeof import('./timers/timer-store');
+  const { createMainChatTimer } = require('./timers/timer-create') as typeof import('./timers/timer-create');
   // Isolation guard, checked BEFORE the first goal/session write: the store
   // session.ts captured at import must be exactly <temp config dir>/sessions.
   // Exact comparison (not startsWith) so a sibling like <tmp>-other fails, and
@@ -71,6 +73,16 @@ try {
   await (runner as any).fireTimer(newTimer);
   assert.equal(fired, 2, 'Explicit resume permits new continuation timer');
   flushSession(sessionId);
+
+  // A restart leaves a goal alone while its turn still runs on a previous gateway.
+  addMessage(sessionId, { role: 'user', content: 'Verify the pending changes', timestamp: Date.now() } as any);
+  flushSession(sessionId);
+  assert.ok(listMainChatGoalRecords({ includeHistory: false }).some((goal) => goal.sessionId === sessionId && goal.status === 'active'));
+  upsertRemoteLiveRuntime(4242, { id: 'rt_goal', kind: 'main_chat_goal', label: 'Goal', sessionId, startedAt: 1, status: 'running' });
+  assert.deepEqual(recordActiveMainChatGoalsInterruptedForRestart(), []);
+  assert.equal(getMainChatGoal(sessionId)?.status, 'active');
+  dropRemoteLiveRuntimesForHost(4242);
+  assert.deepEqual(recordActiveMainChatGoalsInterruptedForRestart(), [sessionId], 'an unhosted active goal is still checkpointed');
 
   // Post-flush: the session file landed in the isolated store, and the store did not move.
   assert.equal(path.resolve(getSessionStorageDirectory()), sessionDir, 'session dir changed during the test');
