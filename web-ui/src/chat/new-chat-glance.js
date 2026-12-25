@@ -162,4 +162,3 @@ export function glanceTarget(event) {
   return row ? String(row.getAttribute('data-glance-open') || '') : '';
 }
 
-// timing probe
