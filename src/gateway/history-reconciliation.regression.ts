@@ -187,6 +187,14 @@ console.log('history reconciliation desktop snapshot regression passed');
   assert.equal(count(row(holed, { workEndedAt: 4_000 })), 3, 'another part of the turn is kept');
   assert.equal(count(row(holed, { workflowPart: 'before_interruption', messageId: 'steer:before' })), 3, 'a steer segment is kept');
   assert.equal(count(row(`${holed} And something the answer never said, kept as its own reply.`)), 3, 'different text is kept');
+  const rows = (saved: string, copy: string) => mergeHistoryWithExistingMessageMetadata([prompt, row(saved, bound), row(copy)], [prompt], { preserveAllExisting: true }).length;
+  const [a, b] = ['A', 'B'].map((letter) => letter.repeat(200));
+  assert.equal(rows(answer, `${answer.slice(0, 500)}\n\n---\n\n${answer.slice(500, 900)}${answer.slice(1300, 2000)}`), 2, 'the stream keeps divider lines the saved answer drops');
+  assert.equal(rows(`${a}BBB!`, `${a}!`), 3, 'a short leftover is not proof');
+  assert.equal(rows(`${'A'.repeat(32)}Z${'A'.repeat(40)}C${b}`, `${'A'.repeat(40)}${b}`), 2, 'a repeated passage is matched where it fits');
+  for (const note of ['[Stopped by user]', 'Restart Context Packet', '[Interrupted by gateway restart]']) {
+    assert.equal(rows(`${note}\n${answer}`, `${note}\n${holed}`), 3, `${note} rows are kept`);
+  }
   console.log('history reconciliation damaged-copy regression passed');
 }
 

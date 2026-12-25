@@ -99,9 +99,9 @@ function sameRenderSignature(current, next) {
 }
 
 function restoreScroll(root, scroller, snapshot, followBottom) {
-  if (!scroller || !snapshot) return;
+  if (!scroller || !snapshot || readerScroll(scroller).active()) return;
   if (followBottom || snapshot.nearBottom) {
-    if (!readerScroll(scroller).active()) scroller.scrollTop = scroller.scrollHeight;
+    scroller.scrollTop = scroller.scrollHeight;
     return;
   }
   const anchor = snapshot.anchorKey

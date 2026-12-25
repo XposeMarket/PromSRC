@@ -265,6 +265,8 @@ function patchStreamingAnswerText(content, nextContent) {
     patchStreamingBlocks(currentText, nextText);
     // The answer is settled; a structural pass over the bubble must not redo it.
     nextText.replaceChildren(...Array.from(currentText.childNodes, (node) => node.cloneNode(true)));
+    // Error pills and save rows stay with the mounted answer; copies would show twice.
+    nextText.querySelectorAll('[data-visual-adornment]').forEach((node) => node.remove());
   }
   return true;
 }
