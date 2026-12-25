@@ -294,7 +294,6 @@ scripts/test-*: **260**, src/**/*.regression.ts: **292**. Grep this list for the
 - `src/gateway/agents-runtime/agent-team-wrapper-params.regression.ts`
 - `src/gateway/agents-runtime/capabilities/memory-wrapper.regression.ts`
 - `src/gateway/agents-runtime/capabilities/web-fetch-batch.regression.ts`
-- `src/gateway/agents-runtime/native-file-tool-bypass.regression.ts`
 - `src/gateway/agents-runtime/teams-gauntlet-fixes.regression.ts`
 - `src/gateway/agents-runtime/workspace-append.regression.ts`
 - `src/gateway/audit/audit-ops.regression.ts`
