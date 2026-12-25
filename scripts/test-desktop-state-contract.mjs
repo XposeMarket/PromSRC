@@ -119,6 +119,8 @@ async function runWithApproval({ steps = sequenceSteps.slice(0, 2), whileOpen, p
     const approved = await decided;
     approvals.broadcastWS({ type: approved ? 'approval_approved' : 'approval_denied', approvalId: 'a1' });
     approvals.dispose();
+    assert.match(step.guardTarget(`${'neutral | '.repeat(300)}Place order`.slice(0, 2000)), /needs approval/, 'cut-off labels are never trusted');
+    assert.equal(step.guardTarget('Next'), undefined);
     const refusal = approved ? await step.beforeInput() : 'Tool approval denied';
     if (refusal) return { result: `ERROR: ${refusal}`, error: true };
     inputs.push(args.action);

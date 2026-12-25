@@ -585,6 +585,8 @@ export async function runDesktopWindowSequence(args: Fields,
       }
       const needsApproval = `step ${completed + 1} needs approval, call it on its own`;
       const guardTarget = (intent: string) => {
+        // buildUiActionIntent cuts at 2000 characters, so a longer label may hide what the control does.
+        if (intent.length >= 2000) return needsApproval;
         // The risk taxonomy recognizes window clicks, not the semantic handler alias.
         const risk = classifyFinalActionTarget({ surface: 'desktop', toolName: semantic ? 'desktop_window_click' : normalized?.name || 'desktop_wait_for_change', intent });
         return risk.level === 'handoff' ? 'manual handoff required' : risk.level === 'ordinary' ? undefined : needsApproval;
