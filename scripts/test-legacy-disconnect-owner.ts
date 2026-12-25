@@ -13,7 +13,9 @@ const check = (name: string, ok: boolean) => {
 };
 
 const conn = read('src/gateway/routes/connections.router.ts');
-check('legacy disconnect route requires protected owner', /router\.post\('\/api\/connections\/disconnect',\s*requireProtectedOwner,/.test(conn));
+// The gate lets a paired phone through only for plugins it can itself connect (#873); everyone else needs owner
+// proof. plugin-setup-access.regression.ts drives that gate over HTTP.
+check('legacy disconnect route is gated before its handler', /router\.post\('\/api\/connections\/disconnect',\s*\(req: any, res: any, next: \(\) => void\) => requirePluginDisconnect\(req, res, next, undefined, pairedLegacyDisconnectAllowed\(String\(req\.body\?\.id \|\| ''\)\)\),/.test(conn));
 
 const xStart = conn.indexOf("if (id === 'x')");
 const tombstoneAt = conn.indexOf("setPluginCredentialState(getConfig().getConfigDir(), 'x', true, 'disconnect')", xStart);
