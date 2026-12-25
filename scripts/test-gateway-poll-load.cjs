@@ -57,6 +57,42 @@ async function main() {
   session.lastActiveAt++;
   assert.equal((await get()).rawToolResultTokens, 228 * 2500 + 2);
   assert.equal((await get('llama')).rawToolResultTokens, 228 * Math.ceil(text.length / 3.4) + 2);
+  // Results that have been on disk a while are never touched again.
+  for (let i = 1; i < 229; i++) fs.utimesSync(path.join(raw, String(i)), new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+  await meter.estimateToolObservationRawTokens('long_thread', { tokenizer: 'heuristic' });
+  const stat = fs.promises.stat;
+  let stats = 0;
+  fs.promises.stat = (file, ...args) => { if (path.dirname(String(file)) === raw) stats++; return stat(file, ...args); };
+  try { assert.equal((await meter.estimateToolObservationRawTokens('long_thread', { tokenizer: 'heuristic' })).tokens, 228 * 2500 + 2); }
+  finally { fs.promises.stat = stat; }
+  assert.equal(stats, 2, 'only the new result and the subdirectory are checked again');
+
+  // Usage totals: a repeat poll parses nothing, a new row adds only itself.
+  const usageRow = (n, extra = {}) => JSON.stringify({ sessionId: 'long_thread', timestamp: new Date().toISOString(), source: 'provider', callType: 'chat', agentId: 'main', inputTokens: n, totalTokens: n, estimatedProviderInputTokens: n, ...extra }) + '\n';
+  const ledger = path.join(root, 'model-usage.jsonl');
+  fs.writeFileSync(ledger, usageRow(1) + usageRow(2));
+  const before = await meter.aggregateSessionModelUsage('long_thread');
+  assert.deepEqual([before.calls, before.totalTokens, before.lastContextCall.inputTokens], [2, 3, 2]);
+  const parse = JSON.parse;
+  let parsed = 0;
+  JSON.parse = (...args) => { if (String(args[0]).includes('long_thread')) parsed++; return parse(...args); };
+  try {
+    assert.deepEqual(await meter.aggregateSessionModelUsage('long_thread'), before);
+    assert.equal(parsed, 0, 'an unchanged thread costs no row reads');
+    fs.appendFileSync(ledger, usageRow(4, { agentId: 'helper' }));
+    const after = await meter.aggregateSessionModelUsage('long_thread');
+    assert.equal(parsed, 2, 'one new row: indexed once, summed once');
+    assert.deepEqual([after.calls, after.totalTokens, after.lastCall.inputTokens, after.lastContextCall.inputTokens], [3, 7, 4, 2]);
+    assert.equal(before.calls, 2, 'an earlier result is not changed later');
+  } finally { JSON.parse = parse; }
+  fs.writeFileSync(ledger, usageRow(9));
+  assert.equal((await meter.aggregateSessionModelUsage('long_thread')).totalTokens, 9, 'a replaced ledger starts over');
+  const kept = usageRow(0, { sessionId: 'other' }).repeat(100);
+  fs.writeFileSync(ledger, kept + usageRow(1));
+  await meter.aggregateSessionModelUsage('long_thread');
+  fs.writeFileSync(ledger, kept + usageRow(9) + usageRow(2));
+  assert.equal((await meter.aggregateSessionModelUsage('long_thread')).totalTokens, 11, 'so does one rewritten past its first rows');
+
   assert.deepEqual(await meter.estimateToolObservationRawTokens('missing', { tokenizer: 'heuristic' }), { files: 0, tokens: 0, bytes: 0 });
 
   const summaries = {};
