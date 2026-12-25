@@ -1,0 +1,103 @@
+'use strict';
+// Preloaded (NODE_OPTIONS=--require) into every node process a check starts. Appends each repository
+// path the process reads, lists or probes, plus each program it starts, to one log per process.
+// passes.mjs turns those logs into the inputs of a recorded pass. It must never change what the check
+// does: every hook calls the original with the original arguments and swallows its own errors.
+const dir = process.env.PROM_OBS_DIR;
+if (dir && !globalThis.__promObserve) {
+  globalThis.__promObserve = true;
+  const fs = require('fs');
+  const path = require('path');
+  const cp = require('child_process');
+  const Module = require('module');
+  const { fileURLToPath } = require('url');
+  const { isMainThread, threadId } = require('worker_threads');
+  const { openSync, writeSync } = fs;
+  const self = __filename;
+  const isNpm = /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/i.test(process.argv[1] || '');
+  let fd = null;
+  const seen = new Set();
+  const log = (kind, value) => {
+    const line = `${kind}\t${value}`;
+    if (seen.has(line)) return;
+    seen.add(line);
+    try {
+      if (fd === null) fd = openSync(path.join(dir, `${process.pid}-${isMainThread ? 0 : threadId}-${Date.now()}.log`), 'a');
+      writeSync(fd, `${line.replace(/[\r\n]/g, ' ')}\n`);
+    } catch { /* passes.mjs refuses to record when the end marker is missing */ }
+  };
+  const abs = (p) => {
+    try {
+      if (typeof p === 'number' || p == null) return '';
+      if (p instanceof URL) return fileURLToPath(p);
+      return path.resolve(Buffer.isBuffer(p) ? p.toString() : String(p));
+    } catch { return ''; }
+  };
+  const note = (kind, p) => {
+    const file = abs(p);
+    // npm reads package.json to find the script; the script text itself is part of the pass key.
+    if (file && !(isNpm && /[\\/]package\.json$/i.test(file))) log(kind, file);
+  };
+  const wrap = (owner, name, kind) => {
+    const original = owner[name];
+    if (typeof original !== 'function') return;
+    const hooked = function (...args) {
+      if (kind === 'R' && (name === 'open' || name === 'openSync') && typeof args[1] === 'string' && /^(w|a)x?$/.test(args[1])) return original.apply(this, args);
+      if (args.length && typeof args[0] !== 'number') note(kind === 'D' && args[1] && args[1].recursive ? 'T' : kind, args[0]);
+      return original.apply(this, args);
+    };
+    Object.defineProperty(hooked, 'name', { value: original.name, configurable: true });
+    Object.defineProperty(hooked, 'length', { value: original.length, configurable: true });
+    for (const key of Reflect.ownKeys(original)) if (!(key in hooked)) try { Object.defineProperty(hooked, key, Object.getOwnPropertyDescriptor(original, key)); } catch { /* keep going */ }
+    try { owner[name] = hooked; } catch { /* frozen: the file stays unobserved, the end marker still tells */ }
+  };
+  for (const [kind, names] of Object.entries({
+    R: ['readFile', 'readFileSync', 'open', 'openSync', 'createReadStream', 'copyFile', 'copyFileSync'],
+    D: ['readdir', 'readdirSync', 'opendir', 'opendirSync'],
+    T: ['cp', 'cpSync'],
+    S: ['existsSync', 'exists', 'stat', 'statSync', 'lstat', 'lstatSync', 'access', 'accessSync'],
+  })) for (const name of names) { wrap(fs, name, kind); if (!/Sync$|^exists|^createRead/.test(name)) wrap(fs.promises, name, kind); }
+  for (const owner of [fs, fs.promises]) for (const name of ['symlink', 'symlinkSync', 'link', 'linkSync']) wrap(owner, name, 'L');
+  Module.syncBuiltinESMExports();
+
+  // Programs. Node children inherit the hooks; a child started with its own env gets them added back.
+  const need = { PROM_OBS_DIR: dir, NODE_OPTIONS: `--require "${self.replace(/\\/g, '/')}"` };
+  const program = (file, args, cwd) => log('X', JSON.stringify([String(file || ''), [].concat(args || []).map((a) => String(a).slice(0, 1500)).slice(0, 40), String(cwd || process.cwd())]));
+  // Node's permission mode refuses to load the hooks: leave that child alone and call it an unobserved program.
+  const locked = (args) => [].concat(args || []).some((a) => /^--(?:experimental-)?permission$/.test(String(a)));
+  const childSpawn = cp.ChildProcess.prototype.spawn;
+  cp.ChildProcess.prototype.spawn = function (options) {
+    try {
+      program(locked(options.args) ? '?permission' : options.file, (options.args || []).slice(1), options.cwd);
+      if (!locked(options.args) && Array.isArray(options.envPairs)) {
+        const at = (key) => options.envPairs.findIndex((pair) => pair.toUpperCase().startsWith(`${key}=`));
+        if (at('PROM_OBS_DIR') < 0) options.envPairs.push(`PROM_OBS_DIR=${dir}`);
+        const i = at('NODE_OPTIONS');
+        if (i < 0) options.envPairs.push(`NODE_OPTIONS=${need.NODE_OPTIONS}`);
+        else if (!options.envPairs[i].includes('observe.cjs')) options.envPairs[i] += ` ${need.NODE_OPTIONS}`;
+      }
+    } catch { log('X', '["?",[],""]'); }
+    return childSpawn.call(this, options);
+  };
+  const withEnv = (options) => {
+    if (!options || !options.env || options.env === process.env) return options;
+    const env = { ...options.env, PROM_OBS_DIR: dir };
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'NODE_OPTIONS') || 'NODE_OPTIONS';
+    if (!String(env[key] || '').includes('observe.cjs')) env[key] = `${env[key] ? `${env[key]} ` : ''}${need.NODE_OPTIONS}`;
+    return { ...options, env };
+  };
+  for (const name of ['spawnSync', 'execFileSync', 'execSync']) {
+    const original = cp[name];
+    cp[name] = function (file, ...rest) {
+      const args = Array.isArray(rest[0]) ? rest[0] : [];
+      const at = Array.isArray(rest[0]) || (name !== 'execSync' && rest.length > 1) ? 1 : 0;
+      try { program(locked(args) ? '?permission' : file, args, rest[at] && rest[at].cwd); if (rest[at] && !locked(args)) rest[at] = withEnv(rest[at]); } catch { log('X', '["?",[],""]'); }
+      return original.call(this, file, ...rest);
+    };
+  }
+  Module.syncBuiltinESMExports();
+
+  // ESM files are read inside node's own loader, out of reach of the fs hooks.
+  try { Module.register(require('url').pathToFileURL(path.join(__dirname, 'observe-esm.mjs')).href, { data: { dir } }); } catch { log('X', '["?esm",[],""]'); }
+  log('P', process.argv.slice(1).join(' ').slice(0, 300));
+}

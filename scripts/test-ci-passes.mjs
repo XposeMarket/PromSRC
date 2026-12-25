@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+// Pass reuse (scripts/ci/passes) must never hide a break. Every case records with the real recorder in a
+// small repository, edits it, and asks whether the command would be skipped.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import yaml from 'js-yaml';
+import { loadPasses, recorder } from './ci/passes/passes.mjs';
+import { loadManifest, runCommand, runSuite, withoutPassed } from './ci/run-regressions.mjs';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const base = fs.mkdtempSync(path.join(os.homedir(), '.prom-ci-passes-')); // not under the temp folder: temp files are never inputs
+const root = path.join(base, 'repo');
+const store = path.join(base, 'passes');
+const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
+const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
+const quiet = { write: () => true };
+const execute = (command) => (env) => runCommand(command, { cwd: root, env, out: quiet, err: quiet });
+const record = async (command, options = {}) => {
+  const book = recorder(root);
+  const result = await book.run(command, execute(command), { env: process.env, ...options });
+  const count = book.write(path.join(store, 'shard-1.json'));
+  return { code: result.code, count };
+};
+const skips = (command) => Boolean(loadPasses(store, root).passed(command));
+let checks = 0;
+const ok = (name) => console.log(`ok ${++checks} - ${name}`);
+
+try {
+  fs.mkdirSync(root);
+  git('init', '-q');
+  put('.gitignore', 'dist/\nnode_modules/\n');
+  put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'node test/text.mjs' } }));
+  put('package-lock.json', '{}');
+  put('tsconfig.json', '{}');
+  put('src/a.ts', 'safe');
+  put('src/b.ts', 'other');
+  put('src/dep.mjs', 'export const v = 1;');
+  put('docs/x.md', 'x');
+  put('scripts/ci/run-regressions.mjs', '1');
+  put('.github/workflows/pr-regression.yml', '1');
+  put('test/text.mjs', "import fs from 'node:fs'; if (!fs.readFileSync('src/a.ts', 'utf8').includes('safe')) process.exit(1);");
+  put('test/import.mjs', "import { v } from '../src/dep.mjs'; if (v !== 1) process.exit(1);");
+  put('test/list.mjs', "import fs from 'node:fs'; fs.readdirSync('src');");
+  put('test/absent.mjs', "import fs from 'node:fs'; if (fs.existsSync('src/evil.ts')) process.exit(1);");
+  put('test/child.mjs', "import { spawnSync } from 'node:child_process'; process.exit(spawnSync(process.execPath, ['test/text.mjs'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } }).status);");
+  put('test/worker.mjs', "import { Worker } from 'node:worker_threads'; new Worker(new URL('./text.mjs', import.meta.url)).on('exit', (code) => process.exit(code));");
+  put('test/git.mjs', "import { execFileSync } from 'node:child_process'; execFileSync('git', ['ls-files']);");
+  put('test/shell.mjs', `import { execSync } from 'node:child_process'; execSync(process.platform === 'win32' ? 'type docs\\\\x.md' : 'cat docs/x.md');`);
+  put('test/dist.mjs', "import fs from 'node:fs'; fs.readFileSync('dist/a.js');");
+  put('test/edits.mjs', "import fs from 'node:fs'; fs.readFileSync('src/b.ts'); await new Promise((done) => setTimeout(done, 200)); fs.writeFileSync('src/b.ts', `edited ${Date.now()}`);");
+  put('dist/a.js', 'safe');
+  git('add', '-A');
+  git('commit', '-qm', 'x');
+  const restore = () => { git('checkout', '--', '.'); git('clean', '-fdq'); };
+
+  // [command, what it depends on, an edit it must notice, options]
+  const cases = [
+    ['node test/text.mjs', 'a file read as text', () => put('src/a.ts', 'broken')],
+    ['node test/text.mjs', 'the test itself', () => put('test/text.mjs', 'process.exit(1)')],
+    ['node test/import.mjs', 'an imported module', () => put('src/dep.mjs', 'export const v = 2;')],
+    ['node test/list.mjs', 'a new file in a listed folder', () => put('src/new.ts', '')],
+    ['node test/absent.mjs', 'a file that did not exist', () => put('src/evil.ts', '')],
+    ['node test/child.mjs', 'a file read only by a child process', () => put('src/a.ts', 'broken')],
+    ['node test/worker.mjs', 'a file read only by a worker', () => put('src/a.ts', 'broken')],
+    ['node test/git.mjs', 'anything, after a git call', () => put('docs/x.md', 'y')],
+    ['node test/shell.mjs', 'anything, after a shell tool', () => put('docs/x.md', 'y')],
+    ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'exit 1' } }))],
+    ['node test/dist.mjs', 'the source behind build output', () => put('src/a.ts', 'broken'), { built: ['backend'] }],
+    ['node test/text.mjs', 'the lockfile', () => put('package-lock.json', '{"a":1}')],
+    ['node test/text.mjs', 'a dependency in package.json', () => put('package.json', JSON.stringify({ type: 'module', scripts: { t: 'node test/text.mjs' }, dependencies: { a: '1' } }))],
+    ['node test/text.mjs', 'the TypeScript settings', () => put('tsconfig.json', '{"a":1}')],
+    ['node test/text.mjs', 'the runner', () => put('scripts/ci/run-regressions.mjs', '2')],
+    ['node test/text.mjs', 'the workflow', () => put('.github/workflows/pr-regression.yml', '2')],
+  ];
+  for (const [command, name, edit, options] of cases) {
+    assert.deepEqual(await record(command, options), { code: 0, count: 1 }, `${command} is recorded`);
+    assert.ok(skips(command), `${command}: skipped while nothing changed`);
+    edit();
+    assert.equal(skips(command), false, `${command} runs again after a change to ${name}`);
+    git('add', '-A');
+    assert.equal(skips(command), false, `${command}: the same when the change is committed`);
+    git('reset', '-q');
+    restore();
+    ok(`a change to ${name} runs the regression again`);
+  }
+  await record('node test/text.mjs');
+  put('src/b.ts', 'unrelated');
+  assert.ok(skips('node test/text.mjs'));
+  restore();
+  ok('an unrelated edit does not');
+
+  assert.equal((await record('node test/dist.mjs')).count, 0, 'dist/ nobody rebuilt may be old');
+  assert.equal((await record('node test/edits.mjs')).count, 0, 'an input edited during the run');
+  restore();
+  assert.deepEqual(await record('node -e "process.exit(1)"'), { code: 1, count: 0 });
+  ok('failures, stale build output and moving inputs are never recorded');
+
+  await record('node test/text.mjs');
+  const file = path.join(store, 'shard-1.json');
+  const good = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const [name, bad] of Object.entries({
+    damaged: '{"passes":', old: JSON.stringify({ ...good, at: Date.now() - 8 * 86_400_000 }), future: JSON.stringify({ ...good, at: Date.now() + 86_400_000 }),
+    foreign: JSON.stringify({ ...good, env: 'x' }), empty: '{}', 'without inputs': JSON.stringify({ ...good, passes: Object.fromEntries(Object.entries(good.passes).map(([key, pass]) => [key, { ...pass, inputs: {} }])) }),
+  })) {
+    fs.writeFileSync(file, bad);
+    assert.equal(skips('node test/text.mjs'), false, `${name} record`);
+  }
+  assert.equal(loadPasses(path.join(base, 'missing'), root).size, 0);
+  ok('a missing, damaged, old, foreign or empty record skips nothing');
+
+  // The runner: partly passed entries keep their other commands, alone entries always run, and an output
+  // whose sources changed is built even when every regression that needs it already passed.
+  const manifest = { setups: { backend: { run: 'node -e "process.exit(4)"' }, 'web-ui': { run: 'x' } }, regressions: [
+    { name: 'passed', run: 'p1', needs: ['backend'] }, { name: 'half', run: ['p1', 'new'] }, { name: 'alone', run: 'p1', alone: true }] };
+  const known = (unchanged) => ({ passed: (command) => command === 'p1', unchanged: () => unchanged });
+  const plan = withoutPassed(manifest, manifest.regressions, known(true));
+  assert.deepEqual(plan.reused, ['passed']);
+  assert.deepEqual(plan.entries.map((entry) => [entry.name, entry.run]), [['half', ['new']], ['alone', ['p1']]]);
+  assert.deepEqual(plan.setups, []);
+  const changed = withoutPassed(manifest, [manifest.regressions[0]], known(false));
+  assert.deepEqual([changed.entries, changed.setups], [[], ['backend']]);
+  const run = await runSuite({ manifest, entries: changed.entries, always: changed.setups, cwd: root, out: quiet, err: quiet });
+  assert.deepEqual(run.results.map((result) => [result.name, result.status]), [['setup: backend', 'failed']], 'a type error still fails the shard');
+  ok('entries, setups and build checks are planned from what passed');
+
+  // The workflow: only main writes the record, only pull requests read it.
+  const { jobs } = yaml.load(fs.readFileSync(path.join(repo, '.github/workflows/pr-regression.yml'), 'utf8'));
+  const steps = jobs.regressions.steps;
+  const uses = (step, action) => step.uses?.startsWith(action);
+  const readers = steps.filter((step) => uses(step, 'actions/cache') && /ci-passes/.test(step.with.path));
+  assert.equal(readers.length, 1);
+  assert.ok(uses(readers[0], 'actions/cache/restore'));
+  assert.match(readers[0].if, /^github\.event_name == 'pull_request' && !inputs\.ref && !contains\(/);
+  const onMain = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  assert.equal(steps.find((step) => uses(step, 'actions/upload-artifact')).if, onMain);
+  assert.equal(jobs['store-passes'].if, onMain);
+  assert.deepEqual([].concat(jobs['store-passes'].needs), ['regressions'], 'only a fully green push is stored');
+  assert.deepEqual([].concat(jobs.verify.needs), ['regressions']);
+  const runner = steps.find((step) => /--web-ui-ready/.test(step.run || ''));
+  assert.equal(runner.if, undefined, 'the shard always reports its regressions');
+  assert.match(runner.run, /github\.event_name == 'push' && format\('--record /);
+  ok('main alone writes the record, and pull requests alone read it');
+  assert.ok(loadManifest().regressions.some((entry) => String(entry.run).includes('test-ci-passes')), 'this test is in the suite');
+  console.log(`PASS: ${checks} pass-reuse checks`);
+} finally {
+  fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+}

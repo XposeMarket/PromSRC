@@ -46,7 +46,7 @@ on:
 
 jobs:
   storage-layout:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +55,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
-        env:
-          # Skip optional execution-provider downloads for the storage fixtures.
-          ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Restore installed dependencies (saved by pr-regression.yml, keyed by package-lock.json)
+        id: modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+          key: node-modules-v2-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies (cache miss only)
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm rebuild better-sqlite3 --ignore-scripts=false
+      - name: Start the backend typecheck beside the regressions (its result is read at the end)
+        run: |
+          (npx --no-install tsc --noEmit > "$RUNNER_TEMP/tsc.log" 2>&1; echo $? > "$RUNNER_TEMP/tsc.part"; mv "$RUNNER_TEMP/tsc.part" "$RUNNER_TEMP/tsc.code") &
       - name: Storage layout regression
         run: npx --no-install tsx src/runtime/storage-layout.regression.ts
       - name: Storage ownership regression
@@ -79,4 +89,7 @@ jobs:
       - name: Electron storage activation contract
         run: node scripts/test-storage-layout-electron-contract.mjs
       - name: Backend typecheck
-        run: npx --no-install tsc --noEmit
+        run: |
+          while [ ! -f "$RUNNER_TEMP/tsc.code" ]; do sleep 0.5; done
+          cat "$RUNNER_TEMP/tsc.log"
+          exit "$(cat "$RUNNER_TEMP/tsc.code")"
