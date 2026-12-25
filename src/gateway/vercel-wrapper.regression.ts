@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import vercelExtension from '../extensions/bundled/connectors/vercel/runtime.js';
-import { normalizeExternalAppWrapperTool, normalizeVercelWrapperArgs } from './agents-runtime/subagent-executor.js';
+import { normalizeExternalAppWrapperTool, normalizeVercelWrapperArgs } from './agents-runtime/wrapper-normalizers.js';
 
 const expectedActions = [
   'status',

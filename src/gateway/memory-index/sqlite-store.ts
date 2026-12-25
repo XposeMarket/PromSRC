@@ -6,6 +6,7 @@ import { embedMemoryHash } from '../memory/embeddings/hash-provider';
 import { boundRetrievalTrace } from '../../runtime/retrieval-provenance';
 import { rerankMmr } from '../memory/ranking/mmr';
 import { temporalDecayMultiplier } from '../memory/ranking/temporal-decay';
+import { terms, uniqTop } from './index-text';
 
 // ── Query embedding cache ─────────────────────────────────────────────────────
 // Avoids re-calling OpenAI (or any cloud provider) on repeated / closely-spaced
@@ -246,12 +247,6 @@ type SqliteDatabase = any;
 
 const INDEX_VERSION = 1;
 const EMBEDDING_DIM = 96;
-const STOP = new Set([
-  'a','an','and','are','as','at','be','by','for','from','had','has','have',
-  'i','if','in','is','it','its','of','on','or','that','the','their','them',
-  'they','this','to','was','we','were','what','when','where','who','why',
-  'will','with','you','your',
-]);
 
 const SOURCE_AUTHORITY: Record<string, string> = {
   memory_root: 'durable_memory_file',
@@ -633,29 +628,6 @@ function initializeSchema(db: SqliteDatabase): void {
 
 function norm(s: string): string {
   return String(s || '').replace(/\r/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function stem(t: string): string {
-  let x = t.toLowerCase();
-  if (x.endsWith('ing') && x.length > 5) x = x.slice(0, -3);
-  else if (x.endsWith('ed') && x.length > 4) x = x.slice(0, -2);
-  else if (x.endsWith('s') && x.length > 3) x = x.slice(0, -1);
-  return x;
-}
-
-function terms(s: string): string[] {
-  return String(s || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .split(/\s+/)
-    .map(v => stem(v.trim()))
-    .filter(v => v.length > 2 && !STOP.has(v));
-}
-
-function uniqTop(arr: string[], n: number): string[] {
-  const m = new Map<string, number>();
-  for (const a of arr) m.set(a, (m.get(a) || 0) + 1);
-  return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
 }
 
 function hashToDim(token: string): number {

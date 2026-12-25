@@ -16,7 +16,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { getUserChromeRelay } from '../user-chrome-relay.js';
 import { callInHouseBrowser } from './inhouse.js';
-import { LOGIN_IMPORT_PROVIDER_DOMAINS, LOGIN_IMPORT_SIBLING_DOMAINS, registrableDomain } from './inhouse-actions.js';
+import { LOGIN_IMPORT_PROVIDER_DOMAINS, LOGIN_IMPORT_SIBLING_DOMAINS, registrableDomain } from './login-domains.js';
 
 export interface ChromeSigninGrant { enabled: boolean; grantedAt?: string }
 

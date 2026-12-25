@@ -11,7 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../config/config';
 import { broadcastWS, getLastMainSessionId } from './comms/broadcaster';
-import { getCronSchedulerInstance } from './scheduling/cron-scheduler';
+import { getCronSchedulerInstance } from './scheduling/cron-scheduler-instance';
 import { findProjectBySessionId } from './projects/project-store';
 import {
   getSession,

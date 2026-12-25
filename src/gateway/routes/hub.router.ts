@@ -21,7 +21,7 @@ import { estimateModelUsageCost, resolveModelPricing } from '../../providers/mod
 import { readToolAudit } from '../hub-tool-audit';
 import { readAllToolObservationsAsync } from '../tool-observations';
 import { readHubGoals } from './hub-goals';
-import { listSessionSummaries, type SessionSummary } from '../session';
+import { listMainChatGoalRecords, listSessionSummaries, type SessionSummary } from '../session';
 import {
   applySkillCuratorSuggestion,
   listSkillCuratorActivity,
@@ -1101,8 +1101,13 @@ router.get('/api/hub/goals', async (_req: Request, res: Response) => {
   }
 });
 
-router.get('/api/hub/achievements', async (_req: Request, res: Response) => {
+router.get('/api/hub/achievements', async (req: Request, res: Response) => {
   try {
+    // Tasks only needs each chat's current goal, which the session index already holds.
+    if (req.query.current === '1') {
+      res.json({ success: true, achievements: [], goals: listMainChatGoalRecords({ includeHistory: false }) });
+      return;
+    }
     const { records: goals } = await readHubGoals(false);
     res.json({ success: true, achievements: [], goals });
   } catch (err: any) {

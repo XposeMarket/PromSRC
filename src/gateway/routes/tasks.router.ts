@@ -9,6 +9,7 @@ import { continuePlannedChat } from '../tasks/planned-chat-resume';
 import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
   markActivitySendUndispatched, isActivitySendUndispatched, beginActivitySendDispatch } from '../tasks/activity-target';
 import { listLiveRuntimes } from '../live-runtime-registry';
+import { HEARTBEAT_SILENCE_RULE } from '../agents-runtime/subagent-manager';
 
 function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
   return isImmutableCompletedAgentTask(task) ? null : activityTarget(task, listLiveRuntimes(), BackgroundTaskRunner.isRunning(task.id));
@@ -185,11 +186,6 @@ function readHeartbeatInstructions(): string {
     return '';
   }
 }
-
-const HEARTBEAT_SILENCE_RULE = [
-  '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. This is the silence token and must not notify the user.',
-  '- When creating or editing any HEARTBEAT.md for yourself or another agent, always keep this HEARTBEAT_OK silence rule in that file.',
-].join('\n');
 
 function ensureHeartbeatSilenceRule(content: string): string {
   const raw = String(content || '').trimEnd();

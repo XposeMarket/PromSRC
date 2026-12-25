@@ -37,11 +37,8 @@ import {
   matchesTaskReplySession,
   syncTaskRecoverySession,
 } from './task-recovery';
-
-const ACTIVE_TASK_STATUSES: TaskStatus[] = [
-  'queued', 'running', 'paused', 'stalled',
-  'needs_assistance', 'awaiting_user_input', 'failed', 'waiting_subagent',
-];
+import { ACTIVE_TASK_STATUSES } from './task-status-groups';
+import { splitExecutorProviderRef } from './executor-provider-ref';
 
 type RecoveryTurnSource =
   | 'pause_analysis'
@@ -217,21 +214,6 @@ function buildTaskRecoveryCallerContext(task: TaskRecord, objective: 'conversati
       ? 'The output must be a compact recovery plan for the worker. Include what failed, agreed fix, what to avoid repeating, and the exact next step.'
       : 'Stay in discussion mode unless the outer system has already chosen to resume the task.',
   ].filter(Boolean).join('\n');
-}
-
-function splitExecutorProviderRef(ref?: string): { modelOverride?: string; providerOverride?: string } {
-  const raw = String(ref || '').trim();
-  if (!raw) return {};
-  const slashIdx = raw.indexOf('/');
-  if (slashIdx > 0) {
-    const providerOverride = raw.slice(0, slashIdx).trim();
-    const modelOverride = raw.slice(slashIdx + 1).trim();
-    return {
-      providerOverride: providerOverride || undefined,
-      modelOverride: modelOverride || undefined,
-    };
-  }
-  return { modelOverride: raw };
 }
 
 async function generateTaskRecoveryReply(task: TaskRecord, userMessage: string, visionAttachments?: any[]): Promise<string> {

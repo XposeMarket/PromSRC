@@ -16,7 +16,7 @@ import { getResolvedConfigDir } from '../../config/config';
 import { createPrometheusTriggerRuntime, type PrometheusTriggerRuntime } from './trigger-runtime';
 import { WebhookEndpointStore } from './webhook-endpoints';
 import type { TriggerDelivery, TriggerDispatchContext, TriggerExecutionResult } from './trigger-types';
-import { createMainChatTimer } from '../timers/timer-store';
+import { createMainChatTimer } from '../timers/timer-create';
 import { addMessage } from '../session';
 import { broadcastWS, getLastMainSessionId } from '../comms/broadcaster';
 import { deliverToTargets } from '../delivery-router';
