@@ -14,6 +14,7 @@ import {
 } from '../stream/live-trace.js';
 import { appendCodexBridgeRealtimeSpeech } from './realtime-speech.js';
 import { clearDesktopVoiceOrbToolActive, markDesktopVoiceOrbToolActive, showDesktopVoiceStatus } from './orb.js';
+import { getRealtimeWakeGate } from './realtime-control.js';
 import { activateDesktopVoiceParticipant, desktopVoiceRoom } from './room.js';
 import { cleanVoiceSpeechText } from './speech-output.js';
 import {
