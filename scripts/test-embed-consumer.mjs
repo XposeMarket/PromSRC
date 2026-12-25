@@ -10,7 +10,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const project = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-embed-packed-'));
 // Phase timings make the slowest CI regression's cost visible in the log.
 let lapStart = Date.now();
-const lap = (label) => { const now = Date.now(); console.log(`[embed-consumer] ${label}: ${((now - lapStart) / 1000).toFixed(1)}s`); lapStart = now; };
+const lap = (label) => { const now = Date.now(); console.log(`${process.env.GITHUB_ACTIONS === 'true' ? '::notice title=Embed consumer::' : ''}[embed-consumer] ${label}: ${((now - lapStart) / 1000).toFixed(1)}s`); lapStart = now; };
 function npm(args, cwd) {
   const result = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, {
     cwd, encoding: 'utf8', timeout: 300_000, shell: process.platform === 'win32',
