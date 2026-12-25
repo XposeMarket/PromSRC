@@ -192,6 +192,7 @@ console.log('history reconciliation desktop snapshot regression passed');
   assert.equal(rows(answer, `${answer.slice(0, 500)}\n\n---\n\n${answer.slice(500, 900)}${answer.slice(1300, 2000)}`), 2, 'the stream keeps divider lines the saved answer drops');
   assert.equal(rows(`${a}BBB!`, `${a}!`), 3, 'a short leftover is not proof');
   assert.equal(rows(`${'A'.repeat(32)}Z${'A'.repeat(40)}C${b}`, `${'A'.repeat(40)}${b}`), 2, 'a repeated passage is matched where it fits');
+  assert.equal(rows(`X${'A'.repeat(199)}B!${'B'.repeat(32)}`, `X${'A'.repeat(199)}${'B'.repeat(32)}`), 2, 'a run may overshoot the gap');
   for (const note of ['[Stopped by user]', 'Restart Context Packet', '[Interrupted by gateway restart]']) {
     assert.equal(rows(`${note}\n${answer}`, `${note}\n${holed}`), 3, `${note} rows are kept`);
   }

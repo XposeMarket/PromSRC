@@ -214,18 +214,21 @@ const DAMAGED_COPY_PIECE_CHARS = 32;
 /** `text` is `answer` with one or more pieces missing: only long runs of it, in order. */
 function isAnswerWithMissingPieces(text: string, answer: string): boolean {
   if (text.length < DAMAGED_COPY_MIN_CHARS || text.length >= answer.length) return false;
-  // A repeated passage can match in several places, so try the later ones too. When unsure, keep the row.
+  // A repeated passage can match in several places, and a run can overshoot a gap by
+  // characters that happen to agree, so try those too. When unsure, keep the row.
   const tried = new Set<string>();
   const matches = (at: number, from: number): boolean => {
     if (at === text.length) return true;
     const piece = text.slice(at, at + DAMAGED_COPY_PIECE_CHARS);
     if (piece.length < DAMAGED_COPY_PIECE_CHARS) return false;
     for (let found = answer.indexOf(piece, from); found >= 0; found = answer.indexOf(piece, found + 1)) {
-      if (tried.has(`${at}:${found}`) || tried.size >= 500) return false;
+      if (tried.size >= 500) return false;
+      if (tried.has(`${at}:${found}`)) continue;
       tried.add(`${at}:${found}`);
       let length = piece.length;
       while (at + length < text.length && text[at + length] === answer[found + length]) length += 1;
-      if (matches(at + length, found + length)) return true;
+      const shortest = Math.max(piece.length, length - DAMAGED_COPY_PIECE_CHARS);
+      for (let take = length; take >= shortest; take -= 1) if (matches(at + take, found + take)) return true;
     }
     return false;
   };
