@@ -88,6 +88,7 @@ function showMCPAddForm(editData) {
   document.getElementById('mcp-form-title').textContent = _mcpEditingId ? 'Edit MCP Server' : 'Add MCP Server';
   document.getElementById('mcp-form-msg').textContent = '';
   document.getElementById('mcp-f-timeout').value = editData?.toolTimeoutSec ?? 120;
+  document.getElementById('mcp-f-startup').value = editData?.startupTimeoutSec ?? 60;
 
   if (editData) {
     const v = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined) el.value = val; };
@@ -152,8 +153,10 @@ async function saveMCPServer() {
   if (!id || !name) { if (msgEl) msgEl.textContent = 'ID and Name are required.'; return; }
 
   const timeout = document.getElementById('mcp-f-timeout');
-  if (!timeout.reportValidity()) return;
+  const startup = document.getElementById('mcp-f-startup');
+  if (!timeout.reportValidity() || !startup.reportValidity()) return;
   const cfg = { id, name, transport, enabled, toolTimeoutSec: timeout.valueAsNumber };
+  if (startup.value) cfg.startupTimeoutSec = startup.valueAsNumber;
 
   if (transport === 'stdio') {
     cfg.command = document.getElementById('mcp-f-command')?.value?.trim() || '';
