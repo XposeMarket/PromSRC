@@ -64,9 +64,12 @@ export function resolveChatModelRouteSource(sessionId: string): { source: Resolv
   return { source, state };
 }
 
-/** Chat list row whose provider logo is right before the first reply arrives. */
+/**
+ * Chat list row whose provider logo is right before the first reply arrives.
+ * Reads the row's own route: resolving by id would load every pending chat from disk.
+ */
 export function withPendingChatModel<T>(row: T): T {
-  return withPendingSessionModel(row, (sessionId) => resolveChatModelRouteSource(sessionId).state.effective);
+  return withPendingSessionModel(row, () => (row as any).chatModelRoute || resolveConfiguredMainChatRouteSource());
 }
 
 export function captureChatTurnRouteSnapshot(sessionId: string): { snapshot: TurnRouteSnapshot; state: ChatModelRouteState } {

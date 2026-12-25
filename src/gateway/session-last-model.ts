@@ -32,13 +32,13 @@ const PENDING_MODEL_CHANNELS = new Set(['web', 'mobile', 'terminal', 'telegram',
  * unknown must not take the current default's logo. Automations, agent chats,
  * imports, external agents and voice rooms do not run on the Main Chat route.
  */
-export function withPendingSessionModel<T>(row: T, resolveModel: (sessionId: string) => SessionModelRef): T {
+export function withPendingSessionModel<T>(row: T, resolveModel: () => SessionModelRef): T {
   const session = row as any;
   const id = String(session?.id || '');
   if (!id || session.lastModel || session.lastAssistantAt || session.externalImport || session.externalAgent
     || !PENDING_MODEL_CHANNELS.has(session.channel) || /^subagent_chat_/i.test(id)) return row;
   try {
-    const lastModel = normalizeSessionModelRef(resolveModel(id));
+    const lastModel = normalizeSessionModelRef(resolveModel());
     return lastModel?.providerId ? { ...session, lastModel } : row;
   } catch {
     return row;

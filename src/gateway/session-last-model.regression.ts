@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { getLastAssistantModel, normalizeSessionModelRef, SESSION_LAST_MODEL_VERSION, withPendingSessionModel } from './session-last-model';
+import { withPendingChatModel } from './chat/chat-model-route';
 import { mergeHistoryWithExistingMessageMetadata } from './history-reconciliation';
 import { slimSessionList } from './routes/perf-projections';
 
@@ -74,6 +75,9 @@ for (const row of [
 ]) assert.equal(pending(row), undefined, `${row.id} does not run on the Main Chat route`);
 assert.equal(withPendingSessionModel(null, () => turnModel), null);
 assert.equal((withPendingSessionModel({ id: 'a', channel: 'web' }, () => { throw new Error('bad config'); }) as any).lastModel, undefined, 'a route error never breaks the list');
+// The route comes from the row itself: this chat has no session file to load.
+assert.deepEqual((withPendingChatModel({ id: 'route_only_in_row', channel: 'web', chatModelRoute: { providerId: 'xai', model: 'grok-4.7' } }) as any).lastModel,
+  { providerId: 'xai', model: 'grok-4.7' }, 'a list row never loads its session to find the model');
 for (const file of ['chat/sessions.ts', 'pairing.router.ts', 'projects.router.ts']) {
   assert.match(readFileSync(path.join(__dirname, 'routes', file), 'utf8'), /withPendingChatModel\(/, `${file} rows carry the pending model`);
 }
