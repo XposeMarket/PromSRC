@@ -5,10 +5,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readPageSource } = require('../scripts/lib/page-source.cjs');
 
 const root = path.join(__dirname, '..');
 const MAIN_SRC = fs.readFileSync(path.join(root, 'electron/main.js'), 'utf8');
-const CHAT_SRC = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+const CHAT_SRC = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
 const CSS_SRC = fs.readFileSync(path.join(root, 'web-ui/src/styles/components.css'), 'utf8');
 const { createPointerPresenter } = require('./cua-pointer-window');
 

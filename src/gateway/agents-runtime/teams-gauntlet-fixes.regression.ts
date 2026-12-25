@@ -1,5 +1,6 @@
 import assert from 'assert';
-import { normalizeAgentTeamWrapperTool, normalizeShareArtifactArgs } from './subagent-executor';
+import { normalizeAgentTeamWrapperTool } from './wrapper-normalizers';
+import { normalizeShareArtifactArgs } from './team-tool-support';
 import { jsonEditGuardError } from '../../tools/json-edit-guard';
 import { teamAgentCapabilityExecutor } from './capabilities/team-agent-executor';
 

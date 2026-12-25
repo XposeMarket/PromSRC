@@ -77,10 +77,14 @@ function syncDesktopComposerLayout(composer) {
   // Keep the original breathing room for short composers, then grow the
   // clearance when attachments, queue rows, or a taller textarea expand it.
   const clearance = Math.max(180, Math.ceil(overlap + 24));
+  if (messages.style.getPropertyValue('--desktop-composer-clearance') === `${clearance}px`) return;
+  // Sample before changing padding. Never keep a lock after the user scrolls away.
+  const atBottom = messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 2;
   messages.style.setProperty('--desktop-composer-clearance', `${clearance}px`);
   if (messages.id === 'chat-messages') {
     messages.style.setProperty('--chat-canvas-composer-clearance', `${clearance}px`);
   }
+  if (atBottom) messages.scrollTo({ top: messages.scrollHeight, behavior: 'instant' });
 }
 
 function syncAllDesktopComposerLayouts() {

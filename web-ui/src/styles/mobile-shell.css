@@ -431,6 +431,9 @@ body.pm-mobile-active.pm-mobile-document-scroll {
   overflow-anchor: none;
 }
 body.pm-mobile-active.pm-mobile-document-scroll #mobile-root {
+  /* Keep the translated chat out of WebKit's document width on restore.
+     Unlike hidden, clip does not turn this into a vertical scroll container. */
+  overflow-x: clip;
   display: block;
   width: 100%;
   min-height: 100dvh;
@@ -479,6 +482,15 @@ body.pm-mobile-active .pm-mobile-route-loading {
   color: var(--pm-muted);
   font-size: 15px;
 }
+/* Don't flash a spinner for a fast chunk. Leave the accessible status mounted. */
+@media (prefers-reduced-motion: no-preference) {
+  body.pm-mobile-active .pm-mobile-route-loading { animation: pm-route-wait .1s ease .14s backwards; }
+  body.pm-mobile-active #pm-page[data-mobile-route-state="ready"]:not([data-mobile-page="chat"]):not([data-mobile-page="voice"]) > .pm-body {
+    animation: pm-route-arrive .14s ease-out;
+  }
+}
+@keyframes pm-route-wait { from { opacity: 0; } }
+@keyframes pm-route-arrive { from { opacity: .82; } }
 body.pm-mobile-active .pm-mobile-route-loading-spinner {
   width: 18px;
   height: 18px;

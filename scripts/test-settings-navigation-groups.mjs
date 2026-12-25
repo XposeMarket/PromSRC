@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const read=f=>readFileSync(new URL('../web-ui/'+f,import.meta.url),'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read=f=>readPageSource(new URL('../web-ui/'+f,import.meta.url));
 const nav=read('index.html').split('id="settings-tabstrip"')[1].split('</aside>')[0];
 const groups={}; let group;
 for(const match of nav.matchAll(/settings-nav-group-label">([^<]+)|id="settings-tab-([\w-]+)"/g)) {

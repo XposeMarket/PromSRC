@@ -1,6 +1,6 @@
-import fs from 'node:fs';
+import { readPageSource } from './lib/page-source.cjs';
 
-const read = (path) => fs.readFileSync(path, 'utf8');
+const read = (path) => readPageSource(path);
 const turnDiff = read('web-ui/src/features/chat/desktop-turn-file-diff.js');
 const generatedTurnDiff = read('generated/public-web-ui/static/features/chat/desktop-turn-file-diff.js');
 const chatPage = read('web-ui/src/pages/ChatPage.js');

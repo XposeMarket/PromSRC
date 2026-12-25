@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
 const pages = [
-  fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-pages.js'), 'utf8'),
+  readPageSource(path.join(root, 'web-ui/src/mobile/mobile-pages.js')),
   fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-teams-pages.js'), 'utf8'),
   fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-subagent-pages.js'), 'utf8'),
   fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-chat-page-runtime.js'), 'utf8'),

@@ -17,8 +17,11 @@ import type {
   ExtensionKind,
   LoadedExtensionDescriptor,
 } from './types.js';
+import { ensurePrometheusExtensionRuntimeLoaded } from './extension-bootstrap.js';
+import { getExtensionRuntimeRegistry } from './runtime-registry.js';
 import { ConnectionStore } from '../connections/connection-store.js';
 import { overlayConnectionOnConnectorState, pickCatalogConnectionRecord } from './catalog-connector-state.js';
+import { accountRuntimeTools } from '../connections/connection-ops-summary.js';
 
 type CatalogState = Record<string, unknown>;
 
@@ -208,16 +211,38 @@ function buildCatalogItems(kind: ExtensionKind): CatalogItem[] {
     const savedConnections = loadSavedConnections();
     const statuses = safeGetConnectorStatuses();
     const vercelCredentials = getVercelCredentials();
+    ensurePrometheusExtensionRuntimeLoaded();
+    const registry = getExtensionRuntimeRegistry();
+    const toolsByConnector = new Map<string, string[]>();
+    for (const { name } of registry.listTools()) {
+      const id = registry.getConnectorIdForTool(name);
+      if (!id) continue;
+      if (!toolsByConnector.has(id)) toolsByConnector.set(id, []);
+      toolsByConnector.get(id)!.push(name);
+    }
     return descriptors.map((descriptor) => {
       const latest = pickCatalogConnectionRecord(canonical.findByService(descriptor.id));
       const baseState = buildConnectorState(descriptor, savedConnections, statuses, vercelCredentials);
-      const descriptorTools = Array.isArray(descriptor.ownership?.tools) ? descriptor.ownership.tools : [];
-      return {
-        ...stripSourcePath(descriptor),
-        state: latest
-          ? overlayConnectionOnConnectorState(baseState, latest, statuses[descriptor.id], descriptorTools)
-          : baseState,
-      };
+      const id = descriptor.id;
+      const runtime = registry.getConnector(id);
+      const registered = toolsByConnector.get(id) || [];
+      // The OAuth registry does not cover key-backed runtimes such as Vercel.
+      let live: { connected: boolean } | undefined = statuses[id];
+      if (!live && runtime?.isConnected) {
+        try { live = { connected: runtime.isConnected() === true }; } catch { /* unknown */ }
+      }
+      const state: CatalogState = latest
+        ? overlayConnectionOnConnectorState(baseState, latest, live, registered)
+        : { ...baseState, ...(live && { connected: live.connected }) };
+      const failure = registry.lastConnectorAuthFailure(id);
+      if (failure && state.connected && failure > (Date.parse(latest?.updatedAt || '') || 0)) {
+        state.recentAuthFailure = true;
+        state.verified = false;
+        state.health = 'degraded';
+      }
+      // Keep the editable grant intact. The list the model can call may be smaller.
+      state.runtimeTools = state.connected ? accountRuntimeTools(latest, registered, name => registry.isToolAvailable(name)) : [];
+      return { ...stripSourcePath(descriptor), state };
     });
   }
 

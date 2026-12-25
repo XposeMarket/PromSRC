@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
-const load = async (path, loader) => import('data:text/javascript;base64,' + Buffer.from(transformSync(readFileSync(path, 'utf8'), { loader, format: 'esm' }).code).toString('base64'));
+import { readPageSource } from './lib/page-source.cjs';
+const load = async (path, loader) => import('data:text/javascript;base64,' + Buffer.from(transformSync(readPageSource(path), { loader, format: 'esm' }).code).toString('base64'));
 const { bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } = await load('web-ui/src/voice/chat-work.js', 'js');
 const { voiceResult, channelControls, channelTools } = await load('src/gateway/routes/chat/voice/chat-work.ts', 'ts');
 assert.equal(channelControls.has('voice_ops'), false);
@@ -118,7 +119,7 @@ for (const mode of ['normal', 'quiet', 'changed', 'disconnect', 'reject', 'codex
 console.log('Voice work: admission, durable row identity, replay, quiet, disconnect and read-only playback passed.');
 
 for (const mobile of [false, true]) {
-  const source = readFileSync(mobile ? 'web-ui/src/mobile/mobile-voice-realtime-runtime.js' : 'web-ui/src/pages/ChatPage.js', 'utf8');
+  const source = readPageSource(mobile ? 'web-ui/src/mobile/mobile-voice-realtime-runtime.js' : 'web-ui/src/pages/ChatPage.js');
   const name = mobile ? '_normalizeMobileCodexBridgeRealtimeTranscript' : 'normalizeCodexBridgeRealtimeTranscript';
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf(mobile ? '\n  }' : '\n}', start);
@@ -181,7 +182,7 @@ const mocks = {
 };
 function isolatedModule(path) {
   const module = { exports: {} };
-  const js = transformSync(readFileSync(path, 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const js = transformSync(readPageSource(path), { loader: 'ts', format: 'cjs' }).code;
   Function('module', 'require', js)(module, key => mocks[key] || {});
   return module.exports;
 }
@@ -232,7 +233,7 @@ assert.equal(committed._clientRequestId, requestId);
 console.log('Finalized mobile speech promotes only the bound row, never a matching earlier phrase.');
 
 // Exercise the actual wire format and both consumers, not just coordinator callbacks.
-const sourceOf = path => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+const sourceOf = path => readPageSource(path).replace(/\r\n/g, '\n');
 const wire = sourceOf('src/gateway/routes/chat/pipeline/stream.ts');
 const makeSender = Function(transformSync(wire.slice(wire.indexOf('function createSSESender('), wire.indexOf('export async function streamExisting')), { loader: 'ts' }).code + '\nreturn createSSESender;')();
 const frames = [];

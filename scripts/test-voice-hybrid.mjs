@@ -63,12 +63,12 @@ assert.deepEqual(state.events.filter(e=>e.params.managedInput).slice(-3).map(e=>
 handoff('Look up A'); start('fresh');
 bridge.captureDynamicToolRequest(12,{threadId:'t',turnId:'fresh',callId:'fresh',tool:'voice_lookup',arguments:{operation:'search',query:'A'}});
 assert.equal(bridge.claimLookup('b','chat','12',`spoken:bridge:t:${state.events.findLast(e=>e.params.managedInput).id}`).transcript,'Look up A');
-const desktop = readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+const [desktop, events] = ['agent-session','agent-events'].map(name => readFileSync(`web-ui/src/pages/chat/voice/${name}.js`,'utf8').replace(/^export /gm,''));
 const functions = desktop.slice(desktop.indexOf('function ensureRealtimeAgentChatTurn('),desktop.indexOf('function appendRealtimeAgentChatMessage('));
 const session = {history:[{role:'user',content:'Check Dow'}]};
 const finalize = Function('getChatSessionById','voiceAgentRealtimeTurn','isDesktopVoiceRoomSession','takePendingVoiceAgentProcessEntries','persistDesktopVoiceRoomTranscript','refreshRealtimeAgentChatSurface',functions+';return finalizeRealtimeAgentChatTurn')(()=>session,{},()=>false,()=>[],()=>{},()=>{});
 const display='Résumé\n\nhttps://a.example/report\nhttps://b.example/data\n\n```text\nα\nβ\n```';
-assert.match(desktop,/render: text => finalizeRealtimeAgentChatTurn\(sessionId, 'ai', text, \{ verifiedDisplay: true \}\)/);
+assert.match(events,/render: text => finalizeRealtimeAgentChatTurn\(sessionId, 'ai', text, \{ verifiedDisplay: true \}\)/);
 assert.equal(finalize('chat','ai',display,{verifiedDisplay:true}).content,display);
 assert.deepEqual(JSON.parse(JSON.stringify(session.history)).map(m=>m.content),['Check Dow',display]);
 

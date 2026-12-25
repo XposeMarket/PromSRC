@@ -17,6 +17,18 @@ const body = src.slice(start, end).replace(/export function /g, 'function ');
 const { connectorToolDisplay } = await import('../web-ui/src/features/connectors/connector-tool-availability.js');
 const { buildPluginRows, groupPluginRows, letterBucket } = new Function('connectorToolDisplay', `${body}; return { buildPluginRows, groupPluginRows, letterBucket };`)(connectorToolDisplay);
 
+const sample = (state) => buildPluginRows({ connectors: [{ id: 'example', ownership: { tools: ['read', 'write'] }, state: { connected: true, ...state } }] })[0];
+assert.equal(sample({ runtimeTools: ['read'], verified: false, legacyRuntime: true }).needsAttention, false);
+assert.equal(sample({ runtimeTools: ['read'] }).toolCount, 1);
+assert.equal(sample({ runtimeTools: [], availableTools: ['read'] }).toolCount, 0);
+assert.equal(sample({ connected: false, authenticated: true }).connected, false);
+assert.equal(sample({ recentAuthFailure: true }).warning, 'Login rejected');
+assert.equal(sample({ verified: false }).warning, 'Needs verification');
+const [offline] = buildPluginRows({ hosted: [{ id: 'docs', installed: true, oauthConnected: true }], mcpServers: [{ id: 'hosted-docs', status: 'error', toolCount: 3 }] });
+assert.equal(offline.connected, false);
+assert.equal(offline.toolCount, 0);
+assert.deepEqual(groupPluginRows([offline]).installed, [offline]);
+
 const rows = buildPluginRows({
   connectors: [
     { id: 'vercel', name: 'Vercel', description: 'Deploy', state: { connected: true } },
@@ -64,6 +76,7 @@ const withHosted = buildPluginRows({
 assert.deepEqual(withHosted.map((r) => r.name), ['Linear', 'Vercel', 'Vercel MCP']);
 assert.equal(withHosted.find((r) => r.name === 'Vercel MCP').oneTap, true);
 assert.equal(withHosted.find((r) => r.name === 'Linear').connected, true);
+assert.equal(withHosted.find((r) => r.name === 'Linear').toolCount, 20);
 
 const drawer = read('web-ui/src/mobile/mobile-data-base.js');
 assert.match(drawer, /id: 'more',\s+label: 'Plugins'/, 'mobile drawer More entry is labelled Plugins');

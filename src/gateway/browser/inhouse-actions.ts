@@ -1,4 +1,3 @@
-
 /**
  * browser-tools.ts - Browser Automation for Prometheus
  *
@@ -33,6 +32,7 @@ import path from 'path';
 import { burnFinalActionReservation, releaseFinalActionReservation, reserveFinalActionApproval } from '../final-action-approvals.js';
 import { finalActionOutcomeLine, parseStrictRef, strictRefRefusal } from '../final-action-gate.js';
 import { defaultChromeSigninDeps, maybeAutoSyncChromeSignins, markSynced } from './chrome-signin-sync.js';
+import { LOGIN_IMPORT_PROVIDER_DOMAINS, registrableDomain, LOGIN_IMPORT_SIBLING_DOMAINS } from './login-domains';
 
 
 export async function browserOpenInHouse(
@@ -634,32 +634,6 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
   }
   setLastBrowserScreenshot(resolved, out);
   return out;
-}
-
-/**
- * Current in-app browser frame for the login handoff viewer (mobile). Returns
- * the PNG plus the CSS viewport so the client can map taps to page coordinates.
- */
-// Auth providers a site's login may bounce through; their cookies are what
-// make "already signed in with Google/Apple/Microsoft" work after import.
-export const LOGIN_IMPORT_PROVIDER_DOMAINS = ['google.com', 'accounts.google.com', 'youtube.com', 'apple.com', 'appleid.apple.com', 'live.com', 'microsoftonline.com', 'github.com'];
-
-// Sites whose sign-in session lives on a sibling domain. Without these a
-// ChatGPT import only copied chatgpt.com + Google and missed auth.openai.com.
-export const LOGIN_IMPORT_SIBLING_DOMAINS: Record<string, string[]> = {
-  'chatgpt.com': ['openai.com'],
-  'openai.com': ['chatgpt.com'],
-  'x.com': ['twitter.com'],
-  'twitter.com': ['x.com'],
-  'claude.ai': ['anthropic.com'],
-  'anthropic.com': ['claude.ai'],
-};
-
-export function registrableDomain(host: string): string {
-  const parts = String(host || '').toLowerCase().replace(/^\.+/, '').split('.').filter(Boolean);
-  if (parts.length <= 2) return parts.join('.');
-  const twoPartTld = /^(co|com|org|net|gov|ac|edu)\.[a-z]{2}$/.test(parts.slice(-2).join('.'));
-  return parts.slice(twoPartTld ? -3 : -2).join('.');
 }
 
 /** Login view mode for the phone viewer (phone-sized layout on/off). */

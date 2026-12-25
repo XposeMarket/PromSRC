@@ -14,7 +14,7 @@ import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../comp
 const BUILTIN_STATIC_MODELS = {
   openai: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna','gpt-5.5','gpt-5.4-pro','gpt-5.4','gpt-5.4-mini','gpt-5.4-nano','gpt-5-pro','gpt-5','gpt-5-mini','gpt-5-nano','gpt-5-chat-latest','gpt-4.1','gpt-4.1-mini','gpt-4o','gpt-4o-mini','o4-mini','o3','o1'],
   openai_codex: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna','gpt-5.5','gpt-5.4-codex','gpt-5.4-codex-mini','gpt-5.4','gpt-5.4-mini','gpt-5.3-codex','gpt-5.3-codex-spark','gpt-5.3','gpt-5.2-codex','gpt-5.2','gpt-5.1-codex-max','gpt-5.1-codex-mini','gpt-5.1-codex','gpt-5.1'],
-  anthropic: ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1','claude-fable-5','claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6','claude-sonnet-5-5','claude-sonnet-5','claude-sonnet-4-6','claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+  anthropic: ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1','claude-fable-5','claude-opus-5-6','claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6','claude-sonnet-5-6','claude-sonnet-5-5','claude-sonnet-5','claude-sonnet-4-6','claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
   perplexity: ['sonar-pro','sonar','sonar-reasoning-pro','sonar-reasoning','sonar-deep-research'],
   gemini: ['gemini-2.5-pro','gemini-2.5-flash','gemini-2.5-flash-lite','gemini-2.0-flash','gemini-1.5-pro','gemini-1.5-flash'],
   xai: ['grok-4.7','grok-4.6','grok-4.5','grok-composer-2.5-fast','grok-4.3','grok-4.3-latest','grok-latest','grok-4.20-0309-reasoning','grok-4.20-0309-non-reasoning','grok-4.20-multi-agent-0309','grok-4.20-multi-agent'],
@@ -898,7 +898,7 @@ function wireAgentEditor(page, content) {
     const id = val(page, 'pm-agent-id');
     if (!id || !window.confirm(`Delete agent "${id}"?`)) return;
     try {
-      await mobileGatewayFetch(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await mobileGatewayFetch(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 180000 });
       page._pmSelectedAgentId = '';
       await renderAgents(content, page);
     } catch (err) { setSectionStatus(page, err.message, 'error'); }
@@ -1048,7 +1048,8 @@ async function renderIntegrations(content, page) {
     mobileGatewayFetch('/api/extensions/catalog').catch(() => ({ items: [], extensions: [] })),
   ]);
   const servers = mcp.servers || [];
-  const extensions = ext.items || ext.extensions || ext.catalog || [];
+  // A grouped catalog must not prevent the MCP controls from rendering.
+  const extensions = [ext.items, ext.extensions, ext.catalog, ext.catalog?.integrations].find(Array.isArray) ?? [];
   content.innerHTML = `
     ${card('Webhooks', `
       ${toggleRow('pm-hooks-enabled', 'Enabled', hooks?.hooks?.enabled || hooks?.enabled || false)}
@@ -1061,12 +1062,34 @@ async function renderIntegrations(content, page) {
       </div>
       <div id="pm-settings-live-status"></div>
     `, 'paperclip', 'pm-card-strong')}
-    ${card('MCP Servers', `<div class="pm-settings-list">${servers.map(s => `<div class="pm-settings-row">
+    ${card('MCP Servers', `<div class="pm-settings-list">${servers.map((s, i) => `<div class="pm-settings-row">
       <span><strong>${escapeHtml(s.name || s.id)}</strong><em>${escapeHtml(s.status || 'disconnected')} · ${escapeHtml(String(s.toolCount || 0))} tools</em></span>
-    </div>`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
+    </div>${field('Tool timeout (seconds)', input(`pm-mcp-timeout-${i}`, s.toolTimeoutSec ?? 120, 'type="number" min="1" max="3600" required'), 'Progress resets the timer.')}
+    ${field('Startup timeout (s)', input(`pm-mcp-startup-${i}`, s.startupTimeoutSec ?? 60, 'type="number" min="5" max="600" required'), 'Stdio retries once with twice this time.')}`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
     ${card('Extensions', `<div class="pm-settings-chip-row">${extensions.slice(0, 20).map(e => `<span class="pm-pill gray">${escapeHtml(e.name || e.id || e.title || 'Extension')}</span>`).join('') || '<span class="pm-card-body">No extensions found.</span>'}</div>`, 'spark')}
   `;
   wireToggles(page);
+  servers.forEach((server, i) => {
+    function bindTimeout(id, key, fallback) {
+      const control = page.querySelector(`#pm-mcp-${id}-${i}`);
+      control.addEventListener('change', async () => {
+        if (!control.reportValidity()) return;
+        control.disabled = true;
+        try {
+          const value = control.valueAsNumber;
+          const result = await mobileGatewayFetch('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: server.id, [key]: value }) });
+          if (!result.success) throw new Error(result.error || 'Could not save timeout');
+          server[key] = value;
+          setSectionStatus(page, 'Timeout saved.', 'ok');
+        } catch (err) {
+          control.value = server[key] ?? fallback;
+          setSectionStatus(page, err.message, 'error');
+        } finally { control.disabled = false; }
+      });
+    }
+    bindTimeout('timeout', 'toolTimeoutSec', 120);
+    bindTimeout('startup', 'startupTimeoutSec', 60);
+  });
   page.querySelector('#pm-generate-hooks')?.addEventListener('click', () => {
     const arr = new Uint8Array(24);
     crypto.getRandomValues(arr);

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 import { mountPicker } from '../web-ui/src/components/effort-picker.js';
-const read = file => readFileSync(new URL('../web-ui/' + file, import.meta.url), 'utf8');
+import { readPageSource } from './lib/page-source.cjs';
+const read = file => readPageSource(new URL('../web-ui/' + file, import.meta.url));
 const {document} = parseHTML('<html><body></body></html>');
 globalThis.document = document;
 for (const [file, fn, prefix] of [['pages/ChatPage.js','renderFileChangesGroup',''],['mobile/mobile-pages.js','_renderMobileFileChangesGroup','pm-']]) {

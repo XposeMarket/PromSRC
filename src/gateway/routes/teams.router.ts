@@ -44,6 +44,7 @@ import { deleteTeamCompletely } from '../agents-runtime/entity-delete';
 import { teamExecutionQueue } from '../teams/team-execution-queue';
 import { listTeamRunReceipts } from '../teams/team-run-receipts';
 import { summarizeTeamForList, summarizeTeamControlResponse } from '../teams/team-list-summary';
+import { normalizeScheduleSkillIds } from '../scheduling/schedule-normalize';
 
 export const router = Router();
 
@@ -934,9 +935,9 @@ router.delete('/api/teams/:id/context-references/:refId', (req, res) => {
   }
 });
 
-router.delete('/api/teams/:id', (req, res) => {
+router.delete('/api/teams/:id', async (req, res) => {
   try {
-    const result = deleteTeamCompletely({
+    const result = await deleteTeamCompletely({
       teamId: req.params.id,
       cronScheduler: _cronScheduler,
       broadcastTeamEvent,
@@ -1752,15 +1753,6 @@ router.post('/api/teams/:id/workspace/:filename/record-read', (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
-// ─── Team Workspace API (duplicate block — kept in sync) ────────────────────
-function normalizeScheduleSkillIds(value: any): string[] {
-  return Array.from(new Set(
-    (Array.isArray(value) ? value : [])
-      .map((id: any) => String(id || '').trim())
-      .filter(Boolean)
-  ));
-}
 
 function normalizeScheduleContextRefs(value: any, existing: any[] = [], { sanitizeIds = false }: { sanitizeIds?: boolean } = {}): any[] {
   if (!Array.isArray(value)) return [];

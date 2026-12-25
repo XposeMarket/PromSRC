@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { readPageSource } from './lib/page-source.cjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = p => fs.readFileSync(path.join(root, p), 'utf8');
+const read = p => readPageSource(path.join(root, p));
 const chartSource = read('web-ui/src/components/hub-usage-chart.js');
 const cardSource = read('web-ui/src/components/provider-usage-card.js');
 const hubSource = read('web-ui/src/pages/HubUsage.js');

@@ -5,16 +5,20 @@ import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
-import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
+import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { runBoundedWorkspaceSearch } from './../../workspace-search';
+import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { runElevatedCommand } from './../../process/elevated-command';
 import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-tracker';
 import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe } from './../../dev-source-patchset';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
-import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, FILE_TOOL_TREE_INLINE_LIMIT_CHARS, trimReturnedFileLine, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, coerceBatchFileList, executeTool } from './../subagent-executor';
+import { executeTool } from '../execute-tool-again';
+import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, FILE_TOOL_TREE_INLINE_LIMIT_CHARS, trimReturnedFileLine } from '../file-tool-limits';
+import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
+import { rejectInvalidSourceEdit, coerceBatchFileList } from '../wrapper-normalizers';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
-import { processWaitBudget } from '../../process/bounded-wait';
+import { MAX_RUN_YIELD_MS, processWaitBudget } from '../../process/bounded-wait';
 import { DEFAULT_RUN_YIELD_MS } from './../../../tools/parallel-tool-calls';
 
 export interface handleWorkspaceToolContext extends ReturnType<typeof createWorkspaceHelpers> {
@@ -270,7 +274,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          if (fs.existsSync(resolved.absPath)) {
 	            return { name, args, result: `ERROR: File "${resolved.normalizedRel}" already exists. Use write_file, replace_lines, or find_replace to edit it.`, error: true };
 	          }
-	          const snapshot = snapshotPreMutation(resolved, 'create_file');
+	          const snapshot = snapshotPreMutation(resolved, 'create_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.writeFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK created ${resolved.normalizedRel} (${content.split('\n').length} lines).`, error: false }, [snapshot]);
@@ -287,7 +291,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          const resolved = resolveWorkspacePath(String(filename));
 	          const blocked = enforceMutationScope(resolved.normalizedRel, 'file', 'write_file');
 	          if (blocked) return blocked;
-	          const snapshot = snapshotPreMutation(resolved, 'write_file');
+	          const snapshot = snapshotPreMutation(resolved, 'write_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.writeFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK wrote ${resolved.normalizedRel} (${content.split('\n').length} lines).`, error: false }, [snapshot]);
@@ -304,7 +308,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          const resolved = resolveWorkspacePath(String(filename));
 	          const blocked = enforceMutationScope(resolved.normalizedRel, 'file', 'append_file');
 	          if (blocked) return blocked;
-	          const snapshot = snapshotPreMutation(resolved, 'append_file');
+	          const snapshot = snapshotPreMutation(resolved, 'append_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.appendFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK appended ${content.length} characters to ${resolved.normalizedRel}.`, error: false }, [snapshot]);
@@ -784,7 +788,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const contextLines = Math.max(0, Math.min(3, Math.floor(Number(args.context ?? args.context_lines) || 0)));
         const maxResults = Math.max(1, Math.min(80, requestedMaxResults));
         const content = fs.readFileSync(filePath, 'utf-8');
-        const grep = collectGrepMatchesInText(resolvedFile.displayPath, content, matcher, {
+        const grepWith = (using: SearchMatcher) => collectGrepMatchesInText(resolvedFile.displayPath, content, using, {
           maxResults,
           contextLines,
           before: Number(args.before) || 40,
@@ -793,10 +797,14 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
         });
+        let grep = grepWith(matcher);
+        const alternatives = grep.totalMatches === 0 && args.literal !== true ? alternativesMatcher(matcher) : null;
+        if (alternatives) grep = grepWith(alternatives.matcher);
         const payload = {
           file: resolvedFile.displayPath,
           pattern,
-          search_mode: matcher.mode,
+          search_note: alternatives && grep.totalMatches > 0 ? alternatives.note : undefined,
+          search_mode: alternatives && grep.totalMatches > 0 ? 'literal_alternatives' : matcher.mode,
           match_count: grep.totalMatches,
           returned_count: grep.matches.length,
           truncated_count: grep.truncatedCount,
@@ -903,10 +911,11 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           }
         }
         const gitignoreRules = args.gitignore === false || args.respect_gitignore === false ? [] : readSimpleGitignore(searchDir);
-        const search = await runBoundedWorkspaceSearch({
+        const pathLookup = args.path_only === true || args.mode === 'path';
+        const searchWith = (using: SearchMatcher, durationMs: number) => runBoundedWorkspaceSearch({
           searchDir,
           displayRoot: resolvedDir.displayPath,
-          matcher,
+          matcher: using,
           globs,
           excludes: defaultExcludes,
           gitignoreRules,
@@ -914,7 +923,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           storeLimit,
           maxFileBytes,
           maxFiles,
-          maxDurationMs,
+          maxDurationMs: durationMs,
           maxDepth,
           contextLines,
           before: Number(args.before) || 40,
@@ -923,9 +932,19 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
           includeLockfiles: args.include_lockfiles === true,
-          pathOnly: args.path_only === true || args.mode === 'path',
+          pathOnly: pathLookup,
           signal: deps.abortSignal?.signal,
         });
+        let search = await searchWith(matcher, maxDurationMs);
+        // Only a finished search can say the exact text is not there. Both passes share one time budget.
+        const remainingMs = maxDurationMs - search.elapsedMs;
+        let alternatives = !pathLookup && args.literal !== true && search.totalMatchesObserved === 0 && search.stopReason === 'completed' && remainingMs >= 500
+          ? alternativesMatcher(matcher) : null;
+        if (alternatives) {
+          const second = await searchWith(alternatives.matcher, remainingMs);
+          if (second.totalMatchesObserved > 0) search = { ...second, elapsedMs: search.elapsedMs + second.elapsedMs };
+          else alternatives = null;
+        }
         const orderedMatches = search.matches.sort(compareGrepMatches(pattern));
         const sortedMatches = orderedMatches.slice(offset, offset + maxResults);
         // Exhausted only when the walk finished with no storage/file/time cap hit.
@@ -937,7 +956,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const payload = {
           directory: resolvedDir.displayPath,
           pattern,
-          search_mode: matcher.mode,
+          search_note: alternatives?.note,
+          search_mode: alternatives ? 'literal_alternatives' : matcher.mode,
           operation: args.path_only === true || args.mode === 'path' ? 'path_lookup' : 'content_search',
           elapsed_ms: search.elapsedMs,
           files_visited: search.filesVisited,
@@ -1795,7 +1815,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             error: true,
           };
         }
-        const normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
+        let normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         // Visible shells are an explicit escape hatch only. The old `window`
         // alias made it too easy for a model/tool payload to open a terminal
         // accidentally, and the `/k` launcher below left every such shell
@@ -1859,7 +1879,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             return { name, args, result: `Administrator command failed: ${error?.message || error}`, error: true };
           }
         }
-        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS);
+        normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
+        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS, MAX_RUN_YIELD_MS);
         let streamToSse = true;
         const onCommandOutput = (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => {
           if (!streamToSse || deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) return;
@@ -1870,12 +1891,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             toolCallId: deps.toolCallId,
           });
         };
-        const yieldedCommandResult = (captured: { runId?: string; stdout: string; outputMatched?: boolean }) => {
-          const status = captured.outputMatched ? 'output matched; exit pending' : 'still running';
+        const yieldedCommandResult = (captured: { runId?: string; stdout: string; outputMatched?: boolean; interrupted?: boolean }) => {
+          const status = captured.outputMatched ? 'output matched; exit pending'
+            : captured.interrupted ? 'still running; returned early for a new message' : 'still running';
           const output = capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId });
           const next = captured.outputMatched
             ? 'Continue work that depends on this output.'
-            : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}", timeout_ms:120000).`;
+            : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}") with a timeout_ms that covers the time left (up to 1800000).`;
           return {
             name, args,
             result: `${normalizedCmd} [${status}] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${output || '(no output yet)'}\n${next}`,

@@ -16,6 +16,7 @@ import { latestMobileEditOwner, buildMobileDeliveryPaintPlan, isMobileDeliveryRo
 import { normalizeMobileImage } from './mobile-image-shrink.js';
 import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js';
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
+import { _hasPendingImageGeneration } from './chat/messages/image-generation.js';
 import { mergeMobileBackgroundTraceEntries } from './mobile-background-trace-merge.js';
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle, renderMobileReasoningLiveGroup } from './mobile-reasoning-summary-fold.js';
 import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentText as _mobileBackgroundText, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
@@ -25,290 +26,74 @@ import { backgroundRecordWithFullPrompts, createBackgroundPromptLoader } from '.
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
 import { buildMobileAttachmentInlineUrl as _aSrc } from './mobile-api.js';
 import { MOBILE_TOOL_PROGRESS_STALE_MS, clearMobileToolProgressState, readMobileToolProgressState, setMobileToolProgressState } from './mobile-tool-progress-state.js';
-
-function _imageGenerationToolName(value) {
-  const raw = typeof value === 'string'
-    ? value
-    : String(
-      value?.action
-      || value?.name
-      || value?.toolName
-      || value?.tool_name
-      || value?.tool
-      || value?.label
-      || '',
-    );
-  return raw.trim().replace(/[^a-z0-9_]+/gi, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').toLowerCase();
-}
-
-function _isImageGenerationToolName(value) {
-  return [
-    'generate_image',
-    'image_gen',
-    'imagegen',
-    'image_generation',
-    'voice_generate_image',
-    'creative_generate_image_shot',
-  ].includes(_imageGenerationToolName(value));
-}
-
-function _imageGenerationEntryAction(entry) {
-  const activity = entry?.activity && typeof entry.activity === 'object' ? entry.activity : {};
-  const extra = entry?.extra && typeof entry.extra === 'object' ? entry.extra : {};
-  return _imageGenerationToolName(
-    activity.action
-    || activity.toolName
-    || activity.tool_name
-    || activity.name
-    || extra.action
-    || extra.toolName
-    || extra.tool_name
-    || extra.name
-    || entry?.action
-    || entry?.toolName
-    || entry?.tool_name
-    || entry?.name,
-  );
-}
-
-function _imageGenerationEntryPresentationMode(entry) {
-  const activity = entry?.activity && typeof entry.activity === 'object' ? entry.activity : {};
-  const extra = entry?.extra && typeof entry.extra === 'object' ? entry.extra : {};
-  const args = activity.args && typeof activity.args === 'object'
-    ? activity.args
-    : extra.args && typeof extra.args === 'object'
-      ? extra.args
-      : entry?.args && typeof entry.args === 'object'
-        ? entry.args
-        : {};
-  return String(
-    args.presentation_mode
-    || args.presentationMode
-    || activity.presentation_mode
-    || activity.presentationMode
-    || extra.presentation_mode
-    || extra.presentationMode
-    || entry?.presentation_mode
-    || entry?.presentationMode
-    || '',
-  ).trim().toLowerCase();
-}
-
-function _imageGenerationEntryKey(entry, action) {
-  const activity = entry?.activity && typeof entry.activity === 'object' ? entry.activity : {};
-  const extra = entry?.extra && typeof entry.extra === 'object' ? entry.extra : {};
-  return String(
-    activity.callId
-    || activity.call_id
-    || activity.activityId
-    || extra.callId
-    || extra.call_id
-    || extra.toolCallId
-    || extra.tool_call_id
-    || entry?.callId
-    || entry?.call_id
-    || entry?.toolCallId
-    || entry?.eventKey
-    || extra.eventKey
-    || `${action || 'image'}:anonymous`,
-  ).trim();
-}
-
-function _hasPendingImageGeneration(message) {
-  if (message?.streaming !== true
-    || message?.finalResponseStarted === true
-    || message?._pmFinalReceived === true
-    || message?._pmLiveActivityCompleted === true
-    || message?._done === true) return false;
-  const rawEntries = [
-    ...(Array.isArray(message.processEntries) ? message.processEntries : []),
-    ...(Array.isArray(message.liveTraceEntries) ? message.liveTraceEntries : []),
-  ];
-  const entries = [];
-  const seen = new Set();
-  rawEntries.forEach((entry) => {
-    if (!entry || typeof entry !== 'object') return;
-    const type = String(entry?.type || '').toLowerCase();
-    const extra = entry?.extra && typeof entry.extra === 'object' ? entry.extra : {};
-    const activity = entry?.activity && typeof entry.activity === 'object' ? entry.activity : {};
-    const eventKey = String(extra.eventKey || entry.eventKey || '').trim();
-    const callId = String(activity.callId || activity.call_id || activity.activityId || extra.callId || extra.call_id || extra.toolCallId || extra.tool_call_id || entry.callId || entry.call_id || entry.toolCallId || '').trim();
-    const text = String(entry?.text || entry?.content || entry?.message || '').replace(/\s+/g, ' ').trim();
-    const key = `${type}|${eventKey || callId || text}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push(entry);
-  });
-  const activeImageCalls = new Set();
-  let observedImageActivity = false;
-  entries.forEach((entry) => {
-    const type = String(entry?.type || '').toLowerCase();
-    const extra = entry?.extra && typeof entry.extra === 'object' ? entry.extra : {};
-    const activity = entry?.activity && typeof entry.activity === 'object' ? entry.activity : {};
-    const action = _imageGenerationEntryAction(entry);
-    if (!_isImageGenerationToolName(action)) return;
-    const presentationMode = _imageGenerationEntryPresentationMode(entry);
-    const key = _imageGenerationEntryKey(entry, action);
-    const hasIdentity = !!(
-      entry?.callId
-      || entry?.eventKey
-      || extra.callId
-      || extra.call_id
-      || extra.toolCallId
-      || extra.tool_call_id
-      || extra.eventKey
-      || activity.callId
-      || activity.activityId
-    );
-    if (type === 'result' || type === 'error' || type === 'tool_result') {
-      if (presentationMode === 'background') return;
-      if (entry?.callId || entry?.eventKey || extra.callId || extra.call_id || extra.toolCallId || extra.tool_call_id || extra.eventKey || activity.callId || activity.activityId) activeImageCalls.delete(key);
-      else activeImageCalls.clear();
-      return;
-    }
-    if (type === 'tool' || type === 'call' || type === 'tool_call') {
-      if (presentationMode !== 'foreground') return;
-      observedImageActivity = true;
-      activeImageCalls.add(key);
-      return;
-    }
-    // Progress/preparation rows can describe an image call, but must never
-    // create the foreground loader by themselves. If they belong to an
-    // already-identified foreground call, let the call remain pending.
-    if (presentationMode === 'background' || !hasIdentity || !activeImageCalls.has(key)) return;
-  });
-  return observedImageActivity && activeImageCalls.size > 0;
-}
+import { findBackgroundAgentWork, persistBackgroundAgentWork, resolveBackgroundAgentIdentity } from '../background-agent-work.js';
+import { appendFinalResponseDelta, beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
+import { captureKeyedScrollState, reconcileKeyedTimelineRows } from '../features/chat/timeline/keyed-dom.js';
+import { setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
+import { wsEventBus } from '../ws.js';
+import { _pmCssEscape, _wireMobileProcessRunActions, _pmApprovalTitle } from './chat/approval-copy.js';
+import {
+  _captureMobileApprovalDetailsState, _getPendingApprovalsForSession, _renderMobileApprovalCard, _renderMobileApprovalSheet,
+  _wireMobileApprovalActionButton, _restoreMobileApprovalDetailsState, _linkMobileApprovalToBackgroundLane,
+  _mobileApprovalVisibleSessionId, _mobileBackgroundSpawnIdFromSessionId, _normalizeMobileApproval, _updateMobilePendingApproval,
+  _upsertMobilePendingApproval,
+} from './chat/approvals.js';
+import { _formatMobileGoalElapsed, _getMobileGoalForSession, _mobileGoalStepStatus, _renderMobileGoalPill } from './chat/goals.js';
+import { _reconcileMobileThreadOrder } from './chat/history/dedupe.js';
+import { _mergeMobileRichArtifacts } from './chat/history/merge.js';
+import { _isMobileAssistantMessage, _isMobileVoiceAgentWorkerHandoff, _isMobileVoiceTraceTurn } from './chat/history/server-mapping.js';
+import { markMobileLifecycle } from './chat/lifecycle.js';
+import { _renderBrowseCard } from './chat/messages/browse-files.js';
+import { _renderMobileFileChanges } from './chat/messages/file-changes.js';
+import { _renderMobileMarkdown, _renderMobileSkillReferencedMarkdown } from './chat/messages/markdown.js';
+import {
+  _collectMessageMedia, _isMobileExplicitMediaToolName, _isMobileGenerateImageToolName, _isMobileGenerateVideoToolName,
+  _mergeMobileMediaIntoMessage, _mergeMobileProductCarouselIntoMessage, _mobileFileExt, _mobileToolEventName,
+  _isMobileImageGenerationStreamEntry, _normalizeMobileMedia, _normalizeMobileMediaList, _renderMobileGeneratedImageLoadingCard,
+  _renderMobileMediaGallery,
+} from './chat/messages/media.js';
+import { _renderMobileMessageActions, _wireMobileChatEnhancements } from './chat/messages/message-actions.js';
+import { _renderMobileProductCarousel, _renderMobileRichArtifacts, _renderMobileThreadLinkArtifacts } from './chat/messages/rich-artifacts.js';
+import { _formatMobileWorkDuration, _mobileAssistantWorkStartedAt, _renderMobileWorkTimer } from './chat/messages/work-timer.js';
+import {
+  _captureMobileQuestionDraftState, _normalizeMobileQuestion, _restoreMobileQuestionDraftState,
+  _syncMobileQuestionComposerPopover,
+} from './chat/questions.js';
+import { _renderMobileSourceList, mobileSourceState, _refreshMobileSourcesForSession } from './chat/sources.js';
+import {
+  PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE, __pmChat, _activeMobileThread, _mobileTimelineEntries, _nowTime, chatTimelineRowSignature,
+  mobileChatRuntimeAdapter, mobileStreamRenderScheduler, mobileTimelineController,
+} from './chat/state.js';
+import { _scheduleMobileThreadCacheSave } from './chat/thread-cache.js';
+import { _renderMobileChatErrorPresentation } from './chat/trace/errors.js';
+import {
+  _dedupeMobileTraceProseText, _isMobileBareThinkingTraceText, _isMobileTraceReasoningSummaryType,
+  _isMobileTraceThoughtFragmentText, _isMobileTraceThoughtType, _isMobileUserVisibleReasoningTraceEntry,
+  _isMobileVisionInjectionStatusText, _mobileTraceComparableText, _mobileTraceJsonPayload, _mobileTraceThoughtTextsSimilar,
+  _renderMobileLiveTracePreview, _mobileWorkflowTraceEntriesForMessage, _appendMobileCompactionTrace, _appendMobileVisionTrace,
+  _applyMobileToolActivity, _handleMobileCleanThought, _handleMobileReasoningSummaryDelta, _handleMobileThinkingDelta,
+  _maybeFlushMobileThinkingBeforeEvent, _appendMobileLiveTrace,
+} from './chat/trace/live-trace.js';
+import {
+  _mergeMobileProcessEntries, _safeJsonPreview, _appendMobileProcess, _mobileBackgroundStoredProcessEntries,
+  _mobileCompactionStatusFromText,
+} from './chat/trace/process-entries.js';
+import { __pmVoice, __pmRealtimeAgent } from './chat/voice/state.js';
+import {
+  _captureMobileWorkerDeckViewState, _mobileVoiceWorkgroupStatus, _normalizeMobileVoiceWorkgroup, _renderMobileVoiceLyrics,
+  _renderMobileVoiceWorkgroup,
+} from './chat/worker-deck.js';
+import {
+  MOBILE_CHAT_SESSION_ID, loadBgTaskDetail, mobileGatewayFetch, uploadMobileBinaryFile, uploadMobileTextFile,
+  loadMobileBackgroundStatus,
+} from './mobile-api.js';
+import { pmToast } from './mobile-feedback.js';
+import { formatMobileTimeAgo as _formatTimeAgo } from './mobile-format.js';
+import { pmHaptic } from './mobile-model-badge.js';
+import { ICONS, escapeHtml } from './mobile-shell.js';
 
 // Chat rich-message, attachment, and transcript renderer runtime.
-export function createMobileChatRendererRuntime(context = {}) {
-  const {
-  ICONS,
-  MOBILE_CHAT_SESSION_ID,
-  PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
-  __pmChat,
-  __pmVoice,
-  _activeMobileThread,
-  _captureMobileApprovalDetailsState,
-  _captureMobileQuestionDraftState,
-  _captureMobileWorkerDeckViewState,
-  _collectMessageMedia,
-  _formatMobileGoalElapsed,
-  _formatMobileWorkDuration,
-  _getPendingApprovalsForSession,
-  _isMobileAssistantMessage,
-  _isMobileExplicitMediaToolName,
-  _isMobileGenerateImageToolName,
-  _isMobileGenerateVideoToolName,
-  _isMobileVoiceAgentWorkerHandoff,
-  _isMobileVoiceTraceTurn,
-  _mergeMobileMediaIntoMessage,
-  _mergeMobileProcessEntries,
-  _mergeMobileProductCarouselIntoMessage,
-  _mobileAssistantWorkStartedAt,
-  _mobileFileExt,
-  _mobileTimelineEntries,
-  _mobileToolEventName,
-  _dedupeMobileTraceProseText,
-  _isMobileBareThinkingTraceText,
-  _isMobileImageGenerationStreamEntry,
-  _isMobileTraceReasoningSummaryType,
-  _isMobileTraceThoughtFragmentText,
-  _isMobileTraceThoughtType,
-  _isMobileUserVisibleReasoningTraceEntry,
-  _isMobileVisionInjectionStatusText,
-  _mobileTraceComparableText,
-  _mobileTraceJsonPayload,
-  _mobileTraceThoughtTextsSimilar,
-  _renderMobileLiveTracePreview,
-  _mobileVoiceWorkgroupStatus,
-  _mobileWorkflowTraceEntriesForMessage,
-  _normalizeMobileMedia,
-  _normalizeMobileMediaList,
-  _normalizeMobileQuestion,
-  _normalizeMobileVoiceWorkgroup,
-  _nowTime,
-  _pmCssEscape,
-  _reconcileMobileThreadOrder,
-  _renderBrowseCard,
-  _renderMobileApprovalCard,
-  _renderMobileApprovalSheet,
-  _renderMobileChatErrorPresentation,
-  _renderMobileFileChanges,
-  _renderMobileGeneratedImageLoadingCard,
-  _renderMobileMarkdown,
-  _renderMobileMediaGallery,
-  _renderMobileMessageActions,
-  _renderMobileProductCarousel,
-  _renderMobileRichArtifacts,
-  _renderMobileSkillReferencedMarkdown,
-  _renderMobileThreadLinkArtifacts,
-  _renderMobileVoiceLyrics,
-  _renderMobileVoiceWorkgroup,
-  _renderMobileWorkTimer,
-  _wireMobileApprovalActionButton,
-  _restoreMobileApprovalDetailsState,
-  _restoreMobileQuestionDraftState,
-  _safeJsonPreview,
-  _scheduleMobileThreadCacheSave,
-  _syncMobileQuestionComposerPopover,
-  _wireMobileChatEnhancements,
-  _wireMobileProcessRunActions,
-  captureKeyedScrollState,
-  chatTimelineRowSignature,
-  escapeHtml,
-  loadBgTaskDetail,
-  mobileChatRuntimeAdapter,
-  mobileGatewayFetch,
-  mobileStreamRenderScheduler,
-  mobileTimelineController,
-  pmHaptic,
-  pmToast,
-  reconcileKeyedTimelineRows,
-  setInnerHTMLPreservingVisuals,
-  canAdoptVisualRow,
-  uploadMobileBinaryFile,
-  uploadMobileTextFile,
-  wsEventBus,
-  __pmRealtimeAgent,
-  _appendMobileProcess,
-  _formatTimeAgo,
-  _getMobileGoalForSession,
-  _linkMobileApprovalToBackgroundLane,
-  _mobileApprovalVisibleSessionId,
-  _mobileBackgroundSpawnIdFromSessionId,
-  _mobileBackgroundStoredProcessEntries,
-  _mobileGoalStepStatus,
-  _normalizeMobileApproval,
-  _pmApprovalTitle,
-  _renderMobileGoalPill,
-  _renderMobileProcess,
-  _renderMobileSourceList,
-  _updateMobilePendingApproval,
-  _upsertMobilePendingApproval,
-  findBackgroundAgentWork,
-  loadMobileBackgroundStatus,
-  mobileSourceState,
-  persistBackgroundAgentWork,
-  resolveBackgroundAgentIdentity,
-  _appendMobileCompactionTrace,
-  _appendMobileVisionTrace,
-  _applyMobileToolActivity,
-  _handleMobileCleanThought,
-  _handleMobileReasoningSummaryDelta,
-  _handleMobileThinkingDelta,
-  _maybeFlushMobileThinkingBeforeEvent,
-  _mergeMobileRichArtifacts,
-  _refreshMobileSourcesForSession,
-  appendFinalResponseDelta,
-  beginFinalResponse,
-  reconcileFinalResponse,
-  _appendMobileLiveTrace,
-  _isMobileProgressNarration,
-  _setMobileLiveProgressNarration,
-  _normalizeMobileFileChanges,
-  } = context || {};
-
+export function createMobileChatRendererRuntime() {
   let mobileFirstTranscriptPaintMarked = false;
   const mobileBackgroundPersistTimers = new Map();
 
@@ -347,7 +132,7 @@ export function createMobileChatRendererRuntime(context = {}) {
     if (/^chat_steer_/i.test(groupId)) {
       const part = String(message?.workflowPart || '');
       if (part === 'before_interruption') return 'Tool stream before steer';
-      if (part === 'interruption') return 'Message sent as steer';
+      if (part === 'interruption') return String(message.workflowLabel || '').trim() || 'Message sent as steer';
       if (part === 'interruption_response') return 'Response after steer';
     }
     return String(message?.workflowLabel || '').trim();
@@ -1286,14 +1071,14 @@ export function createMobileChatRendererRuntime(context = {}) {
       if (f.kind === 'image' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);
         const source = globalThis.__promMobilePreviewAttrs?.(src, escapeHtml) || `src="${escapeHtml(src)}"`;
-        const mediaAttrs = !removable
-          ? ` data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`
-          : '';
+        if (removable) {
+          return `<div class="pm-draft-image"><button type="button" class="pm-message-image-preview" data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-name="${name}" aria-label="Preview ${name}${stateLabel ? `, ${stateLabel}` : ''}"><img ${source} alt=""></button>${remove}</div>`;
+        }
+        const mediaAttrs = ` data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`;
         if (plainImagePreviews) {
           return `<button type="button" class="pm-message-image-preview"${mediaAttrs}><img ${source} alt="" loading="lazy" decoding="async"></button>`;
         }
-        const tag = removable ? 'div' : 'button type="button"';
-        return `<${tag} class="pm-attach-chip image${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<img ${source} alt=""><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
+        return `<button type="button" class="pm-attach-chip image openable"${mediaAttrs}><img ${source} alt=""><span><strong>${name}</strong><em>${meta}</em></span></button>`;
       }
       if (f.kind === 'video' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);
@@ -2050,7 +1835,7 @@ export function createMobileChatRendererRuntime(context = {}) {
     });
     if (hasTranscriptTurn && !mobileFirstTranscriptPaintMarked) {
       mobileFirstTranscriptPaintMarked = true;
-      context.markMobileLifecycle?.('firstTranscriptPaint');
+      markMobileLifecycle('firstTranscriptPaint');
     }
   }
   
@@ -4907,15 +4692,6 @@ function _applyMobileAgentStreamEvent(message, evt, fallbackName = 'Agent') {
       return false;
   }
 }
-function mobileCompactionStatusFromText(value) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  if (/^(?:context|thread) compacted\b/.test(text)) return 'compacted';
-  if (/^(?:context|thread) compaction (?:failed|error)\b/.test(text)) return 'failed';
-  if (/^(?:context|thread) compaction skipped\b/.test(text)) return 'skipped';
-  if (/^(?:compacting context|compacting (?:the )?thread|preparing context compaction)\b/.test(text)) return 'compacting';
-  return '';
-}
-
   // Small process-trace helpers share the deferred Chat renderer boundary.
 function _pushMobileStreamProcessEntry(message, type, text, extra = null, includeLiveTrace = true) {
   const clean = String(text || '').trim();
@@ -4929,8 +4705,8 @@ function _pushMobileStreamProcessEntry(message, type, text, extra = null, includ
     || ['reasoning_summary', 'reasoning_summary_delta', 'reasoning_delta'].includes(event)) return;
   const action = String(extra?.action || extra?.toolName || extra?.extra?.action || extra?.extra?.toolName || '').trim().toLowerCase();
   const compactionStatus = action === 'context_compaction'
-    ? String(extra?.status || extra?.extra?.status || '').trim().toLowerCase() || mobileCompactionStatusFromText(clean) || 'compacted'
-    : String(type || '').toLowerCase() === 'info' ? mobileCompactionStatusFromText(clean) : '';
+    ? String(extra?.status || extra?.extra?.status || '').trim().toLowerCase() || _mobileCompactionStatusFromText(clean) || 'compacted'
+    : String(type || '').toLowerCase() === 'info' ? _mobileCompactionStatusFromText(clean) : '';
   if (compactionStatus) {
     _appendMobileCompactionTrace(message, compactionStatus, extra?.summary || extra?.extra?.summary || '', extra);
     message._progress = compactionStatus === 'compacting' ? 'Compacting context' : '';
@@ -5109,8 +4885,5 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
     _reconcileMobileBackgroundSpawnDockMarkup,
     _renderMobileBackgroundSpawnDock,
   });
-  try {
-    if (context?.window) context.window.__pmMobileChatRendererRuntime = runtime;
-  } catch {}
   return runtime;
 }

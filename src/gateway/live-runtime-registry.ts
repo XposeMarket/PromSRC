@@ -309,6 +309,17 @@ export function requestRemoteRuntimeControl(
   return true;
 }
 
+/** Worker controls need the owning gateway's receipt, not a fire-and-forget mirror update. */
+export async function confirmRemoteWorkerControl(id: string, op: 'runtime_abort' | 'runtime_steer', args: Record<string, unknown>) {
+  const record = activeRuntimes.get(id);
+  if (!record?.remoteHostPid || record.kind !== 'background_agent' || !remoteRuntimeControlForwarder || !isRemoteControlReachable(record)) {
+    return { ok: false, error: 'Worker host is unreachable. Check status before retrying.' };
+  }
+  try { return await remoteRuntimeControlForwarder(record.remoteHostPid, op, { ...args, runtimeId: id }); }
+  catch { return { ok: false, error: 'Worker control not confirmed. Check status before retrying.' }; }
+}
+
+
 let remoteRuntimeControlReachable: ((hostPid: number) => boolean) | null = null;
 
 /**
@@ -1262,7 +1273,40 @@ export function addPendingRuntimeSteer(
     updatedAt: Date.now(),
   };
   persistRuntime(toSnapshot(record), 'steer_queued', { steerId: event.id, source: event.source });
+  if (isSteerReadableBy(event, record)) {
+    for (const listener of [...(steerQueuedListeners.get(event.sessionId) || [])]) {
+      try { listener(); } catch { /* a waiting tool must not block delivery */ }
+    }
+  }
   return { ok: true, runtime: toSnapshot(record), event };
+}
+
+const steerQueuedListeners = new Map<string, Set<() => void>>();
+
+function isSteerReadableBy(event: RuntimeSteerEvent, record: { id: string }): boolean {
+  return !event.recipientRuntimeId || event.recipientRuntimeId === record.id;
+}
+
+/**
+ * Tell a waiting tool that its turn has an unread message, so the tool can
+ * return and the turn can read it. Fires at once if one is already queued.
+ */
+export function onRuntimeSteerQueued(sessionId: string, listener: () => void): () => void {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return () => {};
+  for (const record of activeRuntimes.values()) {
+    if (record.pendingSteers?.some((event) => event.sessionId === sid && isSteerReadableBy(event, record))) {
+      listener();
+      return () => {};
+    }
+  }
+  const listeners = steerQueuedListeners.get(sid) || new Set<() => void>();
+  steerQueuedListeners.set(sid, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && steerQueuedListeners.get(sid) === listeners) steerQueuedListeners.delete(sid);
+  };
 }
 
 type RuntimeSteersDeliveredListener = (events: RuntimeSteerEvent[]) => void;

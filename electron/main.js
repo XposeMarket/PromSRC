@@ -65,7 +65,7 @@ const {
 } = require('./native-browser-dialogs');
 const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
 const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
-const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget } = require('./native-browser-errors');
+const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget, describeRunJsCdpFallbackFailure } = require('./native-browser-errors');
 const {
   NATIVE_SLEEP_SAFETY_SCRIPT, NATIVE_EDIT_TRACKER_SCRIPT, resolveNativeBrowserMemoryPolicy, nativeMemoryPressure,
   planNativeTabCloses, planNativeTabSleeps, describeNativeTabSleep, sumNativeBrowserPageBytes,
@@ -135,7 +135,9 @@ const GATEWAY_QUIT_GRACE_MS = 12_000;
 const PACKAGE_JSON = require(path.join(APP_ROOT, 'package.json'));
 const IS_PUBLIC_BUILD = String(process.env.PROMETHEUS_PUBLIC_BUILD || PACKAGE_JSON.prometheusBuild || '').trim().toLowerCase() === 'public';
 const IS_PACKAGED_RUNTIME = app.isPackaged;
-const IS_SOURCE_ELECTRON_DEV = !IS_PACKAGED_RUNTIME && process.env.PROMETHEUS_ELECTRON_DEV === '1';
+// `--source-dev` is how the sign-in entry (login-startup.js) says the same thing.
+const IS_SOURCE_ELECTRON_DEV = !IS_PACKAGED_RUNTIME
+  && (process.env.PROMETHEUS_ELECTRON_DEV === '1' || process.argv.includes('--source-dev'));
 
 // The source Electron launcher must never reuse the installed app's Chromium
 // renderer cache. The gateway state stays shared below, but the renderer gets
@@ -4046,7 +4048,7 @@ async function executeNativeBrowserJavaScript(code, sessionId = '', timeoutMs = 
     if (value === undefined) return { ok: true, mode, valueType: r?.result?.type || 'undefined', isUndefined: true, text: 'undefined' };
     return { ok: true, mode, valueType: Array.isArray(value) ? 'array' : typeof value, isUndefined: false, text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) };
   } catch (error) {
-    return { ...result, error: `${result.error} (CDP fallback failed: ${error?.message || error})` };
+    return describeRunJsCdpFallbackFailure(result, error);
   }
 }
 
@@ -4997,6 +4999,10 @@ const protectedAccess = require('./protected-access').createProtectedAccess({ Br
   }
 });
 
+const loginStartup = require('./login-startup').createLoginStartup({
+  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: !!configuredUserDataDir,
+});
+
 async function startNativeBrowserRpcServer() {
   if (nativeBrowserRpcServer) return nativeBrowserRpcPort;
   nativeBrowserRpcServer = http.createServer((req, res) => {
@@ -5322,7 +5328,8 @@ async function runNativeOperation(pathName, payload, run) {
 }
 
 async function routeNativeBrowserRpc(pathName, payload) {
-  // Not a tab operation: never wake, select, or navigate the user's active view.
+  // Not tab operations: never wake, select, or navigate the user's active view.
+  if (pathName === '/login-startup') return payload?.enabled === undefined ? loginStartup.status() : loginStartup.set(payload.enabled);
   if (pathName === '/billing-snapshot') return require('./billing-snapshot').readBilling(
     payload?.provider, WebContentsView, partitionForNativeProfile(NATIVE_BROWSER_DEFAULT_PROFILE));
   // Open-type calls carry the user's browser settings; apply when changed.

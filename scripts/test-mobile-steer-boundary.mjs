@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { mobileReplayFrameAfterSteer } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
+import { mobileReplayFrameAfterSteer } from '../web-ui/src/mobile/mobile-restart-continuity.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const file = 'web-ui/src/mobile/mobile-pages.js';
-const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const source = ts.createSourceFile(file, readPageSource(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = new Set(['_appendMobileQueuedSteerTurn', '_rollbackMobileQueuedSteerTurn', '_markMobileQueuedSteerDeliveryPending', '_steerMobileQueuedPrompt', '_settleMobileChatSteerWorkflow', '_isMobileMessagePersistable']);
 const functions = [];
 for (const statement of source.statements) {
@@ -119,7 +120,7 @@ assert.equal(restartThread[1].body.attachments[0].workspacePath, preview.workspa
 assert.equal(restartThread[2].messageId, 'chat_steer_image:continuation');
 assert.equal(restartThread[0].steerContinuationMessageId, 'chat_steer_image:continuation');
 assert.equal(paints, 2, 'acknowledgement immediately repaints');
-const mobileSource = fs.readFileSync(file, 'utf8');
+const mobileSource = readPageSource(file);
 const listener = mobileSource.slice(mobileSource.indexOf("wsEventBus.on('chat_steer'"), mobileSource.indexOf("wsEventBus.on('main_chat_stream_event'"));
 assert.doesNotMatch(listener, /activeRuns|_readMobileActiveRun/, 'accepted steer must survive a cleared restart busy marker');
 assert.match(mobileSource, /attachments: uploadResults\.filter/, 'mobile steers transmit image payloads as well as previews');

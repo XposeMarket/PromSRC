@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 const refsSource = read('web-ui/src/pages/MemoryReferences.js');
 const chatSource = read('web-ui/src/pages/ChatPage.js');
 const mobileSource = read('web-ui/src/mobile/mobile-shell.js');

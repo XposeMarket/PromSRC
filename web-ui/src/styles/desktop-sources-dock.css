@@ -5,7 +5,12 @@
 body.right-sources-docked:not(.pm-mobile-active) .workspace { position:relative; --dock-width: clamp(278px, 23vw, 316px); }
 /* Expanded Sources keeps its place on the right and the chat column moves left to make room
    (the minimized peek still floats). Narrow windows keep the overlay so chat stays readable. */
-body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: padding-right .18s ease; }
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: padding-right .18s ease; }
+  body:not(.pm-mobile-active) .workspace > .center-col #chat-view:not(.chat-empty):not(.has-chat-welcome) > .chat-input-area {
+    transition: background .2s ease, left .18s ease, width .18s ease;
+  }
+}
 @container desktop-workspace (min-width: 900px) {
   /* #chat-view#chat-view outranks the welcome page's !important padding (themes.css). */
   body.right-sources-docked:not(.pm-mobile-active) .workspace > .center-col #chat-view#chat-view { --sources-dock-space: calc(var(--dock-width) + 40px); padding-right: var(--sources-dock-space) !important; }
@@ -15,9 +20,11 @@ body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: pa
     width: min(var(--chat-content-max-width, 720px), calc(100% - var(--sources-dock-space) - 40px));
   }
 }
-body:not(.pm-mobile-active) .workspace > #right-panel.open:not(.canvas-open) {
+/* Keep the floating frame anchored through close. Let the width animation
+   win over the resting width instead of popping to full size on frame one. */
+body:not(.pm-mobile-active) .workspace > #right-panel:is(.open,.pm-panel-motion--closing):not(.canvas-open) {
   position:absolute; inset:54px 16px auto auto; z-index:90; margin:0;
-  box-sizing:border-box; width:min(var(--dock-width), calc(100% - 32px)) !important;
+  box-sizing:border-box; width:min(var(--dock-width), calc(100% - 32px));
   min-width:0 !important; max-width:calc(100% - 32px) !important;
   height:fit-content !important; max-height:min(880px,calc(100% - 70px)) !important;
   border:1px solid color-mix(in srgb,var(--text) 14%,transparent) !important;

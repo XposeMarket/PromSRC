@@ -15,6 +15,7 @@ import { analyzeRunForImprovement, applyPromptMutation } from '../scheduling/pro
 import { hookBus } from '../hooks';
 import { isModelBusy } from '../comms/broadcaster';
 import { getConnectionRuntime } from '../../connections/runtime';
+import { isManagedMcpToolAvailable } from '../../connections/tool-surface';
 import * as path from 'path';
 
 export const router = Router();
@@ -163,11 +164,13 @@ router.get('/api/mcp/servers', (_req, res) => {
     const connections = getConnectionRuntime().orchestrator.listConnections();
     const merged = configs.map(cfg => {
       const s = status.find(x => x.id === cfg.id);
-      const connection = connections.find((item) => item.serviceId === cfg.id || item.configuration?.mcpServerId === cfg.id);
+      const connection = connections.find((item) => item.configuration?.mcpServerId === cfg.id
+        || (item.adapterId?.startsWith('mcp-') && item.serviceId === cfg.id));
       return {
         ...cfg,
         status: s?.status || 'disconnected',
-        toolCount: s?.tools || 0,
+        toolCount: s?.status === 'connected'
+          ? (s.toolNames || []).filter((name) => isManagedMcpToolAvailable(cfg.id, name)).length : 0,
         toolNames: s?.toolNames || [],
         error: s?.error,
         needsOAuth: s?.needsOAuth || false,
@@ -190,6 +193,16 @@ router.post('/api/mcp/servers', (req, res) => {
   try {
     const mgr = getMCPManager();
     const cfg = req.body;
+    if (cfg.id && !cfg.name && (Number.isInteger(cfg.toolTimeoutSec) || Number.isInteger(cfg.startupTimeoutSec))) {
+      const current = mgr.getConfigs().find(server => server.id === cfg.id);
+      if (!current) { res.status(404).json({ success: false, error: 'Unknown MCP server' }); return; }
+      mgr.upsertConfig({ ...current,
+        ...(Number.isInteger(cfg.toolTimeoutSec) && { toolTimeoutSec: cfg.toolTimeoutSec }),
+        ...(Number.isInteger(cfg.startupTimeoutSec) && { startupTimeoutSec: cfg.startupTimeoutSec }),
+      });
+      res.json({ success: true });
+      return;
+    }
     if (!cfg.id || !cfg.name) { res.status(400).json({ success: false, error: 'id and name are required' }); return; }
     if (!cfg.id.match(/^[a-z0-9_-]+$/i)) { res.status(400).json({ success: false, error: 'id must be alphanumeric/underscore/dash only' }); return; }
     mgr.upsertConfig(cfg);

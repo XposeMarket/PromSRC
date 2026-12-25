@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 const { presentChatError, presentGoalAction } = await import(pathToFileURL(path.join(root, 'web-ui/src/chat-error-presentation.js')).href);
 
 const activeTurn = presentChatError({

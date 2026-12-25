@@ -12,6 +12,8 @@ export interface ConnectionOpsMcpStatus {
 export interface ConnectionOpsLiveOverlay {
   connected: boolean;
   toolCount?: number;
+  recentAuthFailure?: boolean;
+  keyBacked?: boolean;
 }
 
 export interface ConnectionOpsSummary {
@@ -31,12 +33,22 @@ export interface ConnectionOpsSummary {
 }
 
 export interface LiveConnectorLookup {
-  getConnector(id: string): { isConnected?: () => boolean; toolNames?: string[] } | undefined;
+  getConnector(id: string): { isConnected?: () => boolean; toolNames?: string[]; authType?: string } | undefined;
+  lastConnectorAuthFailure?(id: string): number | undefined;
+  isToolAvailable?(name: string): boolean;
   getTool?(name: string): unknown;
 }
 
 function uniqueIds(values: unknown[]): string[] {
   return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))];
+}
+
+// Registry availability can be granted by a different account of the same service.
+export function accountRuntimeTools(record: any, names: string[], available: (name: string) => boolean): string[] {
+  if (!record || isLegacyCompatibilityConnection(record)) return names.filter(available);
+  const registered = new Set<string>(record.registeredTools ?? []);
+  const granted = new Set<string>(record.availableTools ?? registered);
+  return names.filter(name => registered.has(name) && granted.has(name) && available(name));
 }
 
 function storedToolCount(connection: any): number {
@@ -47,8 +59,7 @@ function storedToolCount(connection: any): number {
 
 function isMcpRuntimeInvalid(mcpStatus?: ConnectionOpsMcpStatus): boolean {
   if (!mcpStatus) return false;
-  return mcpStatus.status === 'error'
-    || /401|unauthori[sz]ed|revoked|invalid token/i.test(String(mcpStatus.error || ''));
+  return /401|unauthori[sz]ed|revoked|invalid token/i.test(String(mcpStatus.error || ''));
 }
 
 /** Resolve a live extension-runtime overlay for a legacy-compatibility stub. */
@@ -63,10 +74,16 @@ export function liveOverlayForConnection(
   ]);
   for (const id of ids) {
     const connector = lookup.getConnector(id);
-    if (!connector) continue;
+    if (!connector) {
+      const failure = lookup.lastConnectorAuthFailure?.(id);
+      if (failure && failure > (Date.parse(connection.updatedAt || '') || 0)) {
+        return { connected: !!connection.authenticated, recentAuthFailure: true };
+      }
+      continue;
+    }
     let connected = false;
     try {
-      connected = connector.isConnected?.() === true;
+      connected = connector.isConnected ? connector.isConnected() === true : !!connection.authenticated;
     } catch {
       connected = false;
     }
@@ -76,7 +93,9 @@ export function liveOverlayForConnection(
       : toolNames;
     return {
       connected,
-      toolCount: lookup.getTool ? registered.length : toolNames.length,
+      toolCount: accountRuntimeTools(connection, registered, name => !lookup.isToolAvailable || lookup.isToolAvailable(name)).length,
+      keyBacked: connector.authType === 'api_key',
+      recentAuthFailure: (lookup.lastConnectorAuthFailure?.(id) || 0) > (Date.parse(connection.updatedAt || '') || 0),
     };
   }
   return undefined;
@@ -96,10 +115,12 @@ export function summarizeConnectionOps(
     live?: ConnectionOpsLiveOverlay;
   } = {},
 ): ConnectionOpsSummary {
-  const runtimeInvalid = isMcpRuntimeInvalid(options.mcpStatus);
+  const isMcp = String(connection.adapterId || '').startsWith('mcp-') || !!connection.configuration?.mcpServerId;
+  const runtimeInvalid = isMcp && isMcpRuntimeInvalid(options.mcpStatus);
+  const offline = isMcp && 'mcpStatus' in options && options.mcpStatus?.status !== 'connected';
   const legacy = isLegacyCompatibilityConnection(connection);
-  const liveKnown = typeof options.live?.connected === 'boolean';
-  const liveConnected = options.live?.connected === true;
+  const liveKnown = !isMcp && typeof options.live?.connected === 'boolean';
+  const liveConnected = liveKnown && options.live?.connected === true;
   // A canonical record keeps its stored lifecycle gate, but a live connector that
   // reports "not connected" (revoked or expired grant) outranks the stored state.
   // The connector overlay is matched by service id, so it only speaks for a canonical
@@ -110,7 +131,7 @@ export function summarizeConnectionOps(
     && String(connection?.adapterId || '') === 'connector-oauth';
   const liveRevoked = canonicalLiveApplies && !runtimeInvalid && !liveConnected
     && Boolean(connection?.enabled && connection?.authenticated);
-  const connected = runtimeInvalid
+  const connected = runtimeInvalid || offline
     ? false
     : legacy
       ? Boolean(connection?.enabled) && (liveKnown ? liveConnected : Boolean(connection?.authenticated))
@@ -122,7 +143,7 @@ export function summarizeConnectionOps(
     serviceName: String(connection?.serviceName || ''),
     connected,
     authState: runtimeInvalid || liveRevoked ? 'reauth_required' : String(connection?.authState || 'none'),
-    health: runtimeInvalid
+    health: runtimeInvalid || offline
       ? 'unavailable'
       : liveConnected
         ? 'healthy'
@@ -131,16 +152,22 @@ export function summarizeConnectionOps(
           : String(connection?.health || 'unknown'),
     // A legacy stub has no stored verification, so the live runtime decides. A
     // canonical record must have passed verify AND still be live.
-    verified: runtimeInvalid
+    verified: !connected
       ? false
       : legacy
         ? (liveKnown ? liveConnected : Boolean(connection?.verified))
         : Boolean(connection?.verified) && (!canonicalLiveApplies || liveConnected),
-    toolCount: typeof options.live?.toolCount === 'number' ? options.live.toolCount : storedToolCount(connection),
-    autoExposedToolCount: Array.isArray(connection?.exposedTools) ? connection.exposedTools.length : 0,
+    toolCount: !connected ? 0 : liveKnown && typeof options.live?.toolCount === 'number' ? options.live.toolCount : storedToolCount(connection),
+    autoExposedToolCount: connected && Array.isArray(connection?.exposedTools) ? connection.exposedTools.length : 0,
   };
 
+  if (connected && liveKnown && options.live?.recentAuthFailure) {
+    summary.verified = false;
+    summary.health = 'degraded';
+    summary.error = 'A recent tool call failed authentication. Check the account credentials.';
+  }
   if (legacy) {
+    if (options.live?.keyBacked) summary.verified = false;
     summary.source = 'legacy-compatibility';
     summary.liveRuntime = liveKnown;
   }

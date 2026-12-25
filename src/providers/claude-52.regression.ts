@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { AnthropicAdapter, ANTHROPIC_MODELS, anthropicContextWindowTokens } from './anthropic-adapter';
 import { getReasoningCapability, supportsFastSpeed } from './reasoning-capabilities';
 import { resolveModelPricing } from './model-pricing';
 import { resolveModelContextProfile } from '../gateway/context/model-context';
 import { normalizeProviderModel } from '../agents/model-routing';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 const models = ['claude-fable-5-2', 'claude-mythos-5-2'];
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -59,7 +59,7 @@ async function main() {
     assert.equal(getReasoningCapability('openai', models[0]).thinkingMode, undefined);
     assert.notEqual(resolveModelPricing('anthropic', 'claude-fable-5-1').inputMicrosPerToken, 8);
     for (const file of ['components/agent-model-picker.js', 'legacy-desktop-bootstrap.js', 'pages/SettingsPage.js', 'mobile/mobile-settings.js', 'mobile/mobile-model-badge.js']) {
-      const source = readFileSync(`web-ui/src/${file}`, 'utf8');
+      const source = readPageSource(`web-ui/src/${file}`);
       for (const model of models) assert.ok(source.includes(`'${model}'`), `${file} missing ${model}`);
     }
     globalThis.fetch = async () => Response.json({ error: { type: 'permission_error', message: 'Model access requires verification' } }, { status: 403 });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { _electron } from "playwright";
+import { readPageModuleWithHooks } from "./lib/page-source.cjs";
 const root = path.resolve("web-ui"),
   origin = "http://desktop-plan.test",
   out = process.env.PLAN_SHOTS;
@@ -39,12 +40,11 @@ try {
     const f = path.resolve(root, "." + (p === "/" ? "/index.html" : p));
     if (!f.startsWith(root + path.sep) || !existsSync(f))
       return route.fulfill({ status: 404, body: "" });
-    if (p === "/src/pages/ChatPage.js")
+    if (/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(p))
       return route.fulfill({
         contentType: "text/javascript",
         body:
-          readFileSync(f, "utf8") +
-          "\nwindow.planFixture={getSessionStreamState,getActiveQueuedPrompts,renderChatMessages,renderQueuedPromptsPanel,renderBackgroundSpawnDock,renderSlashCommandPopover,renderProgressPanel,pushBackgroundSpawnEvent,completeBackgroundSpawnLane,sourcePanelActiveSessionId};",
+          readPageModuleWithHooks(f, { planFixture: ["getSessionStreamState", "getActiveQueuedPrompts", "renderChatMessages", "renderQueuedPromptsPanel", "renderBackgroundSpawnDock", "renderSlashCommandPopover", "renderProgressPanel", "pushBackgroundSpawnEvent", "completeBackgroundSpawnLane", "sourcePanelActiveSessionId"] }),
       });
     return route.fulfill({ path: f });
   });
@@ -192,6 +192,35 @@ try {
   };
   await toolbar(false);
   await ensurePlan(false);
+  const transcript = page.locator('#chat-messages');
+  await transcript.evaluate(el => {
+    const spacer = document.createElement('div');
+    spacer.id = 'plan-scroll-fixture';
+    spacer.style.cssText = 'height:2400px;flex:none';
+    el.prepend(spacer);
+    el.scrollTop = el.scrollHeight;
+  });
+  const scrollState = () => transcript.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+  const compactTop = (await scrollState()).top;
+  await ensurePlan(true);
+  await page.waitForFunction(top => document.querySelector('#chat-messages').scrollTop > top + 30, compactTop);
+  assert.ok(Math.abs((await scrollState()).gap) <= 2);
+  await shot('pinned-open');
+  await ensurePlan(false);
+  await page.waitForFunction(top => Math.abs(document.querySelector('#chat-messages').scrollTop - top) <= 2, compactTop);
+  await shot('pinned-closed');
+  await ensurePlan(true);
+  await page.waitForFunction(top => document.querySelector('#chat-messages').scrollTop > top + 30, compactTop);
+  await transcript.hover({ position: { x: 120, y: 160 } });
+  await page.mouse.wheel(0, -480);
+  await page.waitForFunction(() => { const el = document.querySelector('#chat-messages'); return el.scrollHeight - el.clientHeight - el.scrollTop > 400; });
+  const readingTop = (await scrollState()).top;
+  for (const expanded of [false, true, false]) {
+    await ensurePlan(expanded);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+    assert.equal((await scrollState()).top, readingTop);
+  }
+  await page.locator('#plan-scroll-fixture').evaluate(el => el.remove());
   await checkReasoning('reasoning-grid', 'grid');
   await ensurePlan(true);
   await toolbar(true);

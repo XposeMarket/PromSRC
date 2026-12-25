@@ -18,11 +18,7 @@ export function readProfile(file: string): string {
   if (!info.isFile() || info.nlink !== 1 || info.size > 8 * 1024 * 1024) throw Error('Unsupported profile file');
   return fs.readFileSync(file, 'utf8');
 }
-// Gateway profile writers are synchronous under the same per-target lock. Do not
-// fall back to copy/unlink: torn writes cannot be reconciled using version hashes.
-export function commitProfile(file: string, next: string, archive: string[], intent: Intent) {
-  if (Buffer.byteLength(next) > 8 * 1024 * 1024) throw Error('Profile exceeds supported size');
-  if (!/^[a-f0-9]{64}$/.test(intent.id) || !intent.check()) throw Error('Invalidated operation');
+function withProfileLock<T>(file: string, run: () => T): T {
   const lock = file + '.profile-lock';
   if (fs.existsSync(lock)) {
     const pid = Number(readProfile(lock));
@@ -35,6 +31,33 @@ export function commitProfile(file: string, next: string, archive: string[], int
   }
   fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
   try {
+    return run();
+  } finally {
+    fs.unlinkSync(lock);
+  }
+}
+/** The archive beside a profile file, or ''. A linked directory could belong to another agent. */
+export function readArchive(file: string): string {
+  const archiveFile = archiveFor(file);
+  if (!fs.existsSync(archiveFile)) return '';
+  if (fs.lstatSync(path.dirname(archiveFile)).isSymbolicLink()) throw Error('Unsafe archive');
+  return readProfile(archiveFile);
+}
+/** Edits only the archive. A missing or unchanged one is left alone. */
+export function rewriteArchive(file: string, edit: (archive: string) => string): void {
+  if (!readArchive(file)) return;
+  withProfileLock(file, () => {
+    const old = readArchive(file),
+      next = edit(old);
+    if (next !== old) writeFileAtomicSync(archiveFor(file), next);
+  });
+}
+// Gateway profile writers are synchronous under the same per-target lock. Do not
+// fall back to copy/unlink: torn writes cannot be reconciled using version hashes.
+export function commitProfile(file: string, next: string, archive: string[], intent: Intent) {
+  if (Buffer.byteLength(next) > 8 * 1024 * 1024) throw Error('Profile exceeds supported size');
+  if (!/^[a-f0-9]{64}$/.test(intent.id) || !intent.check()) throw Error('Invalidated operation');
+  return withProfileLock(file, () => {
     const current = readProfile(file),
       hash = digest(current),
       after = digest(next);
@@ -68,7 +91,5 @@ export function commitProfile(file: string, next: string, archive: string[], int
     if (digest(readProfile(file)) !== after) throw Error('Readback conflict');
     intent.checkpoint?.('ack');
     return 'verified';
-  } finally {
-    fs.unlinkSync(lock);
-  }
+  });
 }

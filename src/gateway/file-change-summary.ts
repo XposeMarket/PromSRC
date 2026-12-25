@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'child_process';
 import fs from 'fs';
+import { snapshotPayload } from '../workspace-history-pack';
 import path from 'path';
 import { lockFreeGitReadOptions } from '../runtime/git-read';
 
@@ -523,6 +524,7 @@ export function snapshotLineDelta(workspacePath: string, absPath: string, snapsh
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (manifest?.kind !== 'file' || manifest.capped || !manifest.contentPath) return null;
     if (path.resolve(String(manifest.targetPath || '')).toLowerCase() !== path.resolve(absPath).toLowerCase()) return null;
+    manifest.contentPath = snapshotPayload(workspacePath, manifest);
     // Size check before reading: a file that grew large must not be read on the live path.
     if (fs.statSync(manifest.contentPath).size > SNAPSHOT_DELTA_MAX_BYTES || fs.statSync(absPath).size > SNAPSHOT_DELTA_MAX_BYTES) return null;
     const before = fs.readFileSync(manifest.contentPath, 'utf8');

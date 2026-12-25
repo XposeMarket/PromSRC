@@ -8,6 +8,7 @@ import { COMPACT_BUSY, isCompactCommand, manualCompactions } from '../../../chat
 import { getConfig } from '../../../../config/config';
 import { captureModelUsageLogCursor, readModelUsageEventsForSession, readModelUsageEventsSince } from '../../../../providers/model-usage';
 import { getSession, addMessage, getHistory, recordWorkingContextPacket, persistToolLog, getWorkspace, getSessionExternalAgent, type TurnOrigin } from '../../../session';
+import { peerMessageLabel } from '../../../threads/peer-message-label';
 import { externalAgentRefusal, runExternalAgentTurn } from '../../../external-agents/turn-runner';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../../../durable-chat-trace';
 import { type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
@@ -19,7 +20,7 @@ import { autoAttachChatInputResources, redactResourceText } from '../../../resou
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
-import { buildMainChatGoalCompletionReport, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
+import { buildMainChatGoalCompletionReport, buildMainChatGoalUserTurnContext, handleMainChatGoalCommand, isMainChatGoalContinuation, recordMainChatGoalRequirement, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { runWithInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { findBlockedTaskForSession, buildBlockedTaskStatusMessage, tryHandleBlockedTaskFollowup } from '../../../tasks/task-router';
@@ -87,7 +88,7 @@ export async function runInteractiveTurn(
 	  attachments?: Array<{ base64: string; mimeType: string; name: string }>,
     attachmentPreviews?: any[],
     modelOverride?: string,
-    flags?: { syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; requestedWorkspace?: string; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
+    flags?: { usagePauseId?: string; syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; goalOwner?: { id: string; goal: string }; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; requestedWorkspace?: string; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
     turnOriginInput?: TurnOrigin,
     requestMeta?: { clientRequestId?: string; spokenRoute?: TurnRouteSnapshot },
     /** Optional token-stream sink forwarded to handleChat (see callerOnToken there). */
@@ -205,6 +206,11 @@ export async function runInteractiveTurn(
     }
     throw error;
   }
+  if (flags?.usagePauseId) {
+    const pause = getSession(sessionId).history.at(-1)?.usagePause;
+    if (!pause || pause.left || pause.id !== flags.usagePauseId || pause.model !== turnRouteSnapshot.model ||
+        pause.account !== turnRouteSnapshot.accountId || pause.provider !== turnRouteSnapshot.providerId) throw new Error('Usage pause no longer current');
+  }
   if (admittedChatModelRoute) sendSSE('chat_model_route', { ...admittedChatModelRoute, sessionId });
   const isSubagentChatSession = /^subagent_chat_/i.test(String(sessionId || ''));
   const isDirectSubagentChatTurn = isSubagentChatSession && flags?.directSubagentChat === true;
@@ -214,7 +220,7 @@ export async function runInteractiveTurn(
   const turnForcedSkillIds = Array.isArray(flags?.forcedSkillIds)
     ? flags.forcedSkillIds.map((id) => String(id || '').trim()).filter(Boolean)
     : [];
-  const isGoalContinuationTurn = flags?.syntheticGoalContinuation === true || isMainChatGoalContinuation(message);
+  const isGoalContinuationTurn = flags?.syntheticGoalContinuation === true && !!flags.goalOwner;
   const isSyntheticSubagentCompletionTurn = flags?.syntheticSubagentCompletion === true;
   const isSyntheticThreadSupervisionReview = flags?.syntheticThreadSupervisionReview === true;
   const isSupervisionLoop = flags?.supervisionLoop === true;
@@ -352,6 +358,7 @@ export async function runInteractiveTurn(
     channel: turnOrigin.channel,
     channelLabel: turnOrigin.label || turnOrigin.channel,
     origin: turnOrigin,
+    ...(turnOrigin.source === 'peer_session' && turnOrigin.chatId ? { workflowLabel: peerMessageLabel(turnOrigin.chatId) } : {}),
     ...(isTimerTurn ? { channel: 'system' as const, channelLabel: 'timer' } : {}),
     ...(isGoalContinuationTurn ? { channel: 'system' as const, channelLabel: 'goal' } : {}),
     ...(Array.isArray(attachmentPreviews) && attachmentPreviews.length ? { attachmentPreviews } : {}),
@@ -679,7 +686,8 @@ export async function runInteractiveTurn(
   })();
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
-  const mergedCallerContext = [originCtx, callerContext, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
+  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -699,6 +707,7 @@ export async function runInteractiveTurn(
 	    callerOnToken,
       {
         mainChatUsageNotice: flags?.mainChatUsageNotice === true,
+        goalOwner: flags?.goalOwner,
         offerChatTitle: chatTitle?.offer,
         personalReferenceAccess: personalReferenceOwnerTurn,
         directSubagentChat: isDirectSubagentChatTurn,
@@ -759,7 +768,8 @@ export async function runInteractiveTurn(
   // Preserve every substantive user steer while a goal is active outside of
   // compactable transcript history.  This includes amendments that arrive
   // during the short restart/runner gaps.
-  if (!isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
+  // Timers, thread replies and other chats arrive on the system channel: not the user's words.
+  if (turnOrigin.channel !== 'system' && !isGoalContinuationTurn && !isSyntheticSubagentCompletionTurn && !isSyntheticThreadSupervisionReview && !isSyntheticInternalWatch && !isSyntheticRestartRecovery) {
     const activeGoal = snapshotMainChatGoal(sessionId);
     if (activeGoal && ['active', 'restarting', 'paused'].includes(String(activeGoal.status || ''))) {
       const amended = recordMainChatGoalRequirement(sessionId, message, 'user_message');
@@ -922,6 +932,7 @@ export async function runInteractiveTurn(
     entry?.role === 'user'
     && String(entry.workflowPart || '') === 'interruption'
     && /^chat_steer_/i.test(String(entry.workflowGroupId || ''))
+    && (!entry.workflowStreamId || !taskStream || entry.workflowStreamId === taskStream.streamId)
     && Number(entry.timestamp || 0) >= turnTiming.startedAt - 2_000,
   ) as any;
   // The steer endpoint persisted everything up to the boundary as the
@@ -1067,6 +1078,10 @@ export async function runInteractiveTurn(
       ...threadSupervisionMessageIdentity,
       ...(!latestChatSteer && assistantRequestIdentity.clientRequestId?.startsWith('spoken:') ? { messageId: `assistant:${assistantRequestIdentity.clientRequestId}` } : {}),
       content: result.text,
+      ...(result.usageLimitPaused && !flags?.goalOwner && !isSubagentChatSession && !modelOverride && !flags?.toolFilter ? {
+        usagePause: { id: require('node:crypto').randomUUID(), provider: turnRouteSnapshot.providerId,
+          model: turnRouteSnapshot.model, account: turnRouteSnapshot.accountId, reset: result.usageResetAt },
+      } : {}),
       timestamp: Date.now(),
       workStartedAt: turnWorkStartedAt,
       workEndedAt: assistantWorkEndedAt,

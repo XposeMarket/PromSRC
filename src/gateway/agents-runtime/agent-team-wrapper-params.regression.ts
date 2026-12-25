@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { normalizeAgentTeamWrapperTool } from './subagent-executor';
+import { normalizeAgentTeamWrapperTool } from './wrapper-normalizers';
 
 /**
  * Regression coverage for agent/team wrapper parameter alignment.

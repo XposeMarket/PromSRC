@@ -1,7 +1,6 @@
 // Desktop delivery rows mirror the gateway's durable row, and a new chat draft
 // drops the previous chat's composer chrome (goal strip, busy placeholder).
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -12,6 +11,7 @@ import {
   mergeDeliveryRowFiles,
   upsertDesktopDeliveryRow,
 } from '../web-ui/src/features/chat/runtime/desktop-delivery-row.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -57,7 +57,7 @@ assert.equal(isLegacyInlineDeliveryRow({ ...legacy, channelLabel: undefined }), 
 assert.equal(isLegacyInlineDeliveryRow({ ...legacy, role: 'user' }), false);
 
 // 4. ChatPage wiring.
-const chat = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+const chat = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
 const draft = chat.slice(chat.indexOf('function setDraftChatSession('), chat.indexOf('function isAssistantLikeMessage('));
 assert.match(draft, /renderMainGoalStrip\(\)/, 'new chat hides the previous chat goal strip');
 assert.match(draft, /updateQueuedPromptUI\(\)/, 'new chat resets the busy composer placeholder');

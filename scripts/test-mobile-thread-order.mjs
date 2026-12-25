@@ -2,7 +2,6 @@
 // Mobile thread ordering contract: delivery_send rows vs the streaming turn,
 // and recovered live rows vs older history. Pure helpers, no DOM.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
   buildMobileDeliveryPaintPlan, canOwnMobileFileChanges, latestMobileEditOwner,
@@ -12,6 +11,7 @@ import {
   orderMobileTurnDeliveries,
   repairMobileLiveRowPlacement,
 } from '../web-ui/src/mobile/mobile-thread-order.js';
+import { readPageSource } from './lib/page-source.cjs';
 
 const ids = (list) => list.map((m) => m.id);
 const user = (id, ts, req = '') => ({ id, role: 'user', timestamp: ts, _clientRequestId: req, body: { text: id } });
@@ -125,7 +125,7 @@ test('origin delivery labelled web/terminal/all still renders in the phone threa
 });
 
 test('live bridge updates only an existing, explicitly identified local thread', () => {
-  const source = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+  const source = readPageSource(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url));
   const start = source.indexOf('function _refreshMobileDeliveryThread(');
   const end = source.indexOf('\n}', source.indexOf('_appendMobileDeliveryNotification(msg);', start)) + 2;
   assert.ok(start >= 0 && end > start);

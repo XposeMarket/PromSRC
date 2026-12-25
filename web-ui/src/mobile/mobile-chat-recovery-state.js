@@ -9,3 +9,10 @@ export function clearMobileRecoveryPlaceholder(message) {
   message.content = '';
   return true;
 }
+
+export function canRecoverMobileStreamingTurn(turn, clientRequestId) {
+  if (turn?.streaming !== true) return false;
+  const expected = String(clientRequestId || '').trim();
+  const owned = String(turn._clientRequestId || '').trim();
+  return !expected || !owned || expected === owned || turn._pmAdmissionPending === true;
+}

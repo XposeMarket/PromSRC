@@ -18,7 +18,7 @@ async function main() {
     const g: typeof import('./main-chat-goals') = require('./main-chat-goals');
     const source = fs.readFileSync(path.join(__dirname, 'routes/chat/pipeline/handle-chat.ts'), 'utf8');
     const feedback = source.slice(source.indexOf('const planActiveBehavior'), source.indexOf('messages.push(', source.indexOf('const planActiveBehavior')));
-    assert.match(feedback, /turnOwnsActiveGoal\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
+    assert.match(feedback, /turnOwnsActiveGoal && isHandleChatGoalContinuation\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
     assert.ok(source.includes('if (!note || !stepsTaken.length)'));
     assert.ok(source.includes('!missingRequirement || !attemptedAlternatives.length'));
     assert.ok(source.includes('!goalLifecycleClosed && progressState.manualStepAdvance'));
@@ -73,7 +73,27 @@ async function main() {
     assert.equal(g.recordMainChatGoalContinuationBoundary(other,otherId,{successfulToolCalls:1,meaningfulToolCalls:1,failedToolCalls:0}).shouldContinue,false);
     assert.equal(g.snapshotMainChatGoal(sid)?.status,'done');
     sessions.flushSession(other);
+    for (const mode of ['replace', 'revise', 'mixed', 'pasted', 'valid']) {
+      const key = `goal_owner_${mode}`;
+      const owner = g.handleMainChatGoalCommand(key, '/goal Verify artifact').goal!;
+      let sent = false;
+      client.chatWithThinking = async () => {
+        if (sent) return { message: { role: 'assistant', content: 'Finished checks.' } };
+        sent = true;
+        if (mode === 'replace') g.handleMainChatGoalCommand(key, '/goal New objective');
+        if (mode === 'revise') g.handleMainChatGoalCommand(key, '/goal revise Different objective');
+        const close = { id: 'close', type: 'function', function: { name: 'complete_goal', arguments: { note: 'Verified', steps_taken: ['Read digest'] } } };
+        const block = { id: 'block', type: 'function', function: { name: 'block_goal', arguments: { reason: 'Missing required remote access', missing_requirement: 'Access', attempted_alternatives: ['Local cache'] } } };
+        return { message: { role: 'assistant', content: '', tool_calls: mode === 'mixed' ? [close, block] : [mode === 'revise' ? block : close] } };
+      };
+      const result = await handleChat(g.buildMainChatGoalContinuationPrompt(owner), key, () => {},
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        mode === 'pasted' ? {} : { goalOwner: { id: owner.id, goal: owner.goal } });
+      assert.equal(g.snapshotMainChatGoal(key)?.status, mode === 'valid' ? 'done' : 'active', mode);
+      if (mode === 'replace' || mode === 'revise') assert.equal(result.toolResults?.length, 0, mode);
+      else assert.equal(result.toolResults?.[0]?.error === true, mode !== 'valid', mode);
+    }
     console.log('goal owner feedback, denial record, isolation, stale ID, completion persistence and blocker: PASS');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { fs.rmSync(root,{recursive:true,force:true,maxRetries:5}); }
 }
 main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });

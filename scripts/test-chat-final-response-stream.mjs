@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { appendFinalResponseDelta, reconcileFinalResponse } from '../web-ui/src/chat-final-response.js';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = process.cwd();
-const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-chat-page-runtime.js', 'web-ui/src/mobile/mobile-chat-renderer-runtime.js'].map((rel) => fs.readFileSync(path.join(root, rel), 'utf8')).join('\n');
-const desktop = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+const mobile = ['web-ui/src/mobile/mobile-pages.js', 'web-ui/src/mobile/mobile-chat-page-runtime.js', 'web-ui/src/mobile/mobile-chat-renderer-runtime.js'].map((rel) => readPageSource(path.join(root, rel))).join('\n');
+const desktop = readPageSource(path.join(root, 'web-ui/src/pages/ChatPage.js'));
 const subagents = fs.readFileSync(path.join(root, 'web-ui/src/pages/SubagentsPage.js'), 'utf8');
 const gateway = readChatRouterSource();
 

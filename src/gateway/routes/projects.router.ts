@@ -54,6 +54,7 @@ import {
 } from '../projects/project-store.js';
 import { getSession, sessionExists, getSessionSummaryById } from '../session.js';
 import { hydrateProjectSessions as hydrateProjectSessionsFromIndex } from '../projects/project-session-hydration.js';
+import { withPendingChatModel } from '../chat/chat-model-route.js';
 import { isStorageBoundaryError } from '../storage/storage-paths.js';
 
 const router = Router();
@@ -75,7 +76,7 @@ function parseStrictBooleanQuery(value: unknown, fallback: boolean): boolean | n
 // Reads the session index only. Loading each chat in full here blocked the
 // gateway for seconds on every project list request.
 function hydrateProjectSessions(project: any): any {
-  return hydrateProjectSessionsFromIndex(pruneUnstartedProjectChats(project), getSessionSummaryById);
+  return hydrateProjectSessionsFromIndex(pruneUnstartedProjectChats(project), (id) => withPendingChatModel(getSessionSummaryById(id)));
 }
 
 // A folder is text; null/'' mean no folder. Anything else would silently unlink it.

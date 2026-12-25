@@ -24,8 +24,8 @@
 dialog.pm-branch-detail {
   margin: auto; padding: 20px; width: min(320px, 86vw); border-radius: 20px;
   background: var(--pm-bg, Canvas); color: var(--pm-text, CanvasText); border: 1px solid #8885;
-  overflow-wrap: anywhere; box-sizing: border-box;
+  overflow-wrap: anywhere; box-sizing: border-box; font: 400 16px/1.4 var(--pm-font);
 }
 .pm-branch-detail::backdrop { background: #0007; }
-.pm-branch-detail code { display: block; margin: 10px 0 16px; color: var(--pm-gold, var(--brand)); }
-.pm-branch-detail button { width: 100%; min-height: 44px; color: inherit; background: #8882; border: none; border-radius: 12px; font: inherit; }
+.pm-branch-detail code { display: block; margin: 10px 0 16px; color: var(--pm-gold, var(--brand)); font: inherit; font-size: 14px; }
+.pm-branch-detail button { width: 100%; min-height: 44px; color: inherit; background: #8882; border: none; border-radius: 12px; font: inherit; font-weight: 600; }

@@ -1,5 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
-import { syncTaskFilters } from '../features/tasks/task-filters.js';
+import { mergeTaskHistory, syncTaskFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { sendsChat } from '../features/chat/composer-keys.js';
 
@@ -25,13 +25,14 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  * Dependencies: api() from api.js, escHtml/showToast/showConfirm/bgtToast from utils.js
  */
 
-import { api } from '../api.js';
+import { api, ENDPOINTS } from '../api.js';
+import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
 import { wsEventBus } from '../ws.js';
-import { isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
-import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus } from '../features/tasks/task-card-view-model.js';
+import { nyRelTime, isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
+import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus, taskChatSessionId } from '../features/tasks/task-card-view-model.js';
 import { installProcessRunCardHandlers, loadRecentProcessRuns, renderProcessRunsHTML } from '../components/ProcessRunCard.js';
 import { installCodingWorkspaceHandlers, loadCodingWorkspace, renderCodingWorkspacePanel } from '../components/CodingWorkspacePanel.js';
 
@@ -92,6 +93,11 @@ window.normalizeProgressStatus = normalizeProgressStatus;
 let bgtTasks = [];           // all task records from server
 let bgtManagedThreads = [];  // Prometheus peer-session supervision records
 let bgtNeedsYouItems = [];
+let bgtDecisions = [];
+function applyInbox(r) {
+  bgtNeedsYouItems = Array.isArray(r.items) ? r.items : [];
+  bgtDecisions = Array.isArray(r.decisions) ? r.decisions : [];
+}
 let bgtOriginalApprovalRenderer = null;
 let bgtNeedsYouAction = '';
 let bgtOpenTaskId = null;    // currently open panel task id
@@ -277,7 +283,7 @@ const BGT_COLUMNS = [
   { key: 'paused',           label: 'Paused' },
   { key: 'stalled',          label: 'Stalled' },
   { key: 'needs_assistance', label: 'Needs You' },
-  { key: 'complete',         label: 'Complete' },
+  { key: 'complete',         label: 'Completed' },
   { key: 'failed',           label: 'Failed' },
   { key: 'cancelled',        label: 'Stopped' },
 ];
@@ -512,9 +518,9 @@ let bgtNeedsYouSubscribed = false;
 
 async function refreshNeedsYouNow() {
   try {
-    const r = await api('/api/needs-you', { timeoutMs: 8000 });
+    const r = await api('/api/needs-you?history=1', { timeoutMs: 8000 });
     if (r?.success) {
-      bgtNeedsYouItems = Array.isArray(r.items) ? r.items : [];
+      applyInbox(r);
       renderBgTasks();
     }
   } catch (err) {
@@ -550,7 +556,21 @@ function startNeedsYouLive() {
 
 // --- Fetch & Render ----------------------------------------------------------
 let bgtListRevision = 0;
-async function refreshBgTasks() {
+let bgtGoals = [];
+const bgtLateGoalColumns = new Set();
+let bgtListLoaded = false;
+const refreshGoals = goalFeed(api, rows => {
+  if (rows) bgtGoals = rows;
+  const warning = document.getElementById('bgt-goal-warning');
+  if (warning) warning.hidden = !!rows;
+  if (bgtListLoaded && window.currentMode === 'bgtasks') renderBgTasks();
+});
+wsEventBus.on('main_chat_goal_updated', () => {
+  if (window.currentMode === 'bgtasks') void refreshGoals();
+});
+
+async function refreshBgTasks({ goals = true } = {}) {
+  if (goals && !bgtSearchQuery.trim()) void refreshGoals();
   const revision = ++bgtListRevision;
   startNeedsYouLive();
   if (bgtOpenPanelStale && bgtOpenTaskId) {
@@ -563,7 +583,7 @@ async function refreshBgTasks() {
   const [tasksResult, threadsResult, needsYouResult] = await Promise.allSettled([
     api(listUrl, { timeoutMs: 8000 }),
     api('/api/thread-supervisions?includeTerminal=true&limit=100', { timeoutMs: 8000 }),
-    api('/api/needs-you', { timeoutMs: 8000 }),
+    api('/api/needs-you?history=1', { timeoutMs: 8000 }),
   ]);
   if (revision !== bgtListRevision) return;
   // Clearing the input can reuse the unfiltered list without a new request.
@@ -585,7 +605,7 @@ async function refreshBgTasks() {
     console.error('[BGT] managed threads refresh error:', threadsResult.reason);
   }
   if (needsYouResult.status === 'fulfilled' && needsYouResult.value?.success) {
-    bgtNeedsYouItems = Array.isArray(needsYouResult.value.items) ? needsYouResult.value.items : [];
+    applyInbox(needsYouResult.value);
   } else if (needsYouResult.status === 'rejected') {
     console.error('[BGT] needs-you refresh error:', needsYouResult.reason);
   }
@@ -595,6 +615,7 @@ async function refreshBgTasks() {
     prepareTaskQuestionCards(bgtNeedsYouItems);
   }
   if (typeof window.refreshHeartbeatSummary === 'function') window.refreshHeartbeatSummary().catch(() => {});
+  bgtListLoaded = true;
   renderBgTasks();
 }
 
@@ -726,7 +747,9 @@ function renderBgTasks() {
   const visibleManagedThreads = bgtManagedThreads.filter(record => !plannedSessions.has(record.targetSessionId) && bgtManagedThreadMatchesSearch(record, searchQuery));
 
   updateBgtHeartbeatLabel();
-  updateBgtSearchUI(visibleTasks.length + visibleManagedThreads.length);
+  const goals = bgtGoals.filter(g => !searchQuery || `goal ${g.state} ${g.title} ${g.chat} ${g.summary}`.toLowerCase().includes(searchQuery));
+  const decisions = bgtDecisions.filter(d => `${d.title} ${d.label}`.toLowerCase().includes(searchQuery));
+  updateBgtSearchUI(visibleTasks.length + visibleManagedThreads.length + goals.length + decisions.length);
 
 
   // Only render non-empty columns
@@ -745,15 +768,23 @@ function renderBgTasks() {
     if (byStatus[normalizedStatus]) byStatus[normalizedStatus].push({ type: 'managed_thread', record });
     else if (byStatus['stalled']) byStatus['stalled'].push({ type: 'managed_thread', record });
   }
+  // After the tasks, so a late goal refresh never pushes them down.
+  for (const goal of goals) byStatus[goal.status].push({ type: 'goal', goal });
 
   const unloadedFinished = bgtUnloadedFinishedByColumn();
+  for (const key of ['complete', 'failed']) {
+    byStatus[key] = mergeTaskHistory(byStatus[key], decisions.filter(d => d.bucket === key));
+  }
   const restoreRequestCards = preserveRequestCards(board, needsYouEntries(bgtNeedsYouItems));
+  const shownColumns = [...board.querySelectorAll('[data-bgt-drop-status]')].map(el => el.dataset.bgtDropStatus);
   board.innerHTML = '';
   // Needs You is the leftmost column whenever something is waiting on the user.
   const nyCol = BGT_COLUMNS.find((c) => c.key === 'needs_assistance');
-  const orderedCols = byStatus.needs_assistance.length
+  const orderedCols = placeGoalColumns(byStatus.needs_assistance.length
     ? [nyCol, ...BGT_COLUMNS.filter((c) => c.key !== 'needs_assistance')]
-    : BGT_COLUMNS;
+    : BGT_COLUMNS, key => byStatus[key], shownColumns, bgtLateGoalColumns);
+  const lateColumns = document.createElement('div');
+  lateColumns.className = 'bgt-late-cols';
   for (const col of orderedCols) {
     const items = byStatus[col.key];
     const olderCount = unloadedFinished?.[col.key] || 0;
@@ -774,12 +805,14 @@ function renderBgTasks() {
         <button onclick="event.stopPropagation();bgtLoadOlderTasks('${col.key}')" style="border:1px dashed color-mix(in srgb, var(--text) 18%, transparent);background:transparent;color:var(--muted);border-radius:8px;padding:5px;font-size:11px;font-weight:600;cursor:pointer;text-align:center">↓ Load older (${olderCount} more on the gateway)</button>` : ''}
       </div>
     `;
-    board.appendChild(colEl);
+    (bgtLateGoalColumns.has(col.key) ? lateColumns : board).appendChild(colEl);
     if (items.length === 0 && !olderCount) {
       // Empty placeholder
       colEl.querySelector('.bgt-col-cards').innerHTML = `<div style="text-align:center;padding:20px 8px;color:var(--muted);font-size:11px;border:1.5px dashed var(--line);border-radius:10px">No ${col.label.toLowerCase()} tasks</div>`;
     }
   }
+
+  if (lateColumns.childElementCount) board.appendChild(lateColumns);
 
   // If no tasks at all
   restoreRequestCards();
@@ -788,7 +821,10 @@ function renderBgTasks() {
   board.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
   });
-  const visibleItemCount = visibleTasks.length + visibleManagedThreads.length + needsYouEntries(bgtNeedsYouItems).length;
+  board.querySelectorAll('[data-goal-chat]').forEach(button => {
+    button.onclick = event => bgtOpenOriginChat(event, button.dataset.goalChat);
+  });
+  const visibleItemCount = goals.length + decisions.length + visibleTasks.length + visibleManagedThreads.length + needsYouEntries(bgtNeedsYouItems).length;
   if (visibleItemCount === 0 && !Object.values(unloadedFinished || {}).some(n => n > 0)) {
     if (searchQuery) {
       board.innerHTML = `<div style="text-align:center;padding:60px 24px;color:var(--muted);font-size:13px;flex:1">
@@ -837,6 +873,13 @@ function bgtManagedThreadCardHTML(record, col) {
 }
 
 function bgtColumnItemHTML(item, col) {
+  if (item.type === 'goal') return goalCard(item.goal, escHtml);
+  if (item.decision) {
+    const { title, label, resolvedAt } = item.decision;
+    return `<article class="bgt-ny-entry" data-decision><div class="bgt-ny-entry-head">
+      <span class="bgt-ny-entry-title">${escHtml(title)}</span><strong>${escHtml(label)}</strong>
+    </div><time class="bgt-ny-summary" title="${escHtml(new Date(resolvedAt).toLocaleString())}">${nyRelTime(resolvedAt)}</time></article>`;
+  }
   if (item.type === 'managed_thread') return bgtManagedThreadCardHTML(item.record, col);
   if (item.type === 'ny_entry') return bgtNeedsYouEntryHTML(item.entry);
   return bgtCardHTML(item.task, col);
@@ -895,7 +938,7 @@ function bgtCardHTML(t, col) {
     ${card.tool ? `<div class="bgt-lr-now">now: <code>${escHtml(card.tool)}</code></div>` : ''}
     ${card.stalledFor ? `<div class="bgt-lr-stall">No progress for ${escHtml(card.stalledFor)}. Probably stuck.</div>` : ''}
     ${card.attention ? `<div class="bgt-lr-attn tone-${card.tone}" title="${escHtml(card.attention)}"><strong>Prometheus:</strong> ${escHtml(card.attention)}</div>` : ''}`}
-    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(t.sessionId || '')}">Open chat</button></div>` : ''}
+    ${card.planned ? `<div class="bgt-lr-actions">${t.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:5px 10px" data-planned-resume="${escHtml(t.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:5px 10px;white-space:nowrap" data-planned-chat-session="${escHtml(taskChatSessionId(t))}">Open chat</button></div>` : ''}
   </div>`;
 }
 
@@ -959,7 +1002,7 @@ function bgtRenderPlannedPanel(task, body) {
     </div>
     <div data-bgt-pane="activity">${turnHost(task)}</div>
     <div data-bgt-pane="evidence">${renderTaskEvidence(view.evidence, renderMd, t => new Date(t).toLocaleString())}</div>
-    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(task.sessionId || '')}">Open chat</button></div>`;
+    <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(taskChatSessionId(task))}">Open chat</button></div>`;
   bindPlannedResumeButtons(body);
   body.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
@@ -1528,6 +1571,12 @@ function updateManagerStatusBar(text, color) {
 
 // ─── Error Response Panel ──────────────────────────────────────
 
+let _errTaskId = null;
+let _errTemplate = null;
+let _errSelectedAction = null;
+let _errCategory = null;
+let _errBackdrop = null;
+
 function _getOrCreateErrorBackdrop() {
   if (_errBackdrop) return _errBackdrop;
   _errBackdrop = document.createElement('div');
@@ -1868,7 +1917,7 @@ function scheduleBgTasksRefreshFromEvent() {
     if (window.currentMode !== 'bgtasks') return;
     bgtEventRefreshInFlight = true;
     try {
-      await refreshBgTasks();
+      await refreshBgTasks({ goals: false });
     } catch (err) {
       console.error('[BGT] event refresh error:', err);
     } finally {

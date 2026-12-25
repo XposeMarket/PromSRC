@@ -2,6 +2,7 @@ import path from 'path';
 import { RuntimeWorkerBroker, type RuntimeWorkerBrokerStatus } from '../process/runtime-worker-broker.js';
 import { scheduleMemoryIndexRefresh, type MemorySearchParams } from './index.js';
 import { acquireMemoryAccess } from './memory-access-gate.js';
+import { envInt } from '../../runtime/env-number';
 
 export type MemorySearchWorkerKind = 'memory_search' | 'memory_search_project' | 'memory_search_timeline';
 
@@ -60,44 +61,34 @@ export interface MemorySearchWarmupOptions {
   awaitPrewarm?: boolean;
 }
 
-function envMs(name: string, fallback: number, minimum: number, maximum: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value))) : fallback;
-}
-
-function envBytes(name: string, fallback: number, minimum: number, maximum: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.floor(value))) : fallback;
-}
-
 const workerEnabled = String(process.env.PROMETHEUS_MEMORY_SEARCH_WORKER || '1').trim() !== '0';
-const quickTimeoutMs = envMs('PROMETHEUS_MEMORY_SEARCH_QUICK_TIMEOUT_MS', 8_000, 1_000, 5 * 60_000);
-const deepTimeoutMs = envMs('PROMETHEUS_MEMORY_SEARCH_DEEP_TIMEOUT_MS', 30_000, 2_000, 10 * 60_000);
-const warmupTimeoutMs = envMs('PROMETHEUS_MEMORY_SEARCH_WARMUP_TIMEOUT_MS', 2_000, 1_000, 10_000);
+const quickTimeoutMs = envInt('PROMETHEUS_MEMORY_SEARCH_QUICK_TIMEOUT_MS', 8_000, 1_000, 5 * 60_000);
+const deepTimeoutMs = envInt('PROMETHEUS_MEMORY_SEARCH_DEEP_TIMEOUT_MS', 30_000, 2_000, 10 * 60_000);
+const warmupTimeoutMs = envInt('PROMETHEUS_MEMORY_SEARCH_WARMUP_TIMEOUT_MS', 2_000, 1_000, 10_000);
 // Process readiness and first-query readiness are separate phases. A cold
 // SQLite/FTS open can legitimately exceed the automatic prompt SLA without
 // meaning that the child process is unhealthy. Keep the prewarm query bounded,
 // but do not let the old 2s gate kill a healthy worker before real demand.
-const prewarmQueryTimeoutMs = envMs(
+const prewarmQueryTimeoutMs = envInt(
   'PROMETHEUS_MEMORY_SEARCH_PREWARM_TIMEOUT_MS',
   15_000,
   Math.max(1_000, warmupTimeoutMs),
   60_000,
 );
-const recycleRssBytes = envBytes('PROMETHEUS_MEMORY_SEARCH_RECYCLE_RSS_BYTES', 768 * 1024 * 1024, 128 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
-const automaticIdleTtlMs = envMs('PROMETHEUS_AUTOMATIC_MEMORY_SEARCH_IDLE_TTL_MS', 30_000, 1_000, 10 * 60_000);
+const recycleRssBytes = envInt('PROMETHEUS_MEMORY_SEARCH_RECYCLE_RSS_BYTES', 768 * 1024 * 1024, 128 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+const automaticIdleTtlMs = envInt('PROMETHEUS_AUTOMATIC_MEMORY_SEARCH_IDLE_TTL_MS', 30_000, 1_000, 10 * 60_000);
 // Production automatic retrieval remains capped at 250 ms. The regression
 // suite may use a larger test-only window to observe a cold child's direct
 // request path without weakening the real prompt-retrieval SLA.
 const automaticTimeoutCeilingMs = String(process.env.PROMETHEUS_MEMORY_SEARCH_WORKER_TEST_HOOKS || '').trim() === '1'
-  ? envMs('PROMETHEUS_MEMORY_SEARCH_WORKER_TEST_TIMEOUT_CEILING_MS', 250, 250, 5_000)
+  ? envInt('PROMETHEUS_MEMORY_SEARCH_WORKER_TEST_TIMEOUT_CEILING_MS', 250, 250, 5_000)
   : 250;
 const maxQueued = 2;
 const broker = new RuntimeWorkerBroker({
   name: 'memory-search-query',
   entryBasename: 'memory-search-worker',
   maxMessageBytes: 256 * 1024,
-  startupTimeoutMs: envMs('PROMETHEUS_MEMORY_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
+  startupTimeoutMs: envInt('PROMETHEUS_MEMORY_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
   defaultJobTimeoutMs: deepTimeoutMs,
   maxRssBytes: recycleRssBytes,
   env: {
@@ -118,7 +109,7 @@ const automaticBrokers = Array.from({ length: automaticWorkerCount }, (_, index)
   name: `memory-search-automatic-${index + 1}`,
   entryBasename: 'memory-search-worker',
   maxMessageBytes: 256 * 1024,
-  startupTimeoutMs: envMs('PROMETHEUS_MEMORY_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
+  startupTimeoutMs: envInt('PROMETHEUS_MEMORY_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
   defaultJobTimeoutMs: quickTimeoutMs,
   env: {
     PROMETHEUS_MEMORY_SEARCH_QUERY_WORKER: '1',

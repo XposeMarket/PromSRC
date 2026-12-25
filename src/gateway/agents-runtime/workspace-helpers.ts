@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { guardWorkspaceWrite } from '../workspace-volume';
 import { fileReadWindow, describeReadWindow } from '../../tools/file-read-window';
 import os from 'os';
 import path from 'path';
@@ -23,7 +24,10 @@ import { isSessionAllowedPath } from './../path-permissions';
 import { DEV_SRC_SELF_EDIT_MODE, DEV_SRC_SELF_EDIT_REPAIR_MODE } from './../proposals/dev-src-self-edit.js';
 import { getDevSourceEditGrant, hasDevSourceEditGrant } from './../dev-source-approvals.js';
 import { claimCoordinatedDevEditFile } from './../dev-edit-coordinator.js';
-import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_READ_INLINE_LIMIT_CHARS, trimReturnedFileLine, commandContainsBlockedPattern, isProposalLikeSourceSessionId, isProposalExecutionSession, resolveTaskForSession, normalizeTypeScriptModule } from './subagent-executor';
+import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_READ_INLINE_LIMIT_CHARS, trimReturnedFileLine } from './file-tool-limits';
+import { commandContainsBlockedPattern } from './tool-call-support';
+import { isProposalLikeSourceSessionId, isProposalExecutionSession, resolveTaskForSession } from './session-ownership';
+import { normalizeTypeScriptModule } from './wrapper-normalizers';
 import type { ExecuteToolDeps } from './subagent-executor';
 export interface WorkspaceHelperContext { name: string; args: Parameters<typeof import('./subagent-executor').executeTool>[1]; workspacePath: string; deps: ExecuteToolDeps; sessionId: string; allowWorkspaceSourceCopy: boolean; __dirname: string; updateArgs: (args: WorkspaceHelperContext['args']) => void; }
 
@@ -566,13 +570,16 @@ function resolveAllowedWorkspacePath(relPath: string, opts: { requireFile?: bool
 	    const resolved = resolveAllowedWorkspacePath(relPath, opts);
 	    return { absPath: resolved.absPath, normalizedRel: resolved.normalizedRel };
 	  }
-  function snapshotPreMutation(target: { absPath: string; normalizedRel?: string; displayPath?: string }, operation: string) {
-    return toSnapshotRef(createWorkspaceSnapshot({
+  function snapshotPreMutation(target: { absPath: string; normalizedRel?: string; displayPath?: string }, operation: string, incoming?: number) {
+    if (incoming !== undefined) guardWorkspaceWrite(workspacePath, target.absPath, incoming);
+    const snapshot = createWorkspaceSnapshot({
       workspacePath,
       targetPath: target.absPath,
       displayPath: target.displayPath || target.normalizedRel,
       operation,
-    }));
+    });
+    if (incoming !== undefined && (!snapshot || snapshot.capped)) throw Error('Write stopped: a complete Undo snapshot could not be created.');
+    return toSnapshotRef(snapshot);
   }
   function withWorkspaceSnapshots<T extends ToolResult>(result: T, snapshots: Array<ReturnType<typeof snapshotPreMutation>>): T {
     const refs = snapshots.map(ref => sealSnapshot(workspacePath, ref)).filter(Boolean);

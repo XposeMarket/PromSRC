@@ -2541,7 +2541,7 @@ function hashStr(s) {
 }
 
 
-import { rosterCopy } from '../components/roster-work.js';
+import { rosterCopy, addRosterDelete, rosterDeletePrompt } from '../components/roster-work.js';
 function renderTeamsCanvas() {
   const canvas = document.getElementById('teams-canvas');
   if (!canvas) return;
@@ -2583,6 +2583,10 @@ function renderTeamsCanvas() {
         <div style="font-size:10px;color:var(--muted);font-weight:600">${agentCount} agent${agentCount !== 1 ? 's' : ''}${isPaused ? ' · paused' : ''}</div>
       </div>`;
   }).join('');
+  canvas.querySelectorAll('.team-house-wrap').forEach((tile, i) => {
+    const team = teamsData[i];
+    addRosterDelete(tile, 'team', team, () => removeConfirmedTeam(team));
+  });
 }
 
 // --- Popover -----------------------------------------------------------------
@@ -3117,7 +3121,7 @@ function closeTeamBoard() {
 
   // Restore the canvas grid
   const canvasInner = document.getElementById('teams-canvas');
-  if (canvasInner) canvasInner.style.display = '';
+  if (canvasInner) canvasInner.style.display = 'flex';
 
   const board = document.getElementById('team-board');
   const canvas = document.getElementById('teams-canvas-wrap');
@@ -5300,14 +5304,14 @@ async function resumeTeam(teamId) {
 
 async function deleteTeam(teamId) {
   const team = teamsData.find(t => t.id === teamId);
-  if (!team) return;
-  const agentCount = (team.subagentIds || []).length;
-  const agentNote = agentCount > 0
-    ? `\n\nThis will permanently delete ${agentCount} subagent${agentCount !== 1 ? 's' : ''} and all their files.`
-    : '';
-  if (!confirm(`Delete team "${team.name}"?${agentNote}\n\nThis cannot be undone.`)) return;
+  if (team && confirm(rosterDeletePrompt('team', team))) await removeConfirmedTeam(team);
+}
+
+async function removeConfirmedTeam(team) {
+  const teamId = team.id;
+  hideHousePopover();
   try {
-    const result = await api(`/api/teams/${teamId}`, { method:'DELETE' });
+    const result = await api(`/api/teams/${encodeURIComponent(teamId)}`, { method:'DELETE' });
     if (activeTeamId === teamId) closeTeamBoard();
     await refreshTeams();
     const deleted = result.deletedAgents?.length || 0;
@@ -5984,7 +5988,7 @@ function handleTeamWsEvent(msg) {
     bgtToast(`🔍 New Proposal`, (msg.title || 'New proposal') + (msg.priority ? ` [${msg.priority}]` : ''));
     const badge = document.getElementById('proposals-badge');
     if (badge) { badge.style.display = 'inline-block'; badge.textContent = '+'; }
-    if (currentMode === 'proposals') loadProposals();
+    if (currentMode === 'proposals') window.loadProposals?.();
     // Always refresh the right-column approval panel — shows in current chat session
     loadSessionApprovals();
   }
@@ -5997,7 +6001,7 @@ function handleTeamWsEvent(msg) {
     if (activeTeamId) upsertTeamChatApproval(activeTeamId, msg.approval || msg);
   }
   if (msg.type === 'proposal_approved') {
-    if (currentMode === 'proposals') loadProposals();
+    if (currentMode === 'proposals') window.loadProposals?.();
   }
   if (msg.type === 'approval_approved') {
     if (currentMode === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
@@ -6005,8 +6009,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_executing') {
     bgtToast(`⏳ Executing proposal`, msg.title || 'Proposal running...');
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     // Create a placeholder Auto session so user can track it in sidebar
     if (msg.sessionId) {
       const existIdx = chatSessions.findIndex(s => s.id === msg.sessionId);
@@ -6051,8 +6055,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_executed') {
     bgtToast(`✅ Proposal complete`, msg.title || 'Execution complete');
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     // Update or create the session with the completion summary
     const execSessionId = `proposal_${msg.proposalId}`;
     const sessIdx = chatSessions.findIndex(s => s.id === execSessionId);
@@ -6106,8 +6110,8 @@ function handleTeamWsEvent(msg) {
   }
   if (msg.type === 'proposal_failed') {
     bgtToast(`❌ Proposal failed`, (msg.title || 'Execution failed') + (msg.error ? ': ' + msg.error.slice(0, 80) : ''));
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
     const execSessionId = `proposal_${msg.proposalId}`;
     const sessIdx = chatSessions.findIndex(s => s.id === execSessionId);
     const failMsg = `❌ **Proposal failed:** ${msg.title || 'Proposal'}\n\n${msg.error || 'An error occurred during execution.'}`;
@@ -6148,8 +6152,8 @@ function handleTeamWsEvent(msg) {
     renderSessionsList();
   }
   if (msg.type === 'proposal_denied') {
-    if (currentMode === 'proposals') loadProposals();
-    checkPendingProposalsBadge();
+    if (currentMode === 'proposals') window.loadProposals?.();
+    window.checkPendingProposalsBadge?.();
   }
   if (msg.type === 'approval_denied' || msg.type === 'approval_expired') {
     if (currentMode === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
@@ -6344,7 +6348,7 @@ function teamsPageActivate() {
 
   // Restore the canvas grid to full visibility
   const canvasInner = document.getElementById('teams-canvas');
-  if (canvasInner) canvasInner.style.display = '';
+  if (canvasInner) canvasInner.style.display = 'flex';
 
   // Restore canvas-wrap to full width
   const canvasWrap = document.getElementById('teams-canvas-wrap');

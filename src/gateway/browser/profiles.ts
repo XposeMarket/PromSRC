@@ -15,6 +15,8 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { getConfig } from '../../config/config';
+import { managedCacheArgs } from './storage-controls';
 
 import { createUserChromePage, UserChromePage } from '../user-chrome-transport.js';
 import { getUserChromeRelay } from '../user-chrome-relay.js';
@@ -207,6 +209,7 @@ export async function connectOrLaunchPersistentChrome(
   const launchArgs = [
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profileDir}`,
+    ...managedCacheArgs(getConfig().getConfig().managedChromeCacheMiB),
     ...(chromeProfileDirectory ? [`--profile-directory=${chromeProfileDirectory}`] : []),
     '--no-first-run',
     '--no-default-browser-check',

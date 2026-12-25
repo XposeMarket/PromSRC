@@ -7,7 +7,7 @@
 //          handleTaskControlAction, renderTaskCandidatesForHuman, tryHandleBlockedTaskFollowup
 
 import path from 'path';
-import { loadProposal } from '../proposals/proposal-store';
+import { loadProposal, reopenFailedProposal } from '../proposals/proposal-store';
 import { describeTaskRoute, proposalRoute } from './task-route';
 import {
   loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal,
@@ -37,11 +37,8 @@ import {
   matchesTaskReplySession,
   syncTaskRecoverySession,
 } from './task-recovery';
-
-const ACTIVE_TASK_STATUSES: TaskStatus[] = [
-  'queued', 'running', 'paused', 'stalled',
-  'needs_assistance', 'awaiting_user_input', 'failed', 'waiting_subagent',
-];
+import { ACTIVE_TASK_STATUSES } from './task-status-groups';
+import { splitExecutorProviderRef } from './executor-provider-ref';
 
 type RecoveryTurnSource =
   | 'pause_analysis'
@@ -217,21 +214,6 @@ function buildTaskRecoveryCallerContext(task: TaskRecord, objective: 'conversati
       ? 'The output must be a compact recovery plan for the worker. Include what failed, agreed fix, what to avoid repeating, and the exact next step.'
       : 'Stay in discussion mode unless the outer system has already chosen to resume the task.',
   ].filter(Boolean).join('\n');
-}
-
-function splitExecutorProviderRef(ref?: string): { modelOverride?: string; providerOverride?: string } {
-  const raw = String(ref || '').trim();
-  if (!raw) return {};
-  const slashIdx = raw.indexOf('/');
-  if (slashIdx > 0) {
-    const providerOverride = raw.slice(0, slashIdx).trim();
-    const modelOverride = raw.slice(slashIdx + 1).trim();
-    return {
-      providerOverride: providerOverride || undefined,
-      modelOverride: modelOverride || undefined,
-    };
-  }
-  return { modelOverride: raw };
 }
 
 async function generateTaskRecoveryReply(task: TaskRecord, userMessage: string, visionAttachments?: any[]): Promise<string> {
@@ -1215,7 +1197,13 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
       // afterwards would restore the paused status and erase the resume entry.
       task.selfHealAttempts = 0;
       task.resynthAttempts = 0;
+      task.pendingClarificationQuestion = undefined;
+      if (task.status === 'failed') {
+        task.completedAt = undefined;
+        task.finalSummary = undefined;
+      }
       saveTask(task);
+      reopenFailedProposal(execution?.proposalId, task.id);
       updateTaskStatus(task.id, 'queued');
       appendJournal(task.id, { type: 'resume', content: `task_control resume${note ? `: ${note.slice(0, 220)}` : ''}` });
       if (note) {
@@ -1273,6 +1261,7 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
       task.resumeContext.messages = [previousFailureMessage];
     }
     saveTask(task);
+    reopenFailedProposal(execution?.proposalId, task.id);
     appendJournal(task.id, { type: 'status_push', content: `task_control rerun${note ? `: ${note.slice(0, 220)}` : ''}` });
     launchBackgroundTaskRunner(task.id);
     const refreshed = loadTask(task.id) || task;
@@ -1319,7 +1308,13 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
     if (BackgroundTaskRunner.isRunning(task.id)) {
       BackgroundTaskRunner.requestPause(task.id);
     }
-    updateTaskStatus(task.id, 'paused', { pauseReason: 'user_pause' });
+    // A task that pauses itself with a note is waiting on the user, so show it under Needs you.
+    const asksUser = sessionId === `task_${task.id}` && !!note;
+    if (asksUser) {
+      task.pendingClarificationQuestion = note.slice(0, 2000);
+      saveTask(task);
+    }
+    updateTaskStatus(task.id, 'paused', { pauseReason: asksUser ? 'awaiting_user_input' : 'user_pause' });
     appendJournal(task.id, { type: 'pause', content: `task_control ${action}${note ? `: ${note.slice(0, 220)}` : ''}` });
     const refreshed = loadTask(task.id) || task;
     return {

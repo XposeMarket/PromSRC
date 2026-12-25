@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const read = (relative) => readPageSource(path.join(root, relative));
 const pages = [
   read('web-ui/src/mobile/mobile-pages.js'),
   read('web-ui/src/mobile/mobile-subagent-pages.js'),

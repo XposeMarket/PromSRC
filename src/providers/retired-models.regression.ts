@@ -12,6 +12,7 @@ import { normalizeProviderModel, inferProviderForBareModel, RETIRED_MODEL_SUCCES
 import { captureTurnRouteSnapshot } from '../gateway/chat/turn-route-snapshot';
 import { normalizeSpeed, supportsFastSpeed } from './reasoning-capabilities';
 import { ANTHROPIC_MODELS } from './anthropic-adapter';
+import { readPageSource } from '../../scripts/lib/page-source.cjs';
 
 let failures = 0;
 function check(name: string, fn: () => void): void {
@@ -44,6 +45,11 @@ check('live models are untouched', () => {
 
 check('Opus 4.8 fast is downgraded to standard', () => {
   assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-8'), false);
+  // Live 400 on 2026-12-22: claude-opus-5-6 does not support `speed`.
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5-6'), false);
+  assert.equal(normalizeSpeed('anthropic', 'claude-opus-5-6', 'fast'), 'standard');
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5-5'), true);
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5'), true);
   assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-8', 'fast'), 'standard');
   assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-7', 'fast'), 'standard');
 });
@@ -82,7 +88,7 @@ check('no catalog or picker list offers a retired Anthropic/xAI id', () => {
   for (const rel of files) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, 'utf8');
+    const text = readPageSource(file);
     for (const id of retiredIds) {
       assert.ok(!text.includes(`'${id}`) && !text.includes(`"${id}`), `${rel} still lists ${id}`);
     }

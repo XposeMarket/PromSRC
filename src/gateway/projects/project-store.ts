@@ -370,6 +370,17 @@ export function readFolderInstructionFiles(folder: string): Array<{ name: string
   return out;
 }
 
+/**
+ * Where a new lasting project rule goes in a linked folder: the instruction file the prompt loads, or a new
+ * AGENTS.md. '' when AGENTS.md exists but the loader rejects it (a link out of the folder, a directory).
+ */
+export function projectRulesFile(folder: string, loaded = readFolderInstructionFiles(folder)): string {
+  if (!folder) return '';
+  if (loaded.length) return path.join(folder, loaded[0].name);
+  const agents = path.join(folder, 'AGENTS.md');
+  return fs.lstatSync(agents, { throwIfNoEntry: false }) ? '' : agents;
+}
+
 /** The real location of a path, with links and junctions resolved. Falls back to the plain path when it does not exist. */
 function canonicalPath(value: string): string {
   const resolved = path.resolve(value);
@@ -844,7 +855,7 @@ export function detachSessionFromProject(projectId: string, sessionId: string): 
 /** Explicit destructive path: detach membership, then delete the chat record. Callers must opt in. */
 export function deleteSessionFromProject(projectId: string, sessionId: string): boolean {
   const safeSessionId = assertSafeStorageId(sessionId, 'session id');
-  detachSessionFromProject(projectId, safeSessionId);
+  if (!detachSessionFromProject(projectId, safeSessionId)) return false;
   return deleteSession(safeSessionId);
 }
 
@@ -1162,12 +1173,14 @@ export function buildProjectContextBlock(sessionId: string): string | null {
     lines.push(`${linked} is linked to this project, but Prometheus is not allowed to use it right now (access was removed, or the folder is missing). Do not read or edit it. If the user asks for work there, tell them to allow access again from the project's folder field.`);
     lines.push('');
   }
+  const folderFiles = folder ? readFolderInstructionFiles(folder) : [];
+  const rulesFile = projectRulesFile(folder, folderFiles);
   if (folder) {
     lines.push('## Linked folder');
     lines.push(folder);
     lines.push('Use this folder as the project workspace. Keep file reads, edits, and commands scoped to it unless the user explicitly asks otherwise.');
     lines.push('');
-    for (const file of readFolderInstructionFiles(folder)) {
+    for (const file of folderFiles) {
       lines.push(`## ${file.name} (from the linked folder; follow it like Codex and Claude Code do)`);
       lines.push(file.content);
       lines.push('');
@@ -1197,7 +1210,7 @@ export function buildProjectContextBlock(sessionId: string): string | null {
   }
 
   // Notes maintenance: the model owns the notes file, never the Instructions.
-  lines.push(`PROJECT NOTES: ${contextPath} holds short notes you keep for this project (decisions, current status, key facts). Update it in the same turn only when something durable changes; revise existing entries instead of appending duplicates, and keep it under about ${NOTES_PROMPT_MAX_LINES} lines. Never copy the user's instructions into it and never edit the project instructions. Leave the "${NOTES_REVIEW_HEADING}" section alone unless the user asks.`);
+  lines.push(`PROJECT NOTES: ${contextPath} holds short notes you keep for this project (decisions, current status, key facts). Update it in the same turn only when something durable changes; revise existing entries instead of appending duplicates, and keep it under about ${NOTES_PROMPT_MAX_LINES} lines. Never edit the project's Instructions field or copy it here. When the user states a new lasting rule for this project in chat, ${rulesFile ? `put it in ${rulesFile} if it is safe to commit, otherwise summarize it in these notes` : 'summarize it in these notes'}. Do not put it in USER.md. Leave the "${NOTES_REVIEW_HEADING}" section alone unless the user asks.`);
 
   return lines.join('\n');
 }

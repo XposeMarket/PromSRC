@@ -4,7 +4,7 @@ import type { ModelUsageEvent } from './model-usage';
 import { getPricingSnapshot, usageRowCostMicros, type ModelPricingSnapshot } from './model-pricing';
 
 const CHUNK = 64 * 1024;
-/** Prefix hash detects truncate-then-regrow replacement even when ino/birthtime are reused. */
+/** Bytes hashed at each end of the indexed prefix; detects a rewrite even when ino/birthtime are reused. */
 const HEAD_BYTES = 4096;
 export interface UsageLifetimeTotal {
   provider: string;
@@ -36,8 +36,8 @@ interface Index {
   slots: Map<number, Map<string, SlotTotal>>;
   slotFloor: number;
   identity: string;
-  head: string;
-  headLength: number;
+  /** `hash` covers the start and the end of the first `length` bytes. */
+  prefix: { length: number; hash: string };
   offset: number;
   size: number;
   mtime: number;
@@ -45,18 +45,28 @@ interface Index {
   count: number;
   /** Signature of the one pricing snapshot every summed cost was computed under. */
   pricing: string;
+  /** Changes when the index is rebuilt, which makes older byte offsets meaningless. */
+  generation: symbol;
 }
+/** How far a caller has read one session's rows. */
+export interface SessionUsageCursor { generation: symbol; end: number }
 const indexes = new Map<string, Index>();
 const pending = new Map<string, Promise<Index>>();
 function identity(st: fs.Stats): string { return `${st.dev}:${st.ino}:${st.birthtimeMs}`; }
 const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Hash of the first `length` bytes; a mismatch means the indexed prefix was rewritten. */
-async function headHash(handle: fs.promises.FileHandle, length: number): Promise<string> {
-  if (!length) return '';
-  const buffer = Buffer.alloc(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, 0);
-  return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex');
+/**
+ * Hash of both ends of the first `length` bytes; a mismatch means the indexed prefix was rewritten.
+ * The end matters too: a rewrite can keep the first rows and still grow the file.
+ */
+async function prefixHash(handle: fs.promises.FileHandle, length: number): Promise<string> {
+  const hash = createHash('sha256');
+  const buffer = Buffer.alloc(Math.min(HEAD_BYTES, length));
+  for (const position of [0, length - buffer.length]) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    hash.update(buffer.subarray(0, bytesRead));
+  }
+  return hash.digest('hex');
 }
 
 /** Compact byte ranges only: never retain historical event payloads in the gateway heap. */
@@ -65,13 +75,13 @@ async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promis
   try {
     const st = await handle.stat();
     let index = indexes.get(file);
-    const headNow = index ? await headHash(handle, index.headLength) : '';
+    const hashNow = index ? await prefixHash(handle, index.prefix.length) : '';
     // Indexed costs depend on config price overrides: adding or removing one rebuilds the sums.
     // One snapshot prices every chunk of this scan, so a mid-scan config change cannot mix prices.
     const pricing = snapshot.signature;
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
-      || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing };
+      || hashNow !== index.prefix.hash || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
+      index = { identity: identity(st), prefix: { length: 0, hash: '' }, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing, generation: Symbol('usage-index') };
       indexes.set(file, index);
     }
     let position = index.offset;
@@ -128,21 +138,36 @@ async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promis
     }
     index.size = st.size;
     index.mtime = st.mtimeMs;
-    index.headLength = Math.min(HEAD_BYTES, st.size);
-    index.head = await headHash(handle, index.headLength);
+    index.prefix = { length: index.offset, hash: await prefixHash(handle, index.offset) };
     return index;
   } finally { await handle.close(); }
 }
 
+/**
+ * Run `start` one at a time per key. Callers that arrive during a run share the next one, so a
+ * burst costs two runs instead of one each, and nobody gets data older than their own call.
+ */
+export async function shareNextRun<T>(runs: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
+  const current = runs.get(key);
+  if (current) await current.catch(() => {});
+  const next = runs.get(key);
+  if (next && next !== current) return next;
+  const run = start();
+  runs.set(key, run);
+  try { return await run; }
+  finally { if (runs.get(key) === run) runs.delete(key); }
+}
+
 /** `snapshot` lets a caller price the index with the snapshot it already keyed a cache on. */
-export async function ensureSessionUsageIndex(file: string, snapshot?: ModelPricingSnapshot): Promise<Index> {
-  const existing = pending.get(file);
-  if (existing) { await existing; return ensureSessionUsageIndex(file, snapshot); }
-  const operation = updateIndex(file, snapshot || getPricingSnapshot());
-  pending.set(file, operation);
-  try { return await operation; }
-  catch (error) { indexes.delete(file); throw error; }
-  finally { pending.delete(file); }
+export async function ensureSessionUsageIndex(file: string, snapshot: ModelPricingSnapshot = getPricingSnapshot()): Promise<Index> {
+  for (;;) {
+    const index = await shareNextRun(pending, file, () => updateIndex(file, snapshot).catch((error) => {
+      indexes.delete(file);
+      throw error;
+    }));
+    // The shared run may have used another caller's prices.
+    if (index.pricing === snapshot.signature) return index;
+  }
 }
 
 /**
@@ -174,23 +199,37 @@ export async function readIndexedUsageTotalsSince(file: string, cutoff: number, 
   return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, costMicros: t.costMicros, calls: t.calls, timestamp: t.newest }));
 }
 
-export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
+export async function readIndexedSessionUsage(file: string, session: string): Promise<ModelUsageEvent[]> {
+  return (await readIndexedSessionUsageSince(file, session)).events;
+}
+
+/**
+ * One session's rows after `cursor`, or all of them (`fromStart`) without a cursor or when the
+ * ledger was replaced since. Lets a poller keep running totals instead of re-reading every row.
+ */
+export async function readIndexedSessionUsageSince(file: string, session: string, cursor?: SessionUsageCursor, attempt = 0): Promise<{ events: ModelUsageEvent[]; cursor: SessionUsageCursor; fromStart: boolean }> {
   const index = await ensureSessionUsageIndex(file);
+  // Another reader may extend the index while this one waits on the disk.
+  const { prefix } = index;
+  const fromStart = cursor?.generation !== index.generation;
+  const readTo = fromStart ? 0 : cursor!.end;
   const ranges = (index.sessions.get(session) || []).slice();
+  const next = { generation: index.generation, end: ranges.length ? ranges[ranges.length - 2] + ranges[ranges.length - 1] : 0 };
+  if (!fromStart && next.end <= readTo) return { events: [], cursor: next, fromStart };
   const handle = await fs.promises.open(file, 'r');
   try {
     // A rename or in-place rewrite between indexing and opening must never apply old offsets to new bytes.
     const current = await handle.stat();
     if (identity(current) !== index.identity || current.size < index.size
-      || await headHash(handle, index.headLength) !== index.head) {
+      || await prefixHash(handle, prefix.length) !== prefix.hash) {
       await handle.close();
       if (attempt >= 2) throw new Error('Usage ledger repeatedly replaced during session read');
-      return readIndexedSessionUsage(file, session, attempt + 1);
+      return readIndexedSessionUsageSince(file, session, cursor, attempt + 1);
     }
     const result: ModelUsageEvent[] = [];
     for (let i = 0; i < ranges.length; i += 2) {
-      let position = ranges[i];
-      const end = position + ranges[i + 1];
+      const end = ranges[i] + ranges[i + 1];
+      let position = Math.max(ranges[i], readTo);
       let remainder = '';
       const decoder = new TextDecoder();
       while (position < end) {
@@ -204,7 +243,7 @@ export async function readIndexedSessionUsage(file: string, session: string, att
         await yieldLoop();
       }
     }
-    return result;
+    return { events: result, cursor: next, fromStart };
   } finally { await handle.close(); }
 }
 

@@ -13,7 +13,9 @@ export interface CatalogConnectorLiveStatus {
  * when it is the service's sole record, so a newer stub can never mask it.
  */
 export function pickCatalogConnectionRecord(records: ConnectionRecord[]): ConnectionRecord | undefined {
-  return records.find((record) => !isLegacyCompatibilityConnection(record)) || records[0];
+  const canonical = records.filter((record) => !isLegacyCompatibilityConnection(record));
+  return canonical.find((record) => record.enabled && record.authenticated && record.registered
+    && record.authState === 'healthy' && record.health !== 'unavailable') || canonical[0] || records[0];
 }
 
 /**
@@ -34,12 +36,12 @@ export function overlayConnectionOnConnectorState(
   const liveKnown = liveStatus !== undefined;
 
   if (isLegacyCompatibilityConnection(latest)) {
-    const connected = liveKnown ? liveStatus.connected === true : base.connected === true;
+    const connected = latest.enabled && (liveKnown ? liveStatus.connected === true : base.connected === true);
     // Only an affirmative live signal counts as verification. With no live status
     // (status collection failed, or the base state is just a saved key or session)
     // the row stays unverified with no tools promoted, exactly as before this overlay.
-    const confirmed = liveKnown && liveStatus.connected === true;
-    const needsReauth = !connected && liveKnown && latest.authenticated === true;
+    const confirmed = liveKnown && connected;
+    const needsReauth = latest.enabled && !connected && liveKnown && latest.authenticated === true;
     const tools = confirmed ? [...descriptorTools] : [];
     return {
       ...base,
@@ -49,7 +51,7 @@ export function overlayConnectionOnConnectorState(
       authenticated: connected,
       registered: confirmed,
       exposed: confirmed,
-      verified: confirmed,
+      verified: confirmed && base.authType !== 'api_key',
       authState: needsReauth ? 'reauth_required' : connected ? 'healthy' : 'none',
       health: needsReauth ? 'degraded' : confirmed ? 'healthy' : 'unknown',
       contractVersion: latest.contractVersion,
@@ -63,8 +65,10 @@ export function overlayConnectionOnConnectorState(
     };
   }
 
-  const liveConnected = latest.authenticated && (!liveKnown || liveStatus.connected);
-  const needsReauth = latest.authenticated && liveKnown && !liveStatus.connected;
+  const linked = latest.enabled && latest.authenticated && latest.authState === 'healthy';
+  const liveConnected = linked && (!liveKnown || liveStatus.connected);
+  const needsReauth = latest.enabled && (latest.authState === 'expired' || latest.authState === 'invalid'
+    || (linked && liveKnown && !liveStatus.connected));
   return {
     ...base,
     connectionId: latest.id,

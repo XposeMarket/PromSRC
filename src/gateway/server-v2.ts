@@ -48,6 +48,7 @@ import { setupErrorResponseEndpoint } from './errors/error-response-endpoint-int
 import { isStorageBoundaryError } from './storage/storage-paths';
 import { initCredentialHandler, getCredentialHandler } from '../security/credential-handler';
 import { getVerificationFlowManager, expireStaleApprovals } from './verification-flow';
+import { reconcileFinishedProposals } from './proposals/proposal-store';
 import { getErrorAnalyzer } from './errors/error-analyzer';
 import { getErrorHistory } from './errors/error-history';
 import { getRetryStrategy } from './retry-strategy';
@@ -71,12 +72,14 @@ import {
   desktopWaitForChange, desktopDiffScreenshot, desktopScreenshotWithHistory,
   getDesktopToolDefinitions, getDesktopAdvisorPacket,
 } from './desktop-tools';
-import { CronScheduler, setCronSchedulerInstance } from './scheduling/cron-scheduler';
+import { CronScheduler } from './scheduling/cron-scheduler';
+import { setCronSchedulerInstance } from './scheduling/cron-scheduler-instance';
 import { HeartbeatRunner, setHeartbeatRunnerInstance } from './scheduling/heartbeat-runner';
 import { MainChatTimerRunner, timerChatSteerBody, timerChatSteerOptions, timerSteerResultFromChatSteer } from './timers/timer-runner';
 import { startGatewayRestartQueueRunner } from './runtime/gateway-restart-queue';
 import { startEventLoopLagLogger } from './runtime/gateway-slow-log';
 import { initSessionWake } from './session-wake';
+import { syncProcessExitWakes } from './process/exit-wake';
 import { listLiveRuntimes as listLiveRuntimesForWake } from './live-runtime-registry';
 import { InternalWatchRunner } from './internal-watch/internal-watch-runner';
 import { ActiveThreadSupervisionController } from './threads/thread-supervision-controller';
@@ -168,7 +171,7 @@ import { router as accountRouter, refreshPersistedSession, requireAccountAccess 
 import { router as goalsRouter, initGoalsRouter } from './routes/goals.router';
 import { triggerHookRouter, triggersAdminRouter } from './routes/triggers.router';
 import { initTriggerService } from './triggers/trigger-service';
-import { router as proposalsRouter, setProposalsBroadcast, broadcastProposalCreated } from './routes/proposals.router';
+import { router as proposalsRouter, setProposalsBroadcast, broadcastProposalCreated, proposalHasExecutionPlan } from './routes/proposals.router';
 import { router as auditLogRouter } from './routes/audit-log.router';
 import { router as connectionsRouter } from './routes/connections.router';
 import { router as connectionsV2Router } from './routes/connections-v2.router';
@@ -808,6 +811,7 @@ const mainChatTimerRunner = new MainChatTimerRunner({
   runInteractiveTurn: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, modelOverride, flags) =>
     runInteractiveTurn(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, undefined, modelOverride, flags),
   telegramChannel,
+  syncExitWakes: syncProcessExitWakes,
   // A timer that fires while its chat has a turn running joins that turn as a
   // live steer instead of costing a second turn.
   steerActiveTurn: (request) => {
@@ -820,7 +824,6 @@ const mainChatTimerRunner = new MainChatTimerRunner({
     ));
   },
 });
-if (!skipInPreview('main-chat-timers')) mainChatTimerRunner.start();
 if (!skipInPreview('gateway-restart-queue')) {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const lifecycleForRestartQueue = require('./lifecycle') as typeof import('./lifecycle');
@@ -828,12 +831,14 @@ if (!skipInPreview('gateway-restart-queue')) {
     listRuntimes: () => listLiveRuntimesForWake(),
     restart: (ctx) => lifecycleForRestartQueue.gracefulRestart(ctx),
     isHandoffDraining: () => lifecycleForRestartQueue.isGatewayHandoffDraining(),
+    canCarryRunningTurns: (ctx) => lifecycleForRestartQueue.restartKeepsRunningTurns(ctx),
     deliverContinuations: () => {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const queue = require('./runtime/gateway-restart-queue') as typeof import('./runtime/gateway-restart-queue');
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const boot = require('./boot') as typeof import('./boot');
-      queue.scheduleQueuedRestartContinuations(null, boot.queuedRestartContinuationDeps());
+      // With the restart context BOOT may not have read yet, so either order wakes each chat once.
+      queue.scheduleQueuedRestartContinuations(readRestartContext(), boot.queuedRestartContinuationDeps());
     },
   });
 }
@@ -1414,6 +1419,8 @@ async function startGatewayListeners(): Promise<void> {
   } catch (err: any) {
     console.warn('[gateway-handoff] Adoption failed:', err?.message || err);
   }
+  // Only now is it known which chats still have a turn on a previous gateway.
+  if (!shuttingDown && !skipInPreview('main-chat-timers')) mainChatTimerRunner.start();
   try {
     const atomCount = warmMemoryAtomSnapshot(getConfig().getWorkspacePath());
     console.log(`[memory-atoms] Preloaded ${atomCount} durable MEMORY.md atoms.`);
@@ -1521,6 +1528,15 @@ async function startGatewayListeners(): Promise<void> {
     } catch (err: any) {
       console.warn('[ApprovalQueue] stale sweep setup failed:', err?.message || err);
     }
+    // Same rhythm for proposals still marked in progress after their work ended.
+    const closeFinishedProposals = () => {
+      try {
+        const closed = reconcileFinishedProposals(proposalHasExecutionPlan);
+        if (closed) console.log(`[ProposalStore] Closed ${closed} proposal(s) whose work had already ended.`);
+      } catch (err: any) { console.warn('[ProposalStore] status sweep failed:', err?.message || err); }
+    };
+    closeFinishedProposals();
+    setInterval(closeFinishedProposals, 60 * 60 * 1000).unref();
     // OOM evidence: samples heap pressure every 60s (PROMETHEUS_GATEWAY_HEAP_SAMPLER=0 disables).
     startHeapPressureSampler();
     // recoverSkillsIfEmpty() reads the catalog, so it must only run once the catalog

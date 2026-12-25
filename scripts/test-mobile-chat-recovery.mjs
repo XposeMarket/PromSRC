@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { clearMobileRecoveryPlaceholder, MOBILE_CONNECTION_RECOVERY_PLACEHOLDER } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
-import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
-import fs from 'node:fs';
+import { canRecoverMobileStreamingTurn } from '../web-ui/src/mobile/mobile-chat-recovery-state.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { createTimelineEntries, createWeightedTimelineController } from '../web-ui/src/features/chat/timeline/weighted-timeline.js';
 import { reconcileKeyedTimelineRows } from '../web-ui/src/features/chat/timeline/keyed-dom.js';
 import { readChatRouterSource } from './lib/chat-router-source.mjs';
+import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'prior' }, 'current'), false,
   'recovery must not replay a new request into the prior answer');
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'current' }, 'current'), true);
 assert.equal(canRecoverMobileStreamingTurn({ streaming: true, _clientRequestId: 'prior', _pmAdmissionPending: true }, 'current'), true);
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const read = (rel) => readPageSource(path.join(root, rel));
 
 const api = read('web-ui/src/mobile/mobile-api.js');
 const pages = [

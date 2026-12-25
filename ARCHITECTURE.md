@@ -84,11 +84,25 @@ from coming back into `dist/`.
 
 | You want to… | Start in |
 |---|---|
-| Add a tool | `src/gateway/tools/defs/` (schema), `src/gateway/tool-builder.ts` (category), `subagent-executor.ts` (handler) |
+| Add a tool | `src/gateway/tools/defs/` (schema), `src/gateway/tool-builder.ts` (category), then one implementation: a capability executor or a `handlers/` family (next row) |
+| Change what a memory, skill, schedule, timer, background, watch, web, media, MCP or connector tool, or most agent and team tools, do | `src/gateway/agents-runtime/capabilities/` (`registry.ts` answers first; `npm run test:tool-single-owner` fails on a second copy) |
+| Change what a file, command, source, delivery, creative, browser, desktop or shopping tool does (also team_manage, dispatch_team_agent, talk_to_teammate, share_artifact) | `src/gateway/agents-runtime/handlers/`, reached from the switch in `src/gateway/agents-runtime/subagent-executor.ts`. Shared handler helpers live next to it, by job (`creative-tool-support.ts`, `agent-run-view.ts`, `team-tool-support.ts`, `session-ownership.ts`, `file-tool-limits.ts`). A handler that needs another tool uses `execute-tool-again.ts` and never imports the executor |
+| Change a document preview in the canvas | `src/gateway/canvas/document-preview.ts` (which paths may open: `canvas-files.ts`) |
+| Change HTML motion clips | `src/gateway/creative/html-motion-clips.ts` (files, assets, patches, export), `html-motion-render.ts` (inspect, frames, video); routes stay in `routes/canvas.router.ts` |
 | Add a provider | `src/providers/` (implement `LLMProvider`), register in `provider-registry.ts` |
 | Add a connector | `src/integrations/connectors/`; every connector also exposes an approval-gated `<name>_api_request` |
 | Change what an agent may run | `src/gateway/chat/tool-dispatch-policy.ts` (+ its regression and the replay scenarios) |
+| Classify a task status (active, settled) | `src/gateway/tasks/task-status-groups.ts` |
+| Change how a team manager or member turn is tracked | `src/gateway/teams/team-turn-tracker.ts` |
+| Add an OpenAI image model | `src/image-generation/openai-image-models.ts` |
+| Add a numeric environment setting | `envInt` in `src/runtime/env-number.ts` |
 | Change approvals | `src/gateway/verification-flow.ts`, `src/gateway/approval-actions.ts` |
+| Change mobile chat UI | `web-ui/src/mobile/chat/`, by feature file (same map) |
+| Change desktop chat UI | `web-ui/src/pages/chat/`, by feature folder (map: `web-ui/src/features/chat/OWNERSHIP.md`) |
+| Change a Settings panel | `web-ui/src/pages/settings/`, one file per tab or provider |
+| Create or cancel a chat timer | `src/gateway/timers/timer-create.ts` (create, reads the chat), `timer-store.ts` (list, update, cancel; never imports sessions) |
+| Reach the running scheduler | `src/gateway/scheduling/cron-scheduler-instance.ts`, not `cron-scheduler.ts` |
+| Add an import between backend modules | `npx tsx src/import-cycles.regression.ts` fails on a new runtime import cycle and lists the four that remain |
 | Change recovery after restart | `src/gateway/runtime/execution-contract.ts`, `src/gateway/runtime-recovery.ts` |
 
 ## Known structural debt
@@ -107,24 +121,26 @@ holds the enforced numbers (`npm run check:file-budgets`).
   14-line facade (hard cap 100). See `docs/ARCHITECTURE_MODULES.md` for the
   module map and shared-state owners.
 - Orchestration is now concentrated in `routes/chat/pipeline/handle-chat.ts`
-  (~6.3k), alongside `canvas.router.ts` (~8.4k), `telegram-channel.ts` (~7.4k)
+  (~6.3k), alongside `canvas.router.ts` (~5.8k), `telegram-channel.ts` (~7.4k)
   and `session.ts` (~4.4k). The next target is explicit turn-state ownership
   and lifecycle transitions in handle-chat, not line count for its own sake.
 - The budget checker ratchets: a recorded size more than the slack above a
   file's real size, or an exemption for a file that is no longer oversized,
   fails CI, so shrinking a file always tightens its allowance.
-- The web UI holds the largest files in the repo: `web-ui/src/pages/ChatPage.js`
-  is ~48.7k lines, `styles/mobile.css` ~19k, `mobile/mobile-pages.js` ~12.6k and
-  `mobile/mobile-chat-page-runtime.js` ~9.3k; 18 web UI files are over 3,000
-  lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
+- The desktop chat page is split by feature: `web-ui/src/pages/ChatPage.js` is
+  startup wiring and the code lives in `web-ui/src/pages/chat/` (map:
+  `web-ui/src/features/chat/OWNERSHIP.md`). Mobile chat follows the same shape:
+  `web-ui/src/mobile/mobile-pages.js` is the route entry and the code lives in
+  `web-ui/src/mobile/chat/`. The largest web UI files left are `styles/mobile.css`
+  ~19k lines and `mobile/mobile-chat-page-runtime.js` ~9.5k; 15 are over 3,000 lines. Two guards cover them. `scripts/test-web-ui-architecture-guardrails.mjs`
   holds reviewed LF-byte ceilings for six legacy surfaces and fails any other
   web UI module over 472,009 bytes (roughly 9,500 lines). Since 2026-11-20 the
   line budget also covers web UI source (`webUi` block in
-  `scripts/file-budgets.json`; vendored and minified files excluded): all 18
+  `scripts/file-budgets.json`; vendored and minified files excluded): all 16
   oversized files are recorded at their current size, a new UI file over 3,000
   lines fails, and the ratchet forces an allowance down after a file shrinks,
-  which the byte ceilings do not do on their own. Splitting `ChatPage.js` by
-  feature is the next target.
+  which the byte ceilings do not do on their own. `scripts/check-web-ui-names.mjs` fails on
+  undefined names, missing exports and writes to imported bindings.
 
 These are tracked work, not hidden assumptions.
 

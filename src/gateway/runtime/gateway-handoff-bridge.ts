@@ -564,6 +564,13 @@ export function getActiveHandoffHost(): GatewayHandoffHost | null {
 async function handleHostControl(op: RemoteRuntimeControlOp, args: Record<string, unknown>): Promise<GatewayHandoffControlResult> {
   switch (op) {
     case 'runtime_abort': {
+      if (args.reason === 'background_worker_stop') {
+        const runtime = getLiveRuntime(String(args.runtimeId || ''));
+        const { backgroundStopBlocked } = require('../tasks/task-runner') as typeof import('../tasks/task-runner');
+        if (runtime?.kind !== 'background_agent' || !runtime.taskId || backgroundStopBlocked(runtime.taskId)) {
+          return { ok: false, error: 'Worker unavailable or pending approval.' };
+        }
+      }
       const result = abortLiveRuntime(String(args.runtimeId || ''), String(args.reason || 'operator_abort'), { source: args.source ? String(args.source) : undefined });
       return { ok: result.ok, error: result.error };
     }
@@ -685,12 +692,22 @@ export function startHandoffSyntheticRuntimeFixture(): void {
   if (!Number.isFinite(durationMs) || durationMs <= 0) return;
   const { registerLiveRuntime, updateLiveRuntimeCheckpoint, finishLiveRuntime } = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
   const count = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_SEVEN === '1' ? 7 : 1;
+  // Queued-restart e2e: a chat turn keeps the first gateway busy after queuing its own restart.
+  const queuesRestart = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_QUEUE_RESTART === '1';
+  if (queuesRestart && process.env.PROMETHEUS_HOT_RESTART === '1') return;
   for (let index = 0; index < count; index++) startOne(index ? `-${index}` : '');
+  if (queuesRestart) {
+    const { queueGatewayRestart } = require('./gateway-restart-queue') as typeof import('./gateway-restart-queue');
+    queueGatewayRestart({
+      ctx: { reason: 'manual', timestamp: Date.now(), summary: 'queued handoff e2e' },
+      requester: { sessionId: 'handoff_synthetic_fixture', reason: 'queued handoff e2e', requestedAt: Date.now() },
+    });
+  }
   function startOne(suffix: string): void {
   const abortSignal = { aborted: false as boolean, reason: undefined as string | undefined };
   const startedAt = Date.now();
   const runtimeId = registerLiveRuntime({
-    kind: 'background_task',
+    kind: queuesRestart ? 'main_chat' : 'background_task',
     label: 'Handoff synthetic runtime (test fixture)',
     sessionId: 'handoff_synthetic_fixture' + suffix,
     taskId: 'handoff-synthetic-fixture' + suffix,

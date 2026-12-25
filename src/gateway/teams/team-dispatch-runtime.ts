@@ -2,7 +2,7 @@ import { captureRoomRuntimeProse } from '../live-runtime-registry';
 import fs from 'fs';
 import path from 'path';
 import { ensureAgentWorkspace, getAgentById, getConfig } from '../../config/config';
-import { parseProviderModelRef, resolveConfiguredAgentModel } from '../../agents/model-routing.js';
+import { resolveConfiguredAgentModel } from '../../agents/model-routing.js';
 import {
   getManagedTeam,
   drainAgentMessages,
@@ -28,6 +28,7 @@ import { TeamExecutionQueueError, teamExecutionQueue } from './team-execution-qu
 import { RuntimeAdmissionError } from '../runtime-admission';
 import { createTeamRunReceipt, type TeamRunReceiptWriter } from './team-run-receipts';
 import { buildTeamMemberCollaborationRules, buildTeamMemberFinishRules, buildTeamMemberParallelRules } from '../../runtime/role-instructions';
+import { parseTeamProviderModel } from './team-turn-tracker';
 
 async function withAdmissionRetry<T>(work: () => Promise<T>): Promise<T> {
   let attempt = 0;
@@ -85,16 +86,6 @@ let _dispatchDeps: DispatchDeps | null = null;
 
 export function setDispatchDeps(deps: DispatchDeps): void {
   _dispatchDeps = deps;
-}
-
-function parseTeamProviderModel(raw: string): { providerOverride?: string; modelOverride?: string } {
-  const v = String(raw || '').trim();
-  if (!v) return {};
-  const parsed = parseProviderModelRef(v);
-  if (parsed) {
-    return { providerOverride: parsed.providerId, modelOverride: parsed.model };
-  }
-  return { modelOverride: v };
 }
 
 export function resolveTeamSubagentModelRouting(agentId: string): { providerOverride?: string; modelOverride?: string; executorProvider?: string } {

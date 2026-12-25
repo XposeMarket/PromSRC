@@ -18,6 +18,40 @@ export interface NeedsYouItem {
   payload: Record<string, any>;
 }
 
+export interface TaskDecision {
+  title: string;
+  label: 'Approved' | 'Denied' | 'Changes requested' | 'Answered' | 'Expired' | 'Cancelled';
+  bucket: 'complete' | 'failed';
+  resolvedAt: number;
+}
+
+// Keep only display fields. Never forward tool arguments, answers or login handoffs.
+export function buildTaskDecisions(approvals: any[], questions: any[], now = Date.now()): TaskDecision[] {
+  const rows: TaskDecision[] = [];
+  function add(record: any, title: string, label: TaskDecision['label']) {
+    const resolvedAt = Date.parse(record.resolvedAt);
+    if (!Number.isFinite(resolvedAt) || resolvedAt < now - 86_400_000) return;
+    const bucket = label === 'Approved' || label === 'Answered' ? 'complete' : 'failed';
+    rows.push({ title: title.slice(0, 160), label, bucket, resolvedAt });
+  }
+  for (const r of approvals) {
+    if (r.status !== 'approved' && r.status !== 'rejected') continue;
+    const label = r.status === 'approved' ? 'Approved'
+      : r.resolvedBy === 'content_changes' ? 'Changes requested'
+      : r.resolvedBy === 'policy:turn_aborted' ? 'Cancelled'
+      : ['policy:timeout', 'policy:stale-expired'].includes(r.resolvedBy) ? 'Expired' : 'Denied';
+    const kind = r.approvalKind === 'final_action' ? 'Final action' : r.approvalKind === 'elevated_command' ? 'Admin approval' : 'Approval';
+    add(r, `${kind} · ${text(r.toolName, 'Tool').replace(/_/g, ' ')}`, label);
+  }
+  for (const r of questions) {
+    const title = r.loginHandoff ? 'Browser login request' : text(r.title) || 'Question';
+    if (r.status === 'answered') add(r, title, 'Answered');
+    if (r.status === 'expired') add(r, title, 'Expired');
+    if (r.status === 'cancelled') add(r, title, 'Cancelled');
+  }
+  return rows.sort((a, b) => b.resolvedAt - a.resolvedAt);
+}
+
 const iso = (value: any): string => {
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
   const date = new Date(String(value || ''));

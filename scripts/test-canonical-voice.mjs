@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { readPageSource } from './lib/page-source.cjs';
 const require = createRequire(import.meta.url);
 const { parse } = require('acorn');
-const desktop = fs.readFileSync('web-ui/src/pages/ChatPage.js', 'utf8').replace(/^import \{[^\n]*\} from '\.\.\/voice\/desktop-voice-state\.js';\r?\n/, '') + '\n' + fs.readFileSync('web-ui/src/voice/desktop-voice-state.js', 'utf8');
+const desktop = readPageSource('web-ui/src/pages/ChatPage.js').replace(/^import \{[^\n]*\} from '\.\.\/voice\/desktop-voice-state\.js';\r?\n/, '') + '\n' + fs.readFileSync('web-ui/src/voice/desktop-voice-state.js', 'utf8');
 const mobile = fs.readFileSync('web-ui/src/mobile/mobile-voice-page.js', 'utf8');
 const api = fs.readFileSync('web-ui/src/mobile/mobile-api.js', 'utf8');
 function fn(source, name) {

@@ -1,6 +1,6 @@
 import { renderMd } from '../utils.js';
 
-export const isCanvasMarkdown = ext => ext === 'md' || ext === 'markdown';
+
 
 // The Canvas iframe is its own document: chat's table wrapper and styles don't reach it.
 export const canvasTableStyle = `
