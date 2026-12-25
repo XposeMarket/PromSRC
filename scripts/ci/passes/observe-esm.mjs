@@ -16,7 +16,7 @@ function log(url) {
     if (fs.writeSync(fd, line) !== line.length) throw new Error('short write');
   } catch {
     // Same rule as observe.cjs: without its "whole" marker the observation is never used.
-    try { fs.unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { fs.unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') process.kill(process.pid, 'SIGKILL'); }
   }
 }
 export async function resolve(specifier, context, next) {

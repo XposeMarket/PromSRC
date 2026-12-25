@@ -2,7 +2,7 @@
 // Pass reuse (scripts/ci/passes) must never hide a break. Every case records with the real recorder in a
 // small repository, edits it, and asks whether the command would be skipped.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -142,7 +142,7 @@ try {
     assert.deepEqual(await record('node test/text.mjs', { env: { ...process.env, NODE_OPTIONS: `--require "${stub}"` } }), { code: 0, count: 0 }, `${name} write`);
   }
   const { env: { PROM_OBS_DIR: observation } } = observedEnv();
-  const { unlinkSync, writeSync } = fs;
+  const { writeSync } = fs;
   try {
     const hooks = await import('./ci/passes/observe-esm.mjs');
     hooks.initialize({ dir: observation });
@@ -150,15 +150,26 @@ try {
     await load('a');
     assert.ok(fs.existsSync(path.join(observation, 'whole')));
     fs.writeSync = () => { throw new Error('ENOSPC'); };
-    fs.unlinkSync = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
-    await assert.rejects(load('b'), /EACCES/, 'an observation that can be neither completed nor discarded fails the check');
-    fs.unlinkSync = unlinkSync;
     assert.equal(await load('c'), 'loaded');
     assert.equal(fs.existsSync(path.join(observation, 'whole')), false, 'the module hooks discard it too');
   } finally {
-    Object.assign(fs, { unlinkSync, writeSync });
+    fs.writeSync = writeSync;
     try { fs.rmSync(observation, { recursive: true, force: true }); } catch { /* Windows: the hooks still hold their log */ }
   }
+  // Neither completed nor discarded: catching the failure and trying again must not let the check pass.
+  const { env: { PROM_OBS_DIR: stuck } } = observedEnv();
+  const passes = path.join(repo, 'scripts/ci/passes').replace(/\\/g, '/');
+  const broken = "const fs = require('fs'); const write = fs.writeSync; fs.writeSync = (fd, data, ...rest) => { if (/a\\.ts/.test(String(data))) throw new Error('ENOSPC'); return write(fd, data, ...rest); }; fs.unlinkSync = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };";
+  for (const [name, body] of Object.entries({
+    'observe.cjs': `require('${passes}/observe.cjs'); for (let i = 0; i < 2; i += 1) try { fs.readFileSync('src/a.ts'); } catch {}`,
+    'observe-esm.mjs': `import('${process.platform === 'win32' ? 'file:///' : ''}${passes}/observe-esm.mjs').then(async (hooks) => { hooks.initialize({ dir: process.env.PROM_OBS_DIR }); for (let i = 0; i < 2; i += 1) try { await hooks.load('file:///${process.platform === 'win32' ? 'C:/' : ''}a.ts', {}, async () => 1); } catch {} });`,
+  })) {
+    const lost = spawnSync(process.execPath, ['-e', `${broken} ${body}`], { cwd: root, env: { ...process.env, PROM_OBS_DIR: stuck } });
+    assert.ok(fs.existsSync(path.join(stuck, 'whole')));
+    assert.equal(lost.stderr.toString(), '', name);
+    assert.notEqual(lost.status, 0, `${name}: a swallowed logging failure still fails the check`);
+  }
+  fs.rmSync(stuck, { recursive: true, force: true });
   ok('an incomplete observation is never recorded');
 
   assert.equal((await record('node test/dist.mjs')).count, 0, 'dist/ nobody rebuilt may be old');

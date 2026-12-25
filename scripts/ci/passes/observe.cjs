@@ -4,7 +4,7 @@
 // passes.mjs turns those logs into the inputs of a recorded pass. It must never change what the check
 // does: every hook calls the original with the original arguments and swallows its own errors. The one
 // exception: an entry that cannot be logged removes the "whole" marker, without which the observation is
-// never used, and if even that fails the check fails instead of being recorded with an input missing.
+// never used, and if even that fails the process is killed: an exception could be caught and the check still pass.
 const dir = process.env.PROM_OBS_DIR;
 if (dir && !globalThis.__promObserve) {
   globalThis.__promObserve = true;
@@ -29,7 +29,7 @@ if (dir && !globalThis.__promObserve) {
       const bytes = Buffer.from(`${line.replace(/[\r\n]/g, ' ')}\n`);
       if (writeSync(fd, bytes) !== bytes.length) throw new Error('short write');
     } catch {
-      try { unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      try { unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') process.kill(process.pid, 'SIGKILL'); }
     }
   };
   const abs = (p) => {
