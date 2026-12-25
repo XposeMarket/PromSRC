@@ -41,6 +41,7 @@ export async function runMcpTool(
     const result = await request('tools/call', { ...params, _meta: { progressToken: token } }, signal);
     let task = result?.task;
     if (!task) return result;
+    if (!params.task) throw new Error('MCP server answered with a task that was not requested');
     if (typeof task.taskId !== 'string' || !task.taskId) throw new Error('Missing MCP task ID');
     taskId = task.taskId;
     deadline.refresh();
