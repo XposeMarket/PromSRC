@@ -1,7 +1,7 @@
 /** Creating a timer reads the chat it belongs to. The store itself stays independent of sessions, which cancel timers through it. */
 import crypto from 'crypto';
 import { getMainChatGoal, getSessionExternalAgent } from '../session';
-import { type MainChatTimer, loadStore, saveStore } from './timer-store';
+import { type MainChatTimer, mutateTimerStore } from './timer-store';
 
 export function createMainChatTimer(input: {
   sessionId: string;
@@ -37,8 +37,6 @@ export function createMainChatTimer(input: {
     origin: origin && typeof origin === 'object' ? origin : undefined,
     delivery: input.delivery && typeof input.delivery === 'object' ? input.delivery : undefined,
   };
-  const store = loadStore();
-  store.timers.push(timer);
-  saveStore(store);
+  mutateTimerStore((store, save) => { store.timers.push(timer); save(); });
   return timer;
 }

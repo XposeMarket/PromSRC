@@ -18,7 +18,7 @@ import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_
 import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
 import { rejectInvalidSourceEdit, coerceBatchFileList } from '../wrapper-normalizers';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
-import { processWaitBudget } from '../../process/bounded-wait';
+import { MAX_RUN_YIELD_MS, processWaitBudget } from '../../process/bounded-wait';
 import { DEFAULT_RUN_YIELD_MS } from './../../../tools/parallel-tool-calls';
 
 export interface handleWorkspaceToolContext extends ReturnType<typeof createWorkspaceHelpers> {
@@ -1880,7 +1880,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           }
         }
         normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
-        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS);
+        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS, MAX_RUN_YIELD_MS);
         let streamToSse = true;
         const onCommandOutput = (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => {
           if (!streamToSse || deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) return;
@@ -1891,12 +1891,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             toolCallId: deps.toolCallId,
           });
         };
-        const yieldedCommandResult = (captured: { runId?: string; stdout: string; outputMatched?: boolean }) => {
-          const status = captured.outputMatched ? 'output matched; exit pending' : 'still running';
+        const yieldedCommandResult = (captured: { runId?: string; stdout: string; outputMatched?: boolean; interrupted?: boolean }) => {
+          const status = captured.outputMatched ? 'output matched; exit pending'
+            : captured.interrupted ? 'still running; returned early for a new message' : 'still running';
           const output = capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId });
           const next = captured.outputMatched
             ? 'Continue work that depends on this output.'
-            : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}", timeout_ms:120000).`;
+            : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}") with a timeout_ms that covers the time left (up to 1800000).`;
           return {
             name, args,
             result: `${normalizedCmd} [${status}] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${output || '(no output yet)'}\n${next}`,
