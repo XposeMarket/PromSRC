@@ -1048,7 +1048,8 @@ async function renderIntegrations(content, page) {
     mobileGatewayFetch('/api/extensions/catalog').catch(() => ({ items: [], extensions: [] })),
   ]);
   const servers = mcp.servers || [];
-  const extensions = ext.items || ext.extensions || ext.catalog || [];
+  // A grouped catalog must not prevent the MCP controls from rendering.
+  const extensions = [ext.items, ext.extensions, ext.catalog, ext.catalog?.integrations].find(Array.isArray) ?? [];
   content.innerHTML = `
     ${card('Webhooks', `
       ${toggleRow('pm-hooks-enabled', 'Enabled', hooks?.hooks?.enabled || hooks?.enabled || false)}
