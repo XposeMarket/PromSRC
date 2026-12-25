@@ -104,6 +104,24 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   assert.equal(r.exit.exitCode, 0, 'stderr-only native output must stay exit 0');
   assert.match(r.exit.stdout, /done/);
 
+  // Commands that never reach the wrapper's own exit must end like a cold start.
+  for (const command of ['rg x && rg y', '"before"; return; "after"', '"before"; throw "boom"', '"before"; Get-Item C:\\definitely\\missing\\pm -ErrorAction Stop; "after"']) {
+    process.env.PROMETHEUS_DISABLE_WARM_SHELL = '1';
+    const want = (await run(command)).exit;
+    delete process.env.PROMETHEUS_DISABLE_WARM_SHELL;
+    await sleep(700);
+    const claimed = getWarmPowerShellStats().claimed;
+    const got = (await run(command)).exit;
+    assert.equal(getWarmPowerShellStats().claimed, claimed + 1, `should use a warm spare: ${command}`);
+    assert.deepEqual([got.exitCode, got.stdout], [want.exitCode, want.stdout], command);
+  }
+
+  // A missing cwd must stop the command, not run it in the spare's own directory.
+  await sleep(700);
+  r = await run('"ran in $pwd" | Select-Object -First 1', { cwd: path.join(root, 'gone') });
+  assert.notEqual(r.exit.exitCode, 0);
+  assert.equal(r.exit.stdout, '');
+
   // Isolation: variables and location do not leak between commands.
   await run('$global:pmLeak = 1; Set-Location C:\\');
   r = await run('"[$global:pmLeak]"; (Get-Location).Path');

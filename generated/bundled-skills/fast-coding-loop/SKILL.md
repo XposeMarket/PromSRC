@@ -45,7 +45,7 @@ After the edits are in, run independent checks as separate `workspace_run` calls
 npx tsc --noEmit            # parallel_key: repo-tsc
 node scripts/test-x.mjs     # parallel_key: repo-test
 ```
-Chain steps in one command only when a later step needs an earlier one, and stop at the first failure (`&&` in bash/cmd):
+Chain steps in one command only when a later step needs an earlier one, and stop at the first failure (`&&` in bash/cmd; in PowerShell check `$LASTEXITCODE` after each program and put `-ErrorAction Stop` on each cmdlet):
 ```
 npm run sync:web-ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run check:web-ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run build
 ```

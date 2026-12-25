@@ -60,8 +60,7 @@ const UTF8_BOM = '\uFEFF';
 
 // Reads one line (a bare file name, validated), dot-sources that file from the
 // runner's own directory so it runs at script level like -Command would, and
-// exits with its exit code. The wrapper always ends with an explicit `exit`,
-// so $LASTEXITCODE carries the same value the cold path would return. A closed
+// exits with its exit code. The wrapper normally ends with an explicit `exit`. A closed
 // pipe (gateway died / spare discarded) exits quietly.
 export const WARM_RUNNER_SCRIPT = [
   'param([string]$__pmPipe)',
@@ -79,7 +78,11 @@ export const WARM_RUNNER_SCRIPT = [
   '$__pmFile = Join-Path $PSScriptRoot $__pmName.Trim()',
   'Remove-Variable __pmName',
   '. $__pmFile',
-  'exit $LASTEXITCODE',
+  // Only reached when the wrapper's own `exit` did not run: a parse error, or `return`.
+  '$__pmOk = $?',
+  'if ($LASTEXITCODE) { exit $LASTEXITCODE }',
+  'if ($__pmOk) { exit 0 }',
+  'exit 1',
   '',
 ].join('\r\n');
 
@@ -301,7 +304,8 @@ export function sendWarmScript(child: WarmChild, cwd: string, script: string): v
   const pipe = jobPipes.get(child);
   if (!pipe?.writable) throw new Error('warm shell: handover pipe closed');
   const quotedCwd = `'${cwd.replace(/'/g, "''")}'`;
-  const full = `Set-Location -LiteralPath ${quotedCwd}; [System.Environment]::CurrentDirectory = ${quotedCwd}\r\n${script}\r\n`;
+  // Never run the command from the spare's own directory when its cwd is gone.
+  const full = `try { Set-Location -LiteralPath ${quotedCwd} -ErrorAction Stop; [System.Environment]::CurrentDirectory = ${quotedCwd} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\r\n${script}\r\n`;
   const name = `${crypto.randomBytes(16).toString('hex')}.ps1`;
   if (!SCRIPT_NAME_RE.test(name)) throw new Error('warm shell: bad script name');
   const file = path.join(ensureScriptDir(), name);
