@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { loadPasses, recorder } from './ci/passes/passes.mjs';
+import { loadPasses, observedEnv, recorder } from './ci/passes/passes.mjs';
 import { loadManifest, runCommand, runSuite, withoutPassed } from './ci/run-regressions.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,6 +21,7 @@ const quiet = { write: () => true };
 const execute = (command) => (env) => runCommand(command, { cwd: root, env, out: quiet, err: quiet });
 const record = async (command, options = {}) => {
   const book = recorder(root);
+  if (options.built?.includes('backend')) await book.build('backend', execute('npm run build:backend'), { env: process.env });
   const result = await book.run(command, execute(command), { env: process.env, ...options });
   const count = book.write(path.join(store, 'shard-1.json'));
   return { code: result.code, count };
@@ -33,7 +34,7 @@ try {
   fs.mkdirSync(root);
   git('init', '-q');
   put('.gitignore', 'dist/\ngenerated/\nnode_modules/\n');
-  const pkg = { name: 'fixture', version: '1.0.0', type: 'module', scripts: { t: 'node test/text.mjs', pack: 'npm pack --dry-run', 'sync:web-ui': 'node scripts/prepare-public-build.js' } };
+  const pkg = { name: 'fixture', version: '1.0.0', type: 'module', scripts: { t: 'node test/text.mjs', pack: 'npm pack --dry-run', 'build:backend': 'node scripts/build-backend.mjs', 'sync:web-ui': 'node scripts/prepare-public-build.js && npm run check', check: 'node scripts/test-theme.mjs' } };
   put('package.json', JSON.stringify(pkg));
   put('package-lock.json', '{}');
   put('tsconfig.json', '{}');
@@ -43,6 +44,10 @@ try {
   put('docs/x.md', 'x');
   put('scripts/prepare-public-build.js', '1');
   put('scripts/clean-dist.js', '1');
+  put('scripts/test-theme.mjs', '1');
+  put('extensions/x.json', '1');
+  // Like the real one: sources, a file from outside src, and git for the commit it stamps.
+  put('scripts/build-backend.mjs', "import fs from 'node:fs'; import { execFileSync } from 'node:child_process'; fs.mkdirSync('dist', { recursive: true }); fs.copyFileSync('src/a.ts', 'dist/a.js'); fs.copyFileSync('extensions/x.json', 'dist/x.json'); execFileSync('git', ['rev-parse', 'HEAD']);");
   put('web-ui/src/x.js', '1');
   const built = ['generated', 'public-web-ui', 'static', 'x.js'].join('/'); // spelled out, test:ci-runner would ask this test for a web build
   put(built, '1');
@@ -82,6 +87,8 @@ try {
     ['npm run t', 'the npm script text', () => put('package.json', JSON.stringify({ ...pkg, scripts: { t: 'exit 1' } }))],
     ['node test/dist.mjs', 'the source behind build output', () => put('src/a.ts', 'broken'), { built: ['backend'] }],
     ['node test/dist.mjs', 'a script the backend build may use', () => put('scripts/clean-dist.js', '2'), { built: ['backend'] }],
+    ['node test/dist.mjs', 'a file outside src that the backend build copies', () => put('extensions/x.json', '2'), { built: ['backend'] }],
+    ['node test/web.mjs', 'a test the web build runs', () => put('scripts/test-theme.mjs', '2'), { built: ['web-ui'] }],
     ['node test/web.mjs', 'the source of a generated web file', () => put('web-ui/src/x.js', '2'), { built: ['web-ui'] }],
     ['node test/web.mjs', 'the script that generates it', () => put('scripts/prepare-public-build.js', '2'), { built: ['web-ui'] }],
     ['node test/web.mjs', 'an npm hook on the web build', () => put('package.json', JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, 'postsync:web-ui': 'node x.mjs' } })), { built: ['web-ui'] }],
@@ -114,6 +121,45 @@ try {
   assert.ok(skips('npm run pack'));
   restore();
   ok('an unrelated edit does not');
+
+  // Reuse of the builds themselves: any input of a build makes a shard build it again.
+  await record('node test/dist.mjs', { built: ['backend'] });
+  const unchanged = () => { const passes = loadPasses(store, root); return ['backend', 'web-ui'].filter((output) => passes.unchanged(output)); };
+  assert.deepEqual(unchanged(), ['backend', 'web-ui']);
+  for (const [file, left] of [['src/b.ts', ['web-ui']], ['extensions/x.json', ['web-ui']], ['web-ui/src/x.js', ['backend']], ['scripts/test-theme.mjs', ['backend']], ['scripts/clean-dist.js', []], ['docs/x.md', ['backend', 'web-ui']]]) {
+    put(file, '2');
+    assert.deepEqual(unchanged(), left, `${file} decides which outputs are built again`);
+    restore();
+  }
+  await record('node test/text.mjs');
+  assert.deepEqual(unchanged(), ['web-ui'], 'a backend build nobody observed is not reused');
+  ok('an output is built again when anything its build reads changed');
+
+  // A log entry that cannot be written: nothing is recorded, though the check itself still passes.
+  const stub = path.join(base, 'full-disk.cjs').replace(/\\/g, '/');
+  for (const [name, body] of Object.entries({ failed: "throw new Error('ENOSPC')", short: 'return 1' })) {
+    fs.writeFileSync(stub, `const fs = require('fs'); const write = fs.writeSync; fs.writeSync = (fd, data, ...rest) => { if (/a\\.ts/.test(String(data))) { ${body}; } return write(fd, data, ...rest); };`);
+    assert.deepEqual(await record('node test/text.mjs', { env: { ...process.env, NODE_OPTIONS: `--require "${stub}"` } }), { code: 0, count: 0 }, `${name} write`);
+  }
+  const { env: { PROM_OBS_DIR: observation } } = observedEnv();
+  const { unlinkSync, writeSync } = fs;
+  try {
+    const hooks = await import('./ci/passes/observe-esm.mjs');
+    hooks.initialize({ dir: observation });
+    const load = (name) => hooks.load(`file:///${process.platform === 'win32' ? 'C:/' : ''}${name}.mjs`, {}, async () => 'loaded');
+    await load('a');
+    assert.ok(fs.existsSync(path.join(observation, 'whole')));
+    fs.writeSync = () => { throw new Error('ENOSPC'); };
+    fs.unlinkSync = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+    await assert.rejects(load('b'), /EACCES/, 'an observation that can be neither completed nor discarded fails the check');
+    fs.unlinkSync = unlinkSync;
+    assert.equal(await load('c'), 'loaded');
+    assert.equal(fs.existsSync(path.join(observation, 'whole')), false, 'the module hooks discard it too');
+  } finally {
+    Object.assign(fs, { unlinkSync, writeSync });
+    try { fs.rmSync(observation, { recursive: true, force: true }); } catch { /* Windows: the hooks still hold their log */ }
+  }
+  ok('an incomplete observation is never recorded');
 
   assert.equal((await record('node test/dist.mjs')).count, 0, 'dist/ nobody rebuilt may be old');
   assert.equal((await record('node test/edits.mjs')).count, 0, 'an input edited during the run');

@@ -12,8 +12,12 @@ function log(url) {
   seen.add(url);
   try {
     if (fd === null) fd = fs.openSync(path.join(dir, `${process.pid}-esm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`), 'a');
-    fs.writeSync(fd, `R\t${fileURLToPath(url)}\n`);
-  } catch { /* unreadable url */ }
+    const line = Buffer.from(`R\t${fileURLToPath(url)}\n`);
+    if (fs.writeSync(fd, line) !== line.length) throw new Error('short write');
+  } catch {
+    // Same rule as observe.cjs: without its "whole" marker the observation is never used.
+    try { fs.unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
 }
 export async function resolve(specifier, context, next) {
   const result = await next(specifier, context);

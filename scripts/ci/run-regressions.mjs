@@ -216,7 +216,7 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
 
   async function runSetup(need) {
     const setup = setups[need];
-    const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup);
+    const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup, record ? { out, err, env, record: { run: (command, execute, options) => record.build(need, execute, options) } } : undefined);
     setupState.set(need, outcome);
     const detail = outcome.failure ? describeFailure(outcome.failure) : '';
     results.push({ name: `setup: ${need}`, setup: true, status: outcome.ok ? 'passed' : 'failed', seconds: outcome.seconds, estimate: setup.seconds, detail });

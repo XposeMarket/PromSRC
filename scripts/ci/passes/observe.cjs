@@ -2,7 +2,9 @@
 // Preloaded (NODE_OPTIONS=--require) into every node process a check starts. Appends each repository
 // path the process reads, lists or probes, plus each program it starts, to one log per process.
 // passes.mjs turns those logs into the inputs of a recorded pass. It must never change what the check
-// does: every hook calls the original with the original arguments and swallows its own errors.
+// does: every hook calls the original with the original arguments and swallows its own errors. The one
+// exception: an entry that cannot be logged removes the "whole" marker, without which the observation is
+// never used, and if even that fails the check fails instead of being recorded with an input missing.
 const dir = process.env.PROM_OBS_DIR;
 if (dir && !globalThis.__promObserve) {
   globalThis.__promObserve = true;
@@ -12,7 +14,7 @@ if (dir && !globalThis.__promObserve) {
   const Module = require('module');
   const { fileURLToPath } = require('url');
   const { isMainThread, threadId } = require('worker_threads');
-  const { openSync, writeSync } = fs;
+  const { openSync, writeSync, unlinkSync } = fs;
   const self = __filename;
   let isNpm = false; // POSIX starts npm through a symlink called npm
   try { isNpm = /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/i.test(fs.realpathSync(process.argv[1])); } catch { /* node -e, or a path only node resolves */ }
@@ -24,8 +26,11 @@ if (dir && !globalThis.__promObserve) {
     seen.add(line);
     try {
       if (fd === null) fd = openSync(path.join(dir, `${process.pid}-${isMainThread ? 0 : threadId}-${Date.now()}.log`), 'a');
-      writeSync(fd, `${line.replace(/[\r\n]/g, ' ')}\n`);
-    } catch { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* still in use */ } /* an incomplete observation is no observation */ }
+      const bytes = Buffer.from(`${line.replace(/[\r\n]/g, ' ')}\n`);
+      if (writeSync(fd, bytes) !== bytes.length) throw new Error('short write');
+    } catch {
+      try { unlinkSync(path.join(dir, 'whole')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
   };
   const abs = (p) => {
     try {
