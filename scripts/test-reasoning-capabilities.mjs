@@ -4,6 +4,15 @@ import { reasoningCapability, supportsFastSpeed as browserSupportsFastSpeed } fr
 
 const efforts = (provider, model) => getReasoningCapability(provider, model).efforts;
 
+const persistentModel = 'gpt-6.3-astra';
+const persistentCap = { efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], defaultEffort: 'medium' };
+assert.deepEqual(getReasoningCapability('openai_codex', persistentModel), persistentCap);
+assert.deepEqual(reasoningCapability('openai_codex', persistentModel), persistentCap);
+for (const [provider, model] of [['openai', persistentModel], ['openai_codex', 'gpt-6.2-astra'], ['openai_codex', 'gpt-6.3-sol'], ['openai_codex', 'chatgpt']]) {
+  assert.equal(normalizeReasoningEffort(provider, model, 'persistent'), undefined);
+  assert.equal(reasoningCapability(provider, model).efforts.includes('persistent'), false);
+}
+
 for (const provider of ['openai', 'openai_codex']) {
   const astra = getReasoningCapability(provider, 'gpt-6-astra');
   assert.deepEqual(astra.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);

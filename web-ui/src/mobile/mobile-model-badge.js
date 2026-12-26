@@ -668,9 +668,13 @@ export function resetMobileDraftModelRoute() {
   }
 }
 
+export function mobileDraftModelRoute() {
+  return (_mobileDraftModelRoute || _readSavedChatModelRoute())?.override;
+}
+
 export async function applyMobileDraftModelRouteToSession(sessionId) {
   const sid = String(sessionId || '').trim();
-  const draft = (_mobileDraftModelRoute || _readSavedChatModelRoute())?.override;
+  const draft = mobileDraftModelRoute();
   const route = draft ? { ...draft } : null;
   // Explicit model routes otherwise use the provider fallback, not main_chat.
   if (route && !route.reasoningEffort) route.reasoningEffort = _normalizedReasoningEffort(route.providerId, route.model, await _loadDefaultEffort()) || undefined;

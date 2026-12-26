@@ -1,3 +1,4 @@
+import { confirmPersistentGoal } from '../../../components/persistent-goal.js';
 import { watchDesktopSendControl } from '../desktop-send-control.js';
 import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
 import { parentOwnedFileChanges } from '../core/file-change-ownership.js';
@@ -227,6 +228,9 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     }
     if (!forcedSessionId) ensureActiveChatSessionExists();
     const thisSessionId = forcedSessionId || window.activeChatSessionId; // capture at send time — stable through async closure
+    const goalChoice = !queuedTurn && /^\/goal\s/i.test(message) && !window.__promExternalAgent?.fieldForSend?.(thisSessionId)
+      ? await confirmPersistentGoal(message, thisSessionId, url => window.api(url)) : undefined;
+    if (goalChoice === null || (goalChoice && thisSessionId !== window.activeChatSessionId)) return;
     if (forcedSessionId && !getChatSessionById(forcedSessionId)) {
       window.chatSessions.unshift(createEmptyChatSession(forcedSessionId));
       saveChatSessions();
@@ -1080,7 +1084,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
           'Accept': 'text/event-stream'
         },
 	      signal: turnAbortController.signal,
-	      body: JSON.stringify({ message: messageWithFiles, history: historyForAPI, useTools: window.useAgentMode, sessionId: thisSessionId, clientRequestId, attachments: visionAttachments.length > 0 ? visionAttachments : undefined, attachmentPreviews: uploadedAttachmentPreviews.length ? uploadedAttachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage) : undefined, reasoning: buildReasoningPayload(), callerContext: turnCallerContext, excludedSkillIds: excludedSkillIds.length ? excludedSkillIds : undefined, selectedSkillIds: selectedSkillIds.length ? selectedSkillIds : undefined, origin: { channel: 'web', surface: 'desktop_app', device: 'computer', label: 'Desktop app', source: 'chat_page' }, agent: window.__promExternalAgent?.fieldForSend?.(thisSessionId) })
+	      body: JSON.stringify({ message: messageWithFiles, history: historyForAPI, useTools: window.useAgentMode, sessionId: thisSessionId, clientRequestId, attachments: visionAttachments.length > 0 ? visionAttachments : undefined, attachmentPreviews: uploadedAttachmentPreviews.length ? uploadedAttachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage) : undefined, reasoning: goalChoice ?? buildReasoningPayload(), callerContext: turnCallerContext, excludedSkillIds: excludedSkillIds.length ? excludedSkillIds : undefined, selectedSkillIds: selectedSkillIds.length ? selectedSkillIds : undefined, origin: { channel: 'web', surface: 'desktop_app', device: 'computer', label: 'Desktop app', source: 'chat_page' }, agent: window.__promExternalAgent?.fieldForSend?.(thisSessionId) })
       });
 
       if (!res.ok) {

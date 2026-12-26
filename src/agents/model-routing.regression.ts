@@ -101,6 +101,13 @@ const settingsDefault = {
   agent_model_default_reasoning: { main_chat: 'high' },
 };
 assert.equal(getPrimaryModelRef(settingsDefault), 'openai_codex/gpt-5.6-sol');
+const astraRoute = 'openai_codex/gpt-6.3-astra';
+const astraConfig = { agent_model_defaults: { main_chat: astraRoute }, agent_model_default_reasoning: { main_chat: 'persistent' } };
+const agentRoute = (model: string, reasoning_effort?: string) => resolveConfiguredAgentRouting(astraConfig, { id: 'worker', model, reasoning_effort }, { agentType: 'subagent' });
+assert.equal(agentRoute(astraRoute).reasoningEffort, undefined, 'no inherited Persistent from main');
+assert.equal(agentRoute(astraRoute, 'persistent').reasoningEffort, 'persistent');
+assert.equal(agentRoute('openai/gpt-6.3-astra', 'persistent').reasoningEffort, undefined);
+
 const settingsRouting = resolveConfiguredAgentRouting(settingsDefault, { id: 'researcher' }, { agentType: 'subagent', fallbackToPrimary: true });
 assert.equal(settingsRouting.model, 'openai_codex/gpt-5.6-sol');
 assert.equal(settingsRouting.reasoningEffort, 'high');

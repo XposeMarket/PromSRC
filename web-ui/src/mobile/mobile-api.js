@@ -2618,7 +2618,7 @@ export async function requestMobileUpdate({ action = 'check', confirm = false, s
  *
  * Returns an { abort } controller.
  */
-export function streamChat({ message, sessionId = MOBILE_CHAT_SESSION_ID, attachments, attachmentPreviews, signal, callerContext, clientRequestId, excludedSkillIds, selectedSkillIds, agent, idleTimeoutMs = MOBILE_STREAM_IDLE_TIMEOUT_MS }, handlers = {}) {
+export function streamChat({ message, reasoning, sessionId = MOBILE_CHAT_SESSION_ID, attachments, attachmentPreviews, signal, callerContext, clientRequestId, excludedSkillIds, selectedSkillIds, agent, idleTimeoutMs = MOBILE_STREAM_IDLE_TIMEOUT_MS }, handlers = {}) {
   const ctrl = new AbortController();
   // A caller/Stop abort is a stop. The idle watchdog's internal abort is a
   // transport stall and must reach onError as a recoverable disconnect.
@@ -2670,6 +2670,7 @@ export function streamChat({ message, sessionId = MOBILE_CHAT_SESSION_ID, attach
         attachments: Array.isArray(attachments) && attachments.length ? attachments : undefined,
         attachmentPreviews: Array.isArray(attachmentPreviews) && attachmentPreviews.length ? attachmentPreviews : undefined,
         callerContext: typeof callerContext === 'string' && callerContext.trim() ? callerContext.trim() : undefined,
+        reasoning,
         excludedSkillIds: Array.isArray(excludedSkillIds) && excludedSkillIds.length ? excludedSkillIds : undefined,
         selectedSkillIds: Array.isArray(selectedSkillIds) && selectedSkillIds.length ? selectedSkillIds : undefined,
         // Live connected agent chosen on the new-chat dock (first message only).

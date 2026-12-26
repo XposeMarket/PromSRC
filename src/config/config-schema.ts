@@ -13,7 +13,7 @@
 
 import { z } from 'zod';
 
-const PUBLIC_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const PUBLIC_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
 function normalizeStoredReasoningEffort(value: unknown): unknown {
   if (typeof value !== 'string') return value;

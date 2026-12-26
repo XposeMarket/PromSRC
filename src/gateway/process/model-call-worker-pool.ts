@@ -1,3 +1,5 @@
+import { isPersistentRoute, remainingPersistentMs } from '../../providers/codex-persistent';
+
 import { fork, type ChildProcess } from 'child_process';
 import { backgroundWorkerOptions } from './background-worker-options.js';
 import fs from 'fs';
@@ -934,7 +936,9 @@ export async function dispatchModelCallWorker(
       id: `model_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`,
       request,
       callbacks,
-      timeoutMs: Math.max(1_000, Math.min(60 * 60_000, Number(timeoutMs || defaultTimeoutMs))),
+      timeoutMs: request.operation === 'chat' && isPersistentRoute(request.providerId, request.model, request.options?.think)
+        ? remainingPersistentMs(request.options?.persistentDeadlineAt)
+        : Math.max(1_000, Math.min(60 * 60_000, Number(timeoutMs || defaultTimeoutMs))),
       deadlineAt: 0,
       enqueuedAt: Date.now(),
       resolve,

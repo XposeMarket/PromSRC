@@ -40,6 +40,16 @@ try {
 
   const started = handleMainChatGoalCommand(sessionId, '/goal Verify the pending changes');
   assert.equal(started.goal?.status, 'active');
+  assert.equal(started.goal?.persistentDeadlineAt, undefined, 'No silent Persistent opt-in');
+  const boundedId = `${sessionId}-bounded`;
+  const bounded = handleMainChatGoalCommand(boundedId, '/goal Verify the tests. Stop after 10 minutes.', 'manual', 60).goal!;
+  assert.equal(bounded.persistentDeadlineAt, bounded.createdAt + 600_000);
+  handleMainChatGoalCommand(boundedId, '/goal pause');
+  assert.equal(handleMainChatGoalCommand(boundedId, '/goal resume').goal?.persistentDeadlineAt, bounded.persistentDeadlineAt);
+  const shortened = handleMainChatGoalCommand(boundedId, '/goal revise Check results. Stop after 1 minute.').goal!;
+  assert.ok(shortened.persistentDeadlineAt! < bounded.persistentDeadlineAt!);
+  assert.equal(handleMainChatGoalCommand(boundedId, '/goal revise Check more. Stop after 2 hours.').goal?.persistentDeadlineAt, shortened.persistentDeadlineAt);
+  handleMainChatGoalCommand(boundedId, '/goal clear');
   const runtimeId = registerLiveRuntime({ kind: 'main_chat_goal', sessionId, label: 'Regression goal', abortSignal: { aborted: false } });
   const continuation = createMainChatTimer({ sessionId, instruction: 'Verify the pending changes', fromGoalTurn: true, dueAt: new Date(0) });
   assert.equal(continuation.origin?.goalId, started.goal!.id, 'Goal runtime timers must get durable ownership automatically');

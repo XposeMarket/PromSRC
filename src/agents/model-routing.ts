@@ -315,7 +315,8 @@ export function resolveConfiguredAgentRouting(
     : providerId
       ? String(cfg?.llm?.providers?.[providerId]?.reasoning_effort || '').trim().toLowerCase()
       : '';
-  const normalizedInherited = providerId && modelName && configuredReasoning
+  const implicitPersistent = configuredReasoning === 'persistent' && (!matchingKey || matchingKey === 'main_chat');
+  const normalizedInherited = !implicitPersistent && providerId && modelName && configuredReasoning
     ? normalizeReasoningEffort(providerId, modelName, configuredReasoning)
     : undefined;
 

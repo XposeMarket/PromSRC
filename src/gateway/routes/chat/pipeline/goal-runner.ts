@@ -81,13 +81,24 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           message: 'Goal accepted. Preparing the first action.',
           preparingAt: turnPreparingAt,
         });
+        if (current.persistentDeadlineAt !== undefined && current.persistentDeadlineAt <= Date.now()) {
+          handleMainChatGoalCommand(sid, '/goal pause Persistent time limit reached. Start a new goal to continue.');
+          broadcastMainChatGoalState(sid, 'runner_stopped', { reason: 'persistent_deadline' });
+          return;
+        }
         const prompt = buildMainChatGoalContinuationPrompt(current);
         const abortController = new AbortController();
         const abortSignal = { aborted: false, signal: abortController.signal, reason: '' };
         (abortSignal as any).abort = (reason?: string) => {
           const normalizedReason = String(reason || 'operator_abort').slice(0, 160);
           const owner = snapshotMainChatGoal(sid);
-          if (normalizedReason === 'operator_abort' && owner?.id === current.id && owner.goal === current.goal && owner.status === 'active') stopMainChatGoalByUser(sid);
+          if (owner?.id === current.id && owner.goal === current.goal && owner.status === 'active') {
+            if (normalizedReason === 'operator_abort') stopMainChatGoalByUser(sid);
+            if (normalizedReason === 'persistent_deadline') {
+              stopMainChatGoalByUser(sid, 'Persistent time limit reached. Start a new goal to continue.');
+              broadcastMainChatGoalState(sid, 'runner_stopped', { reason: normalizedReason });
+            }
+          }
           abortSignal.aborted = true;
           if (!abortSignal.signal.aborted) abortController.abort(normalizedReason);
         };

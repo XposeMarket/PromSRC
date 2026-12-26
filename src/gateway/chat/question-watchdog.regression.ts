@@ -18,12 +18,13 @@ function loadFunction(file: string, name: string, globals: Record<string, any>) 
 }
 const start = 1_000_000;
 const now = start + 7 * 60 * 60_000;
-function scenario(options: { status?: string; expiresAt?: number; liveWaiter?: boolean; sessionId?: string; createdAt?: number; waits?: any[]; abortRequestedAt?: number; age?: number; approval?: 'waiting' | 'orphaned' } = {}) {
+function scenario(options: { persistent?: boolean; status?: string; expiresAt?: number; liveWaiter?: boolean; sessionId?: string; createdAt?: number; waits?: any[]; abortRequestedAt?: number; age?: number; approval?: 'waiting' | 'orphaned' } = {}) {
   const aborted: string[] = [];
   const stream = { active: true, runtimeId: 'runtime', sessionId: 'session', startedAt: options.age ? now - options.age : start, lastSemanticProgressAt: start, lastSemanticEvent: 'tool_call', blockingWaits: options.waits ?? [{ name: 'ask_prometheus_questions', startedAt: start }] };
   const card = { id: 'card', sessionId: options.sessionId ?? 'session', status: options.status ?? 'pending', createdAt: new Date(options.createdAt ?? start + 10).toISOString(), expiresAt: options.expiresAt ?? start + 24 * 60 * 60_000 };
   const reconcile = loadFunction('src/gateway/routes/chat.router.ts', 'reconcileMainChatExecutionOwners', {
     ...policy, Date, process: { memoryUsage: () => ({ rss: 1, heapUsed: 1, external: 1 }) }, console: { warn() {} },
+    persistentTurnActive: (id: string) => options.persistent && id === 'runtime',
     pruneMainChatStreams() {}, mainChatStreams: new Map([['session', stream]]),
     getLiveRuntime: () => ({ id: 'runtime', status: 'running', abortRequestedAt: options.abortRequestedAt }),
     listActiveBackgroundIdsForSession: () => [], listLiveRuntimes: () => [],
@@ -34,6 +35,7 @@ function scenario(options: { status?: string; expiresAt?: number; liveWaiter?: b
   reconcile(now);
   return aborted;
 }
+assert.deepEqual(scenario({ waits: [], persistent: true }), [], 'active Persistent runtime survives both ordinary clocks');
 assert.deepEqual(scenario(), [], 'live 24h question survives 7h age and semantic-stall clocks');
 for (const invalid of [{ status: 'answered' }, { status: 'cancelled' }, { expiresAt: now }, { liveWaiter: false }, { sessionId: 'other' }, { createdAt: start - 1 }, { waits: [] }]) {
   assert.deepEqual(scenario(invalid), ['max_age_exceeded'], JSON.stringify(invalid));

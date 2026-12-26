@@ -1,5 +1,5 @@
 import { mountPicker, levelsFor, permissionPreview } from './components/effort-picker.js';
-import { supportsFastSpeed as pickerFast } from './reasoning-capabilities.js';
+import { supportsFastSpeed as pickerFast, reasoningCapability, formatReasoningSelectorLabel, PERSISTENT_NOTE } from './reasoning-capabilities.js';
 import { desktopModelLabel } from './components/desktop-model-label.js';
 import { groupModelsByFamily } from './model-family-grouping.js';
 import {
@@ -2513,6 +2513,7 @@ const THINKING_CAPABLE_PROVIDERS = new Set(['anthropic']);
 function _documentedReasoningCapability(provider, model) {
   const name = String(model || '').trim().toLowerCase().split('/').filter(Boolean).pop() || '';
   if (provider === 'openai_codex') {
+    if (name === 'gpt-6.3-astra') return reasoningCapability(provider, model);
     if (name === 'chatgpt') return { efforts: ['low','medium','high','xhigh','max','ultra'], defaultEffort: 'high' };
     if (/^gpt-6(?:\.[123])?-(?:astra|sol|luna)(?:-|$)/.test(name)) return { efforts: ['low','medium','high','xhigh','max'], defaultEffort: /^gpt-6-astra/.test(name) ? 'low' : 'medium' };
     if (/^gpt-5\.6-(?:sol|terra)(?:-|$)/.test(name)) return { efforts: ['low','medium','high','xhigh','max','ultra'], defaultEffort: 'medium' };
@@ -2597,7 +2598,7 @@ function _effortLevelsForProvider(provider, model) {
   if (provider === 'openai' || provider === 'openai_codex') {
     const cap = _documentedReasoningCapability(provider, model);
     return [{ v: '', label: 'Provider Default', desc: cap.defaultEffort ? `Model default: ${cap.defaultEffort}` : 'Use provider default' }]
-      .concat(cap.efforts.map(v => ({ v, label: v === 'xhigh' ? 'Extra High' : v[0].toUpperCase() + v.slice(1), desc: '' })));
+      .concat(cap.efforts.map(v => ({ v, label: formatReasoningSelectorLabel(v, provider, model), desc: v === 'persistent' ? PERSISTENT_NOTE : '' })));
   }
   if (provider === 'anthropic') {
     const cap = _documentedReasoningCapability(provider, model);

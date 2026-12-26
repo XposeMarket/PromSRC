@@ -3,7 +3,7 @@ import { api } from '../../api.js';
 import { escHtml } from '../../utils.js';
 import { isCredentialedModelProviderId } from '../../components/model-provider-credentials.js';
 import { normalizeAgentVoiceProfile } from '../../components/agent-voice-picker.js';
-import { effortOptions, validEffort } from '../../reasoning-capabilities.js';
+import { effortOptions, validEffort, PERSISTENT_NOTE } from '../../reasoning-capabilities.js';
 import { addProcessEntry } from './missions.js';
 import { SETTINGS_DATA_CACHE_TTL_MS, _withSettingsCache } from './settings-cache.js';
 import { buildProviderPayload, refreshOpenAIModels } from './provider-models.js';
@@ -425,7 +425,7 @@ function syncAgentReasoningControl(selectedValue) {
   if (!select) return;
   const current = selectedValue !== undefined ? String(selectedValue || '') : String(select.value || '');
   const options = provider && model ? effortOptions(provider, model, true) : [''];
-  select.innerHTML = options.map((effort) => `<option value="${escHtml(effort)}">${escHtml(effort || 'provider default')}</option>`).join('');
+  select.innerHTML = options.map((effort) => `<option value="${escHtml(effort)}">${escHtml(effort === 'persistent' ? `Persistent ∞: ${PERSISTENT_NOTE}` : effort || 'provider default')}</option>`).join('');
   select.disabled = !provider || !model || options.length <= 1;
   select.value = current && validEffort(provider, model, current) ? current : '';
 }

@@ -1430,6 +1430,9 @@ export function backgroundSpawn(input: EphemeralBackgroundSpawnInput): Ephemeral
     model: input.modelOverride,
     reasoningEffort: input.reasoningEffort,
   });
+  if (input.reasoningEffort === 'persistent' && resolvedRouting.reasoningEffort !== 'persistent') {
+    throw new Error('Persistent requires openai_codex/gpt-6.3-astra.');
+  }
 
   const record: EphemeralBackgroundRecord = {
     id,

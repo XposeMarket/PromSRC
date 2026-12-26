@@ -13,6 +13,7 @@ import { externalAgentRefusal, runExternalAgentTurn } from '../../../external-ag
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../../../durable-chat-trace';
 import { type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { type TurnRouteSnapshot } from '../../../chat/turn-route-snapshot';
+import { isPersistentRoute } from '../../../../providers/codex-persistent';
 import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError } from '../../../chat/chat-model-route';
 import { formatToolStateSummaryForContext, persistToolResultsAsObservations, type ToolObservation } from '../../../tool-observations';
 import { formatBackgroundSpawnContinuity } from '../../../tasks/background-spawn-continuity';
@@ -205,6 +206,17 @@ export async function runInteractiveTurn(
       return { type: 'chat', text };
     }
     throw error;
+  }
+  // Only a confirmed goal carries Persistent across autonomous continuations.
+  // Unrelated scheduled wakes and restart recovery cannot borrow a chat preference.
+  if (scheduledOrigin && !flags?.directSubagentChat) {
+    const goal = flags?.goalOwner && snapshotMainChatGoal(sessionId);
+    const confirmed = goal && goal.id === flags?.goalOwner?.id && goal.persistentDeadlineAt !== undefined;
+    if (confirmed && isPersistentRoute(turnRouteSnapshot.providerId, turnRouteSnapshot.model, 'persistent')) {
+      reasoningOptions = { enabled: true, level: 'persistent' };
+    } else if (turnRouteSnapshot.reasoningEffort === 'persistent' || reasoningOptions?.level === 'persistent') {
+      reasoningOptions = { enabled: true, level: 'medium' };
+    }
   }
   if (flags?.usagePauseId) {
     const pause = getSession(sessionId).history.at(-1)?.usagePause;
@@ -430,7 +442,11 @@ export async function runInteractiveTurn(
   }
   try {
   if (!isSubagentChatSession && !isGoalContinuationTurn && /^\/goal(?:\s|$)/i.test(String(message || '').trim())) {
-    const command = handleMainChatGoalCommand(sessionId, message);
+    const minutes = reasoningOptions?.goalLimitMinutes;
+    const confirmed = !scheduledOrigin && reasoningOptions?.goalPersistent === true &&
+      isPersistentRoute(turnRouteSnapshot.providerId, turnRouteSnapshot.model, 'persistent');
+    const command = handleMainChatGoalCommand(sessionId, message, 'manual',
+      confirmed && typeof minutes === 'number' && minutes > 0 && minutes <= 1440 ? minutes : undefined);
     const reply = command.message || 'Goal command handled.';
     const goalCompletionReport = command.goal?.status === 'done'
       ? (buildMainChatGoalCompletionReport(command.goal, await readModelUsageEventsForSession(sessionId), Date.now()) || undefined)

@@ -1,5 +1,5 @@
 import { renderProviderLogo } from './provider-logo.js';
-import { effortOptions, formatReasoningSelectorLabel } from '../reasoning-capabilities.js';
+import { effortOptions, formatReasoningSelectorLabel, PERSISTENT_NOTE } from '../reasoning-capabilities.js';
 
 // Shared across open panels, not written to the user's model configuration.
 const stars = new Set();
@@ -44,6 +44,7 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   range.setAttribute('aria-label', title);
   const labels = node(root, 'div', 'ep-labels');
   const controls = levels.map(({ label }, i) => button(labels, '', label, `${title}: ${label}`, () => { paint(i); apply(); }));
+  if (levels.some(l => l.value === 'persistent')) node(root, 'div', 'ep-cost', `Persistent ∞: ${PERSISTENT_NOTE}`);
   let start = Math.max(0, levels.findIndex(l => l.value === value));
   function paint(i) {
     range.value = String(i);

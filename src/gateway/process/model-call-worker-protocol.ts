@@ -12,6 +12,7 @@ export const DEFAULT_MODEL_CALL_MAX_EVENT_BATCH_BYTES = 256 * 1024;
 
 export type ModelCallThinkMode =
   | boolean
+  | 'persistent'
   | 'ultra'
   | 'max'
   | 'extra_high'
@@ -39,6 +40,7 @@ export interface ModelCallChatRequest {
     omitIntradayNotes?: boolean;
     cacheWorkload?: string;
     turnUserOrdinal?: number;
+    persistentDeadlineAt?: number;
   };
 }
 
@@ -54,7 +56,7 @@ export interface ModelCallGenerateRequest {
     numCtx?: number;
     format?: 'json';
     system?: string;
-    think?: ModelCallThinkMode;
+    think?: Exclude<ModelCallThinkMode, 'persistent'>;
   };
 }
 

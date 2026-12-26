@@ -15,6 +15,7 @@ async function main() {
   const { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningLevels, scheduleReasoningOptions } = await import('./schedule-reasoning');
 
   // 1. Levels come from the model; nothing without one.
+  assert.throws(() => checkScheduleReasoning('persistent', 'openai_codex/gpt-6.3-astra'), /supports these reasoning levels/);
   assert.deepEqual(scheduleReasoningLevels('xai/grok-4.6'), ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(scheduleReasoningLevels(''), []);
   assert.deepEqual(scheduleReasoningLevels('grok-4.6'), [], 'a bare model name is not a route');

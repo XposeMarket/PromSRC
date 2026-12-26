@@ -3,6 +3,7 @@
 // same markup; desktop subagent chat uses the interaction helper directly.
 
 import {
+  PERSISTENT_NOTE,
   reasoningSelectorOptions,
   formatReasoningSelectorLabel,
 } from '../reasoning-capabilities.js';
@@ -138,6 +139,7 @@ export function renderReasoningSelector({
     </div>
     ${includeAdvanced ? `<button type="button" class="pm-reasoning-advanced" id="${esc(safeAdvancedId)}" aria-label="${esc(advancedAriaLabel)}"><span>${esc(advancedLabel)}</span><span aria-hidden="true">&rsaquo;</span></button>` : ''}
     ${slider}
+    ${options?.includes('persistent') ? `<small class="ep-cost">Persistent ∞: ${PERSISTENT_NOTE}</small>` : ''}
   </div>`;
 }
 

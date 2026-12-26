@@ -280,6 +280,8 @@ export interface MainChatGoalState {
   id: string;
   sessionId: string;
   goal: string;
+  /** Fixed at explicit goal acceptance; zero denotes an invalid/expired saved budget. */
+  persistentDeadlineAt?: number;
   status: MainChatGoalStatus;
   turnsUsed: number;
   goalSummaryTurn: number;
@@ -1092,6 +1094,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
       })).filter((item: any) => item.text).slice(-80),
     pauseStartedAt: Number.isFinite(Number(input.pauseStartedAt ?? input.pause_started_at)) ? Number(input.pauseStartedAt ?? input.pause_started_at) : undefined,
     pausedMs: Number.isFinite(Number(input.pausedMs ?? input.paused_ms)) ? Math.max(0, Math.floor(Number(input.pausedMs ?? input.paused_ms))) : undefined,
+    ...(input.persistentDeadlineAt !== undefined ? { persistentDeadlineAt: Number.isSafeInteger(input.persistentDeadlineAt) ? input.persistentDeadlineAt : 0 } : {}),
     turnPlans: normalizeMainChatGoalTurnPlans(input.turnPlans ?? input.turn_plans, now),
     restartCheckpoint: normalizeMainChatGoalRestartCheckpoint(input.restartCheckpoint ?? input.restart_checkpoint, now),
     iterations: normalizeMainChatGoalIterations(input.iterations, now),

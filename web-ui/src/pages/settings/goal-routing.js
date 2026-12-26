@@ -12,7 +12,7 @@ export function syncGoalRoutingReasoning(type, selectedValue) {
   const select = document.getElementById(`goal-${type}-reasoning`);
   if (!select) return;
   const current = selectedValue !== undefined ? String(selectedValue || '') : String(select.value || '');
-  const options = provider && model ? effortOptions(provider, model, true) : [''];
+  const options = provider && model ? effortOptions(provider, model, true).filter(value => value !== 'persistent') : [''];
   select.innerHTML = options.map((effort) => `<option value="${escHtml(effort)}">${escHtml(effort || 'provider default')}</option>`).join('');
   select.disabled = !provider || !model || options.length <= 1;
   select.value = current && validEffort(provider, model, current) ? current : '';
