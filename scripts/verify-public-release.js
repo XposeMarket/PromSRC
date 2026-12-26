@@ -283,6 +283,17 @@ function verifyUpdaterMetadata() {
     throw new Error(`latest.yml sha512 does not match release-public/${expectedInstaller}.`);
   }
 
+  const publisher = process.env.WINDOWS_SIGNING_PUBLISHER;
+  const updateConfig = require('js-yaml').load(fs.readFileSync(path.join(RESOURCES_DIR, 'app-update.yml'), 'utf8'));
+  const publisherNames = [updateConfig?.publisherName].flat();
+  if (!publisher || publisherNames.length !== 1 || publisherNames[0] !== publisher) {
+    throw new Error('Packaged updater publisher does not match WINDOWS_SIGNING_PUBLISHER.');
+  }
+  for (const file of [installerPath, path.join(RESOURCES_DIR, '..', 'Prometheus.exe'), path.join(RESOURCES_DIR, 'prometheus-desktop-helper.exe')]) {
+    require('node:child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
+      path.join(__dirname, 'windows-release-signature.ps1'), '-FilePath', file, '-VerifyOnly'], { stdio: 'inherit' });
+  }
+
   const actualSize = fs.statSync(installerPath).size;
   const metadataSize = Number(latest.size || latest.fileSize);
   if (!Number.isFinite(metadataSize) || metadataSize !== actualSize) {
