@@ -33,7 +33,9 @@ export function observeSpeech(conn, event) {
     if (type === 'conversation.item.input_audio_transcription.completed' && !event.managedInput) return true;
     if (type === 'input_audio_buffer.speech_started' || type === 'conversation.item.input_audio_transcription.delta' || event.managedInput) {
       stopVerifiedSpeech(conn);
-      if (conn.heldAudio && !event.managedInput) {
+      // Some devices only deliver a final transcript for the next utterance.
+      const nextFinal = conn.spokenTurn?.sent && event.item_id && !conn.speechItems?.has(event.item_id);
+      if (conn.heldAudio && (!event.managedInput || nextFinal)) {
         conn.audio.muted = conn.heldAudio.muted;
         conn.heldAudio = null;
       }
@@ -85,7 +87,7 @@ function readAnswer(conn, turn, text, speak, live) {
   }
   if (conn.managedVoice) {
     holdProvider(conn);
-    return speakVerified(conn, text, turn.id);
+    return speakVerified(conn, text, turn.id, live);
   }
   if (conn.transport === 'codex_app_server') {
     conn.readback = turn.id;
@@ -271,33 +273,66 @@ function holdProvider(conn) {
 }
 
 export function stopVerifiedSpeech(conn) {
-  if (conn?.verifiedSpeech) {
-    conn.verifiedSpeech = null;
-    globalThis.speechSynthesis?.cancel();
-    conn.readback = null;
-  }
+  conn?.verifiedSpeech?.cancel();
 }
 
 // appendSpeech is not an audible-playback receipt on V3. Use only an on-device
 // synthesizer for exact readback: no second provider or model paraphrase.
-function speakVerified(conn, text, id) {
+function speakVerified(conn, text, id, live) {
   const synth = globalThis.speechSynthesis;
-  const voices = synth?.getVoices().filter(v => v.localService) || [];
-  const voice = voices.find(v => v.lang === navigator.language) || voices.find(v => v.lang.startsWith('en'));
-  if (!voice || !text) return;
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.voice = voice;
-  conn.verifiedSpeech = utterance;
+  let timer, utterance;
+  const job = { cancel: () => finish('cancel') };
+  conn.verifiedSpeech = job;
   conn.readback = id;
-  utterance.onend = utterance.onerror = () => {
-    if (conn.verifiedSpeech !== utterance) return;
+
+  function finish(reason) {
+    if (conn.verifiedSpeech !== job) return;
     conn.verifiedSpeech = conn.readback = null;
+    clearTimeout(timer);
+    synth?.removeEventListener?.('voiceschanged', ready);
+    if (utterance && (reason === 'cancel' || reason === 'timeout')) {
+      try { synth.cancel(); } catch { /* already stopped */ }
+    }
     conn.lastVoiceActivity = Date.now();
     const pending = conn.pendingReadback;
     conn.pendingReadback = null;
+    if (reason === 'cancel') return;
+    // Keep unverified provider audio out of this turn, even on failure.
+    if (reason !== 'end' && live() && !id.startsWith('milestone:')) {
+      conn.readbackUnavailable?.('Can’t read aloud. See the reply in chat.');
+    }
     pending?.();
-  };
-  synth.speak(utterance);
+  }
+
+  function ready(event) {
+    if (conn.verifiedSpeech !== job || utterance) return;
+    if (!live()) return finish('cancel');
+    try {
+      const voices = synth.getVoices().filter(v => v.localService);
+      const voice = voices.find(v => v.lang === navigator.language) || voices.find(v => v.lang.startsWith('en'))
+        || voices.find(v => v.default) || voices[0];
+      if (!voice) {
+        if (event === 'deadline') finish('unavailable');
+        return;
+      }
+      clearTimeout(timer);
+      synth.removeEventListener?.('voiceschanged', ready);
+      utterance = new SpeechSynthesisUtterance(text);
+      utterance.voice = voice;
+      utterance.onstart = () => clearTimeout(timer);
+      utterance.onend = () => finish('end');
+      utterance.onerror = () => finish('error');
+      // Some WebKit sessions accept speak() without ever starting playback.
+      timer = setTimeout(() => finish('timeout'), 4000);
+      synth.speak(utterance);
+    } catch { finish('error'); }
+  }
+
+  if (!text || !synth?.getVoices || !synth.speak || !globalThis.SpeechSynthesisUtterance) return finish('unavailable');
+  // Voice lists often start empty. Recheck even if the browser omits the event.
+  synth.addEventListener?.('voiceschanged', ready);
+  timer = setTimeout(() => ready('deadline'), 1500);
+  ready();
 }
 
 export async function answerLookup({ conn, sessionId, callId, current, request, output, render }) {
@@ -312,10 +347,11 @@ export async function answerLookup({ conn, sessionId, callId, current, request, 
   } catch { /* No automatic retries on uncertain delivery. */ }
   if (!live()) return;
   const matched = result?.itemId === turn.id && !!result.content;
-  output({ ok: !!matched && result.ok === true, handledByClient: true });
-  if (conn.spokenTurn !== turn) return;
+  if (conn.spokenTurn !== turn) return output({ ok: false, suppressed: true });
   const unavailable = 'I couldn’t verify that lookup. Try asking the chat model.';
   const row = render(matched ? result.content : unavailable);
+  // A tool receipt reports written delivery only, never successful playback.
+  output({ ok: !!matched && result.ok === true, displayedInChat: !!row });
   if (matched && row) {
     if (turn.row) Object.assign(turn.row, { clientRequestId: turn.id, messageId: `user:${turn.id}` });
     Object.assign(row, { clientRequestId: turn.id, messageId: `assistant:${turn.id}`, workStartedAt: Date.now() - result.elapsed, workDurationMs: result.elapsed });

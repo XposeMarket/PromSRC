@@ -4,7 +4,7 @@ import { transformSync } from 'esbuild';
 const load = async path => import('data:text/javascript;base64,' + Buffer.from(transformSync(readFileSync(path, 'utf8'), { loader: 'ts', format: 'esm' }).code).toString('base64'));
 const { lookupCall, lookupAnswer } = await load('src/gateway/routes/chat/voice/hybrid.ts');
 const { CodexAppServerBridge } = await load('src/gateway/realtime/codex-app-server-bridge.ts');
-const { answerLookup, commitSpeech, observeSpeech, submitSpeech } = await load('web-ui/src/voice/chat-work.js');
+const { answerLookup, commitSpeech, observeSpeech, stopVerifiedSpeech, submitSpeech } = await load('web-ui/src/voice/chat-work.js');
 for (const operation of ['execute','write','push','tool_call','connector_api_request','activate_category']) assert.equal(lookupCall({ operation, query: 'a' }), undefined);
 for (const query of ['../data','C:/file','/root','a/.env','a/key.pem','\\server']) assert.equal(lookupCall({ operation:'file', query }), undefined);
 assert.deepEqual(lookupCall({ operation:'memory', query:'decision', action:'delete', bypassSurfaceCheck:true }), { action:'call', tool:'memory', args:{ action:'recall', query:'decision', limit:3 } });
@@ -95,4 +95,73 @@ const frame={clientRequestId:'spoken:work',streamId:'s',sessionId:'chat',request
 receive({...frame,type:'ui_preflight'});assert.equal(spoken.length,2);
 receive({...frame,type:'voice_result',text:'Saved.'});assert.equal(spoken.at(-1),'Saved.');
 receive({...frame,type:'done',success:true});
+stopVerifiedSpeech(conn);
+
+// Control the browser's two asynchronous edges: voice discovery and playback.
+const timers = new Map();
+const originalTimers = { setTimeout, clearTimeout };
+globalThis.setTimeout = fn => { timers.set(fn, fn); return fn; };
+globalThis.clearTimeout = fn => timers.delete(fn);
+const expire = () => { assert.equal(timers.size, 1); timers.keys().next().value(); };
+try {
+  let voices = [], utterances = [], notices = [], receipts = [], rendered = [];
+  const local = { lang: 'es-PR', localService: true };
+  const remote = { lang: 'en-US', localService: false };
+  const synth = globalThis.speechSynthesis = Object.assign(new EventTarget(), {
+    getVoices: () => voices, speak: u => utterances.push(u), cancel: () => {},
+  });
+  const call = {
+    sessionId: 'chat', managedVoice: true, transport: 'codex_app_server', codexBridgeSessionId: 'b',
+    dc: { readyState: 'open' }, voicePolicy: new Set(['voice_lookup']), audio: { muted: false },
+    readbackUnavailable: message => notices.push(message),
+  };
+  const lookup = async item_id => {
+    commitSpeech(call, { item_id }, 'Check Dow');
+    await answerLookup({ ...options, conn: call, output: result => receipts.push(result), render: text => { rendered.push(text); return {}; } });
+  };
+  await lookup('loading');
+  assert.deepEqual(receipts, [{ ok: true, displayedInChat: true }]);
+  assert.deepEqual(rendered, [answer.content]);
+  voices = [remote, local];
+  synth.dispatchEvent(new Event('voiceschanged'));
+  synth.dispatchEvent(new Event('voiceschanged'));
+  assert.equal(utterances.length, 1);
+  assert.equal(utterances[0].voice, local);
+  assert.equal(utterances[0].text, answer.speech);
+  utterances[0].onstart(); utterances[0].onend();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(notices, []);
+
+  voices = [remote];
+  await lookup('no-local'); expire();
+  assert.match(notices[0], /chat/);
+  assert.equal(utterances.length, 1, 'never send the answer to a remote voice');
+  assert.equal(call.readback, null);
+  assert.equal(call.audio.muted, true, 'do not reveal an alternative provider answer');
+  observeSpeech(call, { type: 'conversation.item.input_audio_transcription.completed', managedInput: true, item_id: 'next-final' });
+  assert.equal(call.audio.muted, false, 'restore conversation on final-only input');
+  await lookup('interrupted');
+  observeSpeech(call, { type: 'input_audio_buffer.speech_started' });
+  voices = [local];
+  synth.dispatchEvent(new Event('voiceschanged'));
+  assert.equal(utterances.length, 1);
+  assert.equal(timers.size, 0);
+  assert.equal(notices.length, 1);
+
+  await lookup('never-started'); expire();
+  utterances.at(-1).onerror();
+  assert.equal(notices.length, 2, 'late errors cannot double-report');
+  await lookup('playback-error'); utterances.at(-1).onerror();
+  assert.equal(notices.length, 3);
+  synth.speak = () => { throw Error('not allowed'); };
+  await lookup('speak-threw');
+  assert.equal(notices.length, 4);
+  globalThis.speechSynthesis = undefined;
+  await lookup('missing-api');
+  assert.equal(notices.length, 5);
+  assert.equal(timers.size, 0);
+  assert.equal(call.verifiedSpeech, null);
+  assert.equal(rendered.length, 7);
+  assert.equal(receipts.length, rendered.length);
+} finally { Object.assign(globalThis, originalTimers); }
 console.log('Hybrid voice: scoped reads, V3 order, origin, replay, cancellation and verified delivery passed');

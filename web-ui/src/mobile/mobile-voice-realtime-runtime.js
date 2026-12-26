@@ -1684,6 +1684,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         provider: 'openai_realtime',
         voicePolicy: voicePolicy(bootstrap),
         managedVoice: !!bootstrap.routing,
+        readbackUnavailable: message => pmToast(message, 'info'),
         baseInstructions: String(bootstrap.instructions || '').trim(),
         transport: useCodexOauthBridge ? 'codex_app_server' : 'openai_public_realtime',
         auth: useCodexOauthBridge ? 'chatgpt_oauth_app_server' : (bootstrap.auth || 'api_key'),

@@ -16,7 +16,7 @@ import { normalizeRealtimeVoice, realtimeVoiceSelection } from './provider-contr
 import {
   realtimeVoiceActiveResponseId, realtimeVoicePlaybackActive, setRealtimeVoiceActiveResponseId, setRealtimeVoicePlaybackActive,
 } from './realtime-speech.js';
-import { desktopVoiceOrbActiveToolCalls, setDesktopVoiceOrbToolActiveUntil } from './orb.js';
+import { desktopVoiceOrbActiveToolCalls, setDesktopVoiceOrbToolActiveUntil, showDesktopVoiceStatus } from './orb.js';
 import {
   desktopVoiceRoom, desktopVoiceRoomContextForSession, desktopVoiceSettings, desktopVoiceTargetForBootstrap,
   isDesktopVoiceRoomSession,
@@ -855,6 +855,7 @@ export async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
     voiceAgentRealtimeConnection = {
       voicePolicy: voicePolicy(bootstrap),
       managedVoice: !!bootstrap.routing,
+      readbackUnavailable: message => showDesktopVoiceStatus('Voice', message),
       pc,
       dc,
       audio,
