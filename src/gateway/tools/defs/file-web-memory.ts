@@ -125,7 +125,7 @@ export function getFileWebMemoryTools(): any[] {
             action: { type: 'string', enum: ['run', 'start', 'status', 'log', 'wait', 'kill', 'submit'], description: 'Command/process action.' },
             command: { type: 'string', description: 'Required for start and shell syntax. For Windows action:run only, prefer program+argv or search for a single git/node/rg command. Use cwd rather than cd; pass an explicit path to rg (e.g. .). Never combine forms.' },
             program: { type: 'string', enum: ['git','node','rg'], description: 'Windows action:run only (captured, non-PTY). Literal argv, no shell. Use command for start.' },
-            argv: { type:'array', items:{type:'string'}, description:'Exact arguments to program; no shell escaping.' },
+            argv: { type:'array', items:{type:'string'}, description:'Windows action:run only. Exact arguments to program; no shell escaping. Use command for start.' },
             search: {type:'object', required:['text'], additionalProperties:false, properties:{ text:{type:'string'}, directory:{type:'string'}, glob:{type:'string'}, regex:{type:'boolean'} }, description:'Direct Windows rg search, literal by default; directory defaults to cwd. Example: {text:"needle",directory:"src",glob:"*.ts"}.' },
             parallel_safe: { type: 'boolean', description: 'For independent, non-elevated run/start calls only. Set true with a distinct parallel_key when the command does not depend on another result or compete for the same mutable resource.' },
             parallel_key: { type: 'string', description: 'Resource ID, e.g. repo-a. Same key stays serial.' },
