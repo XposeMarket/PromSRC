@@ -45,6 +45,7 @@ try {
   assert.match(buildProblemReportInstruction('auto'), /Never report user code, user content, secrets/);
 
   assert.throws(() => addProblemReport(workspace, { ...base, subject: 'not_a_tool' }, { sessionId: 's1', turnId: 't1' }, validTool), /Unknown tool subject/);
+  assert.throws(() => addProblemReport(workspace, { ...base, subject: 'not_a_tool apply' }, { sessionId: 's1', turnId: 't1' }, validTool), /Unknown tool subject/);
   assert.equal(readProblemReports(workspace).length, 0, 'invalid subjects write nothing');
   assert.throws(() => addProblemReport(workspace, { ...base, happened: 'x'.repeat(301) }, { sessionId: 's1', turnId: 't1' }, validTool), /300 characters or fewer/);
 
@@ -60,6 +61,12 @@ try {
   assert.equal(later.deduplicated, false, 'the dedupe window expires after 24 hours');
   const general = addProblemReport(workspace, { ...base, subject: 'general', kind: 'missing_capability', happened: 'No matching capability exists.' }, { sessionId: 's4', turnId: 't4' }, () => false);
   assert.equal(general.report.subject, 'general');
+  // Dec 26: "workspace_edit apply_patch" was rejected and the report was lost.
+  for (const subject of ['workspace_read range_read', 'workspace_read(action:read)']) {
+    const named = addProblemReport(workspace, { ...base, subject, happened: `Action named in ${subject}.` }, { sessionId: 's5', turnId: 't5' }, validTool);
+    assert.equal(named.report.subject, 'workspace_read', 'a registered leading tool name is kept');
+    assert.equal(dismissProblemReport(workspace, named.report.id), true);
+  }
 
   const groups = groupProblemReports(readProblemReports(workspace));
   assert.equal(groups.find((group) => group.subject === 'workspace_read')?.occurrenceCount, 3);
