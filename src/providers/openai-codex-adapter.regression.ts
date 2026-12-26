@@ -5,6 +5,8 @@ import path from 'node:path';
 import { loadTokens, saveTokens } from '../auth/openai-oauth';
 import { CodexIncompleteStreamError, OpenAICodexAdapter, codexHttpErrorDetail } from './openai-codex-adapter';
 import { readChatRouterSource } from '../testing/chat-router-source';
+import { persistentDeadline, remainingPersistentMs, utcClock } from './codex-persistent';
+import { PersistentTurn, persistentTurnActive } from '../gateway/chat/persistent-turn';
 
 assert.equal(codexHttpErrorDetail('{"error":{"message":"Unsupported model sol"}}'), 'Unsupported model sol');
 assert.equal(codexHttpErrorDetail('not JSON'), '');
@@ -130,6 +132,68 @@ async function main(): Promise<void> {
     (codex as any).getHeaders = async () => ({ 'ChatGPT-Account-ID': 'other' });
     await codex.chat(history, 'gpt-5.6-sol');
     assert.ok(!JSON.stringify(sent[2]).includes(encrypted.encrypted_content));
+
+    const astra = 'gpt-6.3-astra';
+    const started = Date.now();
+    const deadline = persistentDeadline(started, 'Fix X. Done when tests pass. Stop after 10 minutes.');
+    assert.equal(deadline, started + 600_000);
+    assert.equal(persistentDeadline(started, 'Optimize the API so p95 responds within 2 seconds', 3_600_000), started + 3_600_000);
+    assert.equal(persistentDeadline(started, 'Finish in at most 90 seconds. Stop after 3 hours.'), started + 10_800_000);
+    assert.equal(persistentDeadline(started, 'Keep each retry limited to 5 seconds'), started + 86_400_000);
+    assert.equal(persistentDeadline(started, 'Stop after 0 minutes', 60_000), started + 60_000);
+    assert.equal(persistentDeadline(started, 'Time budget: 3 hours. Stop after 45 seconds.'), started + 45_000);
+    assert.equal(remainingPersistentMs(persistentDeadline(started, ''), started + 43_200_000), 43_200_000);
+    assert.throws(() => remainingPersistentMs(deadline, deadline), /expired/);
+    await codex.chat(history, astra, { think: 'persistent', persistentDeadlineAt: deadline });
+    assert.deepEqual(sent[3].reasoning, { effort: 'disabled', context: 'all_turns' });
+    assert.deepEqual(sent[3].input.at(-1), { type: 'configuration_update', reasoning: { effort: 'disabled' } });
+    assert.equal(sent[3].input.filter((m: any) => m.role === 'developer' && m.content.includes('<persistent_mode>') && m.content.includes(utcClock(deadline))).length, 1);
+    assert.equal(sent[3].tools.filter((t: any) => t.name === 'clock__curr_time').length, 1);
+    await codex.chat(history, astra, { think: 'max' });
+    assert.deepEqual(sent[4].reasoning, { effort: 'max', summary: 'auto' });
+    assert.doesNotMatch(JSON.stringify(sent[4]), /persistent_mode|clock__curr_time|configuration_update/);
+    await assert.rejects(codex.chat(history, astra, { think: 'persistent' }), /deadline/);
+    const stop = new AbortController();
+    let expired = 0;
+    const turn = new PersistentTurn('test', started, () => expired++, stop.signal);
+    assert.equal(turn.route('openai_codex', astra, 'persistent', 'Stop after 10 minutes'), deadline);
+    assert.equal(persistentTurnActive('test'), true);
+    assert.equal(turn.route('openai', astra, 'persistent', ''), undefined);
+    assert.equal(persistentTurnActive('test'), false);
+    assert.equal(turn.route('openai_codex', astra, 'persistent', ''), deadline);
+    stop.abort();
+    assert.equal(turn.route('openai_codex', astra, 'persistent', ''), undefined);
+    assert.equal(persistentTurnActive('test', deadline), false);
+    assert.equal(expired, 0);
+    await assert.rejects(codex.chat(history, astra, { think: 'persistent', persistentDeadlineAt: deadline, abortSignal: stop.signal }));
+    assert.equal(sent.length, 5);
+    const resumed = new PersistentTurn('resumed', started, () => expired++);
+    assert.throws(() => resumed.route('openai_codex', astra, 'persistent', '', {}), /deadline/);
+    resumed.route('openai_codex', astra, 'persistent', '', { persistentDeadlineAt: deadline });
+    assert.equal(persistentTurnActive('resumed', deadline + 1), false);
+    assert.equal(expired, 1);
+
+    // Compress only the ordinary idle/request timers. The exact same slow
+    // transport must time out for Max but complete under a confirmed deadline.
+    const nativeTimer = globalThis.setTimeout;
+    const slow = globalThis.fetch;
+    try {
+      globalThis.setTimeout = ((fn: (...args: any[]) => void, ms: number, ...args: any[]) =>
+        nativeTimer(fn, ms >= 60_000 ? 5 : ms, ...args)) as typeof setTimeout;
+      globalThis.fetch = async (url, init) => {
+        await new Promise(resolve => nativeTimer(resolve, 30));
+        return slow(url, init);
+      };
+      await assert.rejects(codex.chat(history, astra, { think: 'max' }), /exceeded|no activity/);
+      await codex.chat(history, astra, { think: 'persistent', persistentDeadlineAt: Date.now() + 30_000 });
+      const midstream = new AbortController();
+      const late: string[] = [];
+      const pending = codex.chat(history, astra, { think: 'persistent', persistentDeadlineAt: Date.now() + 30_000,
+        abortSignal: midstream.signal, onToken: token => late.push(token) });
+      nativeTimer(() => midstream.abort(), 5);
+      await assert.rejects(pending, /canceled/);
+      assert.deepEqual(late, []);
+    } finally { globalThis.setTimeout = nativeTimer; }
   } finally { globalThis.fetch = realFetch; }
 
   const reasoningDeltaTypes = [

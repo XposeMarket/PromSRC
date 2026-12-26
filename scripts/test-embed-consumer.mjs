@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Verify the public export from an installed npm tarball, never a source junction.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,10 +24,25 @@ function npm(args, cwd) {
   }
   return result.stdout;
 }
+const installFlags = [...(process.argv.includes('--online-install') ? ['--prefer-offline'] : ['--offline']), '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund'];
+// Fetches and unpacks the registry dependencies while npm packs. The real install below still resolves
+// everything from the tarball's own package.json (no lockfile is left) and removes what it does not ask for.
+function unpackDependencies() {
+  const { dependencies } = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+  const registry = Object.fromEntries(Object.entries(dependencies).filter(([, range]) => !range.startsWith('file:')));
+  fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ private: true, dependencies: registry }));
+  return new Promise((resolve) => {
+    const child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-package-lock', ...installFlags], { cwd: project, stdio: 'ignore', shell: process.platform === 'win32', env: { ...process.env, ELECTRON_SKIP_BINARY_DOWNLOAD: '1' } });
+    child.on('error', resolve);
+    child.on('close', resolve); // a failure only leaves the real install more to do
+  });
+}
 try {
   if (!fs.existsSync(path.join(repo, 'dist/embed/index.js'))) throw new Error('Run npm run build:backend first');
-  for (const file of ['index.mjs', 'package.json']) fs.copyFileSync(path.join(repo, 'examples/embed-consumer', file), path.join(project, file));
+  const unpacked = process.argv.includes('--online-install') ? unpackDependencies() : null;
   const packed = JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--pack-destination', project], repo));
+  await unpacked;
+  for (const file of ['index.mjs', 'package.json']) fs.copyFileSync(path.join(repo, 'examples/embed-consumer', file), path.join(project, file));
   const tarball = path.join(project, packed[0].filename);
   if (!packed[0].files.some(file => file.path === 'dist/embed/index.js')) throw new Error('Packed public embedding export is missing');
   lap('npm pack');
@@ -41,7 +56,7 @@ try {
   } else {
     // --online-install: the registry serves anything the npm cache lacks, but cached package metadata is
     // used without revalidating each of the ~1,400 packages (--prefer-online did that and cost ~60 s in CI).
-    npm(['install', ...(process.argv.includes('--online-install') ? ['--prefer-offline'] : ['--offline']), '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund', tarball], project);
+    npm(['install', ...installFlags, tarball], project);
     lap('npm install (independent consumer)');
     // node-pty ships a Windows binary, but Unix requires its native lifecycle
     // build. Keep general install scripts disabled and build this dependency

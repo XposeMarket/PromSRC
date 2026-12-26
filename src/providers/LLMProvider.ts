@@ -83,13 +83,15 @@ export interface ChatOptions {
   cacheWorkload?: string;
   /** Zero-based user ordinal starting the active turn, not a wire parameter. */
   turnUserOrdinal?: number;
+  /** Absolute UTC limit owned by the turn, never renewed by the provider. */
+  persistentDeadlineAt?: number;
   temperature?: number;
   max_tokens?: number;
   num_ctx?: number;
   /** Internal conversation identity for provider cache affinity; never a raw wire key. */
   sessionId?: string;
   tools?: any[];
-  think?: boolean | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
+  think?: boolean | 'persistent' | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
   /** Provider speed tier for this chat route. */
   speed?: 'standard' | 'fast';
   /** Called with each text token as it streams from the model. */

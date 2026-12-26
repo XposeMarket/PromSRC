@@ -30,12 +30,12 @@ import { renderLiveTraceCompactionBreak } from './stream/live-trace.js';
 import { formatProcessLines, maybeAutoScrollRightColumn, renderProcessLog } from './stream/process-log.js';
 import { mergeServerAndLocalHistory } from './session/history-merge.js';
 import { sendChat } from './composer/send.js';
-import { pendingChatFiles } from './composer/attachments.js';
+import { pendingChatFiles, returnUnsentToComposer } from './composer/attachments.js';
 import { loadSessionApprovals } from './approvals/approvals.js';
 
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
 export const desktopManualCompact = createDesktopManualCompact(() => ({
-  api, getChatSessionById, persistSession, renderChatMessages, showToast, restoreDesktopComposerAfterFailedSend,
+  api, getChatSessionById, persistSession, renderChatMessages, showToast, restoreDesktopComposerAfterFailedSend, returnUnsentToComposer,
   loadSessionFromServer: _loadSessionFromServer, scheduleChatContextWindowRefresh, isSessionThinking, isActiveMainGoalRunning,
   getSessionQueuedPrompts, hasPendingPrometheusQuestion, pendingChatFiles, clearChatComposerAfterSend, escHtml,
   desktopTimelineRowSignature, renderLiveTraceCompactionBreak,

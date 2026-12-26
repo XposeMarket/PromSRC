@@ -1,6 +1,7 @@
 // Incremental DOM updates for the streaming reply and its trace.
 import { syncChatWelcomeState } from '../../../features/shell/shell-state.js';
-import { animateThinkingTextSwap, preserveVisualIframes, setInnerHTMLPreservingVisuals } from '../../../utils.js';
+import { animateThinkingTextSwap, patchStreamingBlocks, preserveVisualIframes, setInnerHTMLPreservingVisuals } from '../../../utils.js';
+import { readerScroll } from '../../../features/chat/timeline/reader-scroll.js';
 import { desktopStreamRenderScheduler } from '../runtime.js';
 import { getSideChatSession, isSessionVisibleInChatSurface, renderSideChatPaneHtml } from '../session/side-chat.js';
 import { getSessionStreamState, isSessionThinking } from './stream-state.js';
@@ -21,7 +22,7 @@ export function flushStreamingRenderFor(sessionId, renderFn) {
   else if (typeof renderFn === 'function') { try { renderFn(); } catch {} }
 }
 
-export function markLiveStreamMotionAfterRender(sessionId, beforeTextLen = 0) {
+export function markLiveStreamMotionAfterRender(sessionId) {
   const key = String(sessionId || window.activeChatSessionId || 'chat');
   const seenBySession = window.__pmLiveStreamEntryIdsBySession || (window.__pmLiveStreamEntryIdsBySession = {});
   const seen = seenBySession[key] || (seenBySession[key] = new Set());
@@ -51,11 +52,6 @@ export function markLiveStreamMotionAfterRender(sessionId, beforeTextLen = 0) {
     }
     if (currentLabel) summaryLabels[groupKey] = currentLabel;
   });
-  const streaming = document.getElementById('streaming-text-content');
-  const afterTextLen = String(streaming?.textContent || '').length;
-  if (streaming && afterTextLen > Number(beforeTextLen || 0)) {
-    streaming.classList.add('live-stream-text-refresh');
-  }
 }
 
 function getLiveTraceNodeKey(node, index = 0) {
@@ -265,8 +261,12 @@ function patchStreamingAnswerText(content, nextContent) {
   // Switching between a trace-only turn and a final response changes the
   // bubble's structure, so let the caller take the safe one-time fallback.
   if (!!currentText !== !!nextText) return false;
-  if (currentText && nextText && currentText.innerHTML !== nextText.innerHTML) {
-    setInnerHTMLPreservingVisuals(currentText, nextText.innerHTML);
+  if (currentText && nextText) {
+    patchStreamingBlocks(currentText, nextText);
+    // The answer is settled; a structural pass over the bubble must not redo it.
+    nextText.replaceChildren(...Array.from(currentText.childNodes, (node) => node.cloneNode(true)));
+    // Error pills and save rows stay with the mounted answer; copies would show twice.
+    nextText.querySelectorAll('[data-visual-adornment]').forEach((node) => node.remove());
   }
   return true;
 }
@@ -307,7 +307,8 @@ export function patchStreamingChatBubble(sessionId) {
   }
   const content = bubble?.querySelector('[data-live-stream-content]');
   if (!content) return false;
-  const shouldFollow = document.documentElement.dataset.chatFollow !== 'manual' && (list.scrollHeight - (list.scrollTop + list.clientHeight)) <= 60;
+  const reader = readerScroll(list);
+  const shouldFollow = document.documentElement.dataset.chatFollow !== 'manual' && reader.follows();
   // Parse off-document without starting image loads for discarded stream frames.
   const stagingDocument = document.createElement('template').content?.ownerDocument || document;
   const nextContent = stagingDocument.createElement('div');
@@ -333,7 +334,8 @@ export function patchStreamingChatBubble(sessionId) {
 
   // Only follow the stream when the reader was already at the bottom. Opening
   // a tool summary or reading its metadata must never pull the chat away.
-  if (shouldFollow) list.scrollTop = list.scrollHeight;
+  if (shouldFollow && !reader.active()) list.scrollTop = list.scrollHeight;
+  reader.settle();
   // Scrolled-up readers retain their scrollTop without another layout write.
   return true;
 }

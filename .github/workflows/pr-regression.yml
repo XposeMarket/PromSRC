@@ -13,6 +13,8 @@ on:
   push:
     branches:
       - main
+  # Runs every regression on any branch, reusing nothing.
+  workflow_dispatch:
 
 permissions:
   # Regression checks only read the repository. No step pushes, comments or
@@ -42,12 +44,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Restore the passes main recorded
+        # Only main's pushes save this cache, and GitHub never lets a pull request write a cache that main
+        # or another pull request can read. The label full-ci makes a pull request run everything.
+        if: github.event_name == 'pull_request' && !inputs.ref && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ci-passes-v1-${{ runner.os }}-
       - name: Plan this shard
         id: plan
-        # Setups this shard's regressions need, as ",a,b," for exact contains() checks.
-        run: echo "setups=,$(node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --print-setups)," >> "$GITHUB_OUTPUT"
+        # Setups this shard's regressions need, as ",a,b," for exact contains() checks. ",none," means
+        # every regression here already passed on main with identical inputs: skip installing too.
+        run: |
+          setups="$(node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --print-setups --reuse "$RUNNER_TEMP/ci-passes")"
+          echo "setups=,$setups," >> "$GITHUB_OUTPUT"
       - name: Restore installed dependencies (keyed by package-lock.json)
         id: modules
+        if: steps.plan.outputs.setups != ',none,'
         uses: actions/cache/restore@v4
         with:
           # Every directory npm ci writes: local file: packages (packages/claude-driver)
@@ -60,19 +75,20 @@ jobs:
       - name: Restore npm's download cache (only where something installs packages)
         # 900 MB, so skip it unless npm ci must run (dependency change) or this shard holds the
         # packed-consumer (embed) regression, which does an independent npm install.
-        if: steps.modules.outputs.cache-hit != 'true' || contains(steps.plan.outputs.setups, ',npm-cache,')
+        if: steps.plan.outputs.setups != ',none,' && (steps.modules.outputs.cache-hit != 'true' || contains(steps.plan.outputs.setups, ',npm-cache,'))
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - name: Install dependencies without package lifecycle scripts and build node-pty
-        if: steps.modules.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.setups != ',none,' && steps.modules.outputs.cache-hit != 'true'
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm rebuild node-pty --ignore-scripts=false
       - run: npm rebuild better-sqlite3 --ignore-scripts=false
+        if: steps.plan.outputs.setups != ',none,'
       - name: Save installed dependencies
-        if: steps.modules.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.setups != ',none,' && steps.modules.outputs.cache-hit != 'true'
         # Saved before any regression runs, so test side effects never enter the cache.
         uses: actions/cache/save@v4
         with:
@@ -82,18 +98,21 @@ jobs:
           key: ${{ steps.modules.outputs.cache-primary-key }}
       - name: Resolve Playwright version
         id: playwright
+        if: steps.plan.outputs.setups != ',none,'
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Restore Playwright Chromium
         id: playwright-cache
+        if: steps.plan.outputs.setups != ',none,'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Playwright Chromium (cache miss only)
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.setups != ',none,' && steps.playwright-cache.outputs.cache-hit != 'true'
         # Runner images already ship Chromium's system libraries; only the browser is downloaded.
         run: npx playwright install chromium
       - name: Build public web UI bundle and verify committed outputs are current
+        if: steps.plan.outputs.setups != ',none,'
         # generated/public-web-ui is untracked build output; sync:web-ui ends with check:web-ui.
         run: |
           npm run sync:web-ui
@@ -109,7 +128,14 @@ jobs:
           key: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
       - name: Run regression shard ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready --jobs 4
+        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready --jobs 4 ${{ github.event_name == 'push' && format('--record "$RUNNER_TEMP/ci-passes/shard-{0}.json"', matrix.shard) || '--reuse "$RUNNER_TEMP/ci-passes"' }}
+      - name: Hand this shard's passes to the job that stores them
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-passes-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ci-passes
+          retention-days: 1
       - name: Save incremental backend build
         if: (success() || failure()) && contains(steps.plan.outputs.setups, ',backend,') && hashFiles('dist/.tsbuildinfo') != ''
         uses: actions/cache/save@v4
@@ -118,6 +144,23 @@ jobs:
           key: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
       - name: Verify regressions left tracked files unchanged
         run: git diff --exit-code --stat
+
+  # One cache per main commit, holding every shard's passes. Only a fully green push gets one.
+  store-passes:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-passes-*
+          path: ${{ runner.temp }}/ci-passes
+          merge-multiple: true
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}
 
   # Required status check (branch protection requires "verify"). A skipped required job
   # would count as passing, so this always runs and fails unless every shard succeeded.

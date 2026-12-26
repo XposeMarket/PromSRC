@@ -3,6 +3,8 @@
 //
 //   node scripts/ci/run-regressions.mjs --shard 2/4     run one CI shard (what GitHub runs)
 //                  add --jobs 4 to run regressions side by side; failures are repeated alone
+//                  add --reuse <dir> to skip commands that passed on main with identical inputs
+//                  add --record <file> to record this run's passes (pushes to main only)
 //   node scripts/ci/run-regressions.mjs --plan 4        show how the suite splits into 4 shards
 //   node scripts/ci/run-regressions.mjs --list          list every regression with its estimate
 //   node scripts/ci/run-regressions.mjs --only <regex>  run regressions whose name matches
@@ -19,6 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadPasses, recorder } from './passes/passes.mjs';
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const manifestPath = path.join(repoRoot, 'scripts', 'ci', 'regressions.json');
@@ -155,6 +158,22 @@ export function runCommand(command, { cwd = repoRoot, env = process.env, timeout
   });
 }
 
+/**
+ * Drops commands that already passed on main with the inputs this checkout has. `setups` are the ones
+ * still needed: by a regression that runs, or because what they build changed.
+ */
+export function withoutPassed(manifest, entries, passes) {
+  const reused = [];
+  const run = entries.flatMap((entry) => {
+    const left = commandsOf(entry).filter((command) => !passes.passed(command));
+    if (!left.length) { reused.push(entry.name); return []; }
+    return [{ ...entry, run: left, whole: entry }];
+  });
+  const setups = Object.keys(manifest.setups || {}).filter((need) => run.some((entry) => entry.needs?.includes(need))
+    || (need !== 'npm-cache' && entries.some((entry) => entry.needs?.includes(need)) && !passes.unchanged(need)));
+  return { entries: run, reused, setups };
+}
+
 function describeFailure(failure) {
   if (failure.timedOut) return `timed out running: ${failure.command}`;
   if (failure.error) return `could not start "${failure.command}": ${failure.error}`;
@@ -166,7 +185,7 @@ function describeFailure(failure) {
 // Runs entries in order, running each needed setup once (lazily) before its first user.
 // jobs > 1 first runs up to that many entries side by side. Only a pass counts there: whatever did
 // not pass goes through the ordinary one-at-a-time run below, and that run alone decides.
-export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, jobs = 1, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
+export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, jobs = 1, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr, always = [], record = null } = {}) {
   const setups = manifest.setups || {};
   const setupState = new Map();
   if (webUiReady) setupState.set('web-ui', { ok: true });
@@ -187,7 +206,8 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
     let failure = null;
     for (const command of commandsOf(item)) {
       io.out.write(`$ ${command}\n`);
-      const result = await runCommand(command, { cwd, ...io, timeoutSeconds: item.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS });
+      const execute = (childEnv) => runCommand(command, { cwd, out: io.out, err: io.err, env: childEnv, timeoutSeconds: item.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS });
+      const result = io.record ? await io.record.run(command, execute, { env: io.env, built: [...(item.needs || []), ...(webUiReady ? ['web-ui'] : [])] }) : await execute(io.env);
       if (result.code !== 0 || interrupted) { failure = { command, ...result }; break; }
     }
     if (actions) io.out.write('::endgroup::\n');
@@ -196,13 +216,15 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
 
   async function runSetup(need) {
     const setup = setups[need];
-    const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup);
+    const outcome = await runItem(`setup: ${need}${setup.description ? ` (${setup.description})` : ''}`, setup, record ? { out, err, env, record: { run: (command, execute, options) => record.build(need, execute, options) } } : undefined);
     setupState.set(need, outcome);
     const detail = outcome.failure ? describeFailure(outcome.failure) : '';
     results.push({ name: `setup: ${need}`, setup: true, status: outcome.ok ? 'passed' : 'failed', seconds: outcome.seconds, estimate: setup.seconds, detail });
     if (!outcome.ok) reportFailure(`setup: ${need}`, detail, outcome.failure.tail);
     else out.write(`✔ setup ${need} (${outcome.seconds.toFixed(1)}s)\n`);
   }
+
+  for (const need of always) if (!setupState.has(need) && !interrupted) await runSetup(need);
 
   // Side by side: longest first, so one slow entry does not start last. Output is held per entry.
   const passedTogether = new Set();
@@ -217,7 +239,7 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
         const chunks = [];
         const held = { write: (chunk) => { chunks.push(String(chunk)); return true; } };
         const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-'));
-        const outcome = await runItem(entry.name, entry, { out: held, err: held, env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+        const outcome = await runItem(entry.name, entry, { out: held, err: held, record, env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
         try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still held by a leftover process: only temp files */ }
         if (!outcome.ok) { failedTogether.set(entry, outcome); continue; }
         passedTogether.add(entry);
@@ -245,7 +267,9 @@ export async function runSuite({ manifest, entries, label = 'suite', webUiReady 
       if (actions) out.write(`::error title=Regression blocked::${escapeData(`${entry.name}: ${detail}`)}\n`);
       continue;
     }
-    const outcome = await runItem(entry.name, entry);
+    // Recorded first for a later pull request; the plain run decides whatever does not pass that way.
+    const recorded = record && entry.alone ? await runItem(entry.name, entry, { out, err, env, record }) : null;
+    const outcome = recorded?.ok ? recorded : await runItem(entry.name, entry.whole || entry);
     const detail = outcome.failure ? describeFailure(outcome.failure) : '';
     results.push({ name: entry.name, status: outcome.ok ? 'passed' : (interrupted ? 'interrupted' : 'failed'), seconds: outcome.seconds, estimate: entry.seconds, detail });
     if (outcome.ok) {
@@ -367,6 +391,11 @@ export async function main(argv) {
       if (!Number.isInteger(args.jobs) || args.jobs < 1) throw new Error('--jobs expects a positive integer');
       continue;
     }
+    if (flag === '--reuse' || flag === '--record') {
+      args[flag.slice(2)] = argv[++i];
+      if (!args[flag.slice(2)]) throw new Error(`${flag} expects a path`);
+      continue;
+    }
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
     else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related' || flag === '--plan-related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
@@ -383,19 +412,36 @@ export async function main(argv) {
     }
     return 0;
   }
+  if (args.reuse && args.record) throw new Error('--record runs everything; it cannot be combined with --reuse');
   let entries;
   let label;
+  let always = [];
+  const skipPassed = () => {
+    if (!args.reuse) return null;
+    const passes = loadPasses(args.reuse, repoRoot);
+    const plan = withoutPassed(manifest, entries, passes);
+    entries = plan.entries;
+    always = plan.setups;
+    return { ...plan, reasons: entries.map((entry) => `${entry.name}: ${passes.reason(entry.run[0])}`) };
+  };
   if (args.shard) {
     const { index, count } = parseShard(args.shard);
     const shard = planShards(manifest, count)[index - 1];
+    entries = shard.entries;
+    label = `shard ${index}/${count}`;
+    const plan = skipPassed();
     // --print-setups lets the workflow prepare per-shard caches (e.g. the incremental backend build)
     // only where a regression needs them, before any regression runs.
     if (args['print-setups']) {
-      console.log(shard.setups.join(','));
+      // "none": nothing to run and nothing to build, so the workflow can skip installing.
+      console.log(plan ? (plan.setups.join(',') || (entries.length ? '' : 'none')) : shard.setups.join(','));
       return 0;
     }
-    entries = shard.entries;
-    label = `shard ${index}/${count}`;
+    if (plan) {
+      const line = `${plan.reused.length} of ${shard.entries.length} regressions already passed on main with identical inputs; ${entries.length} run here`;
+      console.log(`${inActions() ? `::notice title=Reused passes ${label}::` : ''}${line}`);
+      console.log([...plan.reused.map((name) => `  = ${name}`), ...plan.reasons.map((line) => `  > ${line}`)].join('\n'));
+    }
     console.log(`Regression ${label}: ${entries.length} regressions, estimated ~${shard.estimatedSeconds}s${shard.setups.length ? ` (setups: ${shard.setups.join(', ')})` : ''}`);
   } else if (args.only) {
     const pattern = new RegExp(args.only, 'i');
@@ -430,13 +476,15 @@ export async function main(argv) {
     return 2;
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => interruptSuite(signal));
-  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady, jobs: args.jobs });
+  const record = args.record ? recorder(repoRoot) : null;
+  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady, jobs: args.jobs, always, record });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);
   console.log(`CI_TIMINGS_JSON=${JSON.stringify(summary.timings)}`);
   // Annotations are readable through the public API (logs are not), so `npm run ci:rebalance -- <run id>`
   // can refresh the manifest's seconds from a real run.
   if (inActions()) for (const part of timingNotes(summary.timings)) console.log(`::notice title=${TIMINGS_TITLE} ${label.replace(/[:,]/g, ' ')}::${escapeData(part)}`);
+  if (record && summary.verdict === 'PASS') console.log(`Recorded ${record.write(args.record)} passes`);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.markdown);
   if (run.interrupted) return run.interrupted === 'SIGINT' ? 130 : 143;
   return summary.verdict === 'PASS' ? 0 : 1;

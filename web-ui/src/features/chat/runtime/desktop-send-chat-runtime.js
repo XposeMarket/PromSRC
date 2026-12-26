@@ -1,3 +1,4 @@
+import { confirmPersistentGoal } from '../../../components/persistent-goal.js';
 import { watchDesktopSendControl } from '../desktop-send-control.js';
 import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
 import { parentOwnedFileChanges } from '../core/file-change-ownership.js';
@@ -61,6 +62,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         clearBackgroundSpawnDockForSession,
         clearChatComposerAfterSend,
         restoreDesktopComposerAfterFailedSend,
+        returnUnsentToComposer,
         clearDesignMultiSelection,
         clearDesktopActiveChatRun,
         createEmptyChatSession,
@@ -226,6 +228,9 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     }
     if (!forcedSessionId) ensureActiveChatSessionExists();
     const thisSessionId = forcedSessionId || window.activeChatSessionId; // capture at send time — stable through async closure
+    const goalChoice = !queuedTurn && /^\/goal\s/i.test(message) && !window.__promExternalAgent?.fieldForSend?.(thisSessionId)
+      ? await confirmPersistentGoal(message, thisSessionId, url => window.api(url)) : undefined;
+    if (goalChoice === null || (goalChoice && thisSessionId !== window.activeChatSessionId)) return;
     if (forcedSessionId && !getChatSessionById(forcedSessionId)) {
       window.chatSessions.unshift(createEmptyChatSession(forcedSessionId));
       saveChatSessions();
@@ -725,8 +730,39 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     renderIfViewingThisSession();
     if (window.activeChatSessionId === thisSessionId) maybeAutoScrollRightColumn(true);
 
+    let uploadAbortController = null;
     if (filesToUpload.length) {
-      const uploadResults = await uploadStagedFilesToCanvas(filesToUpload);
+      // Stop has to work while files are still uploading, before the gateway has a turn.
+      uploadAbortController = new AbortController();
+      window._sessionAbortControllers[thisSessionId] = uploadAbortController;
+      if (window.activeChatSessionId === thisSessionId) setCurrentAbortController(uploadAbortController);
+      let uploadResults;
+      try {
+        uploadResults = await uploadStagedFilesToCanvas(filesToUpload, { signal: uploadAbortController.signal });
+      } catch {
+        // Only a stop lands here; failed files are reported in the results.
+        const optimisticIndex = reuseExistingUserIndex < 0 ? sessionHistoryRef.indexOf(userTurnMessage) : -1;
+        if (optimisticIndex >= 0) sessionHistoryRef.splice(optimisticIndex, 1);
+        if (queuedTurn) getSessionQueuedPrompts(thisSessionId).unshift(queuedTurn);
+        else returnUnsentToComposer(thisSessionId, message, filesToUpload);
+        delete window._sessionThinking[thisSessionId];
+        delete window._sessionAbortControllers[thisSessionId];
+        window._sessionStreamState[thisSessionId] = makeEmptyStreamState();
+        if (thisSession) thisSession.activeRun = false;
+        clearDesktopActiveChatRun(thisSessionId);
+        syncActiveSessionRunState();
+        if (window.activeChatSessionId === thisSessionId) {
+          applyStreamStateToWindow(thisSessionId);
+          if (typeof window.setButtonState === 'function') window.setButtonState(false);
+          updateHeartbeatUI();
+          renderChatMessages();
+        }
+        persistSession(thisSessionId);
+        updateQueuedPromptUI();
+        releaseChatSendLock(sendLock);
+        forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+        return;
+      }
       fileContextNote = buildFileContextNote(uploadResults);
       uploadedAttachmentPreviews = uploadResultsToAttachmentPreviews(uploadResults);
       uploadedAttachmentPreviews.push(...contextualAttachmentPreviews);
@@ -1032,7 +1068,8 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
 	  persistSession(thisSessionId);
 	  try {
 	    // Use SSE fetch — stream steps live as they arrive
-		    turnAbortController = new AbortController();
+		    // A stop during the upload or right after it still counts.
+		    turnAbortController = uploadAbortController || new AbortController();
 		    window._sessionAbortControllers[thisSessionId] = turnAbortController;
 		    if (window.activeChatSessionId === thisSessionId) {
               currentAbortController = turnAbortController;
@@ -1047,7 +1084,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
           'Accept': 'text/event-stream'
         },
 	      signal: turnAbortController.signal,
-	      body: JSON.stringify({ message: messageWithFiles, history: historyForAPI, useTools: window.useAgentMode, sessionId: thisSessionId, clientRequestId, attachments: visionAttachments.length > 0 ? visionAttachments : undefined, attachmentPreviews: uploadedAttachmentPreviews.length ? uploadedAttachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage) : undefined, reasoning: buildReasoningPayload(), callerContext: turnCallerContext, excludedSkillIds: excludedSkillIds.length ? excludedSkillIds : undefined, selectedSkillIds: selectedSkillIds.length ? selectedSkillIds : undefined, origin: { channel: 'web', surface: 'desktop_app', device: 'computer', label: 'Desktop app', source: 'chat_page' }, agent: window.__promExternalAgent?.fieldForSend?.(thisSessionId) })
+	      body: JSON.stringify({ message: messageWithFiles, history: historyForAPI, useTools: window.useAgentMode, sessionId: thisSessionId, clientRequestId, attachments: visionAttachments.length > 0 ? visionAttachments : undefined, attachmentPreviews: uploadedAttachmentPreviews.length ? uploadedAttachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage) : undefined, reasoning: goalChoice ?? buildReasoningPayload(), callerContext: turnCallerContext, excludedSkillIds: excludedSkillIds.length ? excludedSkillIds : undefined, selectedSkillIds: selectedSkillIds.length ? selectedSkillIds : undefined, origin: { channel: 'web', surface: 'desktop_app', device: 'computer', label: 'Desktop app', source: 'chat_page' }, agent: window.__promExternalAgent?.fieldForSend?.(thisSessionId) })
       });
 
       if (!res.ok) {
@@ -1297,7 +1334,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
                   appendCompactionTrace(compactionStatus, '', event);
                   break;
                 }
-                addProcessEntry('info', msg, event.actor ? { actor: event.actor } : undefined);
+                addProcessEntry('info', msg, event.preparationId ? { actor: 'system', preparationId: event.preparationId, phase: event.phase } : event.actor ? { actor: event.actor } : undefined);
               }
               break;
             }
@@ -1917,7 +1954,10 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       }
 
     } catch (err) {
-      if (!options.onVoiceEvent && !chatRequestAccepted && !queuedTurn) restoreDesktopComposerAfterFailedSend(thisSessionId, message);
+      if (!options.onVoiceEvent && !chatRequestAccepted && !queuedTurn) {
+        if (uploadAbortController?.signal.aborted) returnUnsentToComposer(thisSessionId, message, filesToUpload);
+        else restoreDesktopComposerAfterFailedSend(thisSessionId, message);
+      }
       if (heldByMobileBacklog && queuedTurn) getSessionQueuedPrompts(thisSessionId).unshift(queuedTurn);
       try { window.pmClearTurnModelOverride?.(thisSessionId); } catch {}
       persistTurnThinkingToProcess();

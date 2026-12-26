@@ -64,7 +64,7 @@ export class OllamaAdapter implements LLMProvider {
       content: contentToString(m.content),
     }));
 
-    const thinkCandidates = this.buildThinkCandidates(options?.think);
+    const thinkCandidates = this.buildThinkCandidates(options?.think === 'persistent' ? undefined : options?.think);
     let lastError: any = null;
 
     for (const think of thinkCandidates) {

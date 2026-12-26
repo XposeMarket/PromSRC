@@ -1,3 +1,4 @@
+export const PERSISTENT_NOTE = 'Keeps working for hours toward a checkable goal. Uses much more of your plan.';
 // Browser mirror of src/providers/reasoning-capabilities.ts.
 const MODEL_CAPABILITY_PROVIDERS = new Set(['openai', 'openai_codex', 'anthropic', 'perplexity', 'xai']);
 const OPENAI_56 = ['low','medium','high','xhigh','max'];
@@ -32,6 +33,7 @@ export function reasoningCapability(provider, model) {
   const raw = String(model || '').trim().toLowerCase();
   const name = raw.includes('/') ? raw.split('/').filter(Boolean).pop() : raw;
   if (id === 'openai_codex') {
+    if (name === 'gpt-6.3-astra') return { efforts: [...OPENAI_56, 'persistent'], defaultEffort: 'medium' };
     if (name === 'chatgpt') return { efforts: [...CHATGPT_EFFORTS], defaultEffort: 'high', modes: true };
     if (/^gpt-6\.1-terra(?:-|$)/.test(name)) return { efforts: ['none', ...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-6(?:\.[123])?-(?:astra|sol|luna)(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: /^gpt-6-astra/.test(name) ? 'low' : 'medium' };
@@ -95,6 +97,7 @@ export function formatReasoningSelectorLabel(value, provider, model = '') {
   if (id === 'openai_codex' && isChatGPTWebModel(model) && CHATGPT_MODE_LABELS[effort]) return CHATGPT_MODE_LABELS[effort];
   if (effort === 'xhigh' || effort === 'extra_high') return 'Extra High';
   if (effort === 'max') return 'Max';
+  if (effort === 'persistent') return 'Persistent ∞';
   if (effort === 'ultra') return 'Ultra';
   return effort.charAt(0).toUpperCase() + effort.slice(1);
 }

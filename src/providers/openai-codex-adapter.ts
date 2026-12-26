@@ -24,6 +24,7 @@ import { isRetryableAccountFailure } from '../auth/provider-account-pool';
 import { contentToString, stripCacheMarker, splitOnCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
 import { appendsInstructionsAfterInput, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
+import { applyPersistentMode, isPersistentRoute, persistentClock, remainingPersistentMs } from './codex-persistent';
 import { ChatGPTWebAdapter } from './chatgpt-web/chatgpt-web-adapter';
 import { isChatGPTWebModel, CHATGPT_WEB_MODEL, resolveChatGPTWebMode } from './chatgpt-web/chatgpt-web-models';
 import { getChatGPTBridgeSource, logBridgeEvent } from './chatgpt-web/chatgpt-bridge-registry';
@@ -571,6 +572,10 @@ export class OpenAICodexAdapter implements LLMProvider {
         }
         throw error;
       }
+      options?.abortSignal?.throwIfAborted();
+      const persistent = !fallbackFrom && isPersistentRoute('openai_codex', requestedModel, options?.think);
+      const deadline = persistent ? options?.persistentDeadlineAt : undefined;
+      if (persistent) remainingPersistentMs(deadline);
       const controller = new AbortController();
       const requestStartedAt = Date.now();
       let abortReason = '';
@@ -588,17 +593,14 @@ export class OpenAICodexAdapter implements LLMProvider {
         idleTimeout = null;
       };
       const resetIdleTimer = () => {
+        controller.signal.throwIfAborted();
+        if (deadline) { remainingPersistentMs(deadline); return; }
         if (idleTimeout) clearTimeout(idleTimeout);
         idleTimeout = setTimeout(() => {
           abortFor(`openai_codex stream had no activity for ${Math.round(CODEX_STREAM_IDLE_TIMEOUT_MS / 1000)}s`);
         }, CODEX_STREAM_IDLE_TIMEOUT_MS);
       };
       const onExternalAbort = () => abortFor('openai_codex request canceled by client');
-      options?.abortSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
-      requestTimeout = setTimeout(() => {
-        abortFor(`openai_codex request exceeded ${Math.round(CODEX_REQUEST_TIMEOUT_MS / 1000)}s`);
-      }, CODEX_REQUEST_TIMEOUT_MS);
-      resetIdleTimer();
 
       const account = headers['ChatGPT-Account-ID'] || headers['ChatGPT-Account-Id'] || activeAccountId || '';
       let instructions = defaultInstructions;
@@ -640,7 +642,9 @@ export class OpenAICodexAdapter implements LLMProvider {
       const configuredSpeed = options?.speed || codexCfg.speed || (codexCfg.fast_mode === true ? 'fast' : 'standard');
       if (normalizeSpeed('openai_codex', requestedModel, configuredSpeed) === 'fast') body.service_tier = 'priority';
       const configuredEffort = typeof codexCfg.reasoning_effort === 'string' ? codexCfg.reasoning_effort.trim() : '';
-      if (options?.think !== false && (options?.think || configuredEffort)) {
+      if (deadline) {
+        applyPersistentMode(body, deadline);
+      } else if (options?.think !== false && (options?.think || configuredEffort)) {
         const rawEffort = options?.think
           ? (typeof options.think === 'string' ? options.think : 'medium')
           : configuredEffort;
@@ -648,7 +652,7 @@ export class OpenAICodexAdapter implements LLMProvider {
         const effort = rawEffort.trim().toLowerCase() === 'none'
           ? lowestReasoningEffort('openai_codex', requestedModel)
           : normalizeReasoningEffort('openai_codex', requestedModel, CODEX_EFFORT_MAP[rawEffort] || rawEffort);
-        if (effort) {
+        if (effort && effort !== 'persistent') {
           body.reasoning = { effort, summary: 'auto' };
         }
       }
@@ -672,7 +676,17 @@ export class OpenAICodexAdapter implements LLMProvider {
         }));
       }
 
+      if (deadline) {
+        body.tools ??= [];
+        body.tools.push({ type: 'function', ...persistentClock.function, strict: false });
+      }
       try {
+        options?.abortSignal?.throwIfAborted();
+        options?.abortSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
+        requestTimeout = deadline
+          ? setTimeout(() => abortFor('Persistent deadline reached'), remainingPersistentMs(deadline))
+          : setTimeout(() => abortFor(`openai_codex request exceeded ${Math.round(CODEX_REQUEST_TIMEOUT_MS / 1000)}s`), CODEX_REQUEST_TIMEOUT_MS);
+        resetIdleTimer();
         const response = await fetch(CODEX_ENDPOINT, {
           method: 'POST',
           headers,
@@ -737,6 +751,8 @@ export class OpenAICodexAdapter implements LLMProvider {
         }
 
         const result = await this.parseSSEStream(response, requestedModel, options, resetIdleTimer, account);
+        controller.signal.throwIfAborted();
+        if (deadline) remainingPersistentMs(deadline);
         result.usage = {
           ...(result.usage || {}),
           requestedModel: configuredModel,

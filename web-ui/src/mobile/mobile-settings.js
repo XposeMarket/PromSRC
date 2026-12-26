@@ -1,7 +1,7 @@
 import { ICONS, escapeHtml, renderMobileHeader, wireHeaderActions } from './mobile-shell.js';
 import { mobileGatewayFetch, loadGatewayStatus, loadVoiceStatus } from './mobile-api.js';
 import { prettifyModelName } from './mobile-model-badge.js';
-import { effortOptions, reasoningCapability, supportsFastSpeed, validEffort } from '../reasoning-capabilities.js';
+import { effortOptions, reasoningCapability, supportsFastSpeed, validEffort, PERSISTENT_NOTE } from '../reasoning-capabilities.js';
 import { ensureMobileSettingsStyles } from './mobile-style-owners.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
@@ -375,6 +375,9 @@ async function renderModels(content, page) {
       <a class="pm-btn ghost" href="#mobile/settings/chat">Queue and steer in Chat &amp; composer</a>
       ${toggleRow('pm-session-compact-auto', 'Use selected context window', session.compactionThreshold === 'auto' || session.compactionThreshold == null, 'Automatic sizing reserves output, reasoning and one estimation margin. Turn off to use a manual earlier threshold.')}
       ${field('Manual compaction threshold', input('pm-session-compact', typeof session.compactionThreshold === 'number' ? session.compactionThreshold : 0.7, 'type="number" min="0.4" max="0.95" step="0.01"'))}
+      ${toggleRow('pm-bg-compact', 'Background compaction', session.backgroundCompaction === true, 'Prepares the summary early so long chats pause less. Uses tokens even if never needed.')}
+      ${field('Start preparing (% of threshold)', input('pm-bg-ratio', Math.round((session.backgroundCompactionRatio ?? 0.75) * 100), 'type="number" min="50" max="95" step="5"'))}
+
       ${field('Memory flush threshold', input('pm-session-memory', session.memoryFlushThreshold || 0.9, 'type="number" min="0.5" max="0.98" step="0.01"'))}
       ${field('Rolling tool turns', input('pm-session-tool-turns', session.rollingCompactionToolTurns || 4, 'type="number" min="1" max="12"'))}
       <div class="pm-card-body">Summary length is adaptive. Compaction preserves requests, decisions, pending work and recovery references; there is no fixed 900-word cutoff.</div>
@@ -428,6 +431,8 @@ async function renderModels(content, page) {
       await mobileGatewayFetch('/api/settings/session', { method: 'POST', body: JSON.stringify({
         rollingCompactionEnabled: boolValue(page, 'pm-session-roll'),
         compactionThreshold: boolValue(page, 'pm-session-compact-auto') ? 'auto' : Number(val(page, 'pm-session-compact')),
+        backgroundCompaction: boolValue(page, 'pm-bg-compact'),
+        backgroundCompactionRatio: Number(val(page, 'pm-bg-ratio')) / 100,
         compactionThresholdMode: boolValue(page, 'pm-session-compact-auto') ? 'auto' : 'manual',
         memoryFlushThreshold: Number(val(page, 'pm-session-memory')),
         rollingCompactionToolTurns: Number(val(page, 'pm-session-tool-turns')),
@@ -497,10 +502,11 @@ function renderProviderFields(provider, cfg = {}) {
     `;
   }
   if (provider === 'openai_codex') {
-    const codexEfforts = effortOptions(provider, cfg.model || 'gpt-6.1-sol').map(v => ({ value: v, label: v || 'provider default' }));
+    const codexEfforts = effortOptions(provider, cfg.model || 'gpt-6.1-sol').map(v => ({ value: v, label: v === 'persistent' ? 'Persistent ∞' : v || 'provider default' }));
     return `
       ${field('Model', select(modelId, modelOptions(provider, modelsForProvider(provider, cfg.model || 'gpt-6.1-sol')), cfg.model || 'gpt-6.1-sol'))}
       ${field('Reasoning Effort', select(effortId, codexEfforts, cfg.reasoning_effort || ''))}
+      ${codexEfforts.some(e => e.value === 'persistent') ? `<small class="ep-cost">Persistent ∞: ${PERSISTENT_NOTE}</small>` : ''}
       ${supportsFastSpeed(provider, cfg.model || 'gpt-6.1-sol') ? field('Speed', select(`pm-speed-${provider}`, [{value:'standard',label:'Standard'},{value:'fast',label:'Fast'}], cfg.speed || (cfg.fast_mode === true ? 'fast' : 'standard'))) : ''}
       <div class="pm-settings-callout">Connect or disconnect the ChatGPT account from Credentials/Auth controls on desktop if OAuth needs renewal.</div>
     `;

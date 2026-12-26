@@ -106,7 +106,7 @@ export class OllamaClient {
       temperature?: number;
       num_ctx?: number;
       num_predict?: number;
-      think?: boolean | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
+      think?: boolean | 'persistent' | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
       tools?: any[];
       speed?: 'standard' | 'fast';
       onToken?: (chunk: string) => void;
@@ -116,6 +116,7 @@ export class OllamaClient {
       onWorkerStage?: (stage: string, fields?: Record<string, number | string | boolean>) => void;
       cacheWorkload?: string;
       turnUserOrdinal?: number;
+      persistentDeadlineAt?: number;
       workerPriority?: 'interactive' | 'background';
       abortSignal?: AbortSignal;
       omitIntradayNotes?: boolean;
@@ -140,6 +141,7 @@ export class OllamaClient {
       omitIntradayNotes: options?.omitIntradayNotes,
       cacheWorkload: options?.cacheWorkload,
       turnUserOrdinal: options?.turnUserOrdinal,
+      persistentDeadlineAt: options?.persistentDeadlineAt,
     });
     if (!areModelCallWorkersEnabled()) return direct();
     const identity = getProviderRuntimeIdentity(activeProvider);
@@ -164,6 +166,7 @@ export class OllamaClient {
         omitIntradayNotes: options?.omitIntradayNotes,
         cacheWorkload: options?.cacheWorkload,
         turnUserOrdinal: options?.turnUserOrdinal,
+        persistentDeadlineAt: options?.persistentDeadlineAt,
       },
     };
     try {
@@ -256,7 +259,7 @@ export class OllamaClient {
       temperature?: number;
       num_ctx?: number;
       num_predict?: number;
-      think?: boolean | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
+      think?: boolean | 'persistent' | 'ultra' | 'max' | 'extra_high' | 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none';
       tools?: any[];
       model?: string;
       speed?: 'standard' | 'fast';
@@ -270,6 +273,7 @@ export class OllamaClient {
       /** Per-call provider override — used by switch_model tool for turn-scoped routing. Does NOT mutate global config. */
       provider?: LLMProvider;
       turnUserOrdinal?: number;
+      persistentDeadlineAt?: number;
       /** Strip [TODAY_NOTES] from system prompt — set when switch_model is active to reduce context bloat. */
       omitIntradayNotes?: boolean;
       usageContext?: { sessionId?: string; agentId?: string; traceId?: string; promptManifest?: RuntimePromptManifestContext };

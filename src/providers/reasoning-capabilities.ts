@@ -1,6 +1,6 @@
 // Public reasoning levels. Terra 6.1 natively supports `none`; other models
 // retain the legacy none/minimal -> low normalization.
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export interface ReasoningCapability {
   efforts: ReasoningEffort[];
@@ -53,6 +53,7 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
   }
 
   if (id === 'openai_codex') {
+    if (name === 'gpt-6.3-astra') return { efforts: [...OPENAI_56, 'persistent'], defaultEffort: 'medium' };
     // ChatGPT (web backend): efforts carry ChatGPT modes, see
     // chatgpt-web/chatgpt-web-models.ts (low=Instant ... ultra=Pro).
     if (name === 'chatgpt') return { efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'high' };
@@ -161,7 +162,7 @@ export function resolveThinkForProvider<T>(requested: T, provider: string): T | 
   return acceptsExplicitNoneEffort(provider) ? 'none' : false;
 }
 
-const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
 /**
  * Lowest effort this model actually lists (`'none'` when listed). Undefined for
@@ -169,7 +170,7 @@ const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'
  */
 export function lowestReasoningEffort(provider: string, model: string): ReasoningEffort | undefined {
   const efforts: string[] = getReasoningCapability(provider, model).efforts;
-  return EFFORT_ORDER.find((effort) => efforts.includes(effort)) as ReasoningEffort | undefined;
+  return EFFORT_ORDER.find((effort) => effort !== 'persistent' && efforts.includes(effort)) as ReasoningEffort | undefined;
 }
 
 export function supportsFastSpeed(provider: string, model: string): boolean {

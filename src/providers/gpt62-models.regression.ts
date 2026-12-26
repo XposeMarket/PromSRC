@@ -18,7 +18,8 @@ for (const [model, input, output, cacheRead, cacheWrite] of [
     assert.ok(manifest.runtime.options.staticModels.includes(model), `${provider} offline catalog`);
     assert.equal(resolveTaskModelRef({ executorProvider: model }, { defaultProvider: () => 'anthropic' })?.providerId, 'openai_codex');
     const capability = getReasoningCapability(provider, model);
-    assert.deepEqual(capability.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(capability.efforts, provider === 'openai_codex' && model === 'gpt-6.3-astra'
+      ? ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'] : ['low', 'medium', 'high', 'xhigh', 'max']);
     assert.notEqual(normalizeReasoningEffort(provider, model, 'none'), 'none');
     assert.ok(supportsFastSpeed(provider, model));
     const profile = resolveModelContextProfile(provider, model, undefined, { llm: { providers: {} } });

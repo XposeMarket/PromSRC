@@ -40,7 +40,9 @@ import { getOllamaClient } from '../../../../agents/ollama-client';
 import { parseProviderModelRef } from '../../../../agents/model-routing.js';
 import { captureModelUsageLogCursor, readModelUsageEventsSince, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../../../providers/model-pricing';
-import { getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
+import { BackgroundCompaction } from '../../../context/background-compaction';
+import { COMPACTION_CONTINUATION, durableFrontier, type TurnPreparation } from './compaction';
+import { getLoadedSession, getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
 import { BrainRunBudget, type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { collectRichArtifacts, extractVisualArtifactsFromMarkdown, productCarouselToArtifact } from '../../../rich-artifacts';
 import { buildTurnSourcesArtifact } from '../../../turn-sources';
@@ -93,6 +95,8 @@ import { makeBroadcastForTask } from '../.././tasks.router';
 import { sanitizeAgentId, normalizeAgentsForSave } from '../../../agents/agent-normalize';
 import { attributedMessageContent, steerBatchHeading } from '../../../threads/peer-message-label';
 import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRuntimeSteersDelivered, type RuntimeSteerEvent } from '../../../live-runtime-registry';
+import { PersistentTurn } from '../../../chat/persistent-turn';
+import { utcClock } from '../../../../providers/codex-persistent';
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
 import { getMCPManager } from '../../../mcp-manager';
@@ -242,6 +246,13 @@ export async function handleChatUntraced(
   runtimeOptions?: { goalOwner?: { id: string; goal: string }; offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
 ): Promise<HandleChatResult> {
   const latencyStartAt = Date.now();
+  const persistentTurn = new PersistentTurn(runtimeOptions?.runtimeId, latencyStartAt, () => {
+    sendSSE('info', { message: 'Persistent time limit reached.' });
+    if (abortSignal) {
+      (abortSignal as { abort?: (reason: string) => void }).abort?.('persistent_deadline');
+      abortSignal.aborted = true;
+    }
+  }, abortSignal?.signal);
   // Stable key for this turn's cross-turn edit-log entries. Restart-resumed
   // turns keep the root turn id so their edits stay grouped with the original.
   const editLogTurnId = String((runtimeOptions as any)?.turnContextId || runtimeOptions?.runtimeId || `turn_${latencyStartAt.toString(36)}`);
@@ -249,6 +260,7 @@ export async function handleChatUntraced(
     startedAt: latencyStartAt,
     phase: 'handle_chat',
   });
+  let background: TurnPreparation | undefined;
   const toolPerformance = new ToolPerformanceTracker(turnTiming, abortSignal?.signal);
   let receiptResponse = '';
   let receiptCompleted = false;
@@ -491,6 +503,16 @@ export async function handleChatUntraced(
   const rawHistory = shouldOmitStoredHistory(executionMode)
     ? []
     : getActiveHistoryForApiCall(sessionId);
+  const frontier = durableFrontier(sessionId);
+  const recoveryTail = getLoadedSession(sessionId)?.compactionTail;
+  if (executionMode === 'interactive' && (isDirectSubagentChatTurn || !isNonMainAgentRun(executionMode, sessionId))) {
+    background = new BackgroundCompaction(sessionId, (jobId, phase, reason, tokens) => {
+      turnTiming.mark('compaction_preparation', { jobId, phase, reason, tokens, wastedTokens: phase === 'discarded' || phase === 'failed' ? tokens : 0 });
+      const message = { preparing: 'Preparing context in the background', committed: 'Prepared context applied', discarded: 'Context preparation discarded', failed: 'Context preparation unavailable' }[phase];
+      sendSSE('info', { preparationId: jobId, phase, message, actor: 'system' });
+    });
+  }
+  const timing = (outcome: string, compactionWaitMs: number) => turnTiming.mark('compaction_wait', { outcome, compactionWaitMs });
   htime('after getHistoryForApiCall');
   htime('history_loaded', { messageCount: rawHistory.length });
   const normalizedIncomingMessage = String(message || '').replace(/\s+/g, ' ').trim();
@@ -1121,10 +1143,12 @@ export async function handleChatUntraced(
   };
   const evaluateTurnToolDispatch = (toolName: string, rawArguments: unknown, applyLoad = false): ToolDispatchDecision => {
     const runtimeCategoryIds = new Set<string>(getRuntimeToolCategoryIds().map(String));
+    const offered = toolNameSetOf(tools);
+    if (persistentTurn.active) offered.add('clock__curr_time');
     const decision = evaluateToolDispatch({
       name: toolName,
       rawArguments,
-      offered: toolNameSetOf(tools),
+      offered,
       mode: toolSurfaceEnforcementMode,
       restricted: dispatchRestricted,
       isKnownTool: isKnownRuntimeToolName,
@@ -2815,6 +2839,9 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
 
   for (const msg of history) {
     messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: attributedMessageContent(msg) });
+    if (msg === history[0] && msg.channel === 'system' && recoveryTail?.length) {
+      messages.push({ role: 'user', content: COMPACTION_CONTINUATION }, ...recoveryTail);
+    }
   }
   const creativeReferenceVisionMessage = buildCreativeReferenceVisionMessage();
   if (creativeReferenceVisionMessage) {
@@ -3782,8 +3809,14 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        ? (reasoningOptions.level === 'extra_high' ? 'xhigh' : (reasoningOptions.level || 'low'))
         : (reasoningOptions && !reasoningOptions.enabled ? false : configuredReasoning);
       const activeProviderForThinking = String(generationOverride.providerId || providerOverride || '').trim();
-      const primaryThinkMode: boolean | 'none' | 'ultra' | 'max' | 'xhigh' | 'high' | 'medium' | 'low' | undefined =
-	        requestedThinkMode === 'none' ? resolveThinkForProvider('none', activeProviderForThinking) : (requestedThinkMode
+      const persistentRequested = requestedThinkMode === 'persistent' && generationOverride.source !== 'turn_override'
+        && executionMode !== 'cron' && executionMode !== 'heartbeat'
+        && (generationOverride.source === 'current_primary' || reasoningOptions?.level === 'persistent' || !activeGenerationRouteSnapshot);
+      const budgetOwner = goalOwner ? snapshotMainChatGoal(sessionId) : undefined;
+      const persistentDeadlineAt = persistentTurn.route(activeProviderForThinking, generationOverride.model || '',
+        persistentRequested ? 'persistent' : undefined, message, goalOwner ? (budgetOwner?.id === goalOwner.id ? budgetOwner : {}) : undefined);
+      const primaryThinkMode = requestedThinkMode === 'persistent' ? (persistentDeadlineAt ? 'persistent' : undefined) :
+        requestedThinkMode === 'none' ? resolveThinkForProvider('none', activeProviderForThinking) : (requestedThinkMode
 	          || ((multiAgentActive && !isActiveAutomationOp)
 	            ? true
 	            : (activeProviderForThinking === 'openai_codex' && !isActiveAutomationOp ? undefined : false)));
@@ -4042,6 +4075,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         const preflightCompact = await maybeRunMidWorkflowCompaction({
           sessionId,
           messages,
+          background, frontier, timing, tools,
           toolResults: allToolResults.slice(compactedToolResultCount),
           reasoningTrail: normalizeReasoningSummary(allReasoningSummary),
           sendSSE,
@@ -4053,7 +4087,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         compactionCheckedSinceProviderResult = true;
         if (preflightCompact.compacted) {
           midWorkflowCompactionsThisTurn++;
-          compactedToolResultCount = allToolResults.length;
+          compactedToolResultCount += preflightCompact.coveredToolResultCount ?? 0;
           observedProviderContext = undefined;
           sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
         }
@@ -4076,6 +4110,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const generationOptions: any = {
         // Compaction replaces history with a summary and one continuation user.
         turnUserOrdinal: midWorkflowCompactionsThisTurn ? 0 : turnUserOrdinal,
+        persistentDeadlineAt,
         tools: roundTools,
         temperature: 0.3,
         num_ctx: roundContextWindow,
@@ -4269,7 +4304,7 @@ Do not produce prose. Use the canonical thread tool now.` });
             num_ctx: admittedRouteSnapshot.contextProfile?.contextWindowTokens || generationOptions.num_ctx,
             // Resolve a requested 'none' against the fallback provider, not the helper's.
             think: resolveThinkForProvider(
-              admittedRouteSnapshot.reasoningEffort || (requestedThinkMode === 'none' ? 'none' : generationOptions.think),
+              admittedRouteSnapshot.reasoningEffort === 'persistent' ? 'medium' : admittedRouteSnapshot.reasoningEffort || (requestedThinkMode === 'none' ? 'none' : generationOptions.think),
               admittedRouteSnapshot.providerId,
             ),
           });
@@ -4280,7 +4315,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
       // ── Preempt watchdog ────────────────────────────────────────────
       if (
-        preemptCfg.enabled
+        !persistentTurn.active && preemptCfg.enabled
         && ollamaProcMgr
         && preemptState.canPreempt(round, preemptCfg.maxPerTurn, preemptCfg.maxPerSession)
       ) {
@@ -5663,7 +5698,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
-      const allowRepeatedTool = allowsRepeatedCall(toolName, toolArgs);
+      const allowRepeatedTool = toolName === 'clock__curr_time' || allowsRepeatedCall(toolName, toolArgs);
       const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;
@@ -5732,6 +5767,13 @@ Do not produce prose. Use the canonical thread tool now.` });
         });
       }
 
+      if (toolName === 'clock__curr_time' && persistentTurn.active) {
+        const result = JSON.stringify({ current_time: utcClock() });
+        allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, result, false));
+        sendSSE('tool_result', { action: toolName, result, error: false, stepNum: allToolResults.length });
+        messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: result });
+        continue;
+      }
       // ── Goal lifecycle: Prometheus owns completion and blocking. ───────────
       if (toolName === 'complete_goal' || toolName === 'block_goal') {
         const refusal = !ownsGoal() ? 'This turn no longer owns the active objective. Do not close it.'
@@ -6452,6 +6494,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const midCompact = !brainRunBudget ? await maybeRunMidWorkflowCompaction({
         sessionId,
         messages,
+        background, frontier, timing, tools,
         toolResults: allToolResults.slice(compactedToolResultCount),
         // Compaction receives only provider-safe reasoning summaries. The
         // private/raw allThinking stream remains UI-only for this turn.
@@ -6464,7 +6507,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       if (!brainRunBudget) compactionCheckedSinceProviderResult = true;
       if (midCompact.compacted) {
         midWorkflowCompactionsThisTurn++;
-        compactedToolResultCount = allToolResults.length;
+        if ('coveredToolResultCount' in midCompact) compactedToolResultCount += midCompact.coveredToolResultCount ?? 0;
         observedProviderContext = undefined;
         sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
       }
@@ -6476,9 +6519,11 @@ Do not produce prose. Use the canonical thread tool now.` });
   }
 
   } finally {
+    background?.close();
     // Capture offers for failed/cancelled turns too. Usage is never relevance.
     // Normal finalization already captured successful turns; avoid duplicate records.
     captureUnfinishedLearningTurn?.();
+    persistentTurn.close();
     recordContextReceiptOutcome({ sessionId, gatewayTurnId: turnTiming.turnId, status: abortSignal?.aborted ? 'cancelled' : receiptCompleted ? 'completed' : 'failed', response: receiptResponse, reason: !receiptCompleted && !abortSignal?.aborted ? 'turn_terminated_without_final_response' : '' }, getConfig().getWorkspacePath());
     // Close any in-flight tool records at the same terminal boundary as the
     // model turn. This distinguishes an aborted/abandoned tool from a normal

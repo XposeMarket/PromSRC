@@ -20,7 +20,7 @@ import { api } from '../api.js';
 import { escHtml, bgtToast } from '../utils.js';
 import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogItems } from './model-provider-credentials.js';
 import { formatModelDisplayName } from '../model-display.js';
-import { effortOptions, formatReasoningSelectorLabel } from '../reasoning-capabilities.js';
+import { effortOptions, formatReasoningSelectorLabel, PERSISTENT_NOTE } from '../reasoning-capabilities.js';
 
 // ── Built-in fallbacks (mirror SettingsPage) ────────────────────────────────
 const BUILTIN_PROVIDER_IDS = ['ollama', 'llama_cpp', 'lm_studio', 'openai', 'openai_codex', 'anthropic', 'perplexity', 'gemini', 'xai'];
@@ -159,6 +159,7 @@ function _reasoningRowHtml(prefix, agentId, provider, model, currentEffort = '',
       <select id="${prefix}-effort-${escHtml(agentId)}" style="flex:1 1 140px;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;background:var(--panel);color:var(--text)">
         ${opts.map((o) => `<option value="${escHtml(o)}" ${o===selected?'selected':''}>${escHtml(o ? formatReasoningSelectorLabel(o, provider, model) : '— Use provider default —')}${!cur && o === inherited ? ' (inherited)' : ''}</option>`).join('')}
       </select>
+      ${opts.includes('persistent') ? `<small class="ep-cost">Persistent ∞: ${PERSISTENT_NOTE}</small>` : ''}
       <button onclick="agentModelPickerSaveReasoning('${prefix}','${escHtml(agentId)}')" style="border:1px solid var(--line);background:var(--panel-2);color:var(--muted);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer">Save</button>
     </div>
     <div style="font-size:10px;color:var(--muted);margin-top:3px">${cur ? 'Explicit per-agent override.' : 'Inherited from Settings; choose provider default to clear the override.'}</div>`;

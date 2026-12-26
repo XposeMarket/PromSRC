@@ -77,9 +77,10 @@ export function captureTurnRouteSnapshot(
   });
   const provider = (dependencies?.buildProvider || buildProviderForLLM)(llm);
   const identity = getProviderRuntimeIdentity(provider);
-  const configuredReasoning = input.reasoningEffort === undefined
-    ? raw?.agent_model_default_reasoning?.main_chat
-    : input.reasoningEffort;
+  // Main Chat passes its own selection explicitly. Other routes must never borrow Persistent.
+  const inherited = raw?.agent_model_default_reasoning?.main_chat;
+  const configuredReasoning = input.reasoningEffort === undefined && inherited !== 'persistent'
+    ? inherited : input.reasoningEffort;
   const reasoningEffort = normalizeReasoningEffort(providerId, model, configuredReasoning);
   const contextProfile = cloneAndFreeze(resolveModelContextProfile(providerId, model, undefined, raw, identity?.accountId || accountId));
   const contextBudget = cloneAndFreeze(buildContextBudget(contextProfile, raw?.session || {}));

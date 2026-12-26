@@ -2,7 +2,7 @@
 import { api } from '../../api.js';
 import { escHtml, showToast, showConfirm } from '../../utils.js';
 import { fetchCredentialedModelProviderIds, isCredentialedModelProviderId } from '../../components/model-provider-credentials.js';
-import { effortOptions, validEffort, supportsFastSpeed } from '../../reasoning-capabilities.js';
+import { effortOptions, validEffort, supportsFastSpeed, PERSISTENT_NOTE } from '../../reasoning-capabilities.js';
 import { refreshModelsPage } from '../../settings/models-page.js';
 import { setSettingsStatus } from './settings-icons.js';
 import { _markSettingsCacheBusted } from './settings-cache.js';
@@ -255,10 +255,16 @@ export function syncAmdReasoning(slotId, selectedValue) {
   const select = document.getElementById('amd-' + slotId + '-reasoning');
   if (!select) return;
   const current = selectedValue !== undefined ? String(selectedValue || '') : String(select.value || '');
-  const options = prov && model ? effortOptions(prov, model, true) : [''];
-  select.innerHTML = options.map((effort) => `<option value="${escHtml(effort)}">${escHtml(effort || 'provider default')}</option>`).join('');
+  const options = prov && model ? effortOptions(prov, model, true).filter(value => value !== 'persistent' || !slotId.startsWith('switch-model-')) : [''];
+  let cost = select.parentElement.querySelector('.ep-cost');
+  if (options.includes('persistent')) {
+    if (!cost) cost = select.parentElement.appendChild(document.createElement('small'));
+    cost.className = 'ep-cost';
+    cost.textContent = `Persistent ∞: ${PERSISTENT_NOTE}`;
+  } else cost?.remove();
+  select.innerHTML = options.map((effort) => `<option value="${escHtml(effort)}">${escHtml(effort === 'persistent' ? 'Persistent ∞' : effort || 'provider default')}</option>`).join('');
   select.disabled = !prov || !model || options.length <= 1;
-  if (current && validEffort(prov, model, current)) select.value = current;
+  if (current && options.includes(current) && validEffort(prov, model, current)) select.value = current;
   else select.value = '';
   select.title = select.disabled ? 'This provider/model does not expose selectable reasoning effort.' : 'Reasoning effort for this agent default.';
   syncAmdSpeed(slotId);

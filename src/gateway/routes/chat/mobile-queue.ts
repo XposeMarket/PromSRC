@@ -69,7 +69,7 @@ function bindDevice(req: Request, res: Response): string | null {
   return device.id;
 }
 
-function readUpload(path: string): { data: Buffer; absolute: string } {
+function locateUpload(path: string) {
   // Resolve both the lexical and real path inside this gateway's upload root.
   const workspace = getConfig().getWorkspacePath();
   const root = realpathSync(resolve(workspace, 'uploads'));
@@ -77,10 +77,20 @@ function readUpload(path: string): { data: Buffer; absolute: string } {
   const local = relative(root, candidate);
   if (!local || local.startsWith('..') || isAbsolute(local)) throw new Error('Invalid queued upload reference.');
   const stat = statSync(candidate);
-  if (!stat.isFile() || stat.size > MAX_UPLOAD_BYTES) throw new Error('Queued file is too large or is not a file.');
-  const data = readFileSync(candidate);
-  if (data.length > MAX_UPLOAD_BYTES) throw new Error('Queued file is too large.');
-  return { data, absolute: candidate };
+  if (!stat.isFile()) throw new Error('Queued upload is not a file.');
+  return { stat, absolute: candidate };
+}
+
+// Images and text are inlined into the turn, so their bytes stay capped. Other
+// large files are passed by path and identified without loading them.
+function readUpload(path: string, kind: string): { data: Buffer; absolute: string; digest: string } {
+  const { stat, absolute } = locateUpload(path);
+  if (stat.size > MAX_UPLOAD_BYTES) {
+    if (kind === 'image' || kind === 'text') throw new Error('Queued file is too large.');
+    return { data: Buffer.alloc(0), absolute, digest: `stat:${stat.size}:${stat.mtimeMs}` };
+  }
+  const data = readFileSync(absolute);
+  return { data, absolute, digest: createHash('sha256').update(data).digest('hex') };
 }
 
 function attachmentRefs(input: unknown): Ref[] {
@@ -93,7 +103,7 @@ function attachmentRefs(input: unknown): Ref[] {
     const kind = ['image', 'text', 'video', 'file', 'pdf'].includes(item?.kind) ? item.kind : 'file';
     if ((kind === 'image' && !MIME.test(mimeType)) || !/^uploads\/[A-Za-z0-9_.() /-]{1,420}$/.test(path)
       || path.split('/').some((part) => part === '.' || part === '..' || !part)) throw new Error('Invalid queued upload.');
-    return { path, mimeType: mimeType.slice(0, 100), name, kind, digest: createHash('sha256').update(readUpload(path).data).digest('hex') };
+    return { path, mimeType: mimeType.slice(0, 100), name, kind, digest: readUpload(path, kind).digest };
   });
 }
 
@@ -104,8 +114,8 @@ export function hydrateMobileQueuedBody(body: MobileChatQueueRequest['body']) {
   const paths: string[] = [];
   const text: string[] = [];
   for (const ref of refs) {
-    const { data, absolute } = readUpload(ref.path);
-    if (createHash('sha256').update(data).digest('hex') !== ref.digest) throw new Error('A queued attachment changed.');
+    const { data, absolute, digest } = readUpload(ref.path, ref.kind);
+    if (digest !== ref.digest) throw new Error('A queued attachment changed.');
     if (ref.kind === 'image') attachments.push({ type: 'image', name: ref.name, mimeType: ref.mimeType, base64: data.toString('base64') });
     attachmentPreviews.push({ kind: ref.kind, name: ref.name, mimeType: ref.mimeType, workspacePath: absolute });
     paths.push(`  - ${JSON.stringify(ref.name)} -> ${absolute}`);
