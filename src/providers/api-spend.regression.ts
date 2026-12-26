@@ -71,6 +71,22 @@ async function main(): Promise<void> {
     assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 5555, pricingVersion: OLD, pricingSource: 'config' }), 5555, 'config-priced row keeps its cost after override removal');
     assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 5555, pricingVersion: pricing.MODEL_PRICING_VERSION, pricingSource: 'config' }), 5555);
 
+    // The initial 5.6 rollout and corrected writer shared the same v2 stamp.
+    const v2 = '2026-12-claude-5x-v2';
+    const legacy56 = { provider: 'anthropic', model: 'claude-opus-5-6', pricingSource: 'built_in_estimate', pricingVersion: v2,
+      inputTokens: 100, outputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 12, cacheWrite1hTokens: 4, totalCostMicros: 2670 };
+    const sonnet56 = { ...legacy56, actualModel: 'claude-sonnet-5.6-20261222', totalCostMicros: 534 };
+    assert.notEqual(pricing.getPricingSnapshot().version, v2);
+    assert.equal(pricing.usageRowCostMicros(legacy56), 692);
+    assert.equal(pricing.usageRowCostMicros(sonnet56), 346);
+    const breakdown = pricing.usageRowCostBreakdown({ ...legacy56, inputCostMicros: 1500, cacheWriteCostMicros: 270 }, pricing.getPricingSnapshot());
+    assert.deepEqual([breakdown.inputCostMicros, breakdown.outputCostMicros, breakdown.cacheReadCostMicros, breakdown.cacheWriteCostMicros, breakdown.totalCostMicros], [400, 200, 20, 72, 692]);
+    for (const change of [{ pricingSource: 'config' }, { pricingSource: undefined }, { pricingVersion: undefined },
+      { model: 'claude-opus-5-5' }, { model: 'claude-opus-5-60' }, { actualModel: 'claude-sonnet-5' },
+      { pricingVersion: pricing.MODEL_PRICING_VERSION }, { totalCostMicros: 2671 }, { totalCostMicros: 692 }]) {
+      const kept = { ...legacy56, ...change };
+      assert.equal(pricing.usageRowCostMicros(kept), kept.totalCostMicros);
+    }
     // ── 3. [Astra #5] Billing kind: only Anthropic/OpenAI/xAI API keys are 'api' ──
     const limits = await import('./provider-usage-limits');
     assert.equal(limits.accountBilling('anthropic', 'api_key'), 'api');
@@ -187,6 +203,18 @@ async function main(): Promise<void> {
     assert.deepEqual(removed, before, 'override removed: totals return to built-in pricing');
     assert.deepEqual(removed, await fresh(), 'override removed: cached totals match a fresh read');
     assert.equal(removed.spend.claude_key.total_usd, 1.024, 'unrelated account totals unchanged');
+
+    const mixed = [legacy56, sonnet56].map((item) => row({ ...item, accountId: 'default', totalTokens: 222 }));
+    const original = mixed.map((item) => JSON.stringify(item) + '\n').join('');
+    fs.writeFileSync(logPath, original);
+    const repaired = await fresh();
+    assert.equal(repaired.today.default, 1038);
+    assert.equal(repaired.lifetime.default, 1038);
+    getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-6': { input: 1 } } } } as any);
+    assert.equal((await snapshot()).month.default, 2670 + 346);
+    getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-6': null } } } as any);
+    assert.deepEqual(await snapshot(), repaired);
+    assert.equal(fs.readFileSync(logPath, 'utf8'), original);
 
     // ── 5c. [Astra race] One immutable pricing snapshot prices a whole multi-chunk scan ──
     // Two identical repriceable Opus 5.5 rows, one per 64 KiB chunk. The override flips

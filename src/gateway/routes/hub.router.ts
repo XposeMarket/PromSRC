@@ -17,7 +17,7 @@ import { getConfig } from '../../config/config.js';
 import { scanModelUsageEvents } from '../../providers/model-usage.js';
 import { readHubUsageAnalytics } from '../hub-usage-analytics.js';
 import { listBackgroundStatuses } from '../tasks/task-runner.js';
-import { estimateModelUsageCost, resolveModelPricing } from '../../providers/model-pricing.js';
+import { getPricingSnapshot, resolveModelPricing, usageRowCostBreakdown, type ModelPricingSnapshot } from '../../providers/model-pricing.js';
 import { readToolAudit } from '../hub-tool-audit';
 import { readAllToolObservationsAsync } from '../tool-observations';
 import { readHubGoals } from './hub-goals';
@@ -306,28 +306,6 @@ function normalizeCostMicros(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
-function modelUsageCost(event: any) {
-  const estimated = estimateModelUsageCost({
-    provider: event?.provider,
-    model: event?.model,
-    inputTokens: event?.inputTokens,
-    outputTokens: event?.outputTokens,
-    reasoningTokens: event?.reasoningTokens,
-    cacheReadTokens: event?.cacheReadTokens,
-    cacheWriteTokens: event?.cacheWriteTokens,
-  });
-  return {
-    inputCostMicros: normalizeCostMicros(event?.inputCostMicros ?? estimated.inputCostMicros),
-    outputCostMicros: normalizeCostMicros(event?.outputCostMicros ?? estimated.outputCostMicros),
-    reasoningCostMicros: normalizeCostMicros(event?.reasoningCostMicros ?? estimated.reasoningCostMicros),
-    cacheReadCostMicros: normalizeCostMicros(event?.cacheReadCostMicros ?? estimated.cacheReadCostMicros),
-    cacheWriteCostMicros: normalizeCostMicros(event?.cacheWriteCostMicros ?? estimated.cacheWriteCostMicros),
-    totalCostMicros: normalizeCostMicros(event?.totalCostMicros ?? estimated.totalCostMicros),
-    pricingSource: event?.pricingSource || estimated.pricingSource,
-    pricingVersion: event?.pricingVersion || estimated.pricingVersion,
-  };
-}
-
 function formatUsdFromMicros(value: unknown): string {
   const micros = normalizeCostMicros(value);
   const usd = micros / 1_000_000;
@@ -351,8 +329,8 @@ function primaryPricingContext(): { provider: string; model: string } {
 type ContextCostTotals = { inputCostMicros: number; inputishTokens: number };
 
 /** Adds one model event's input-side cost and tokens (streamed; no event is kept). */
-function addContextCost(totals: ContextCostTotals, event: any): void {
-  const cost = modelUsageCost(event);
+function addContextCost(totals: ContextCostTotals, event: any, pricing: ModelPricingSnapshot): void {
+  const cost = usageRowCostBreakdown(event, pricing);
   const tokens = Math.max(
     0,
     Number(event?.estimatedProviderInputTokens || 0)
@@ -679,10 +657,11 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
     const window = rangeWindow(range, Number.isFinite(earliest) ? [new Date(earliest).toISOString()] : []);
     const inRangeObservations = observations.filter(obs => Number(obs.createdAt) >= window.sinceMs && Number(obs.createdAt) < window.untilMs);
     // Streamed (the ledger is ~220k rows): only the input-side cost totals for the window are kept.
+    const pricing = getPricingSnapshot();
     const contextCost: ContextCostTotals = { inputCostMicros: 0, inputishTokens: 0 };
     await scanModelUsageEvents((e) => {
       const t = Date.parse(e.timestamp || '');
-      if (Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs) addContextCost(contextCost, e);
+      if (Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs) addContextCost(contextCost, e, pricing);
     });
     const contextMicrosPerToken = contextMicrosPerTokenFromTotals(contextCost);
 
@@ -876,6 +855,7 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
     let reasoningCostMicros = 0;
     let cacheCostMicros = 0;
     let totalCostMicros = 0;
+    const pricing = getPricingSnapshot();
 
     await scanModelUsageEvents((e) => {
       const eventAt = Date.parse(e.timestamp || '');
@@ -884,7 +864,7 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
       if ((!isAll && eventAt < pre.sinceMs) || eventAt >= pre.untilMs) return;
       inRangeCount += 1;
       const eventTotalTokens = Number(e.totalTokens || 0);
-      const cost = modelUsageCost(e);
+      const cost = usageRowCostBreakdown(e, pricing);
       const eventCacheCostMicros = cost.cacheReadCostMicros + cost.cacheWriteCostMicros;
       const key = localDateKey(e.timestamp);
       if (!key) return;
