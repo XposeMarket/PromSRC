@@ -185,6 +185,55 @@ async function main() {
     await run();
     assert.equal(requests.at(-1).messages.at(-1).role, 'user');
 
+    const pause = (reason = 'max_tokens', type = 'available') => [
+      event('message_delta', { delta: { stop_reason: reason, stop_details: { resumption: { type, token: 'opaque' } } }, usage: { output_tokens: 2000 } }),
+      event('message_stop'),
+    ];
+    const prefix = '{"path":"game.c","text":"';
+    const part = (index: number, partial_json: string, replayed = false) => event('content_block_delta', {
+      index, replayed, delta: { type: 'input_json_delta', partial_json },
+    });
+    const first = requests.length;
+    nextResponse = () => requests.length === first + 1
+      ? stream([...text, { ...call[0], index: 1 }, part(1, prefix), event('content_block_stop', { index: 1, incomplete: true }), ...pause()])
+      : stream([call[0], part(0, prefix, true), part(0, 'fixed"}'), call[2], ...finish('tool_use')]);
+    let visible = '';
+    const events: any[] = [];
+    const resumed = await adapter.chat(messages, 'claude-opus-5-5', {
+      tools, max_tokens: 2000, onToken: t => { visible += t; }, onModelEvent: e => events.push(e),
+    });
+    assert.match(lastHeaders.get('anthropic-beta') || '', /resumption-2026-10-08/);
+    const original = requests[first];
+    assert.deepEqual(original.resumption, { type: 'enabled' });
+    assert.deepEqual(requests[first + 1], { ...original, resumption: { type: 'enabled', token: 'opaque' },
+      messages: [...original.messages, { role: 'assistant', content: [{ type: 'text', text: visible }] }] });
+    assert.equal(resumed.message.content, visible);
+    assert.equal(resumed.message.tool_calls?.length, 1);
+    assert.deepEqual(JSON.parse(resumed.message.tool_calls![0].function.arguments), { path: 'game.c', text: 'fixed' });
+    assert.equal(events.filter(e => e.type === 'tool_call_start').length, 1);
+    assert.equal(events.map(e => e.argumentsDelta).join(''), prefix + 'fixed"}');
+    assert.equal(resumed.usage?.outputTokens, 6096);
+    assert.ok(!JSON.stringify(resumed).includes('opaque'));
+    visible = '';
+    nextResponse = () => requests.at(-1).resumption.token
+      ? stream([text[0], { ...text[1], replayed: true }, event('content_block_delta', { delta: { type: 'text_delta', text: '!' } }), text[2], ...finish('end_turn')])
+      : stream([text[0], text[1], { ...text[2], incomplete: true }, ...pause('server_timeout')]);
+    const reply = await adapter.chat(messages, 'claude-opus-5-6', { onToken: t => { visible += t; } });
+    assert.equal(visible, reply.message.content);
+    assert.deepEqual(requests.at(-1).messages, requests.at(-2).messages);
+    nextResponse = () => stream(pause('pause_turn'));
+    const capped = await run();
+    assert.equal(capped.anthropicResumes, 3);
+    assert.equal(capped.stopReason, 'incomplete_stream');
+    nextResponse = () => requests.at(-1).resumption.token ? new Response('expired', { status: 400 }) : stream(pause());
+    assert.equal((await run()).stopReason, 'max_tokens');
+    nextResponse = () => stream(pause('refusal', 'available_on_other_model'));
+    assert.equal((await run()).anthropicResumes, undefined);
+    nextResponse = () => stream(finish('max_tokens'));
+    const noToken = await run();
+    const retry = new ModelResponseRecovery().inspect(noToken.message, noToken.stopReason);
+    assert.ok(retry.action === 'retry' && retry.prompt.includes('2-4 large parts'));
+    assert.equal(noToken.anthropicResumes, undefined);
     // Dropped streams cannot dispatch even a completed tool from a partial batch.
     nextResponse = () => stream(call);
     const dropped = await run();

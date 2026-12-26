@@ -115,6 +115,7 @@ export class OllamaClient {
       onModelEvent?: (event: ModelStreamEvent) => void;
       onWorkerStage?: (stage: string, fields?: Record<string, number | string | boolean>) => void;
       cacheWorkload?: string;
+      anthropicBudget?: { remaining: number };
       turnUserOrdinal?: number;
       persistentDeadlineAt?: number;
       workerPriority?: 'interactive' | 'background';
@@ -140,6 +141,7 @@ export class OllamaClient {
       abortSignal: options?.abortSignal,
       omitIntradayNotes: options?.omitIntradayNotes,
       cacheWorkload: options?.cacheWorkload,
+      anthropicResumesRemaining: options?.anthropicBudget?.remaining,
       turnUserOrdinal: options?.turnUserOrdinal,
       persistentDeadlineAt: options?.persistentDeadlineAt,
     });
@@ -165,6 +167,7 @@ export class OllamaClient {
         speed: options?.speed,
         omitIntradayNotes: options?.omitIntradayNotes,
         cacheWorkload: options?.cacheWorkload,
+        anthropicResumesRemaining: options?.anthropicBudget?.remaining,
         turnUserOrdinal: options?.turnUserOrdinal,
         persistentDeadlineAt: options?.persistentDeadlineAt,
       },
@@ -272,6 +275,7 @@ export class OllamaClient {
       abortSignal?: AbortSignal;
       /** Per-call provider override — used by switch_model tool for turn-scoped routing. Does NOT mutate global config. */
       provider?: LLMProvider;
+      anthropicBudget?: { remaining: number };
       turnUserOrdinal?: number;
       persistentDeadlineAt?: number;
       /** Strip [TODAY_NOTES] from system prompt — set when switch_model is active to reduce context bloat. */
@@ -306,6 +310,7 @@ export class OllamaClient {
         ? { ...message, providerReplay: replay } : message;
     });
     const result = await this.callProviderChatRaw(activeProvider, providerMessages, model, { ...options, cacheWorkload });
+    if (options?.anthropicBudget && result.anthropicResumes) options.anthropicBudget.remaining -= result.anthropicResumes;
     if (result.message.providerReplay) {
       toolRoundReplay.set(result.message, result.message.providerReplay);
       delete result.message.providerReplay;

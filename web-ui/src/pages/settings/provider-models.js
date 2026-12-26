@@ -192,6 +192,8 @@ export async function loadModelSettings() {
       }
 
       if (pc.anthropic) {
+        const resume = document.getElementById('settings-anthropic-resume');
+        if (resume) resume.checked = pc.anthropic.resumable_messages !== false;
         const chk = document.getElementById('settings-anthropic-extended-thinking');
         if (chk) {
           chk.checked = !!pc.anthropic.extended_thinking;
@@ -401,6 +403,7 @@ export function buildProviderPayload(providerOverride) {
     model: anthropicModel,
     extended_thinking: anthropicExtThinking,
     thinking_budget: anthropicBudget,
+    resumable_messages: document.getElementById('settings-anthropic-resume')?.checked !== false,
     speed: document.getElementById('settings-anthropic-speed')?.value === 'fast' ? 'fast' : 'standard',
   };
   if (anthropicEffort && validEffort('anthropic', anthropicModel, anthropicEffort)) providers.anthropic.reasoning_effort = anthropicEffort;
