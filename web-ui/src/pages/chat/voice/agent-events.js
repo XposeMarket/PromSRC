@@ -1,5 +1,5 @@
 // Realtime voice agent events and tool calls.
-import { commitSpeech, observeSpeech, submitSpeech } from '../../../voice/chat-work.js';
+import { answerLookup, commitSpeech, observeSpeech, submitSpeech } from '../../../voice/chat-work.js';
 import { desktopVoiceParticipantLabel } from '../../../voice/desktop-voice-state.js';
 import { api } from '../../../api.js';
 import { showToast } from '../../../utils.js';
@@ -14,6 +14,7 @@ import {
 } from '../stream/live-trace.js';
 import { appendCodexBridgeRealtimeSpeech } from './realtime-speech.js';
 import { clearDesktopVoiceOrbToolActive, markDesktopVoiceOrbToolActive, showDesktopVoiceStatus } from './orb.js';
+import { getRealtimeWakeGate } from './realtime-control.js';
 import { activateDesktopVoiceParticipant, desktopVoiceRoom } from './room.js';
 import { cleanVoiceSpeechText } from './speech-output.js';
 import {
@@ -308,6 +309,15 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
     return;
   }
 
+  if (name === 'voice_lookup') {
+    const conn = voiceAgentRealtimeConnection;
+    return answerLookup({ conn, sessionId, callId,
+      current: () => conn === voiceAgentRealtimeConnection && !voiceAgentRealtimeQuiet.active && !getRealtimeWakeGate()?.active && !desktopVoiceRoom.enabled && window.activeChatSessionId === sessionId && !window.__promExternalAgent?.fieldForSend?.(sessionId),
+      request: body => api('/api/voice-agent/realtime-tool', { method: 'POST', body, timeoutMs: 50000 }),
+      output: result => sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify(result), { createResponse: false }),
+      render: text => finalizeRealtimeAgentChatTurn(sessionId, 'ai', text, { verifiedDisplay: true }),
+    });
+  }
   if (name === 'send_to_prometheus_chat') {
     const conn = voiceAgentRealtimeConnection;
     submitSpeech({ conn, sessionId, intent: args.intent, progress: desktopMilestone,

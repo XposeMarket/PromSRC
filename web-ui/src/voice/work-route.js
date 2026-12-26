@@ -1,3 +1,4 @@
+import { voiceRouting } from './chat-work.js';
 const endpoint = '/api/voice/work-route';
 
 // The same editor is mounted in both Settings pages and both call surfaces.
@@ -53,6 +54,15 @@ export async function mountSpokenModel(host, request, sessionId) {
     select.disabled = !state.canChange;
     select.onchange = () => refresh(select);
   }
+  const routing = document.createElement('label');
+  routing.innerHTML = 'Codex routing · next call on this device<select data-routing><option value="chat">Chat-first</option><option value="smart">Smart · quick reads</option><option value="conversation">Conversation only</option></select>';
+  const choice = routing.querySelector('select');
+  choice.value = voiceRouting();
+  choice.onchange = () => {
+    try { localStorage.setItem('pm.codex.routing', choice.value); }
+    catch { choice.value = voiceRouting(); status.textContent = 'Device storage unavailable.'; }
+  };
+  host.prepend(routing);
   refresh();
   if (sessionId && !route) {
     request(`/api/sessions/${encodeURIComponent(sessionId)}/model-route`).then(data => {

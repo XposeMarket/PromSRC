@@ -18879,16 +18879,14 @@ body.pm-mobile-active.pm-chat-voice-active.pm-chat-voice-docked .pm-body.pm-chat
     transparent calc(var(--pm-voice-top-fade) - 12px),
     #000 calc(var(--pm-voice-top-fade) + 18px),
     #000 calc(100% - var(--pm-voice-orb-clear) - 26px),
-    rgba(0,0,0,.35) calc(100% - var(--pm-voice-orb-clear) + 34px),
-    transparent calc(100% - var(--pm-voice-orb-clear) + 96px),
+    transparent calc(100% - var(--pm-voice-orb-clear)),
     transparent 100%) !important;
   mask-image: linear-gradient(to bottom,
     transparent 0,
     transparent calc(var(--pm-voice-top-fade) - 12px),
     #000 calc(var(--pm-voice-top-fade) + 18px),
     #000 calc(100% - var(--pm-voice-orb-clear) - 26px),
-    rgba(0,0,0,.35) calc(100% - var(--pm-voice-orb-clear) + 34px),
-    transparent calc(100% - var(--pm-voice-orb-clear) + 96px),
+    transparent calc(100% - var(--pm-voice-orb-clear)),
     transparent 100%) !important;
 }
 

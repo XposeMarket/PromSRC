@@ -1,5 +1,5 @@
 // Realtime voice agent session: connect, context, transcript and handoff.
-import { bridgeItem, clearMilestones, voicePolicy } from '../../../voice/chat-work.js';
+import { bridgeItem, clearMilestones, stopVerifiedSpeech, voicePolicy, voiceRouting } from '../../../voice/chat-work.js';
 import { voiceInput } from '../../../voice/voice-input.js';
 import { getStoredVoiceSetting, normalizeDesktopVoiceMode, desktopVoiceParticipantLabel } from '../../../voice/desktop-voice-state.js';
 import { showToast } from '../../../utils.js';
@@ -16,7 +16,7 @@ import { normalizeRealtimeVoice, realtimeVoiceSelection } from './provider-contr
 import {
   realtimeVoiceActiveResponseId, realtimeVoicePlaybackActive, setRealtimeVoiceActiveResponseId, setRealtimeVoicePlaybackActive,
 } from './realtime-speech.js';
-import { desktopVoiceOrbActiveToolCalls, setDesktopVoiceOrbToolActiveUntil } from './orb.js';
+import { desktopVoiceOrbActiveToolCalls, setDesktopVoiceOrbToolActiveUntil, showDesktopVoiceStatus } from './orb.js';
 import {
   desktopVoiceRoom, desktopVoiceRoomContextForSession, desktopVoiceSettings, desktopVoiceTargetForBootstrap,
   isDesktopVoiceRoomSession,
@@ -572,6 +572,7 @@ export function setRealtimeAgentWakePhrase(phrase) {
 
 export function activateRealtimeAgentQuietMode() {
   if (voiceAgentRealtimeConnection?.voicePolicy) {
+    stopVerifiedSpeech(voiceAgentRealtimeConnection);
     clearMilestones(voiceAgentRealtimeConnection);
     voiceAgentRealtimeConnection.spokenTurn = null;
     if (voiceAgentRealtimeConnection.voiceWork) voiceAgentRealtimeConnection.voiceWork.muted = true;
@@ -703,6 +704,7 @@ export async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
           : undefined,
         deviceTime: desktopVoiceDeviceTimeContext(),
         contextOnly: useCodexOauthBridge,
+        voiceRouting: voiceRouting(),
         voiceTarget: options.voiceTarget || desktopVoiceTargetForBootstrap(),
         voiceRoom: options.voiceRoom || desktopVoiceRoomContextForSession(sid) || undefined,
       }),
@@ -852,6 +854,8 @@ export async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
 
     voiceAgentRealtimeConnection = {
       voicePolicy: voicePolicy(bootstrap),
+      managedVoice: !!bootstrap.routing,
+      readbackUnavailable: message => showDesktopVoiceStatus('Voice', message),
       pc,
       dc,
       audio,
@@ -885,6 +889,7 @@ export async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
 }
 
 export function stopVoiceAgentRealtimeSession() {
+  stopVerifiedSpeech(voiceAgentRealtimeConnection);
   const conn = voiceAgentRealtimeConnection;
   stopCodexBridgeRealtimeEventPoll();
   voiceAgentRealtimeConnection = null;
@@ -1132,9 +1137,9 @@ export function updateRealtimeAgentChatTurn(sessionId, role, text, options = {})
   return turn;
 }
 
-export function finalizeRealtimeAgentChatTurn(sessionId, role, text) {
+export function finalizeRealtimeAgentChatTurn(sessionId, role, text, { verifiedDisplay = false } = {}) {
   const sid = String(sessionId || window.activeChatSessionId || '').trim();
-  const content = cleanVoiceSpeechText(text);
+  const content = verifiedDisplay ? text : cleanVoiceSpeechText(text);
   const key = role === 'user' ? 'desktopUserTurn' : 'desktopAssistantTurn';
   if (!content) {
     const sess = getChatSessionById(sid);
@@ -1219,7 +1224,7 @@ function normalizeCodexBridgeRealtimeTranscript(notification = {}) {
 
 function shouldApplyCodexBridgeTranscriptFallback(event = {}) {
   if (!event?.__prometheusCodexBridge) return true;
-  if (event?.__prometheusCodexToolCall) return true;
+  if (event?.__prometheusCodexToolCall || event?.managedInput) return true;
   const type = String(event?.type || '');
   if (type === 'handoff_request') return true;
   const user = type.startsWith('conversation.item.input_audio_transcription');
