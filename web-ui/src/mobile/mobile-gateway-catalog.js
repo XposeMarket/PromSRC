@@ -367,7 +367,7 @@ function _migrateGatewayReferences(oldIds, nextGateway) {
   if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) {
     for (const [sessionId, binding] of Object.entries(bindings)) {
       if (!binding || typeof binding !== 'object' || !oldIds.has(String(binding.gatewayId || ''))) continue;
-      bindings[sessionId] = { ...binding, gatewayId: nextId, origin: nextOrigin || normalizeGatewayOrigin(binding.origin) };
+      bindings[sessionId] = { ...binding, previousGatewayId: binding.gatewayId, gatewayId: nextId, origin: nextOrigin || normalizeGatewayOrigin(binding.origin) };
       bindingsChanged = true;
     }
   }
@@ -509,6 +509,7 @@ export function bindMobileSessionTarget(sessionId, gatewayId, { path = '', start
   const gateway = getGateway(gid);
   all[sid] = {
     gatewayId: gid,
+    ...(existing?.previousGatewayId ? { previousGatewayId: existing.previousGatewayId } : {}),
     // Keep the origin alongside the immutable id so a refreshed catalog can
     // recover an already-open chat even when the gateway id was regenerated.
     origin: normalizeGatewayOrigin(gateway?.origin || existing?.origin || ''),
@@ -980,27 +981,37 @@ async function _readGatewayCatalog(entry, state = 'active', limit = 50) {
   }
 }
 
-export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, state = 'active' } = {}) {
+export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active' } = {}) {
   // Re-probe on every session page request. This intentionally makes the
   // aggregate view fail closed instead of relying on a stale 30-second list
   // cache or an old "online" dot.
   const selected = await _loadOnlineSelectedGatewayEntries();
   const pages = await Promise.all(selected.map(async (entry) => {
+    // A newly online computer starts at zero, even on a later aggregate page.
+    // null means exhausted: keep its existing rows and refresh run status only.
+    const cursor = offsets ? (offsets.has(entry.gatewayId) ? offsets.get(entry.gatewayId) : 0) : offset;
     const activeSessionIdsPromise = _loadGatewayActiveSessionIds(entry);
+    if (cursor === null) {
+      const runs = await activeSessionIdsPromise;
+      return { gateway: entry, sessions: [], activeSessionIds: runs.known ? runs.ids : null, nextOffset: null };
+    }
     try {
-      const params = new URLSearchParams({ state, limit: String(limit), offset: String(offset) });
+      const params = new URLSearchParams({ state, limit: String(limit), offset: String(cursor) });
       let result;
       try {
         result = await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`);
       } catch (catalogError) {
-        const legacyParams = new URLSearchParams({ scope: 'all', includeAutomated: '1', state, limit: String(limit), offset: String(offset) });
+        const legacyParams = new URLSearchParams({ scope: 'all', includeAutomated: '1', state, limit: String(limit), offset: String(cursor) });
         result = await gatewayFetchJson(entry, `/api/sessions?${legacyParams.toString()}`);
       }
       const activeRunStatus = await activeSessionIdsPromise;
-      const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+      const sessions = Array.isArray(result) ? result : result?.sessions;
+      if (!Array.isArray(sessions)) throw new Error('Invalid session page');
+      const next = cursor + sessions.length;
+      const more = result.hasMore ?? (Number.isFinite(result.total) ? next < result.total : sessions.length >= limit);
       return {
-        ...result,
-        gateway: entry,
+        gateway: entry, offset: cursor, total: result.total ?? next,
+        nextOffset: sessions.length && more ? next : null,
         activeSessionIds: activeRunStatus.known ? activeRunStatus.ids : null,
         sessions: sessions.map((session) => ({
           ...session,
@@ -1013,13 +1024,18 @@ export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, sta
         })),
       };
     } catch (error) {
-      return { gateway: entry, sessions: [], total: 0, error: String(error?.message || error || 'Gateway unavailable') };
+      return { gateway: entry, sessions: [], nextOffset: cursor, error: String(error?.message || error || 'Gateway unavailable') };
     }
   }));
   const sessions = pages.flatMap((page) => page.sessions || []).sort((a, b) => Number(b.lastMessageAt || b.lastActiveAt || 0) - Number(a.lastMessageAt || a.lastActiveAt || 0));
-  return { scope: 'all-gateways', sessions, total: sessions.length, offset, hasMore: false, gateways: pages };
+  return {
+    scope: 'all-gateways', sessions, offset, gateways: pages,
+    offsets: new Map(pages.map(page => [page.gateway.gatewayId, page.nextOffset])),
+    hasMore: pages.some(page => page.nextOffset !== null),
+    total: pages.reduce((sum, page) => sum + (page.total || 0), 0),
+  };
 }
-loadMobileGatewaySessionPage.loadPage = loadMobileGatewaySessionPage;
+loadMobileGatewaySessionGroups.loadPage = loadMobileGatewaySessionPage;
 
 export async function loadMobileGatewaySessionGroups(options = {}) {
   if (!isMobileGatewayCatalogEnabled()) return null;

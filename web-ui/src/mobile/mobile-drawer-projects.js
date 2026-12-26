@@ -1,0 +1,36 @@
+import { targetNamespacedId } from './mobile-gateway-catalog.js';
+
+// Join by raw id only within one gateway. The drawer and every action it opens
+// use scoped ids, including children which weren't on the latest chat page.
+export function projectView(snapshot, page, gatewayId, pinned) {
+  const groups = new Map(snapshot.map(p => [String(p.id), { ...p, sessions: [] }]));
+  const members = new Map();
+  const live = new Map();
+  for (const p of snapshot) {
+    for (const row of p.sessions || []) {
+      if (row?.id && !members.has(row.id)) members.set(row.id, { owner: String(p.id), row });
+    }
+  }
+  for (const s of [...(pinned || []), ...page.sessions]) {
+    if ((s.gatewayId || '') !== gatewayId) continue;
+    const id = s.targetSessionId || s.id;
+    live.set(id, s);
+    if (!s.projectId || page.projectsResolved?.has(gatewayId)) continue;
+    const owner = String(s.projectId);
+    if (!groups.has(owner)) groups.set(owner, { id: owner, name: s.projectName || 'Project', sessions: [] });
+    members.set(id, { owner, row: members.get(id)?.row || { id } });
+  }
+  const runs = page.projectRuns?.get(gatewayId);
+  for (const [id, { owner, row }] of members) {
+    const current = live.get(id);
+    const child = { ...row, ...current, id: targetNamespacedId(gatewayId, id) || id, targetSessionId: id, gatewayId };
+    if (runs instanceof Set) {
+      child.activeRunKnown = true;
+      child.activeRun = runs.has(id) || current?.activeRun === true && page.sessions.includes(current);
+    }
+    groups.get(owner).sessions.push(child);
+  }
+  return [...groups.values()].map(project => ({
+    ...project, gatewayId, id: targetNamespacedId(gatewayId, project.id) || project.id,
+  }));
+}

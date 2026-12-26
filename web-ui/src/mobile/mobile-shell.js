@@ -13,14 +13,15 @@ const loadShareModule = () => shareModulePromise ||= import('../share-file-cache
 import { bindMobileThemePicker } from './mobile-theme-picker.js';
 let drawerMorphModule;
 const loadDrawerMorph = () => drawerMorphModule ||= import('./mobile-drawer-search-morph.js').catch(error => { drawerMorphModule = null; throw error; });
+import { projectView } from './mobile-drawer-projects.js';
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
-import { mobileGatewayFetch, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
+import { mobileGatewayFetch, loadMobilePinnedSessions, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
 import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } from '../chat/project-folder-field.js';
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
-  gatewayDisplayName, getGatewayFilter, getActiveGatewayId,
+  gatewayDisplayName, getGatewayFilter, filterGatewayEntries,
   setGatewayFilter,
   loadGatewayCatalog,
   gatewayStatusLabel,
@@ -46,58 +47,25 @@ const PM_PINNED_PROJECTS_KEY = 'pm_mobile_pinned_projects';
 let _pinnedSessionMigrationPromise = null;
 let _drawerPinnedSessions = null;
 let _drawerProjects = [];
-let _projectSnapshot = [];
+const _projectSnapshots = new Map();
 let _projectScope = '';
-function _projectGateway() {
-  return String(window.__pmMobileActiveGatewayId || (isMobileGatewayCatalogEnabled() && getActiveGatewayId()) || '');
-}
 function _currentProjectScope() {
-  const gateway = _projectGateway();
-  return gateway ? `gateway:${gateway}` : `origin:${window.__pmMobileActiveGatewayOrigin || location.origin}`;
+  if (!isMobileGatewayCatalogEnabled()) return `origin:${window.__pmMobileActiveGatewayOrigin || location.origin}`;
+  return JSON.stringify(filterGatewayEntries().map(entry => [entry.gatewayId, entry.origin]));
 }
 function _clearDrawerProjects() {
-  _projectSnapshot = [];
+  ++_drawerSearchSeq;
+  clearTimeout(_drawerSearchTimer);
+  _projectSnapshots.clear();
   _drawerProjects = [];
+  _drawerPinnedSessions = null;
   _projectScope = '';
-  _drawerEl?.querySelector('#pm-drawer-project-list')?.replaceChildren();
+  for (const id of ['#pm-drawer-project-list', '#pm-drawer-pinned-list', '#pm-mobile-session-list', '#pm-mobile-search-list']) {
+    _drawerEl?.querySelector(id)?.replaceChildren();
+  }
 }
 window.addEventListener('pm-device-revoked', _clearDrawerProjects);
 
-// Join by raw id only inside this project's gateway. Until a fresh project
-// list arrives, a catalog row can introduce a new project or a moved chat.
-// Never write synthetic groups or transient run state into the snapshot.
-function _projectView(snapshot, page, gatewayId, pinned) {
-  const groups = new Map(snapshot.map(p => [String(p.id), { ...p, sessions: [] }]));
-  const members = new Map();
-  const live = new Map();
-  for (const p of snapshot) {
-    for (const row of p.sessions || []) {
-      if (row?.id && !members.has(row.id)) members.set(row.id, { owner: String(p.id), row });
-    }
-  }
-  for (const s of [...(pinned || []), ...page.sessions]) {
-    if (s.gatewayId && s.gatewayId !== gatewayId) continue;
-    const id = s.targetSessionId || s.id;
-    live.set(id, s);
-    if (!s.projectId || page.projectsResolved) continue;
-    const owner = String(s.projectId);
-    if (!groups.has(owner)) groups.set(owner, { id: owner, name: s.projectName || 'Project', sessions: [] });
-    members.set(id, { owner, row: members.get(id)?.row || { id } });
-  }
-  const runs = page.projectRuns?.get(gatewayId);
-  for (const [id, { owner, row }] of members) {
-    const current = live.get(id);
-    const child = { ...row, ...current, id };
-    if (runs instanceof Set) {
-      child.activeRunKnown = true;
-      child.activeRun = runs.has(id) || current?.activeRun === true && page.sessions.includes(current);
-    }
-    if (gatewayId) child.drawerId = targetNamespacedId(gatewayId, id);
-    groups.get(owner).sessions.push(child);
-  }
-  return [...groups.values()];
-}
-let _drawerDefaultModel = null;
 const _drawerExpandedProjectIds = new Set();
 
 function _getPinnedSessionIds() {
@@ -143,7 +111,7 @@ async function _toggleProjectPin(project) {
   _setLocalProjectPinned(id, nextPinned);
   project.pinnedAt = nextPinned ? Date.now() : null;
   try {
-    const result = await mobileGatewayFetch('/api/projects/' + encodeURIComponent(id), {
+    const result = await _projectRequest(id, {
       method: 'PATCH',
       body: JSON.stringify({ pinned: nextPinned }),
     });
@@ -158,9 +126,9 @@ async function _toggleProjectPin(project) {
   }
 }
 
-async function _loadDrawerProjects() {
+async function _loadDrawerProjects(request = mobileGatewayFetch) {
   try {
-    const data = await mobileGatewayFetch('/api/projects');
+    const data = await request('/api/projects');
     const rows = Array.isArray(data) ? data : data?.projects;
     if (!Array.isArray(rows) || rows.some(p => !p?.id || (p.sessions != null && !Array.isArray(p.sessions)))) return null;
     return rows;
@@ -220,7 +188,7 @@ async function _migrateLegacyPinnedSessionsToServer() {
   _pinnedSessionMigrationPromise = (async () => {
     const ids = _getPinnedSessionIds();
     if (ids.length) {
-      const results = await Promise.allSettled(ids.map((id) => mobileGatewayFetch('/api/sessions/' + encodeURIComponent(id), {
+      const results = await Promise.allSettled(ids.map((id) => _mobileSessionRequest(id, '', {
         method: 'PATCH',
         body: JSON.stringify({ pinned: true }),
       })));
@@ -244,19 +212,34 @@ function _syncPinnedCacheFromSessions(sessions) {
   _savePinnedSessionIds(Array.from(ids));
 }
 
-function _mobileSessionRequest(sessionId, suffix = '', options = {}) {
-  const id = String(sessionId || '').trim();
-  if (!id) throw new Error('Session id required.');
+// Resolve the row's own computer on every request, including after a sheet
+// has been open for a while. Never substitute the foreground chat's target.
+function _drawerRequest(gatewayId) {
+  if (!gatewayId) return mobileGatewayFetch;
+  return async (path, options) => {
+    const target = getGateway(gatewayId);
+    if (!target) throw new Error('This chat’s gateway is unavailable. Reconnect it before trying again.');
+    if (target.execution?.enabled !== true) {
+      throw new Error('Remote execution is not enabled for this gateway target. Refresh the gateway connection and try again.');
+    }
+    return gatewayFetchJson(target, path, options);
+  };
+}
+
+function _drawerTarget(id) {
   const parsed = parseTargetNamespacedId(id);
-  const target = parsed ? getGateway(parsed.gatewayId) : null;
-  const gatewaySessionId = parsed?.targetId || id;
-  const path = `/api/sessions/${encodeURIComponent(gatewaySessionId)}${suffix}`;
-  if (!parsed) return mobileGatewayFetch(path, options);
-  if (!target) throw new Error('This chat’s gateway is unavailable. Reconnect it before trying again.');
-  if (target.execution?.enabled !== true) {
-    throw new Error('Remote execution is not enabled for this gateway target. Refresh the gateway connection and try again.');
-  }
-  return gatewayFetchJson(target, path, options);
+  return { id: parsed?.targetId || id, request: _drawerRequest(parsed?.gatewayId) };
+}
+
+function _mobileSessionRequest(sessionId, suffix = '', options = {}) {
+  const { id, request } = _drawerTarget(String(sessionId || '').trim());
+  if (!id) throw new Error('Session id required.');
+  return request(`/api/sessions/${encodeURIComponent(id)}${suffix}`, options);
+}
+
+function _projectRequest(projectId, options, suffix = '') {
+  const { id, request } = _drawerTarget(projectId);
+  return request(`/api/projects/${encodeURIComponent(id)}${suffix}`, options);
 }
 
 export function isMobileChatPinned(sessionId) {
@@ -741,7 +724,7 @@ const _drawerSessionPaging = {
 };
 
 function _newDrawerPageState() {
-  return { sessions: [], total: 0, offset: 0, hasMore: false, lastPageSize: 0, loading: false, initialized: false, pending: null, loadedAt: 0 };
+  return { sessions: [], total: 0, offset: 0, hasMore: false, loading: false, initialized: false, pending: null, loadedAt: 0 };
 }
 
 function _drawerPageStateFor() {
@@ -786,12 +769,12 @@ function _currentDrawerSessionScope() {
 }
 
 function _isDrawerSideChatSession(session) {
-  const id = String(session?.id || '').trim();
+  const id = String(session?.targetSessionId || session?.id || '').trim();
   return /^side_/i.test(id) || session?.sideChat === true || !!String(session?.parentSessionId || '').trim();
 }
 
 function _isDrawerBackgroundAgentSession(session) {
-  const id = String(session?.id || '').trim();
+  const id = String(session?.targetSessionId || session?.id || '').trim();
   const kind = String(
     session?.kind
       || session?.executionMode
@@ -821,12 +804,10 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
   const offset = reset ? 0 : (state.initialized ? state.offset : 0);
   state.pending = (async () => {
     try {
-      const loader = typeof loadSessions?.loadPage === 'function'
-        ? loadSessions.loadPage
-        : null;
+      const loader = loadSessions?.loadPage;
       let page;
-      if (loader) {
-        page = await loader({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
+      if (typeof loader === 'function') {
+        page = await loader({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, offsets: reset ? undefined : state.offsets, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
       } else if (typeof loadSessions === 'function') {
         const data = await loadSessions({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
         const list = Array.isArray(data?.sessions)
@@ -838,9 +819,17 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
       }
 
       if (state !== _drawerPageStateFor()) return state;
-      state.projectsResolved = false;
-      state.projectRuns = new Map((page?.gateways || []).map(g => [g.gateway?.gatewayId, g.activeSessionIds]));
-      if (page?.activeSessionIds instanceof Set) state.projectRuns.set(_projectGateway(), page.activeSessionIds);
+      state.projectsResolved ??= new Set();
+      state.projectRuns = new Map(page?.gateways?.map(g => [g.gateway.gatewayId, g.activeSessionIds]) || [['', page?.activeSessionIds]]);
+      state.offsets = page?.offsets;
+      if (page?.gateways) {
+        const visible = s => state.projectRuns.has(s.gatewayId);
+        state.sessions = state.sessions.filter(visible);
+        _drawerPinnedSessions = _drawerPinnedSessions?.filter(visible) || null;
+        for (const id of _projectSnapshots.keys()) {
+          if (!state.projectRuns.has(id)) { _projectSnapshots.delete(id); state.projectsResolved.delete(id); }
+        }
+      }
       const incoming = _hydrateDrawerSessionStates(
         (Array.isArray(page?.sessions) ? page.sessions : [])
           .filter((session) => !_isDrawerHiddenRuntimeSession(session)),
@@ -855,12 +844,10 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
         merged.push(session);
       }
       state.sessions = merged;
-      state.lastPageSize = incoming.length;
+      const received = page?.sessions?.length || 0;
       state.total = Math.max(merged.length, Math.floor(Number(page?.total || merged.length) || merged.length));
-      state.offset = Math.max(0, Math.floor(Number(page?.offset || offset) || offset)) + incoming.length;
-      state.hasMore = page?.hasMore === true
-        || state.offset < state.total
-        || incoming.length >= PM_DRAWER_SESSION_PAGE_SIZE;
+      state.offset = offset + received;
+      state.hasMore = page?.hasMore === true || (!page?.offsets && (state.offset < state.total || received >= PM_DRAWER_SESSION_PAGE_SIZE));
       state.initialized = true;
       state.loadedAt = Date.now();
     } catch (err) {
@@ -1542,7 +1529,8 @@ function _drawerForegroundLiveEventAt(sessionIds = []) {
 function _drawerSessionStateView(session) {
   const id = String(session?.id || '').trim();
   const cached = id ? (_readDrawerSessionStateCache()[id] || {}) : {};
-  const sessionIds = [id, session?.targetSessionId];
+  const sessionIds = !session?.gatewayId || session.gatewayId === window.__pmMobileActiveGatewayId
+    ? [id, session?.targetSessionId] : [id];
   const localRun = _readDrawerLocalActiveRun(sessionIds);
   const localRunFresh = _drawerSessionStateIsFresh(localRun);
   const cachedRunFresh = _drawerSessionStateIsFresh(cached);
@@ -1723,7 +1711,7 @@ function _renderDrawerGatewayFilterPanel() {
       const currentSelected = new Set(current.mode === 'all' ? currentEntries.map((entry) => entry.gatewayId) : current.gatewayIds);
       if (id === 'all') {
         setGatewayFilter(currentEntries.map((entry) => entry.gatewayId));
-      } else if (current.mode === 'all') {
+      } else if (current.mode === 'all' || (currentEntries.length === 2 && !currentSelected.has(id))) {
         setGatewayFilter([id]);
       } else if (currentSelected.has(id)) {
         currentSelected.delete(id);
@@ -1732,8 +1720,6 @@ function _renderDrawerGatewayFilterPanel() {
         currentSelected.add(id);
         setGatewayFilter([...currentSelected]);
       }
-      _clearDrawerKeepDepth();
-      invalidateMobileDrawerSessions('gateway-filter');
     });
   });
 }
@@ -1748,6 +1734,12 @@ function _mountDrawerGatewayFilterPanel() {
   } catch {}
   _drawerGatewayFilterCleanup = onGatewayCatalogChanged((detail) => {
     const type = String(detail?.type || '');
+    if (['filter_changed', 'gateway_upserted', 'gateway_forgotten'].includes(type) && _projectScope !== _currentProjectScope()) {
+      _clearDrawerProjects();
+      _resetDrawerPageState();
+      _clearDrawerKeepDepth();
+      if (_isDrawerOpen() && _drawerCallbacks) _renderDrawerSessions(_drawerCallbacks).catch(() => {});
+    }
     if (type === 'status_changed') {
       // Every successful probe re-persists the gateway (fresh lastContactAt)
       // and emits status_changed even when nothing changed. Session loads and
@@ -1759,10 +1751,13 @@ function _mountDrawerGatewayFilterPanel() {
       const prevStatus = _drawerKnownGatewayStatus.get(gatewayId);
       _drawerKnownGatewayStatus.set(gatewayId, nextStatus);
       const statusFlipped = prevStatus !== undefined && prevStatus !== nextStatus;
+      if (!statusFlipped) return;
+      // Search has its own results and debounce; a page reset alone leaves stale hits tappable.
+      if (_drawerSearch && _isDrawerOpen() && _drawerCallbacks) _renderDrawerSearchState(_drawerCallbacks);
       // Session visibility itself is refreshed by the in-flight loader. Do
       // not recursively start another probe while that loader is running.
       const pageState = _drawerPageStateFor();
-      if (statusFlipped && !_drawerGatewayStatusProbeInFlight && !_drawerRefreshing && !_drawerRenderInFlight && !pageState.loading) {
+      if (!_drawerGatewayStatusProbeInFlight && !_drawerRefreshing && !_drawerRenderInFlight && !pageState.loading) {
         _resetDrawerPageState();
         if (_drawerEl?.classList?.contains('open') && !_drawerSearch) {
           refreshMobileDrawerSessions({ force: true }).catch(() => {});
@@ -2099,9 +2094,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       _renderDrawerSearchState({ onOpenSession, loadSessions, searchSessions, onNewChat });
       return;
     }
-    // The selected gateway's session page is the only request needed to show
-    // chats. Model settings, projects, pin migration and the pinned-page probe
-    // may target a different (possibly offline) last-active gateway.
+    // Paint chats before waiting on optional project lists or older pins.
     if (!_drawerPageStateFor().initialized) {
       await _loadDrawerSessionPage({ loadSessions });
       const depthKey = _drawerSessionView === 'settled' ? 'settled' : 'all';
@@ -2141,26 +2134,21 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
 
     // Enrich the already-visible list as each optional request completes.
     // A late response from an old drawer render must not overwrite the new one.
-    mobileGatewayFetch('/api/settings/provider').then((settings) => {
-      if (!isCurrent()) return;
-      const llm = settings?.llm || {};
-      const provider = String(llm.provider || '').trim();
-      _drawerDefaultModel = { provider, model: String(llm.providers?.[provider]?.model || '').trim() };
-      renderContent();
-    }).catch((err) => console.warn('[mobile drawer] Could not load the default model logo', err));
-    const requestedPage = _drawerPageStateFor();
-    _loadDrawerProjects().then((projects) => {
-      if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor()) return;
-      _projectSnapshot = projects;
-      requestedPage.projectsResolved = true;
-      renderContent();
-    }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
     if (_drawerSessionView !== 'settled') {
+      const requestedPage = _drawerPageStateFor();
+      for (const gatewayId of requestedPage.projectRuns?.keys() || []) {
+        _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
+          if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor() || !requestedPage.projectRuns.has(gatewayId)) return;
+          _projectSnapshots.set(gatewayId, projects);
+          requestedPage.projectsResolved.add(gatewayId);
+          renderContent();
+        }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
+      }
       _migrateLegacyPinnedSessionsToServer()
-        .then(() => loadMobileGatewayPinnedSessions({ state: 'active' }))
+        .then(() => requestedPage.projectRuns?.has('') ? loadMobilePinnedSessions() : loadMobileGatewayPinnedSessions({ state: 'active' }))
         .then((remotePinned) => {
-          if (!isCurrent() || !Array.isArray(remotePinned)) return;
-          _drawerPinnedSessions = _hydrateDrawerSessionStates(remotePinned);
+          if (!isCurrent() || requestedPage !== _drawerPageStateFor() || !Array.isArray(remotePinned)) return;
+          _drawerPinnedSessions = _hydrateDrawerSessionStates(remotePinned.filter(s => requestedPage.projectRuns?.has(s.gatewayId || '')));
           _syncPinnedCacheFromSessions(_drawerPinnedSessions);
           renderContent();
         })
@@ -2183,7 +2171,7 @@ function _activeDrawerSessionId() {
     return sid && sid !== 'mobile_default' ? sid : '';
   };
   const liveSid = normalize(window.__pmChat?.activeSessionId);
-  if (liveSid) return targetNamespacedId(window.__pmMobileActiveGatewayId, liveSid) || liveSid;
+  if (liveSid) return isMobileGatewayCatalogEnabled() ? targetNamespacedId(window.__pmMobileActiveGatewayId, liveSid) || liveSid : liveSid;
   const hash = String(window.location?.hash || '');
   const match = hash.match(/^#mobile\/chat\/([^/?#]+)/);
   if (match) {
@@ -2206,24 +2194,15 @@ function _sessionPageHtml(pageState, emptyText) {
   if (!sessions.length && pageState?.error) return '<div class="pm-session-empty">Could not load sessions.</div>';
   // Filter out pinned sessions — they appear in the dedicated pinned section above
   const projectSessionIds = new Set(_drawerProjects.flatMap((project) => (project.sessions || []).map((session) => String(session?.id || ''))));
-  const gatewayId = _projectGateway();
-  // Gateway-catalog rows carry a namespaced id (gw_<gateway>::<id>); the raw id
-  // lives in targetSessionId. A catalog row's projectId only counts when the
-  // drawer shows that project (projects load from the active gateway only), so a
-  // project chat on another gateway stays visible under Sessions.
-  const inProject = (session) => (!session?.gatewayId || session.gatewayId === gatewayId)
-    && (projectSessionIds.has(String(session?.targetSessionId || session?.id || ''))
-      || (_drawerSessionView === 'settled' && (session?.projectId || session?.source === 'project')));
+  const inProject = (session) => projectSessionIds.has(String(session?.id || ''))
+    || (_drawerSessionView === 'settled' && (session?.projectId || session?.source === 'project'));
 
   const visibleSessions = sessions.filter((session) => !_isDrawerHiddenRuntimeSession(session) && isSessionVisibleForHarnessFilter(session));
   const unpinned = _drawerSessionView === 'settled'
     ? visibleSessions.filter((session) => !inProject(session))
     : visibleSessions.filter((session) => !_isPinned(session?.id) && !inProject(session));
   if (_isDrawerPriorityMode()) return _prioritySessionPageHtml({ ...pageState, sessions: unpinned });
-  // Some gateway versions omit total/hasMore even when they return a full
-  // page. Keep the explicit Load more affordance visible in that case; one
-  // final click simply confirms there is no additional page.
-  const showLoadMore = pageState?.hasMore === true || Number(pageState?.lastPageSize || 0) >= PM_DRAWER_SESSION_PAGE_SIZE;
+  const showLoadMore = pageState?.hasMore === true;
   if (!unpinned.length && !showLoadMore && !pageState?.loading) {
     return `<div class="pm-session-empty">${emptyText}</div>` + harnessFilterButtonHtml() + (_drawerSessionView === 'settled'
       ? '<button class="pm-session-load-more pm-settled-back" type="button" data-active-session-view>Back to chats</button>'
@@ -2496,9 +2475,7 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
       const sessionChannel = btn.getAttribute('data-session-channel') || '';
       _patchDrawerSessionState(sessionId, { mobileUnread: false });
       closeDrawer();
-      const target = btn.classList.contains('pm-project-chat-row') && btn.closest('[data-project-id]')
-        ? targetNamespacedId(_projectGateway(), sessionId) || sessionId : sessionId;
-      if (typeof onOpenSession === 'function') onOpenSession(target, sessionChannel);
+      if (typeof onOpenSession === 'function') onOpenSession(sessionId, sessionChannel);
     };
     // A native switch overlay can turn the end of an iOS scroll into a click.
     // Keep rows native so WebKit suppresses activation after a drag, and only
@@ -2512,13 +2489,14 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
 
 async function _loadNextDrawerSessionPage({ loadSessions, onOpenSession, searchSessions, onNewChat } = {}) {
   const pageState = _drawerPageStateFor();
-  const showLoadMore = pageState.hasMore === true || Number(pageState.lastPageSize || 0) >= PM_DRAWER_SESSION_PAGE_SIZE;
-  if (pageState.loading || !showLoadMore) return;
+  if (pageState.loading || !pageState.hasMore) return;
   _raiseDrawerKeepDepth(_drawerSessionView, (pageState.sessions?.length || 0) + PM_DRAWER_SESSION_PAGE_SIZE);
+  const previousGateways = pageState.projectRuns;
   _renderVisibleDrawerSessionPage();
   await _loadDrawerSessionPage({ loadSessions });
-  // A refresh may have swapped the page state mid-fetch; rebuild to the new depth.
-  if (_drawerPageStateFor() !== pageState && _drawerCallbacks) {
+  // A returning computer needs its older pins and projects, not just this page's summaries.
+  const joined = [...(pageState.projectRuns?.keys() || [])].some(id => !previousGateways?.has(id));
+  if ((_drawerPageStateFor() !== pageState || joined) && _drawerCallbacks) {
     await _renderDrawerSessions(_drawerCallbacks);
     return;
   }
@@ -2664,9 +2642,14 @@ function _renderDrawerProjects() {
   const projectsEl = _drawerEl?.querySelector('#pm-drawer-project-list');
   if (!projectsEl) return;
   if (_drawerSessionView === 'settled') { projectsEl.innerHTML = ''; return; }
-  _drawerProjects = _projectScope === _currentProjectScope()
-    ? _projectView(_projectSnapshot, _drawerPageStateFor(), _projectGateway(), _drawerPinnedSessions) : [];
+  const page = _drawerPageStateFor();
+  const gateways = _projectScope === _currentProjectScope() ? [...(page.projectRuns?.keys() || [])] : [];
+  _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions));
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
+  if (gateways.length > 1) {
+    const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
+    for (const project of projects) project.gatewayLabel = labels.get(project.gatewayId);
+  }
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
   const harness = harnessProjectsHtml({
@@ -2771,6 +2754,7 @@ function _drawerRowMeta(status, time) {
 function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
+  const computer = project.gatewayLabel ? ` · ${escapeHtml(project.gatewayLabel)}` : '';
   const isOpen = _drawerExpandedProjectIds.has(id);
   const isPinned = _isProjectPinned(project);
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
@@ -2783,7 +2767,7 @@ function _projectButtonHtml(project) {
   }
   return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}">
     <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}${computer}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
     </div>
     ${_projectSessionRows(project)}
   </div>`;
@@ -2864,6 +2848,7 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
   _closeSessionSheetImmediate({ keepLift: true });
   const isProject = itemType === 'project';
   const project = isProject ? _drawerProjects.find((item) => String(item?.id || '') === String(sessionId)) : null;
+  if (isProject) sessionTitle = project?.name || 'Project';
   const pinned = isProject ? _isProjectPinned(project) : _isPinned(sessionId);
   const cachedSession = isProject ? null : _findCachedDrawerSession(sessionId);
   const settled = isProject ? project?.settled === true || Number(project?.settledAt || 0) > 0 : _drawerSessionView === 'settled' || cachedSession?.settled === true || Number(cachedSession?.settledAt || 0) > 0;
@@ -2907,13 +2892,13 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
           '<span class="pm-sess-action-icon pm-i">' + renameIconSvg + '</span>' +
           '<span class="pm-msheet-row-label">Rename</span>' +
         '</button>' +
-        '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="unread">' +
+        (isProject ? '' : '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="unread">' +
           '<span class="pm-sess-action-icon pm-i pm-sess-unread-icon">' + unreadIconSvg + '</span>' +
           '<span class="pm-msheet-row-label">Mark as unread</span>' +
-        '</button>' +
+        '</button>') +
         '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="settle">' +
           '<span class="pm-sess-action-icon pm-i">' + settleIconSvg + '</span>' +
-          '<span class="pm-msheet-row-label">' + (settled ? 'Unsettle chat' : 'Settle chat') + '</span>' +
+          '<span class="pm-msheet-row-label">' + (settled ? 'Unsettle ' : 'Settle ') + itemLabel.toLowerCase() + '</span>' +
         '</button>' +
         (isProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="project-settings">' + projectIcon + '<span class="pm-msheet-row-label">Instructions & folder\u2026</span></button>' : '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="move-project">' + projectIcon + '<span class="pm-msheet-row-label">Move to project\u2026</span></button>') +
         (owningProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="remove-project">' + projectIcon + '<span class="pm-msheet-row-label">Remove from project</span></button>' : '') +
@@ -3001,7 +2986,7 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
     };
     var run = function(confirmPinned) {
       return itemType === 'project'
-        ? mobileGatewayFetch('/api/projects/' + encodeURIComponent(sessionId), { method: 'PATCH', body: JSON.stringify({ settled: !settled }) })
+        ? _projectRequest(sessionId, { method: 'PATCH', body: JSON.stringify({ settled: !settled }) })
         : _mobileSessionRequest(sessionId, settled ? '/unsettle' : '/settle', {
           method: 'POST',
           body: JSON.stringify(settled ? {} : { confirmPinned: confirmPinned === true }),
@@ -3055,7 +3040,8 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
     pmHaptic(10);
     removeProjBtn.disabled = true;
     try {
-      await detachMobileSessionFromProject(owningProject.id, sessionId);
+      const target = _drawerTarget(owningProject.id);
+      await detachMobileSessionFromProject(target.id, _drawerTarget(sessionId).id, target.request);
       close();
       if (_drawerEl && _drawerCallbacks) {
         _resetDrawerPageState();
@@ -3166,7 +3152,7 @@ function _openSessionRenameSheet(sessionId, currentTitle, callbacks, itemType = 
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving\u2026'; }
     try {
       await (itemType === 'project'
-        ? mobileGatewayFetch('/api/projects/' + encodeURIComponent(sessionId), { method: 'PATCH', body: JSON.stringify({ name: newTitle }) })
+        ? _projectRequest(sessionId, { method: 'PATCH', body: JSON.stringify({ name: newTitle }) })
         : _mobileSessionRequest(sessionId, '', { method: 'PATCH', body: JSON.stringify({ title: newTitle }) }));
       pmHaptic(10);
       close();
@@ -3227,7 +3213,8 @@ function _openProjectSettingsSheet(project) {
   scrim.addEventListener('click', close);
   sheet.querySelector('.pm-msheet-close').addEventListener('click', close);
   sheet.querySelector('[data-settings-cancel]').addEventListener('click', close);
-  wireProjectFolderField(sheet);
+  const target = _drawerTarget(project.id);
+  wireProjectFolderField(sheet, target.request);
   var form = sheet.querySelector('form');
   var errorEl = sheet.querySelector('.pm-move-new-project-error');
   form.addEventListener('submit', async function(event) {
@@ -3236,10 +3223,10 @@ function _openProjectSettingsSheet(project) {
     save.disabled = true;
     errorEl.hidden = true;
     try {
-      await updateMobileProject(project.id, {
+      await updateMobileProject(target.id, {
         instructions: String(sheet.querySelector('#pm-project-instructions').value || ''),
         workspacePath: readProjectFolder(sheet) || '',
-      });
+      }, target.request);
       close();
       if (_drawerEl && _drawerCallbacks) {
         _resetDrawerPageState();
@@ -3257,7 +3244,10 @@ function _openProjectSettingsSheet(project) {
 // Project picker for "Move to project…". Reuses the session action sheet markup.
 async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
-  var projects = await _loadDrawerProjects();
+  const target = _drawerTarget(sessionId);
+  const scope = _currentProjectScope();
+  const projects = await _loadDrawerProjects(target.request);
+  if (scope !== _currentProjectScope()) return;
   if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 
   var scrim = document.createElement('div');
@@ -3309,13 +3299,13 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
     if (title) title.textContent = 'New project';
     var body = sheet.querySelector('#pm-sess-sheet-body');
     mountMoveNewProjectForm(body, {
-      prefix: 'pm-move',
+      prefix: 'pm-move', request: target.request,
       onCancel: function() { _openProjectPickerSheet(sessionId, sessionTitle); },
       create: async function(input) {
-        var created = await createMobileProject(input.name, input.workspacePath);
+        var created = await createMobileProject(input.name, input.workspacePath, target.request);
         var project = (created && created.project) || created;
         if (!project || !project.id) throw new Error('Prometheus did not return the new project.');
-        await attachMobileSessionToProject(project.id, sessionId);
+        await attachMobileSessionToProject(project.id, target.id, target.request);
         close();
         refreshAfterMove();
       },
@@ -3327,13 +3317,9 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
       pmHaptic(10);
       btn.disabled = true;
       try {
-        await attachMobileSessionToProject(btn.getAttribute('data-project-id'), sessionId);
+        await attachMobileSessionToProject(btn.getAttribute('data-project-id'), target.id, target.request);
         close();
-        if (_drawerEl && _drawerCallbacks) {
-          _resetDrawerPageState();
-          _renderDrawerSessions(_drawerCallbacks).catch(function() {});
-        }
-        try { if (window.pmToast) window.pmToast('Chat moved to project', 'success'); } catch(e) {}
+        refreshAfterMove();
       } catch (err) {
         btn.disabled = false;
         try { if (window.pmToast) window.pmToast((err && err.message) || 'Could not move chat', 'error'); } catch(e) {}
@@ -3411,41 +3397,37 @@ function _openSessionDeleteConfirmSheet(sessionId, sessionTitle, callbacks, item
     if (lbl) lbl.textContent = 'Deleting\u2026';
     try {
       var deleteResult = await (itemType === 'project'
-         ? mobileGatewayFetch('/api/projects/' + encodeURIComponent(sessionId) + (deleteChatsToo ? '?deleteSessions=true' : ''), { method: 'DELETE' })
+         ? _projectRequest(sessionId, { method: 'DELETE' }, deleteChatsToo ? '?deleteSessions=true' : '')
          : _mobileSessionRequest(sessionId, sheet.querySelector('#pm-delete-references-too')?.checked ? '?deleteReferences=true' : '', { method: 'DELETE' }));
       if (deleteResult && deleteResult.references === 'partial') {
         try { if (window.pmToast) window.pmToast(deleteResult.warning || 'Chat deleted, but some references could not be removed. Check Memory → References.', 'warning'); } catch(e) {}
       }
       pmHaptic(14);
-      // Remove from pin list
-      _savePinnedSessionIds(_getPinnedSessionIds().filter(function(id) { return id !== sessionId; }));
-      if (itemType !== 'project') _forgetDrawerSessionState(sessionId);
-      // Clear any localStorage keys containing this session id
-      try {
-        var keysToRemove = [];
-        for (var i = 0; i < localStorage.length; i++) {
-          var k = localStorage.key(i);
-          if (k && k.indexOf(sessionId) !== -1) keysToRemove.push(k);
-        }
-        keysToRemove.forEach(function(k) { localStorage.removeItem(k); });
-        // Chat tab must not reopen a chat that no longer exists.
-        var tabRoute = String(localStorage.getItem('pm_mobile_chat_tab_route') || '');
-        var tabRouteDecoded = tabRoute;
-        try { tabRouteDecoded = decodeURIComponent(tabRoute); } catch(e2) {}
-        if (tabRoute && (tabRoute.indexOf(sessionId) !== -1 || tabRouteDecoded.indexOf(sessionId) !== -1)) localStorage.removeItem('pm_mobile_chat_tab_route');
-      } catch(e) {}
+      if (isProjectDelete) {
+        _setLocalProjectPinned(sessionId, false);
+        _drawerExpandedProjectIds.delete(sessionId);
+      } else {
+        _setLocalPinned(sessionId, false);
+        _forgetDrawerSessionState(sessionId);
+        try {
+          const keys = Object.keys(localStorage).filter(key => key.includes(sessionId));
+          for (const key of keys) localStorage.removeItem(key);
+          const route = decodeURIComponent(localStorage.getItem('pm_mobile_chat_tab_route') || '');
+          if (route === sessionId) localStorage.removeItem('pm_mobile_chat_tab_route');
+        } catch {}
+        window.dispatchEvent(new CustomEvent('pm-session-deleted', { detail: { sessionId } }));
+      }
       close();
       if (_drawerEl && _drawerCallbacks) {
         _resetDrawerPageState();
         _renderDrawerSessions(_drawerCallbacks).catch(function() {});
       }
-      try { window.dispatchEvent(new CustomEvent('pm-session-deleted', { detail: { sessionId: sessionId } })); } catch(e) {}
-      try { if (window.pmToast) window.pmToast('Chat deleted', 'success'); } catch(e) {}
+      window.pmToast?.(isProjectDelete ? 'Project deleted' : 'Chat deleted', 'success');
     } catch(err) {
-      try { if (window.pmToast) window.pmToast((err && err.message) || 'Could not delete chat', 'error'); } catch(e) {}
+      window.pmToast?.(err?.message || (isProjectDelete ? 'Could not delete project' : 'Could not delete chat'), 'error');
       confirmBtn.disabled = false;
       var lbl2 = confirmBtn.querySelector('.pm-msheet-row-label');
-      if (lbl2) lbl2.textContent = 'Delete permanently';
+      if (lbl2) lbl2.textContent = isProjectDelete ? (deleteChatsToo ? 'Delete project and chats' : 'Delete project') : 'Delete permanently';
     }
   });
 }
