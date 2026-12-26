@@ -606,36 +606,46 @@ export function clampInt(value: any, min: number, max: number, fallback: number)
 export const OCR_CHILD_SCRIPT = `
 (async () => {
   const imagePath = process.argv[1];
+  // The child runs as [eval] in ocr-cache, outside the package tree.
+  const mod = await import(process.argv[2] || 'tesseract.js');
+  const createWorker = mod?.createWorker || mod?.default?.createWorker;
+  if (typeof createWorker !== 'function') {
+    return { ok: false, stage: 'module_api', error: 'createWorker unavailable' };
+  }
+  let worker;
+  let result;
   try {
-    // The parent passes tesseract.js's resolved entry as a file URL: this
-    // child runs as [eval] with cwd=ocr-cache, where a bare specifier cannot
-    // resolve the package.
-    const mod = await import(process.argv[2] || 'tesseract.js');
-    const createWorker = mod?.createWorker || mod?.default?.createWorker;
-    if (typeof createWorker !== 'function') {
-      process.stdout.write(JSON.stringify({ ok: false, stage: 'module_api', error: 'createWorker unavailable' }));
-      return;
-    }
-    const worker = await createWorker('eng');
-    if (worker && typeof worker.loadLanguage === 'function' && typeof worker.initialize === 'function') {
-      await worker.loadLanguage('eng');
-      await worker.initialize('eng');
-    }
-    const out = await worker.recognize(imagePath);
-    if (worker && typeof worker.terminate === 'function') {
-      await worker.terminate();
-    }
+    // v5 loads and initializes the language in createWorker. Some startup
+    // failures only reach errorHandler, leaving the returned promise pending.
+    worker = await new Promise((resolve, reject) => {
+      createWorker('eng', undefined, { errorHandler: reject }).then(resolve, reject);
+    });
+    const options = process.argv[3] ? { rectangle: JSON.parse(process.argv[3]) } : {};
+    const out = await worker.recognize(imagePath, options, {
+      text: true, blocks: false, hocr: false, tsv: false,
+    });
     const text = String(out?.data?.text || '')
       .replace(/\\r/g, '')
       .replace(/[ \\t]+\\n/g, '\\n')
       .replace(/\\n{3,}/g, '\\n\\n')
       .trim();
     const confidence = Number(out?.data?.confidence || 0) || 0;
-    process.stdout.write(JSON.stringify({ ok: true, stage: 'recognize', text, confidence }));
+    result = { ok: true, stage: 'recognize', text, confidence };
   } catch (error) {
-    process.stdout.write(JSON.stringify({ ok: false, stage: 'worker_or_recognition', error: String(error?.stack || error?.message || error) }));
+    result = { ok: false, stage: 'worker_or_recognition', error: String(error?.message || error) };
+  } finally {
+    try {
+      await worker?.terminate();
+    } catch (error) {
+      if (result?.ok) result = { ok: false, stage: 'terminate', error: String(error?.message || error) };
+      else console.error('OCR worker cleanup failed:', error);
+    }
   }
-})().catch((error) => process.stdout.write(JSON.stringify({ ok: false, stage: 'child_top_level', error: String(error?.stack || error?.message || error) })));
+  return result;
+})().catch(error => ({ ok: false, stage: 'child_top_level', error: String(error?.message || error) }))
+  // A failed startup can leave a thread alive without returning a worker to
+  // terminate. Flush the single JSON response before exiting this one-shot child.
+  .then(result => process.stdout.write(JSON.stringify(result), () => process.exit(0)));
 `;
 
 
