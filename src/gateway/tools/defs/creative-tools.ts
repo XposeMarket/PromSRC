@@ -22,6 +22,8 @@ export function getCreativeToolDefs(): any[] {
             reason: { type: 'string' },
             initialIntent: { type: 'string' },
             limit: { type: 'number' },
+            offset: { type: 'number', description: 'list_library_packs: resume at nextOffset; null means done.' },
+            includeElements: { type: 'boolean', description: 'list_library_packs: include elements and presets, up to 5 packs.' },
             name: { type: 'string' },
             title: { type: 'string' },
             description: { type: 'string' },
@@ -2785,6 +2787,8 @@ export function getCreativeToolDefs(): any[] {
           type: 'object',
           required: [],
           properties: {
+            limit: { type: 'number', description: 'Page size, default 10, maximum 50 or 5 with elements.' },
+            offset: { type: 'number', description: 'Resume at nextOffset. Enabled IDs describe this page.' },
             includeElements: { type: 'boolean', description: 'Include full custom element and animation preset payloads. Defaults false for a compact catalog.' },
           },
           additionalProperties: false,
