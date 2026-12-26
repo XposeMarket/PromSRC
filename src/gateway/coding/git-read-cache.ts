@@ -174,7 +174,12 @@ export function findGitRootByWalk(startDir: string): string | null {
     visited.push(key);
     let marker = false;
     try { marker = fs.existsSync(path.join(current, '.git')); } catch { marker = false; }
-    if (marker) { found = current; break; }
+    if (marker) {
+      // Match git rev-parse even when a workspace has an alias (e.g. /var on
+      // macOS). Resolve only a discovered root, never every directory or hit.
+      try { found = fs.realpathSync.native(current); } catch { found = current; }
+      break;
+    }
     const parent = path.dirname(current);
     if (parent === current) { found = null; break; }
     current = parent;
