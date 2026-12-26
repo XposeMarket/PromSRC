@@ -36,8 +36,8 @@ export const MAX_NETWORK_INTERCEPT_ENTRIES = 500;
 export function redactSnapshotCredentials(text: string): string {
   return text
     .replace(/\b(?:GOCSPX-|gh[pousr]_|github_pat_|sk-(?:proj-|live-|test-)?|AKIA|AIza)[\w-]{8,}/g, '[redacted]')
-    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key|password)\b["']?\s*[:=]\s*["']?|bearer[ \t]+)[^\s"'&<>]+/gi, '$1[redacted]')
-    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key)\s+|copy(?: to clipboard)?[:\s]+)[A-Za-z0-9_.~+/=-]{20,}/gi, '$1[redacted]');
+    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key|password)\b["']?[ \t]*[:=][ \t]*["']?|bearer[ \t]+)[^\s"'&<>]+/gi, '$1[redacted]')
+    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key)[ \t]+|copy(?: to clipboard| secret)?[: \t]+)[A-Za-z0-9_.~+/=-]{20,}/gi, '$1[redacted]');
 }
 
 export function boundedBrowserSnapshot(value: unknown): string {

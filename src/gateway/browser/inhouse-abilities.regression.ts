@@ -116,6 +116,13 @@ async function main() {
   assert.match(rendered.text, /@3 \[button\] Next photo/);
   assert.equal(rendered.elements[0].name, row.name, 'dispatch still verifies the original target');
   assert.doesNotMatch(boundedBrowserSnapshot(`client_secret=synthetic123\nCopy ${secret}`), /synthetic/);
+  assert.doesNotMatch(boundedBrowserSnapshot(`Copy secret: ${'abcdef01'.repeat(5)}`), /abcdef01/);
+  const firstRow = '[@1] button "Sign in"';
+  const lastSnapshot = boundedBrowserSnapshot(`URL: https://example.test/login?password=\n\n${firstRow}\n[@2] textbox "User" [INPUT]`);
+  sessions.set('pw-empty-password', { lastSnapshot } as any);
+  try {
+    assert.equal(browserSessions.getPlaywrightRefLabel('pw-empty-password', 1), 'button "Sign in"', 'an empty credential cannot consume the next row');
+  } finally { sessions.delete('pw-empty-password'); }
   const props = session.function.parameters.properties;
   assert.ok(props.action.enum.includes('viewport'));
   for (const key of ['width', 'height', 'zoom']) assert.equal(props[key].type, 'number');
