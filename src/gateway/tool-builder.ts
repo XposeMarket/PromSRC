@@ -1872,6 +1872,7 @@ export function normalizeScheduleJobAction(raw: any): ScheduleJobAction | null {
 export function summarizeCronJob(job: any): Record<string, any> {
   return {
     id: String(job?.id || ''),
+    ...(job?.kind === 'script' ? { project_id: job.project_id ?? null } : {}),
     name: String(job?.name || ''),
     type: String(job?.type || 'recurring'),
     status: String(job?.status || 'scheduled'),
