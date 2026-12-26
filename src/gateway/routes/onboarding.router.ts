@@ -7,7 +7,7 @@ import {
   markTutorialShown, markTutorialComplete,
   markMigrationComplete,
   markModelConnected, markModelSkipped, dismissOnboarding,
-  startMeet, completeMeet, markMemorySeeded,
+  startMeet, completeMeet, markMemorySeeded, markMemorySkipped,
   replayTutorial, LOCAL_ONBOARDING_USER, FirstStartContext,
 } from '../onboarding/onboarding-store';
 import { redoOnboarding } from '../onboarding/redo-onboarding';
@@ -135,6 +135,7 @@ router.post('/api/onboarding/model-skipped', (req, res) => {
 
 router.post('/api/onboarding/meet/start', (req, res) => {
   const userId = onboardingUser(res); if (!userId) return;
+  if (req.body?.userId !== userId) { res.status(409).json({ error: 'Setup user changed' }); return; }
   const sessionId = `onboarding_${userId}_${Date.now()}`;
   startMeet(userId, sessionId);
   res.json({ ...statusPayload(userId, req), sessionId });
@@ -142,12 +143,30 @@ router.post('/api/onboarding/meet/start', (req, res) => {
 
 router.post('/api/onboarding/meet/complete', (req, res) => {
   const userId = onboardingUser(res); if (!userId) return;
-  completeMeet(userId);
+  const record = getRecord(userId, ctx(req));
+  if (req.body?.userId !== userId || req.body.sessionId !== record.meetAndGreet.sessionId) {
+    res.status(409).json({ error: 'Introduction changed' }); return;
+  }
+  completeMeet(userId, req.body.skipped === true);
   res.json(statusPayload(userId, req));
 });
 
 router.post('/api/onboarding/memory-seed', (req, res) => {
   const userId = onboardingUser(res); if (!userId) return;
+  const dryRun = req.query?.dryRun === 'true' || req.body?.dryRun === true;
+  if (!dryRun) {
+    const record = getRecord(userId, ctx(req));
+    if (req.body?.userId !== userId || req.body.sessionId !== record.meetAndGreet.sessionId || nextStep(record) !== 'memory_confirm') {
+      res.status(409).json({ error: 'Setup changed. Reload to resume.' }); return;
+    }
+    if (!Array.isArray(req.body.approvedPaths)) {
+      res.status(400).json({ error: 'Choose files or explicitly skip' }); return;
+    }
+    if (!req.body.approvedPaths.length) {
+      markMemorySkipped(userId);
+      res.json({ ...statusPayload(userId, req), written: [], skipped: true }); return;
+    }
+  }
   const profile: OnboardingProfile = {
     name:                String(req.body?.profile?.name || '').trim() || undefined,
     workingOn:           String(req.body?.profile?.workingOn || '').trim() || undefined,
@@ -158,15 +177,18 @@ router.post('/api/onboarding/memory-seed', (req, res) => {
     toolsAndAccounts:    String(req.body?.profile?.toolsAndAccounts || '').trim() || undefined,
   };
   const plans = planSeed(profile);
-  const dryRun = req.query?.dryRun === 'true' || req.body?.dryRun === true;
   if (dryRun) {
     res.json({ dryRun: true, plans });
     return;
   }
-  const approved: string[] = Array.isArray(req.body?.approvedPaths)
-    ? req.body.approvedPaths.map((s: any) => String(s))
-    : plans.filter(p => p.changed).map(p => p.path);
+  const approved = [...new Set<string>(req.body.approvedPaths)];
+  if (!approved.every(file => plans.some(p => p.path === file && p.changed))) {
+    res.status(409).json({ error: 'Preview changed. Review the files again.' }); return;
+  }
   const written = applySeed(plans, approved);
+  if (!written.length || written.length !== approved.length) {
+    res.status(409).json({ error: 'Not all files were saved' }); return;
+  }
   markMemorySeeded(userId);
   res.json({ ...statusPayload(userId, req), written });
 });
