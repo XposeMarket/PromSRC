@@ -780,8 +780,8 @@ export async function handleChatUntraced(
       return [];
     }
     const activeCategories = categoryOverride
-      ? [...categoryOverride].map(String).sort()
-      : [...getActivatedToolCategories(sessionId)].map(String).sort();
+      ? [...categoryOverride].map(String)
+      : [...getActivatedToolCategories(sessionId)].map(String);
     const cacheKey = `${categoryOverride ? 'override' : 'session'}:${activeCategories.join(',')}:nativeWorkspace:${allowNativeWorkspaceTools ? '1' : '0'}`;
     const cacheHit = builtToolSurfaceCache.has(cacheKey);
     const surfaceStartedAt = Date.now();
