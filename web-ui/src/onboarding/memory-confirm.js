@@ -71,10 +71,9 @@ export function showMemoryConfirm(profile, opts = {}) {
     function renderPlans() {
       const changedPlans = plans.filter(p => p.changed);
       if (!changedPlans.length) {
-        plansEl.innerHTML = `<div style="font-size:13px;color:var(--muted,#666);font-style:italic">Nothing to save — looks like you skipped everything. That's fine, we can always come back to this.</div>`;
-        statusEl.textContent = 'Nothing to save.';
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Continue';
+        plansEl.textContent = 'There are no new changes to save.';
+        statusEl.textContent = 'No changes.';
+        saveBtn.textContent = 'Continue without saving';
         saveBtn.disabled = false;
         return;
       }
@@ -135,56 +134,54 @@ export function showMemoryConfirm(profile, opts = {}) {
       }
     }
 
-    saveBtn.addEventListener('click', async () => {
+    async function finish(approvedPaths) {
       if (devTest) { dismiss(); resolve('dev_test_no_write'); return; }
-      const changedPlans = plans.filter(p => p.changed);
-      // Even an empty selection needs a saved completion receipt.
-
-      const approvedPaths = [];
-      changedPlans.forEach((p, i) => {
-        const cb = plansEl.querySelector(`[data-plan-idx="${i}"]`);
-        if (cb && cb.checked) approvedPaths.push(p.path);
-      });
-
-      saveBtn.disabled = true;
-      saveBtn.textContent = 'Saving…';
+      const saving = approvedPaths.length > 0;
+      const label = saveBtn.textContent;
+      const disabled = saveBtn.disabled;
+      saveBtn.disabled = skipBtn.disabled = true;
+      if (saving) saveBtn.textContent = 'Saving…';
       try {
         const r = await fetch('/api/onboarding/memory-seed', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: profile || {}, approvedPaths }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: opts.userId, sessionId: opts.sessionId, approvedPaths, ...(saving ? { profile } : {}) }),
         });
-        if (!r.ok) throw new Error('save failed: ' + r.status);
+        if (!r.ok) throw new Error('Could not confirm your choice.');
+        const receipt = await r.json();
+        const confirmed = saving
+          ? Array.isArray(receipt.written) && receipt.written.length === approvedPaths.length && approvedPaths.every(path => receipt.written.includes(path))
+          : receipt.skipped === true;
+        if (!confirmed || receipt.userId !== opts.userId) throw new Error('Incomplete receipt.');
         dismiss();
-        resolve('saved');
-      } catch (e) {
-        console.warn('[onboarding] memory-seed save failed:', e);
+        resolve(saving ? 'saved' : 'skipped');
+      } catch {
         errorEl.style.display = 'block';
-        errorEl.textContent = 'Save failed. ' + (e?.message || 'Try again.');
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Save selected';
+        errorEl.textContent = 'Could not confirm your choice. Try again, or reload to review what remains.';
+        saveBtn.disabled = disabled;
+        skipBtn.disabled = false;
+        saveBtn.textContent = label;
       }
-    });
+    }
 
-    skipBtn.addEventListener('click', async () => {
-      if (!devTest) {
-        try {
-          const response = await fetch('/api/onboarding/memory-seed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ profile: profile || {}, approvedPaths: [] }),
-          });
-          if (!response.ok) throw new Error('Skip failed');
-        } catch {
-          errorEl.style.display = 'block';
-          errorEl.textContent = 'Could not save your choice. Try skipping again.';
-          return;
-        }
+    skipBtn.addEventListener('click', () => finish([]));
+    if (!profile && !devTest) {
+      root.querySelector('.prom-onb-title').textContent = 'Your draft isn’t available';
+      root.querySelector('.prom-onb-caption').textContent = 'Your answers were kept in the original tab. Start a new introduction to review what goes into memory, or skip this step.';
+      statusEl.textContent = 'No draft in this tab.';
+      saveBtn.textContent = 'Start again';
+      saveBtn.disabled = false;
+      saveBtn.addEventListener('click', () => { dismiss(); resolve('restart'); });
+      return;
+    }
+    saveBtn.addEventListener('click', () => {
+      const changed = plans.filter(p => p.changed);
+      const paths = changed.filter((_, i) => plansEl.querySelector(`[data-plan-idx="${i}"]`)?.checked).map(p => p.path);
+      if (changed.length && !paths.length && !devTest) {
+        statusEl.textContent = 'Select a file or choose Skip.';
+        return;
       }
-      dismiss();
-      resolve('skipped');
+      return finish(paths);
     });
-
     loadPlans();
   });
 }
