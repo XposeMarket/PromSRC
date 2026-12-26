@@ -192,7 +192,7 @@ export interface SemanticRecallHit { rowid: number; similarity: number }
  * Top-k nearest rows by cosine similarity. Returns [] (never throws) when
  * embeddings are unavailable or the query embed exceeds the time budget.
  */
-export async function semanticRecallSearch(workspacePath: string, query: string, k = 30): Promise<{ hits: SemanticRecallHit[]; model: string; coverage: number }> {
+export async function semanticRecallSearch(workspacePath: string, query: string, k = 30, minSimilarity = -Infinity): Promise<{ hits: SemanticRecallHit[]; model: string; coverage: number }> {
   const none = { hits: [], model: '', coverage: 0 };
   try {
     const provider = await Promise.race([resolveProvider(), new Promise<null>((r) => setTimeout(() => r(null), 500))]);
@@ -209,14 +209,15 @@ export async function semanticRecallSearch(workspacePath: string, query: string,
     for (const x of qv) n += x * x;
     n = Math.sqrt(n) || 1;
     const qf = new Float32Array(qv.map((x) => x / n));
-    // Partial selection: keep a small sorted top-k.
+    // Filter by score before allocating candidates. Callers with additional
+    // eligibility rules can rank all above-floor IDs in a single vector scan.
     const top: SemanticRecallHit[] = [];
     let floor = -Infinity;
     for (let i = 0; i < m.count; i += 1) {
       let dot = 0;
       const off = i * m.dims;
       for (let d = 0; d < m.dims; d += 1) dot += qf[d] * m.data[off + d];
-      if (top.length < k || dot > floor) {
+      if (dot >= minSimilarity && (top.length < k || dot > floor)) {
         top.push({ rowid: m.ids[i], similarity: dot });
         if (top.length > k) { top.sort((a, b) => b.similarity - a.similarity); top.length = k; }
         floor = top.length >= k ? Math.min(...top.map((t) => t.similarity)) : -Infinity;
