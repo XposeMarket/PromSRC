@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { estimateModelUsageCost, usageRowCostMicros } from './model-pricing';
 import { loadTokens, saveTokens } from '../auth/openai-oauth';
 import { CodexIncompleteStreamError, OpenAICodexAdapter, codexHttpErrorDetail } from './openai-codex-adapter';
 import { readChatRouterSource } from '../testing/chat-router-source';
@@ -53,6 +54,25 @@ async function main(): Promise<void> {
     },
   });
 
+  for (const total_tokens of [undefined, 0, 141]) {
+    const frame = JSON.parse(completedTextEvent);
+    frame.response.usage = { input_tokens: 100, output_tokens: 40, total_tokens,
+      input_tokens_details: { cached_tokens: 60 }, output_tokens_details: { reasoning_tokens: 30 } };
+    const { usage } = await parse([`data: ${JSON.stringify(frame)}`]);
+    assert.equal(usage.totalTokens, total_tokens === 141 ? 141 : 140);
+    assert.equal(usage.outputTokens, 40);
+    assert.equal(usage.reasoningTokens, 30);
+    const snapshot = { version: 'fixture', signature: 'fixture', overrides: { example: { input: 2, cache_read: 1, output: 5, reasoning: 7 } } };
+    for (const provider of ['openai_codex', 'openai', 'xai']) {
+      const row = { ...usage, model: 'example', provider };
+      const cost = estimateModelUsageCost(row, snapshot);
+      assert.equal(cost.outputCostMicros, provider === 'xai' ? 200 : 50);
+      assert.equal(cost.reasoningCostMicros, 210);
+      assert.equal(cost.totalCostMicros, provider === 'xai' ? 550 : 400);
+      assert.equal(estimateModelUsageCost({ ...row, reasoningTokens: 0 }, snapshot).totalCostMicros, 340);
+      assert.equal(usageRowCostMicros({ ...row, totalCostMicros: 123 }, snapshot), 123);
+    }
+  }
   const trailing = await parse([`data: ${completedTextEvent}`]);
   assert.equal(trailing.message.content, 'Actual final response.', 'an unterminated final SSE line must be parsed');
 
