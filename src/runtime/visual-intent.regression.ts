@@ -19,9 +19,9 @@ assert.equal(visual.stable, core.stable);
 assert.ok(visual.volatile.includes(PROM_VIZ_REFERENCE));
 assert.deepStrictEqual(selectPresentationInstruction({ routingText: 'make it bigger', recentAssistantText: '```html\n<div></div>\n```' }), visual);
 assert.deepStrictEqual(selectPresentationInstruction({ executionMode: 'heartbeat', routingText }), { stable: '', volatile: '' });
-assert.deepStrictEqual(selectPresentationInstruction({ smallContext: true, routingText }), {
-  stable: 'Answer in plain text or markdown. Use tools to act; keep replies short.', volatile: '',
-});
+const small = selectPresentationInstruction({ smallContext: true, routingText });
+assert.deepStrictEqual(small, { stable: 'Answer in plain text or markdown. Use tools to act; keep replies short.', volatile: '' });
+assert.deepStrictEqual(selectPresentationInstruction({ smallContext: true, executionMode: 'heartbeat', routingText }), small);
 
 function summary({ stable, volatile }: typeof core) {
   const system = assembleCacheAwareSystemPrompt({ stableParts: ['identity', stable], volatileAfterPersonality: [volatile, 'turn context'] });

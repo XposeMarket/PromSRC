@@ -33,8 +33,8 @@ export function selectPresentationInstruction(input: {
   recentAssistantText?: string;
   smallContext?: boolean;
 }): { stable: string; volatile: string } {
-  if (input.executionMode === 'heartbeat') return { stable: '', volatile: '' };
   if (input.smallContext) return { stable: SMALL_CONTEXT_PRESENTATION, volatile: '' };
+  if (input.executionMode === 'heartbeat') return { stable: '', volatile: '' };
   const { visual } = detectVisualOutputIntent(input.routingText || '', { recentAssistantText: input.recentAssistantText });
   return { stable: PRESENTATION_CORE, volatile: visual ? VISUAL_ADDENDUM : '' };
 }
