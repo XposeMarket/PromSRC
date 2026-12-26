@@ -6,6 +6,7 @@
 // window is not available everywhere, so we use the Run-free approach of
 // spawning `notepad.exe` only when PROM_BG_LIVE=1.
 import assert from 'assert';
+import { getWin32DesktopHelperClient } from './desktop-platform-win32-helper';
 import { spawn } from 'child_process';
 import {
   normalizeDesktopDispatch,
@@ -14,6 +15,7 @@ import {
   backgroundUnavailableHint,
   backgroundHelper,
   guardUserForeground,
+  waitForUserQuiet,
   isChromiumBackgroundMethod,
 } from './desktop-background-dispatch';
 import { withChromiumAccessibilityArgs, CHROMIUM_UIA_MIN_DEPTH } from './desktop-tools';
@@ -30,7 +32,36 @@ async function main() {
   assert.strictEqual(parseKeyCombo('Win+D').win, true);
   assert.strictEqual(parseKeyCombo('Ctrl++').key, '+');
   assert.match(backgroundUnavailableHint('web_content'), /browser tools/);
-  assert.match(backgroundUnavailableHint('drag'), /foreground/);
+  for (const reason of ['web_content', 'modern_app', 'modifier_combo', 'drag', 'ignored']) {
+    assert.match(backgroundUnavailableHint(reason), /ask the user before using dispatch="foreground"/i);
+  }
+  if (process.platform === 'win32') {
+    const helper = getWin32DesktopHelperClient();
+    const descriptors = Object.getOwnPropertyDescriptors(helper);
+    let current = 10;
+    const restored: number[] = [];
+    try {
+      Object.defineProperties(helper, {
+        available: { configurable: true, value: true },
+        protocolVersion: { configurable: true, value: async () => 7 },
+        foregroundWindow: { configurable: true, value: async () => ({ handle: current }) },
+      });
+      let idleMs = 5000;
+      Object.defineProperty(helper, 'userInputState', { configurable: true, value: async () => ({ idleMs }) });
+      assert.equal((await waitForUserQuiet(1200, 0)).ok, true);
+      idleMs = 10; // typing resumed during the foreground warning
+      assert.equal((await waitForUserQuiet(1200, 0)).ok, false);
+      // A dialog spawned by target 20 has its own HWND, not 20.
+      await guardUserForeground(20, async () => { current = 30; }, async handle => { restored.push(handle); return true; });
+      assert.deepStrictEqual(restored, [10]);
+    } finally {
+      for (const key of ['available', 'protocolVersion', 'foregroundWindow', 'userInputState']) {
+        Reflect.deleteProperty(helper, key);
+        const original = Object.getOwnPropertyDescriptor(descriptors, key)?.value;
+        if (original) Object.defineProperty(helper, key, original);
+      }
+    }
+  }
   // guardUserForeground passes results through even without a helper.
   const passthrough = await guardUserForeground(0, async () => 42, async () => true, { settleMs: 0 });
   assert.strictEqual(passthrough.result, 42);
