@@ -4964,7 +4964,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const emptyModelFinalFallback = 'ERROR: The model returned an empty response. Please retry the message or switch models.';
       let finalText = sanitizeFinalReply(
         restartHandoffPending && progressState.manualStepAdvance && getProgressRemaining() > 0
-          ? 'Restart queued. This plan will continue after the gateway restarts.'
+          ? (runtimeOptions?.runtimeId ? 'Restart queued. This plan will continue after the gateway restarts.' : 'Restart queued. This chat will get a follow-up after the gateway restarts.')
           : openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
         { preflightReason: preflightReasonForTurn },
       );

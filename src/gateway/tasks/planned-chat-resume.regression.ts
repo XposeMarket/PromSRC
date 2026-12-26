@@ -139,6 +139,21 @@ async function main() {
    const handoff = await handleChat('Check the restart',sid,()=>{},undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:'before-queue',predecessorRuntimeId:'pre-restart'});
    assert.equal(passes, 2, 'successful queue ends the turn without a plan nudge');
    assert.match(handoff.text, /Restart queued.*continue/);
+   // Timer turns own their runtime; unlike HTTP, there is no outer plan writer.
+   const timerSid = 'mobile_timer_resume';
+   sessions.getSession(timerSid);
+   plans.recordPlannedChatProgress('timer-prior',timerSid,checkpoint,'Deploy',undefined,'Original deployment');
+   plans.finishPlannedChatRun('timer-prior','interrupted');
+   await plans.waitForPlannedChatResume('timer-prior');
+   passes = 0;
+   client.chatWithThinking = async () => ++passes === 1 ? tool('complete_plan_step',{note:'Boot verified.'}) : {message:{role:'assistant',content:'Boot verified.'}};
+   await require('../routes/chat.router').runInteractiveTurn('[Timer fired] Verify restart',timerSid,()=>{},undefined,{aborted:false,signal:new AbortController().signal},undefined,undefined,undefined,undefined,undefined,{syntheticTimer:true,predecessorRuntimeId:'timer-prior'});
+   const timerRows = () => plans.listPlannedChatRuns().filter((r:any) => r.sessionId === timerSid);
+   for (let i=0;i<150 && timerRows()[0]?.status!=='completed';i++) await sleep();
+   assert.equal(timerRows().length,1);
+   assert.equal(timerRows()[0]?.resumedFromRuntimeId,'timer-prior');
+   assert.equal(timerRows()[0]?.status,'completed');
+   assert.equal(timerRows()[0]?.originalAssignment,'Original deployment');
    const imageSid = 'mobile_repeat_image';
    sessions.setActivatedToolCategories(imageSid, ['media_assets']);
    const args = { file_path: 'fixture.png', prompt: 'Compare' };
