@@ -5,6 +5,8 @@ import path from 'path';
 
 import {
   closeRecallIndex,
+  getRecallDb,
+  searchRecallSemantic,
   drainRecallIndex,
   extractIdeaText,
   listRecallIdeas,
@@ -134,3 +136,49 @@ try {
   closeRecallIndex(ws2);
   fs.rmSync(ws2, { recursive: true, force: true });
 }
+
+// Real vector scan and SQLite filters with a synthetic local query vector.
+async function checkSemanticRanking(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-recall-rank-'));
+  const embeddings = require('./recall-embeddings') as typeof import('./recall-embeddings');
+  const registry = require.resolve('../memory/embeddings/registry');
+  const original = require.cache[registry];
+  const previous = process.env.PROMETHEUS_RECALL_EMBEDDING_PROVIDER;
+  let calls = 0;
+  try {
+    process.env.PROMETHEUS_RECALL_EMBEDDING_PROVIDER = 'local';
+    const provider = { id: 'fixture', local: true, status: async () => ({ ok: true, model: 'fixture' }),
+      embedQuery: async (text: string) => { if (text !== 'probe') calls++; return { vector: [1, 0] }; }, embedBatch: async () => [] };
+    require.cache[registry] = { loaded: true, exports: { listMemoryEmbeddingProviders: () => [provider] } } as NodeModule;
+    embeddings.resetRecallEmbeddingsForTests();
+    const db = getRecallDb(root)!;
+    embeddings.getRecallEmbeddingStats(root);
+    const doc = db.prepare('INSERT INTO recall_fts (body, source, session_id, ts, path) VALUES (?, ?, ?, ?, ?)');
+    const vec = db.prepare('INSERT INTO recall_vec (rowid, path, model, dims, vec) VALUES (?, ?, ?, 2, ?)');
+    const add = (body: string, session: string, score: number, source = 'note', date = '2026-12-20') => {
+      const file = `memory/${session}.md`;
+      const id = doc.run(body, source, session, Date.parse(date), file).lastInsertRowid;
+      vec.run(id, file, 'fixture', Buffer.from(new Float32Array([score, Math.sqrt(1 - score ** 2)]).buffer));
+    };
+    for (let i = 0; i < 42; i++) add('duplicate', `dupe${i}`, 0.95);
+    add('not in this session', 'current', 0.94);
+    add('wrong source', 'chat', 0.93, 'transcript');
+    add('too old', 'old', 0.92, 'note', '2026-01-01');
+    add('right result', 'eligible', 0.8);
+    add('below threshold', 'weak', 0.54);
+    const params = { query: 'fixture', excludeSessionId: 'current', dateFrom: '2026-12-01', sources: ['note' as const] };
+    const section = await searchRecallSemantic(root, params);
+    assert.deepEqual(section?.hits.map(h => h.snippet), ['duplicate', 'right result']);
+    assert.equal(calls, 1);
+    const single = await searchRecallSemantic(root, { ...params, limit: 1 });
+    assert.deepEqual(single?.hits.map(h => h.snippet), ['duplicate']);
+  } finally {
+    if (original) require.cache[registry] = original; else delete require.cache[registry];
+    if (previous === undefined) delete process.env.PROMETHEUS_RECALL_EMBEDDING_PROVIDER;
+    else process.env.PROMETHEUS_RECALL_EMBEDDING_PROVIDER = previous;
+    embeddings.resetRecallEmbeddingsForTests();
+    closeRecallIndex(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+checkSemanticRanking().then(() => console.log('semantic recall eligibility regression passed'), err => { console.error(err); process.exitCode = 1; });
