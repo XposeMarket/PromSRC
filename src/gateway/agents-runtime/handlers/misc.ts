@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
-import { execFile } from 'child_process';
+import { probeListeningSocket } from '../../process/listening-socket';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -1490,31 +1490,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               health = { healthy: false, url: healthUrl, latency_ms: Date.now() - started, error: String(error?.cause?.message || error?.message || error) };
             }
           }
-          let portOwner: any = null;
-          if (process.platform === 'win32' && Number(args.port) > 0) {
-            try {
-              const wantedPort = Math.floor(Number(args.port));
-              const output = await new Promise<string>((resolve) => {
-                execFile('netstat.exe', ['-ano', '-p', 'tcp'],
-                  { encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
-                  (error, stdout) => resolve(error ? '' : String(stdout || '')));
-              });
-              for (const line of output.split(/\r?\n/)) {
-                const fields = line.trim().split(/\s+/);
-                if (fields.length < 5) continue;
-                if (fields[3] !== 'LISTENING') continue;
-                const local = fields[1];
-                const separator = local.lastIndexOf(':');
-                if (separator < 0 || Number(local.slice(separator + 1)) !== wantedPort) continue;
-                portOwner = {
-                  LocalAddress: local.slice(0, separator).replace(/^\[|\]$/g, ''),
-                  LocalPort: wantedPort,
-                  OwningProcess: Number(fields[4]),
-                };
-                break;
-              }
-            } catch {}
-          }
+          const portOwner = await probeListeningSocket(Number(args.port));
           return { name, args, result: JSON.stringify({
             process: run,
             service_health: health,
