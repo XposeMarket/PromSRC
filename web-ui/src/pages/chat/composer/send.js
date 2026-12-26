@@ -81,7 +81,7 @@ import {
 } from '../voice/agent-session.js';
 import { buildCreativeSceneCallerContext } from '../creative/scene-quality.js';
 import {
-  assignPendingChatFiles, buildFileContextNote, designSelectionToAttachmentPreview, pendingChatFiles, renderChatFilePills,
+  assignPendingChatFiles, buildFileContextNote, designSelectionToAttachmentPreview, pendingChatFiles, renderChatFilePills, returnUnsentToComposer,
   stagedFilesToAttachmentPreviews, uploadResultsToAttachmentPreviews, uploadStagedFilesToCanvas, waitForChatFileStaging,
 } from './attachments.js';
 import { isDesktopProgressNarration, setDesktopLiveProgressNarration, syncStreamingVisualActivity } from '../stream/live-progress.js';
@@ -115,6 +115,7 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   clearBackgroundSpawnDockForSession,
   clearChatComposerAfterSend,
   restoreDesktopComposerAfterFailedSend,
+  returnUnsentToComposer,
   clearDesignMultiSelection,
   clearDesktopActiveChatRun,
   createEmptyChatSession,

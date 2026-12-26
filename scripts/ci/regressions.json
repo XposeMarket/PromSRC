@@ -18,6 +18,8 @@
     }
   },
   "regressions": [
+    { "name": "Streaming replies grow in place and never fight the reader's scroll", "run": "node scripts/test-stream-answer-stability.mjs", "seconds": 5 },
+    { "name": "A reply that lost a stream chunk ends with the saved answer, once", "run": ["node scripts/test-mobile-reconnect-live-row-identity.regression.mjs", "node --import tsx src/gateway/history-reconciliation.regression.ts"], "seconds": 3 },
     { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 4 },
     { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 1 },
     { "name": "Verify registry recovery after outside rewrites, spill isolation, rebase order, startup retry and owner evidence", "run": "node --import tsx src/gateway/resources/registry-recovery.regression.ts", "seconds": 1 },
@@ -53,6 +55,7 @@
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 2 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify foreground typing waits for keystrokes to land and the Prom pointer marks visible background targets", "run": "npx tsx src/gateway/desktop-agent-pointer.regression.ts", "seconds": 2 },
+    { "name": "Verify process waits return for new messages and command exits wake their chat", "run": "npx tsx src/gateway/process/exit-wake.regression.ts", "seconds": 10 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 3 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
@@ -145,6 +148,11 @@
       "name": "Verify Anthropic history image normalization",
       "run": "npm run test:anthropic-continuation",
       "seconds": 17
+    },
+    {
+      "name": "Verify speculative compaction, stale fallback and interrupted tail recovery",
+      "run": "node scripts/test-background-compaction.mjs",
+      "seconds": 8
     },
     {
       "name": "Verify compaction anchors on provider token counts and runs before Claude's backstop clearing",
@@ -692,7 +700,8 @@
       "name": "Verify durable mobile main-chat queue store and browser lifecycle",
       "run": [
         "npx tsx src/gateway/chat/mobile-main-chat-queue.regression.ts",
-        "node --import tsx scripts/test-mobile-durable-queue.mjs"
+        "node --import tsx scripts/test-mobile-durable-queue.mjs",
+        "node --import tsx scripts/test-chunked-upload.mjs"
       ],
       "seconds": 7
     },
@@ -941,6 +950,11 @@
       "name": "Verify build identity records the source commit",
       "run": "npx tsx src/gateway/diagnostics/build-identity.regression.ts",
       "seconds": 2
+    },
+    {
+      "name": "Verify a regression is only skipped when it passed on main with identical inputs",
+      "run": "node scripts/test-ci-passes.mjs",
+      "seconds": 12
     },
     {
       "name": "Verify CI regression runner, shard plan and required verify gate",

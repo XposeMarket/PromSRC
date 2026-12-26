@@ -83,6 +83,13 @@ export interface MainChatTimerRunnerDeps {
   /** Push a reminder to the user's devices. Best effort. */
   pushReminder?: (timer: MainChatTimer, text: string) => void | Promise<void>;
   broadcast?: (payload: any) => void;
+  /** Each pass: follow the commands that saved command-exit wakes are waiting on. */
+  syncExitWakes?: () => void;
+}
+
+/** A command-exit wake was set by Prometheus, so it must not claim the user asked for it. */
+function timerRequestText(timer: MainChatTimer): string {
+  return timer.origin?.processRunId ? timer.instruction : `User asked earlier: ${timer.instruction}`;
 }
 
 interface SteeredTimer {
@@ -202,6 +209,9 @@ export class MainChatTimerRunner {
   private unsubscribeSteers: (() => void) | null = null;
   private readonly steered = new Map<string, SteeredTimer>();
   private readonly fallbackQueue: Array<{ timer: MainChatTimer; firedAt: string }> = [];
+  /** Outcomes the busy timer store has not accepted yet, by timer id. */
+  private readonly unsaved = new Map<string, { firedAt: string; patch: Partial<MainChatTimer> }>();
+  private retryTimer: NodeJS.Timeout | null = null;
   private readonly runInteractiveTurn: RunInteractiveTurn;
   private readonly tickMs: number;
   private readonly deliveryDeps: DeliveryDeps;
@@ -212,11 +222,13 @@ export class MainChatTimerRunner {
   private readonly postReminder: (sessionId: string, message: TimerReminderMessage) => void;
   private readonly pushReminder: (timer: MainChatTimer, text: string) => void | Promise<void>;
   private readonly broadcast: (payload: any) => void;
+  private readonly syncExitWakes: () => void;
 
   constructor(deps: MainChatTimerRunnerDeps) {
     this.runInteractiveTurn = deps.runInteractiveTurn;
     this.tickMs = Math.max(1000, Math.floor(Number(deps.tickMs) || 5000));
     this.broadcast = deps.broadcast || broadcastWS;
+    this.syncExitWakes = deps.syncExitWakes || (() => {});
     this.deliveryDeps = { telegramChannel: deps.telegramChannel, broadcastWS: this.broadcast };
     this.hasSteerableTurn = deps.hasSteerableTurn || defaultHasSteerableTurn;
     this.steerActiveTurn = deps.steerActiveTurn || null;
@@ -252,6 +264,8 @@ export class MainChatTimerRunner {
   /** stop() plus drop the delivery listener (tests / full teardown). */
   dispose(): void {
     this.stop();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.unsubscribeSteers?.();
     this.unsubscribeSteers = null;
   }
@@ -272,11 +286,13 @@ export class MainChatTimerRunner {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      this.saveOutcomes();
       // Due timers stay pending through a queued restart and fire on the replacement.
       try {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive?.()) return;
       } catch { /* queue unavailable in isolated tests */ }
+      try { this.syncExitWakes(); } catch (err: any) { console.warn('[TimerRunner] command wake sync failed:', err?.message || err); }
       this.reconcileSteeredTimers();
       this.startQueuedFallback();
       for (const timer of getDueMainChatTimers()) {
@@ -299,6 +315,34 @@ export class MainChatTimerRunner {
     } finally {
       this.ticking = false;
     }
+  }
+
+  /**
+   * Record what became of a timer this runner fired. The delivery already
+   * happened, so a busy store only delays the record: it is retried until saved
+   * and the delivery is never repeated.
+   */
+  private settle(timer: MainChatTimer, firedAt: string, patch: Partial<MainChatTimer>): MainChatTimer {
+    this.unsaved.set(timer.id, { firedAt, patch });
+    return this.saveOutcomes().get(timer.id) || { ...timer, ...patch };
+  }
+
+  /** Own retry timer, because a draining gateway no longer ticks. */
+  private saveOutcomes(): Map<string, MainChatTimer | null> {
+    const saved = new Map<string, MainChatTimer | null>();
+    try {
+      for (const [id, { firedAt, patch }] of Array.from(this.unsaved)) {
+        saved.set(id, updateMainChatTimer(id, patch, { ifRunningSince: firedAt }));
+        this.unsaved.delete(id);
+      }
+    } catch (err: any) {
+      console.warn('[TimerRunner] timer outcome not saved yet, retrying:', err?.message || err);
+      if (!this.retryTimer) {
+        this.retryTimer = setTimeout(() => { this.retryTimer = null; this.saveOutcomes(); }, 1000);
+        this.retryTimer.unref?.();
+      }
+    }
+    return saved;
   }
 
   private ownerGoalStillActive(timer: MainChatTimer): boolean {
@@ -327,7 +371,7 @@ export class MainChatTimerRunner {
     if (resume) Promise.resolve().then(() => this.pushReminder(timer, 'Usage available. Resuming your chat.')).catch(() => {});
     const firedUserMessage = resume ? 'Continue from the usage pause.' : [
       '[Timer fired]',
-      `User asked earlier: ${timer.instruction}`,
+      timerRequestText(timer),
       `Timer label: ${timer.label}`,
       `Timer id: ${timer.id}`,
       `Scheduled for: ${timer.dueAt}`,
@@ -375,11 +419,11 @@ export class MainChatTimerRunner {
         const reason = String((abortSignal as any).reason || (abortController.signal as any).reason || 'aborted');
         throw new Error(`Timer turn was interrupted before it finished (${reason.slice(0, 120)}). Say "continue" to resume it.`);
       }
-      const completedTimer = updateMainChatTimer(timer.id, {
+      const completedTimer = this.settle(timer, firedAt, {
         status: 'completed',
         completedAt: new Date().toISOString(),
         resultPreview: text.slice(0, 500),
-      }) || timer;
+      });
       if (timer.delivery?.telegram === true && text) {
         await deliverToTargets({
           text,
@@ -407,7 +451,7 @@ export class MainChatTimerRunner {
         result: text,
       });
     } catch (err: any) {
-      this.markFailed(timer, String(err?.message || err || 'Timer failed'));
+      this.markFailed(timer, firedAt, String(err?.message || err || 'Timer failed'));
     } finally {
       setModelBusy(false);
       this.runningTimerId = null;
@@ -423,7 +467,8 @@ export class MainChatTimerRunner {
     // needs the timer's own reply text. Those keep the separate-turn path.
     const steer = this.steerActiveTurn;
     if (!steer) return false;
-    if (timer.origin?.goalId) return false;
+    // A command-exit wake only informs the turn, so a running goal turn reads it too.
+    if (timer.origin?.goalId && !timer.origin.processRunId) return false;
     if (timer.delivery?.telegram === true || timer.delivery?.voiceIfActive === true || timer.delivery?.voice_if_active === true) return false;
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 
@@ -435,7 +480,7 @@ export class MainChatTimerRunner {
     try {
       result = steer({
         sessionId: timer.sessionId,
-        message: `User asked earlier: ${timer.instruction}`,
+        message: timerRequestText(timer),
         displayMessage: `⏰ Timer: ${clip(timer.label, 160)}`,
         contextSummary: `Timer "${clip(timer.label, 120)}" (${timer.id}), scheduled for ${timer.dueAt}, fired at ${firedAt}.`,
         clientRequestId: `timer_fired:${timer.id}`,
@@ -446,7 +491,7 @@ export class MainChatTimerRunner {
     if (!result.ok || !result.eventId || !result.runtimeId) {
       // The turn ended between the check and the steer. Hand the timer back so
       // the separate-turn path picks it up.
-      updateMainChatTimer(timer.id, { status: 'due_waiting', firedAt: undefined, ownerPid: undefined, ownerStartedAt: undefined });
+      this.settle(claimed, firedAt, { status: 'due_waiting', firedAt: undefined, ownerPid: undefined, ownerStartedAt: undefined });
       return false;
     }
     this.steered.set(result.eventId, { timer: claimed, runtimeId: result.runtimeId, firedAt });
@@ -466,22 +511,18 @@ export class MainChatTimerRunner {
       const entry = this.steered.get(eventId);
       if (!entry) continue;
       this.steered.delete(eventId);
-      try {
-        const completed = updateMainChatTimer(entry.timer.id, {
-          status: 'completed',
-          completedAt: new Date().toISOString(),
-          resultPreview: 'Delivered into the turn that was already running in this chat.',
-        }) || entry.timer;
-        this.broadcast({
-          type: 'timer_done',
-          timerId: entry.timer.id,
-          sessionId: entry.timer.sessionId,
-          timer: completed,
-          delivery: 'live_steer',
-        });
-      } catch (err: any) {
-        console.warn('[TimerRunner] could not record steered timer as delivered:', err?.message || err);
-      }
+      const completed = this.settle(entry.timer, entry.firedAt, {
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+        resultPreview: 'Delivered into the turn that was already running in this chat.',
+      });
+      this.broadcast({
+        type: 'timer_done',
+        timerId: entry.timer.id,
+        sessionId: entry.timer.sessionId,
+        timer: completed,
+        delivery: 'live_steer',
+      });
     }
   }
 
@@ -531,11 +572,11 @@ export class MainChatTimerRunner {
       // Save before marking done: a crash in between re-fires the timer, and
       // the messageId keeps that from posting twice.
       this.postReminder(timer.sessionId, message);
-      const completed = updateMainChatTimer(timer.id, {
+      const completed = this.settle(claimed, firedAt, {
         status: 'completed',
         completedAt: new Date().toISOString(),
         resultPreview: text.slice(0, 500),
-      }) || claimed;
+      });
       this.broadcast({
         type: 'timer_done',
         timerId: timer.id,
@@ -547,7 +588,7 @@ export class MainChatTimerRunner {
         result: text,
       });
     } catch (err: any) {
-      this.markFailed(claimed, String(err?.message || err || 'Reminder failed'));
+      this.markFailed(claimed, firedAt, String(err?.message || err || 'Reminder failed'));
       return;
     }
     // Delivery side effects never decide the timer's outcome.
@@ -560,8 +601,8 @@ export class MainChatTimerRunner {
     }
   }
 
-  private markFailed(timer: MainChatTimer, error: string): void {
-    updateMainChatTimer(timer.id, {
+  private markFailed(timer: MainChatTimer, firedAt: string, error: string): void {
+    this.settle(timer, firedAt, {
       status: 'failed',
       completedAt: new Date().toISOString(),
       error,

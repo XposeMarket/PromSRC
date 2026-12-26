@@ -36,6 +36,8 @@ try {
     const stillInChat = () => active; const _pmGetComposerValue = () => input.value;
     const getPendingAttachments = () => filesOnDraft; const composerAttachments = [...filesOnDraft];
     const { shouldAutoSteerBusyTurn } = await import('/features/chat/runtime/busy-composer-mode.js');
+    const { forgetUploadSend, handOverUploadSend } = await import('/mobile/mobile-upload-progress.js');
+    const rememberSend = () => null, restoreDraft = () => {}, protectStop = () => {}; // cards carry no uploads
     window.prefReads = 0;
     const { shouldSteerBusySend } = await import('/mobile/mobile-send-hold-menu.js');
     const locallyBusy = true, pinMobileGatewayFetch = () => async () => { window.prefReads += 1; return { session: { busyComposerMode: window.testMode } }; };

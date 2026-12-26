@@ -322,6 +322,7 @@ export function getCisSystemTools(): any[] {
             transport: { type: 'string', description: 'stdio, sse, or http (http is accepted as alias for streamable HTTP MCP)' },
             type: { type: 'string', description: 'Compatibility alias for transport (e.g. "http")' },
             toolTimeoutSec: { type: 'integer', minimum: 1, maximum: 3600, description: 'Tool idle timeout in seconds (default 120). Progress resets it.' },
+            startupTimeoutSec: { type: 'integer', minimum: 5, maximum: 600, description: 'Startup timeout in seconds (default 60). Stdio retries once with twice this timeout.' },
             enabled: { type: 'boolean', description: 'Whether this MCP server should be enabled' },
             command: { type: 'string', description: 'Command for stdio transport' },
             args: { type: 'array', items: { type: 'string' }, description: 'Arguments for stdio transport' },

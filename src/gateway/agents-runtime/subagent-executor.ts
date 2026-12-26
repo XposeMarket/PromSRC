@@ -21,7 +21,6 @@ import fs from 'fs';
 import 'os';
 import path from 'path';
 import 'child_process';
-import { looksLikeNativeFileToolBypass } from './native-file-tool-bypass';
 import '../terminal-service';
 import 'crypto';
 import '../../runtime/supervisor-restart-request';
@@ -113,7 +112,6 @@ import { appendJournal, updateTaskStatus } from '../tasks/task-store';
 import '../scheduling/schedule-agent';
 import type { SkillWindow } from '../prompt-context';
 import { isToolHiddenInPublicBuild, resolvePrometheusRoot } from '../../runtime/distribution.js';
-import { isTerminalFirstWorkspaceMode } from '../../runtime/workspace-tool-mode.js';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow.js';
 // Registers durable dev-apply timeout/rejection handling even in lean gateway
 // startup paths that have not loaded the HTTP approval routes yet.
@@ -169,7 +167,7 @@ export interface ExecuteToolDeps {
   buildBrowserLaunchCommand: (app: string, url: string) => string;
   normalizeWorkspacePathAliases: (rawCmd: string, workspacePath: string) => string;
   isAllowedShellCommand: (command: string) => boolean;
-  runCommandCaptured: (command: string, cwd: string, timeoutMs?: number, options?: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: import('../process/bounded-wait').WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void }) => Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: string; signal?: NodeJS.Signals | number | null; noOutputTimedOut?: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }>;
+  runCommandCaptured: (command: string, cwd: string, timeoutMs?: number, options?: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: import('../process/bounded-wait').WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void }) => Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: string; signal?: NodeJS.Signals | number | null; noOutputTimedOut?: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; interrupted?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }>;
   toolCallId?: string;
   backgroundParentTurnId?: string;
   skillsManager: any;
@@ -926,14 +924,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
 	  if ((name === 'run_command' || name === 'start_process') && !bypassGenericToolApproval) {
 	    const rawCmd = String(args?.command || '').trim();
 	    if (!rawCmd) return { name, args, result: 'command is required', error: true };
-    if (!isTerminalFirstWorkspaceMode(getConfig().getConfig()) && looksLikeNativeFileToolBypass(rawCmd)) {
-      return {
-        name,
-        args,
-        result: 'Blocked: this looks like an ad hoc shell/Python/Node/PowerShell file edit. Use native workspace wrappers instead: workspace_read(action:"stats"/"read"/"grep") first, then workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines"/"write"/"create"/"append") or workspace_edit(action:"patchset"). Use workspace_run for tests, builds, git/status, package installs, diagnostics, or transformations the file tools cannot perform.',
-        error: true,
-      };
-    }
 
     let commandCwdForApproval: { cwd: string; displayCwd: string };
     try {

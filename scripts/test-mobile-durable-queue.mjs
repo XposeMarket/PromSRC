@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { chromium, devices } from 'playwright';
 import express from 'express';
@@ -49,7 +50,7 @@ app.use(express.json());
 registerMobileRoutes(app, { requireSafeSessionParam: (_req, _res, next) => next(),
   pruneMainChatStreams: () => {}, reconcileMainChatTurn: () => ({ active: false }), storageAwareStatus: () => 500 });
 app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body class="pm-mobile-active"><p>Mobile chat queue fixture</p><textarea id="draft" aria-label="Draft"></textarea><div id="queue" class="pm-mobile-queued-prompts" hidden></div><script type="module">
-import { createMobileDurableQueue } from '/client.js';
+import { createMobileDurableQueue } from '/mobile/mobile-durable-queue.js';
 window.sessionId = '${sid}';
 const pinFetch = () => async (path, init) => {
   const response = await fetch(path, { ...init, headers: { 'Content-Type': 'application/json', 'X-Pairing-Token': ${JSON.stringify(deviceToken)} } });
@@ -63,7 +64,7 @@ const pinFetch = () => async (path, init) => {
   return payload;
 };
 window.queue = createMobileDurableQueue({ panel: document.querySelector('#queue'), target: () => ({gatewayId:'local-test',sessionId:window.sessionId}), pinFetch,
-  report: console.warn, escape:(text)=>{const s=document.createElement('span');s.textContent=text;return s.innerHTML;}, runtimeId: () => '', upload: async () => [] });
+  report: console.warn, escape:(text)=>{const s=document.createElement('span');s.textContent=text;return s.innerHTML;}, runtimeId: () => '', upload: async (files) => window.fixtureUpload?.(files) || [] });
 const draft = document.querySelector('#draft');
 draft.value = localStorage.getItem('fixture-draft') || '';
 draft.addEventListener('input', () => {
@@ -73,7 +74,7 @@ draft.addEventListener('input', () => {
 await window.queue.refresh();
 window.fixtureReady=true;
 </script></body></html>`));
-app.get('/client.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/mobile/mobile-durable-queue.js', import.meta.url), 'utf8')));
+app.use(['/mobile', '/features'], (req, res, next) => express.static(fileURLToPath(new URL(`../web-ui/src${req.baseUrl}/`, import.meta.url)))(req, res, next));
 app.get('/fixture.css', (_req, res) => res.type('css').send(readFileSync(new URL('../web-ui/src/styles/mobile.css', import.meta.url), 'utf8')));
 const start = registerMobileMainChatQueue(app, {
   isBusy: id => mainChatTurnCoordinator.isActive(id),
@@ -231,6 +232,26 @@ try {
   assert.notEqual(laterId, earlierId, 'a discarded draft must not reuse an old receipt');
   await awaitState(state => state.items.length === 0);
   assert.deepEqual(messages.filter(row => row.text === 'Same text, separate sends').map(row => row.id), [earlierId, laterId]);
+  // Two open copies of the app finish the same unfinished upload: the gateway gets one message.
+  const sharedLease = mainChatTurnCoordinator.tryAcquire(other);
+  assert.ok(sharedLease);
+  const secondCopy = await context.newPage();
+  await secondCopy.goto(`${origin}/fixture`);
+  await secondCopy.waitForFunction(() => window.fixtureReady);
+  const sendClip = (tab, uploaded) => tab.evaluate(async ([id, relPath]) => {
+    window.fixtureUpload = async (files) => files.map(() => ({ name: 'clip.mov', relPath }));
+    const file = new File([new Uint8Array(4 << 20)], 'clip.mov', { type: 'video/quicktime', lastModified: 5 });
+    return (await window.queue.enqueue({ gatewayId: 'local-test', sessionId: id }, 'Look at this clip',
+      [{ name: 'clip.mov', kind: 'video', mimeType: 'video/quicktime', uploadId: 'up_shared_clip_00001', file }], {})).id;
+  }, [other, uploaded]);
+  const clipIds = await Promise.all([sendClip(page, 'uploads/fixture.txt'), sendClip(secondCopy, 'uploads/fixture.png')]);
+  assert.equal(clipIds[0], clipIds[1]);
+  assert.equal((await otherState()).items.length, 1);
+  mainChatTurnCoordinator.release(sharedLease);
+  await awaitState(state => state.items.length === 0);
+  assert.equal(await sendClip(secondCopy, 'uploads/fixture.txt'), clipIds[0], 'still recognised after it ran');
+  await wait(1200);
+  assert.equal(messages.filter(row => row.id === clipIds[0]).length, 1);
   setDeviceEnabled(device.id, false);
   assert.equal((await requestQueue(`?sessionId=${sid}`)).status, 401);
   console.log('Mobile Chromium fixture passed: leave/return, close all client state, FIFO while closed, fresh reopen, lost response/reload, identical new draft, desktop Stop route, held-queue FIFO, unavailable model/edit/resume, immutable image and text refs, and revoked device.');

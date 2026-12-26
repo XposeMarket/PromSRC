@@ -1168,7 +1168,8 @@ function patchAnchoredNodeLists(parent, currentChildren, nextChildren, keyOf, ke
   return reused;
 }
 
-function patchMorphNodeLists(parent, currentChildren, nextChildren) {
+// `settled` leading child nodes are already correct and are not in the lists.
+function patchMorphNodeLists(parent, currentChildren, nextChildren, settled = 0) {
   const currentKeys = currentChildren.map(visualKeyForNode).filter(Boolean);
   const nextKeys = nextChildren.map(visualKeyForNode).filter(Boolean);
 
@@ -1179,7 +1180,7 @@ function patchMorphNodeLists(parent, currentChildren, nextChildren) {
   // already replaced earlier segments. Any fallback must re-read the live
   // children: the snapshot still lists the replaced nodes, and patching them
   // threw NotFoundError (opening a split from a chat with images, Dec 8 2026).
-  const liveChildren = () => Array.from(parent.childNodes || []);
+  const liveChildren = () => Array.from(parent.childNodes || []).slice(settled);
   if (currentKeys.length && sameVisualKeySequence(currentKeys, nextKeys)) {
     const reused = patchAnchoredNodeLists(parent, currentChildren, nextChildren, visualKeyForNode, nextKeys);
     if (reused != null) return reused;
@@ -1259,6 +1260,49 @@ function morphVisualDomNode(current, next) {
 export function preserveVisualIframes(previousRoot, nextRoot) {
   if (!previousRoot?.childNodes || !nextRoot?.childNodes) return 0;
   return patchMorphChildren(previousRoot, nextRoot);
+}
+
+// Grow a streaming answer in place. Finished blocks are never touched (a
+// hydrated card or copy button stays as it is) and the block still being
+// written keeps its element, so text already on screen is not repainted.
+const streamBlockMarkup = new WeakMap();
+const proseBlockSelector = 'p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre, table, hr, .pm-md-table-scroll';
+const streamBlocks = (root) => Array.from(root.childNodes).filter((node) => !isVisualAdornment(node));
+const blockMarkup = (node) => node.outerHTML ?? node.nodeValue;
+function rememberStreamBlocks(root, nextRoot) {
+  const next = Array.from(nextRoot.childNodes);
+  streamBlocks(root).forEach((node, index) => {
+    streamBlockMarkup.set(node, blockMarkup(next[index]));
+    if (node.matches?.('.markdown-body')) rememberStreamBlocks(node, next[index]);
+  });
+}
+export function patchStreamingBlocks(root, nextRoot) {
+  if (!root?.childNodes || !nextRoot?.childNodes) return;
+  const current = streamBlocks(root);
+  const next = Array.from(nextRoot.childNodes);
+  if (current.length === 1 && next.length === 1
+    && current[0].matches?.('.markdown-body') && next[0].matches?.('.markdown-body')) {
+    syncMorphAttributes(current[0], next[0]);
+    patchStreamingBlocks(current[0], next[0]);
+    return;
+  }
+  const isSettled = (node, to) => (streamBlockMarkup.get(node) ?? blockMarkup(node)) === blockMarkup(to);
+  const shared = Math.min(current.length, next.length);
+  let settled = 0;
+  while (settled < shared && isSettled(current[settled], next[settled])) settled += 1;
+  // Cards hydrate when they are inserted, so a changed one needs a new element.
+  for (let index = settled; index < shared; index += 1) {
+    const from = current[index];
+    const to = next[index];
+    if (to.nodeType !== 1 || visualKeyForNode(from) || visualKeyForNode(to)) continue;
+    if (from.matches?.(proseBlockSelector) && to.matches(proseBlockSelector)) continue;
+    from.replaceWith(to.cloneNode(true));
+  }
+  const live = Array.from(root.childNodes);
+  const skip = settled ? live.indexOf(current[settled - 1]) + 1 : 0;
+  patchMorphNodeLists(root, live.slice(skip), next.slice(settled), skip);
+  pruneOrphanVisualAdornments(root);
+  rememberStreamBlocks(root, nextRoot);
 }
 
 // Set a chat-rendered container's contents without tearing down unchanged

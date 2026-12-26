@@ -1,4 +1,5 @@
-import { boundedProcessWait, type WaitCancellation } from '../process/bounded-wait';
+import { boundedProcessWait, RUN_INTERRUPT_GRACE_MS, type WaitCancellation } from '../process/bounded-wait';
+import { onRuntimeSteerQueued } from '../live-runtime-registry';
 import { OutputMarker } from '../process/output-marker';
 import type { ProcessRunExit } from '../process/types';
 import { ARGV_SUFFIX } from '../process/literal-command';
@@ -380,7 +381,7 @@ async function runCommandCaptured(
   cwd: string,
   timeoutMs = 120000,
   options: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void } = {},
-): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: ProcessTerminationReason; signal: NodeJS.Signals | number | null; noOutputTimedOut: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }> {
+): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: ProcessTerminationReason; signal: NodeJS.Signals | number | null; noOutputTimedOut: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; interrupted?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }> {
   const resolvedCwd = path.resolve(String(cwd || getConfig().getWorkspacePath() || process.cwd()));
   if (options.cancellation?.aborted || options.cancellation?.signal?.aborted) throw new Error('Command cancelled before launch');
   const supervisor = getProcessSupervisor();
@@ -404,6 +405,7 @@ async function runCommandCaptured(
   });
   let exit: ProcessRunExit | undefined;
   let outputMatched = false;
+  let interrupted = false;
   if (marker || (options.yieldTimeMs && options.yieldTimeMs > 0)) {
     const observation = await boundedProcessWait<ProcessRunExit | 'output'>({
       timeoutMs: options.yieldTimeMs,
@@ -413,7 +415,9 @@ async function runCommandCaptured(
         const stopOutput = marker?.observe(() => complete('output'));
         return () => { stopExit(); stopOutput?.(); };
       },
+      interrupt: { afterMs: RUN_INTERRUPT_GRACE_MS, subscribe: (stop) => onRuntimeSteerQueued(options.sessionId || '', stop) },
     });
+    interrupted = observation.kind === 'interrupted';
     if (observation.kind === 'completed') {
       if (observation.value === 'output') outputMatched = true;
       else exit = observation.value;
@@ -435,6 +439,7 @@ async function runCommandCaptured(
       runId: run.runId,
       yielded: true,
       outputMatched,
+      interrupted,
       workspacePath: run.record.workspacePath,
     };
   }

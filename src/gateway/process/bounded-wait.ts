@@ -1,8 +1,13 @@
 export const DEFAULT_PROCESS_WAIT_MS = 10_000;
-export const MAX_PROCESS_WAIT_MS = 300_000;
-export function processWaitBudget(raw: unknown, defaultMs = DEFAULT_PROCESS_WAIT_MS): number {
+/** Longest process_wait. Matches BLOCKING_WAIT_CAP_MS, the chat watchdog's allowance for a wait. */
+export const MAX_PROCESS_WAIT_MS = 30 * 60_000;
+/** Longest a run stays in the foreground before returning its runId. */
+export const MAX_RUN_YIELD_MS = 300_000;
+/** A new message lets a foreground command run this long before the run yields. */
+export const RUN_INTERRUPT_GRACE_MS = 5_000;
+export function processWaitBudget(raw: unknown, defaultMs = DEFAULT_PROCESS_WAIT_MS, maxMs = MAX_PROCESS_WAIT_MS): number {
   const value = Number(raw ?? defaultMs);
-  return Number.isFinite(value) ? Math.max(1_000, Math.min(MAX_PROCESS_WAIT_MS, value)) : defaultMs;
+  return Number.isFinite(value) ? Math.max(1_000, Math.min(maxMs, value)) : defaultMs;
 }
 
 /** Compact m:ss clock for user-facing wait progress, e.g. 75_000 -> "1:15". */
@@ -16,6 +21,7 @@ export type BoundedWaitResult<T> =
   | { kind: 'completed'; value: T }
   | { kind: 'deadline' }
   | { kind: 'cancelled' }
+  | { kind: 'interrupted' }
   | { kind: 'unavailable' };
 export interface WaitClock {
   now(): number;
@@ -36,6 +42,8 @@ export async function boundedProcessWait<T>(options: {
   cancellation?: WaitCancellation;
   subscribe: (complete: (value: T | null) => void, fail: (error: unknown) => void) => () => void;
   onProgress?: (elapsedMs: number, budgetMs: number) => void;
+  /** End the wait early, e.g. for a new chat message. Ignored until `afterMs` has passed. */
+  interrupt?: { afterMs?: number; subscribe: (interrupt: () => void) => () => void };
 }, clock: WaitClock = systemClock): Promise<BoundedWaitResult<T>> {
   const budget = processWaitBudget(options.timeoutMs);
   const started = clock.now();
@@ -45,6 +53,7 @@ export async function boundedProcessWait<T>(options: {
   if (cancelled()) return { kind: 'cancelled' };
   let settled = false;
   let unsubscribe: (() => void) | undefined;
+  let stopInterrupt: (() => void) | undefined;
   const handles: unknown[] = [];
   let onAbort = () => {};
   try {
@@ -75,11 +84,18 @@ export async function boundedProcessWait<T>(options: {
         settled = true;
         reject(error);
       });
+      const { interrupt } = options;
+      if (interrupt && !settled) {
+        const listen = () => { stopInterrupt = interrupt.subscribe(() => finish({ kind: cancelled() ? 'cancelled' : 'interrupted' })); };
+        if (interrupt.afterMs) handles.push(clock.after(listen, interrupt.afterMs));
+        else listen();
+      }
     });
   } finally {
     settled = true;
     for (const handle of handles) clock.clear(handle);
     token?.signal?.removeEventListener('abort', onAbort);
     unsubscribe?.();
+    stopInterrupt?.();
   }
 }

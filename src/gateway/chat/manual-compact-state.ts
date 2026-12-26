@@ -18,7 +18,7 @@ export function captureManualCompactionRollback(session: Session) {
     latestContextSummary: session.latestContextSummary, contextStartIndex: session.contextStartIndex,
     contextStartMessageId: session.contextStartMessageId, contextSummaryUpdatedAt: session.contextSummaryUpdatedAt,
     workingContextPackets: session.workingContextPackets, contextTokenEstimate: session.contextTokenEstimate,
-    pendingCompaction: session.pendingCompaction,
+    pendingCompaction: session.pendingCompaction, compactionTail: session.compactionTail,
   };
 }
 

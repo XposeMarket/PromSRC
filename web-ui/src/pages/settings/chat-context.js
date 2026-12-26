@@ -24,7 +24,7 @@ export async function loadSessionCompactionSettings() {
     await applyGoalRoutingToForm('verifier', s?.mainChatGoals?.verifierModel || '', s?.mainChatGoals?.verifierReasoning || '');
     const goalCheckEl = document.getElementById('goal-verifier-enabled');
     if (goalCheckEl) goalCheckEl.checked = s?.mainChatGoals?.completionVerificationEnabled !== false;
-    window._contextSelection = s.contextProfile ? { profile: s.contextProfile, budget: s.contextBudget || {} } : null;
+    window._contextSelection = s.contextProfile ? { profile: s.contextProfile, budget: s.contextBudget || {}, backgroundCompaction: s.backgroundCompaction === true, backgroundCompactionRatio: s.backgroundCompactionRatio ?? 0.75 } : null;
     const contextWrap = document.getElementById('settings-context-budget-summary');
     if (contextWrap) {
       contextWrap.innerHTML = renderContextSelection(s.contextProfile, s.contextBudget, 'desktop-context');

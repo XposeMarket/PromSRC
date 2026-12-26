@@ -58,32 +58,3 @@ export function observedWindowsBatch(command:string, beforeExit = ''):string|nul
   }
   return [...lines, beforeExit + 'exit $__pmFirstFailure'].join('\n');
 }
-
-// A prewarmed shell inherits an EOF pipe. Only reuse it for an rg script if
-// every possible invocation is a simple search with an explicit operand.
-// Unknown flags might take the apparent path as a value: fall back, never
-// rewrite the command or retry it (other statements may have side effects).
-export function needsCleanSearchStdin(command: string): boolean {
-  if (!/\brg\b/i.test(command)) return false;
-  const rows = literalStatements(command);
-  if (!rows) return true;
-  return rows.some(({text, words}) => {
-    if (!/\brg\b/i.test(text)) return false;
-    if (!/^rg(?:\.exe)?$/i.test(words[0])) return true;
-    let pattern = false, path = false, options = true;
-    for (let i = 1; i < words.length; i++) {
-      const arg = words[i];
-      if (options && arg === '--') { options = false; continue; }
-      if (options && arg.startsWith('-')) {
-        if (/^-[niFlswSHu]+$/.test(arg)) continue;
-        if (arg === '-e' || arg === '--regexp') { pattern = true; i++; continue; }
-        if (['-g', '--glob', '-t', '--type', '-m', '--max-count'].includes(arg)) { i++; continue; }
-        return true;
-      }
-      if (!arg) return true;
-      if (pattern) path = true;
-      pattern = true;
-    }
-    return !path;
-  });
-}

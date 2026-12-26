@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
+import { cancelPreparation } from '../../context/background-compaction';
+
 import { mainChatTurnCoordinator } from '../../chat/turn-coordinator';
 import { captureChatTurnRouteSnapshot } from '../../chat/chat-model-route';
 import { COMPACT_BUSY, compactLabels, manualCompactions, type CompactReply } from '../../chat/manual-compact-state';
@@ -41,6 +43,7 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
       throw new Refused(503, 'Could not save compaction status.');
     }
     return { status: 'failed', message: compactLabels.failed }; }
+  cancelPreparation(sid);
   if (owner || session.mainChatGoal?.status === 'active' || mobileQueueBlocksNewTurn(sid)
     || [...listLiveRuntimes(), ...listInterruptedRuntimes()].some(r => r.sessionId === sid && (r.kind === 'main_chat' || r.kind === 'main_chat_goal')))
     throw new Refused(409, COMPACT_BUSY);
@@ -55,6 +58,9 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
     session.lastActiveAt = at;
     if (!flushSession(sid)) { session.history.splice(-2); throw new Refused(503, 'Could not save the command. No compaction was started.'); }
     const window = getHistoryForApiCall(sid, 60, { fullActiveHistory: true, includeCommentaryContext: true }).filter(m => !(m.channel === 'system' && isCompactionSummaryMessage(m)) && !(m.channel === 'system' && m.content.startsWith('[Active goal progress summary]')));
+    if (session.compactionTail?.length) window.unshift(...session.compactionTail.map(row => ({
+      role: 'assistant' as const, timestamp: at, content: `[Recovered ${row.role}] ${JSON.stringify(row)}`,
+    })));
     let result: CompactReply['status'] = 'skipped';
     if (window.length) {
       result = 'failed';

@@ -23,6 +23,7 @@ const sandbox = {
   console, Date, Math, JSON, Map, Set, WeakMap, WeakSet, Array, Object, String, Number, RegExp, Boolean, Symbol, Promise, Error,
   __pmChat: { threads: {}, sessionId: 's1' },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  MOBILE_MERGE_MEDIA_KEYS: new Set(),
   window: {}, document: { querySelector: () => null, querySelectorAll: () => [] },
 };
 // Unresolved module-level imports/constants resolve to a no-op function.
@@ -114,6 +115,28 @@ check('steer continuation rows sharing a request id stay separate', () => {
   assertUnique(thread, 'steer');
   assert.equal(thread.filter((m) => m.role === 'ai').length, 2, shape(thread));
   assert.ok(thread.indexOf(source) < thread.indexOf(cont), 'continuation follows its source');
+});
+
+check('a live row that lost a chunk ends with the full saved answer', () => {
+  const answer = Array.from({ length: 60 }, (_, i) => `Line ${i}: a different sentence of the final answer.`).join('\n');
+  const holed = answer.slice(0, 900) + answer.slice(1300, 2000);
+  for (const echoed of [false, true]) {
+    for (const preserveLocalHistory of [false, true]) {
+      const server = [serverUser(), {
+        role: 'assistant', content: answer, timestamp: now, clientRequestId: rid, ...(echoed ? { _clientRequestId: rid } : {}),
+        workStartedAt: now - 59_000, workEndedAt: now, liveTraceEntries: [{ id: 't1', text: 'grep' }],
+      }];
+      let thread = [localUser(), {
+        role: 'ai', streaming: true, content: holed, body: { text: holed }, timestamp: now - 59_000, workStartedAt: now - 59_000,
+        _clientRequestId: rid, _streamId: 'st1', processEntries: [], liveTraceEntries: [{ id: 't1', text: 'grep' }],
+      }];
+      for (let pass = 0; pass < 2; pass += 1) {
+        thread = merge('s1', server, thread, { preserveLocalHistory });
+        assert.equal(shape(thread), 'user ai');
+        assert.equal(thread[1].body.text, answer, `echoed ${echoed}, preserve ${preserveLocalHistory}, pass ${pass}`);
+      }
+    }
+  }
 });
 
 if (failures) {

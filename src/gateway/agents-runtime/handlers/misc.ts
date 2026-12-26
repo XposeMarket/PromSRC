@@ -2,7 +2,6 @@ import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
 import { execFile } from 'child_process';
-import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -12,6 +11,8 @@ import { getProcessSupervisor } from './../../process/supervisor';
 import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
+import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
+import { onRuntimeSteerQueued } from './../../live-runtime-registry';
 import type { ProcessRunExit } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
@@ -22,7 +23,6 @@ import { type ToolResult } from './../../tool-builder';
 import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../../session';
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
-import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
 import { executeTool } from '../execute-tool-again';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
 import { devServerProcesses } from '../tool-call-support';
@@ -40,6 +40,12 @@ export interface handleMiscToolContext extends ReturnType<typeof createWorkspace
 }
 export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
  let { name, args, workspacePath, deps, sessionId, __dirname, resolveProjectRootForSourceAccess, isPromAllowedPath, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, maybeSpoolToolOutput, renderNumberedRead, buildTextNotFoundRecovery, buildPathNotFoundRecovery, renderDirectoryEntries, resolveAllowedWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, quoteArg, truncateText, walkFiles, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, collectCodeSymbols, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, analyzeRunCommandBoundary, maybeBlockShellTokenPolicy } = ctx;
+ const wakeOnExit = args.wake_on_exit === true || args.wakeOnExit === true;
+ const armExitWake = (runId: string): string => {
+   const { timer, created } = wakeChatOnProcessExit(sessionId, runId);
+   if (created) deps.broadcastWS?.({ type: 'timer_created', timer, sessionId });
+   return `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.`;
+ };
  switch (name) {
 
       case 'declare_plan': {
@@ -1410,14 +1416,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
       case 'start_process': {
         const rawCmd = String(args.command || '').trim();
         if (!rawCmd) return { name, args, result: 'command is required', error: true };
-        if (!isTerminalFirstWorkspaceMode(getConfig().getConfig()) && looksLikeNativeFileToolBypass(rawCmd)) {
-          return {
-            name,
-            args,
-            result: 'Blocked: this looks like an ad hoc shell/Python/Node/PowerShell file edit. Use native file tools instead. Use start_process for dev servers, watchers, long builds, and interactive CLIs.',
-            error: true,
-          };
-        }
         let normalizedCmd = deps.normalizeWorkspacePathAliases(rawCmd, workspacePath);
         let commandCwd: { cwd: string; displayCwd: string };
         try {
@@ -1455,10 +1453,15 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
           });
+          let wakeNote = '';
+          if (wakeOnExit) {
+            try { wakeNote = `\n${armExitWake(run.runId)}`; }
+            catch (err: any) { wakeNote = `\nStarted, but the wake was not set: ${err?.message || err}`; }
+          }
           return {
             name,
             args,
-            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}`,
+            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${wakeNote}`,
             error: false,
             extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };
@@ -1539,11 +1542,17 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (!supervisor.get(runId)) return { name, args, result: `No process found for ${runId}`, error: true };
         const waitDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
         if (waitDenied) return { name, args, result: waitDenied, error: true };
+        const finished = () => supervisor.get(runId)?.state === 'exited';
+        if (wakeOnExit && !finished()) {
+          try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true } }; }
+          catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
+        }
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
         const observation = await boundedProcessWait<ProcessRunExit>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
           subscribe: (complete, fail) => supervisor.observeExit(runId, complete, fail),
+          interrupt: finished() ? undefined : { subscribe: (stop) => onRuntimeSteerQueued(sessionId, stop) },
           onProgress: (elapsedMs) => deps.sendSSE?.('tool_progress', {
             toolCallId: deps.toolCallId, action: name, name, phase: 'waiting',
             // User-facing: no internal run id. The tool row already shows a live
@@ -1560,18 +1569,22 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           name, args, result: `Completion unavailable for ${runId}; inspect process_status before retrying.`,
           error: true, extra: { runId, unavailable: true, waitMs },
         };
-        if (observation.kind === 'deadline') {
+        if (observation.kind === 'deadline' || observation.kind === 'interrupted') {
+          const interrupted = observation.kind === 'interrupted';
           const run = supervisor.get(runId);
           if (!run) return { name, args, result: `Process ${runId} is unavailable.`, error: true, extra: { runId, unavailable: true, waitMs } };
           const tail = capCommandOutput(supervisor.logPage(runId), { maxChars: args.maxChars ?? args.max_chars, runId });
           return {
             name, args,
-            result: `${runId} is ${run?.state || 'running'} after ${Math.round(waitMs / 1000)}s.\n${tail || '(no output yet)'}\nUse process_status/process_log for progress or call process_wait again.`,
+            result: interrupted
+              ? `Stopped waiting early: a new message arrived in this chat. ${runId} is still ${run.state}.\n${tail || '(no output yet)'}\nHandle the message first, then wait again if you still need the result.`
+              : `${runId} is ${run.state} after ${Math.round(waitMs / 1000)}s.\n${tail || '(no output yet)'}\nWait again with a timeout that covers the time left, up to 30 minutes. If nothing else is left to do, wait with wake_on_exit:true and end your turn.`,
             error: false,
-            extra: { runId, stillRunning: run.state !== 'exited', waitMs, ...(run.waitingForInputHint ? { waitingForInputHint: true } : {}) },
+            extra: { runId, stillRunning: run.state !== 'exited', waitMs, ...(interrupted ? { interrupted: true } : {}), ...(run.waitingForInputHint ? { waitingForInputHint: true } : {}) },
           };
         }
         const exit = observation.value;
+        cancelProcessExitWakes(runId, sessionId);
         const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
@@ -1601,7 +1614,10 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const killDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
         if (killDenied) return { name, args, result: killDenied, error: true };
         const killed = supervisor.cancel(runId);
-        if (killed) return { name, args, result: `Killed ${runId}`, error: false };
+        if (killed) {
+          cancelProcessExitWakes(runId, sessionId);
+          return { name, args, result: `Killed ${runId}`, error: false };
+        }
         if (supervisor.isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down. It can't be stopped from here; use process_status or process_wait until it finishes.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         // Killing a process that already finished is the desired end state, not
         // a failure (20% of process_kill calls were this case).

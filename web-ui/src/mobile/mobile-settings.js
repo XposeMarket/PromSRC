@@ -375,6 +375,9 @@ async function renderModels(content, page) {
       <a class="pm-btn ghost" href="#mobile/settings/chat">Queue and steer in Chat &amp; composer</a>
       ${toggleRow('pm-session-compact-auto', 'Use selected context window', session.compactionThreshold === 'auto' || session.compactionThreshold == null, 'Automatic sizing reserves output, reasoning and one estimation margin. Turn off to use a manual earlier threshold.')}
       ${field('Manual compaction threshold', input('pm-session-compact', typeof session.compactionThreshold === 'number' ? session.compactionThreshold : 0.7, 'type="number" min="0.4" max="0.95" step="0.01"'))}
+      ${toggleRow('pm-bg-compact', 'Background compaction', session.backgroundCompaction === true, 'Prepares the summary early so long chats pause less. Uses tokens even if never needed.')}
+      ${field('Start preparing (% of threshold)', input('pm-bg-ratio', Math.round((session.backgroundCompactionRatio ?? 0.75) * 100), 'type="number" min="50" max="95" step="5"'))}
+
       ${field('Memory flush threshold', input('pm-session-memory', session.memoryFlushThreshold || 0.9, 'type="number" min="0.5" max="0.98" step="0.01"'))}
       ${field('Rolling tool turns', input('pm-session-tool-turns', session.rollingCompactionToolTurns || 4, 'type="number" min="1" max="12"'))}
       <div class="pm-card-body">Summary length is adaptive. Compaction preserves requests, decisions, pending work and recovery references; there is no fixed 900-word cutoff.</div>
@@ -428,6 +431,8 @@ async function renderModels(content, page) {
       await mobileGatewayFetch('/api/settings/session', { method: 'POST', body: JSON.stringify({
         rollingCompactionEnabled: boolValue(page, 'pm-session-roll'),
         compactionThreshold: boolValue(page, 'pm-session-compact-auto') ? 'auto' : Number(val(page, 'pm-session-compact')),
+        backgroundCompaction: boolValue(page, 'pm-bg-compact'),
+        backgroundCompactionRatio: Number(val(page, 'pm-bg-ratio')) / 100,
         compactionThresholdMode: boolValue(page, 'pm-session-compact-auto') ? 'auto' : 'manual',
         memoryFlushThreshold: Number(val(page, 'pm-session-memory')),
         rollingCompactionToolTurns: Number(val(page, 'pm-session-tool-turns')),
@@ -1048,7 +1053,8 @@ async function renderIntegrations(content, page) {
     mobileGatewayFetch('/api/extensions/catalog').catch(() => ({ items: [], extensions: [] })),
   ]);
   const servers = mcp.servers || [];
-  const extensions = ext.items || ext.extensions || ext.catalog || [];
+  // A grouped catalog must not prevent the MCP controls from rendering.
+  const extensions = [ext.items, ext.extensions, ext.catalog, ext.catalog?.integrations].find(Array.isArray) ?? [];
   content.innerHTML = `
     ${card('Webhooks', `
       ${toggleRow('pm-hooks-enabled', 'Enabled', hooks?.hooks?.enabled || hooks?.enabled || false)}
@@ -1063,26 +1069,31 @@ async function renderIntegrations(content, page) {
     `, 'paperclip', 'pm-card-strong')}
     ${card('MCP Servers', `<div class="pm-settings-list">${servers.map((s, i) => `<div class="pm-settings-row">
       <span><strong>${escapeHtml(s.name || s.id)}</strong><em>${escapeHtml(s.status || 'disconnected')} · ${escapeHtml(String(s.toolCount || 0))} tools</em></span>
-    </div>${field('Tool timeout (seconds)', input(`pm-mcp-timeout-${i}`, s.toolTimeoutSec ?? 120, 'type="number" min="1" max="3600" required'), 'Progress resets the timer.')}`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
+    </div>${field('Tool timeout (seconds)', input(`pm-mcp-timeout-${i}`, s.toolTimeoutSec ?? 120, 'type="number" min="1" max="3600" required'), 'Progress resets the timer.')}
+    ${field('Startup timeout (s)', input(`pm-mcp-startup-${i}`, s.startupTimeoutSec ?? 60, 'type="number" min="5" max="600" required'), 'Stdio retries once with twice this time.')}`).join('') || '<div class="pm-card-body">No MCP servers configured.</div>'}</div>`, 'monitor')}
     ${card('Extensions', `<div class="pm-settings-chip-row">${extensions.slice(0, 20).map(e => `<span class="pm-pill gray">${escapeHtml(e.name || e.id || e.title || 'Extension')}</span>`).join('') || '<span class="pm-card-body">No extensions found.</span>'}</div>`, 'spark')}
   `;
   wireToggles(page);
   servers.forEach((server, i) => {
-    const control = page.querySelector(`#pm-mcp-timeout-${i}`);
-    control.addEventListener('change', async () => {
-      if (!control.reportValidity()) return;
-      control.disabled = true;
-      try {
-        const toolTimeoutSec = control.valueAsNumber;
-        const result = await mobileGatewayFetch('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: server.id, toolTimeoutSec }) });
-        if (!result.success) throw new Error(result.error || 'Could not save timeout');
-        server.toolTimeoutSec = toolTimeoutSec;
-        setSectionStatus(page, 'Tool timeout saved.', 'ok');
-      } catch (err) {
-        control.value = server.toolTimeoutSec ?? 120;
-        setSectionStatus(page, err.message, 'error');
-      } finally { control.disabled = false; }
-    });
+    function bindTimeout(id, key, fallback) {
+      const control = page.querySelector(`#pm-mcp-${id}-${i}`);
+      control.addEventListener('change', async () => {
+        if (!control.reportValidity()) return;
+        control.disabled = true;
+        try {
+          const value = control.valueAsNumber;
+          const result = await mobileGatewayFetch('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: server.id, [key]: value }) });
+          if (!result.success) throw new Error(result.error || 'Could not save timeout');
+          server[key] = value;
+          setSectionStatus(page, 'Timeout saved.', 'ok');
+        } catch (err) {
+          control.value = server[key] ?? fallback;
+          setSectionStatus(page, err.message, 'error');
+        } finally { control.disabled = false; }
+      });
+    }
+    bindTimeout('timeout', 'toolTimeoutSec', 120);
+    bindTimeout('startup', 'startupTimeoutSec', 60);
   });
   page.querySelector('#pm-generate-hooks')?.addEventListener('click', () => {
     const arr = new Uint8Array(24);

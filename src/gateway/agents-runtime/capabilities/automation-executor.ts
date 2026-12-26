@@ -17,6 +17,7 @@ import { validateCronExpression, validateScheduleTimezone } from '../../scheduli
 import { normalizeScheduleSpec } from '../../scheduling/schedule-pattern';
 import {
   cancelMainChatTimer,
+  isAutomatedSessionId,
   getMainChatTimerMode,
   listMainChatTimers,
   parseMainChatTimerModeArg,
@@ -92,7 +93,7 @@ export function resolveBackgroundTimerOwnerSession(sessionId: string): string | 
   if (!match) return null;
   const record = listBackgroundStatuses().find((status) => status.id === match[1]);
   const owner = String(record?.spawnerSessionId || '').trim();
-  if (!owner || /^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(owner)) return null;
+  if (!owner || isAutomatedSessionId(owner)) return null;
   return owner;
 }
 
@@ -168,8 +169,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         // that spawned the agent. Cron, task, team and other automated
         // sessions stay blocked.
         const timerOwnerSession = resolveBackgroundTimerOwnerSession(String(sessionId || ''));
-        const mainChatOnly = !!timerOwnerSession
-          || !/^(cron_|task_|background_|dispatch_|self_repair_|team_|agent_|auto_)/i.test(String(sessionId || ''));
+        const mainChatOnly = !!timerOwnerSession || !isAutomatedSessionId(sessionId);
         if (!mainChatOnly) {
           return {
             name,
