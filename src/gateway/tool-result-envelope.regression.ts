@@ -79,6 +79,22 @@ async function main(): Promise<void> {
   const small = { name: 'small_tool', args: {}, result: 'small', error: false };
   assert.strictEqual(await envelopeOversizedToolResult(small, { sessionId: 'small' }), small);
 
+  const large = 'a'.repeat(50000) + 'middle-sentinel' + '🌎'.repeat(25000);
+  for (const action of ['read', 'batch_read', 'tree']) {
+    const original = { name: 'workspace_read', args: { action }, result: large, error: false };
+    const options = { sessionId: 'file-limits', maxChars: 457503 };
+    assert.equal(await envelopeOversizedToolResult(original, options), original, 'no new default file ceiling');
+    for (const tokens of [200, 1000]) {
+      const bounded = await envelopeOversizedToolResult(original, { ...options, args: { action, max_result_tokens: tokens } });
+      assert.ok(bounded.result.length <= tokens * 4);
+      assert.ok(!bounded.result.includes('middle-sentinel'));
+      assert.equal(await readRawToolResult(String(bounded.extra?.toolResultEnvelope?.rawRef)), large);
+    }
+    const inline = { ...options, args: { action, inline: true } };
+    assert.equal(await envelopeOversizedToolResult(original, inline), original);
+    assert.ok((await envelopeOversizedToolResult(original, { ...inline, maxChars: 3000 })).result.length <= 3000);
+  }
+
   const activeContextSizedRaw = 'm'.repeat(20_000);
   const activeContextSized = await envelopeOversizedToolResult(
     { name: 'workspace_read', args: {}, result: activeContextSizedRaw, error: false },

@@ -3,6 +3,17 @@ import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../config/config';
 import type { ToolResult } from './tool-builder';
+import { resolveResultCharBudget } from '../tools/file-intelligence';
+
+function fileBudget(name: string, args: any): number {
+  if (args?.inline === true || args?.no_spool === true) return Infinity;
+  const requested = Number(args?.max_result_tokens ?? args?.maxResultTokens);
+  if (!Number.isFinite(requested) || requested < 1) return Infinity;
+  const supported = name === 'workspace_read'
+    ? ['read', 'batch_read', 'read_batch', 'tree', 'list', 'list_files'].includes(String(args.action || 'read').trim().toLowerCase())
+    : ['read_file', 'read_files_batch', 'file_tree', 'list_files'].includes(name);
+  return supported ? resolveResultCharBudget(args, Infinity) : Infinity;
+}
 
 export const GATEWAY_TOOL_RESULT_INLINE_MAX_CHARS = 64 * 1024;
 const RAW_REF_PREFIX = 'tool-result-raw:';
@@ -44,7 +55,7 @@ function scrubSensitivePreview(text: string): string {
 }
 
 function buildBoundedPreview(text: string, metadata: Omit<ToolResultEnvelopeMetadata, 'previewChars'>, maxChars: number): string {
-  const payloadBudget = maxChars - 1024; // leave room for the reference and recovery instructions
+  const payloadBudget = Math.max(8, maxChars - 1024); // leave room for the reference and recovery instructions
   const headChars = Math.floor(payloadBudget * 0.75);
   const tailChars = payloadBudget - headChars;
   const head = scrubSensitivePreview(text.slice(0, headChars)).trimEnd();
@@ -103,11 +114,12 @@ async function persistRawResult(sessionId: string, sha256: string, text: string)
 
 export async function envelopeOversizedToolResult(
   toolResult: ToolResult,
-  options: { sessionId: string; toolName?: string; maxChars?: number },
+  options: { sessionId: string; toolName?: string; args?: unknown; maxChars?: number },
 ): Promise<ToolResult> {
   const text = String(toolResult?.result || '');
-  const maxChars = Math.max(2048, Math.floor(Number(options.maxChars) || GATEWAY_TOOL_RESULT_INLINE_MAX_CHARS));
   const toolName = String(options.toolName || toolResult?.name || '').trim();
+  const routeLimit = Math.max(2048, Math.floor(Number(options.maxChars) || GATEWAY_TOOL_RESULT_INLINE_MAX_CHARS));
+  const maxChars = Math.min(routeLimit, fileBudget(toolName, options.args ?? toolResult.args));
 
   // A skill is not considered loaded if its entrypoint is clipped. Skill bundles
   // already use progressive resource reads, so keep the selected entrypoint intact.
