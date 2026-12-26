@@ -2,7 +2,7 @@ import { PERSISTENT_NOTE, reasoningCapability } from '../reasoning-capabilities.
 
 // Mirror persistentDeadline: only explicit task limits, not success criteria or per-retry timings.
 export function persistentGoalLimitSeconds(goal) {
-  const durations = /(?:^|[.!?;,\n]|\band\b)\s*(?:please\s+)?(?:stop (?:after|in)|(?:task )?time (?:limit|budget)\s*:?)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
+  const durations = /(?:^|[.!?;,:\n(\[–—]|\b(?:and|but|then)\b)\s*(?:please\s+)?(?:stop\s+(?:after|in)|(?:task\s+)?time\s+(?:limit|budget)\s*:?)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
   let limit = 86400;
   for (const match of goal.matchAll(durations)) {
     const unit = match[2][0].toLowerCase();

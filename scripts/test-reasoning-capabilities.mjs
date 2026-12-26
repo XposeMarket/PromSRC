@@ -3,11 +3,29 @@ import { getReasoningCapability, normalizeReasoningEffort, normalizeSpeed, suppo
 import { reasoningCapability, supportsFastSpeed as browserSupportsFastSpeed } from '../web-ui/src/reasoning-capabilities.js';
 import { persistentGoalLimitSeconds } from '../web-ui/src/components/persistent-goal.js';
 
-assert.equal(persistentGoalLimitSeconds('Optimize the API so p95 responds within 2 seconds'), 86400);
-assert.equal(persistentGoalLimitSeconds('Finish in at most 90 seconds. Stop after 3 hours.'), 10800);
-assert.equal(persistentGoalLimitSeconds('Keep each retry limited to 5 seconds'), 86400);
-assert.equal(persistentGoalLimitSeconds('Stop after 0 minutes'), 86400);
-assert.equal(persistentGoalLimitSeconds('Time budget: 3 hours. Stop after 45 seconds.'), 45);
+import { require as tsxRequire } from 'tsx/cjs/api';
+
+// Check the actual source on both sides, even in a checkout with an older dist/.
+const { persistentDeadline } = tsxRequire('../src/providers/codex-persistent.ts', import.meta.url);
+for (const [text, seconds] of [
+  ['Review the PRs but stop after 10 minutes.', 600],
+  ['Review the PRs (stop after 10 minutes).', 600],
+  ['Review the PRs and stop after 10 minutes.', 600],
+  ['Review the PRs. Stop after 10 minutes.', 600],
+  ['Check results — please stop in 1.5 min.', 90],
+  ['Review then stop   after 45s', 45],
+  ['Review [task time budget: 2h] but stop after 20 min', 1200],
+  ['Do not stop after 5 minutes.', 86400],
+  ['Ensure retries stop after 5 seconds.', 86400],
+  ['Optimize the API so p95 responds within 2 seconds', 86400],
+  ['Finish in at most 90 seconds. Stop after 3 hours.', 10800],
+  ['Keep each retry limited to 5 seconds', 86400],
+  ['Stop after 0 minutes', 86400],
+  ['Time budget: 3 hours. Stop after 45 seconds.', 45],
+]) {
+  assert.equal(persistentGoalLimitSeconds(text), seconds, `dialog: ${text}`);
+  assert.equal(persistentDeadline(1000, text), 1000 + seconds * 1000, `runtime: ${text}`);
+}
 
 const efforts = (provider, model) => getReasoningCapability(provider, model).efforts;
 

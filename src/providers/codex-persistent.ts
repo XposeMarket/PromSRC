@@ -18,8 +18,8 @@ export function isPersistentRoute(provider: string, model: string, effort: unkno
 
 export function persistentDeadline(start: number, text: string, limitMs = PERSISTENT_LIMIT_MS): number {
   // Match an explicit instruction, never a performance criterion like “respond within 2 seconds”.
-  // Keep in sync with persistentGoalLimitSeconds in the confirmation dialog.
-  const durations = /(?:^|[.!?;,\n]|\band\b)\s*(?:please\s+)?(?:stop (?:after|in)|(?:task )?time (?:limit|budget)\s*:?)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
+  // Browser parity is checked by test-reasoning-capabilities.mjs.
+  const durations = /(?:^|[.!?;,:\n(\[–—]|\b(?:and|but|then)\b)\s*(?:please\s+)?(?:stop\s+(?:after|in)|(?:task\s+)?time\s+(?:limit|budget)\s*:?)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
   let ms = Math.min(PERSISTENT_LIMIT_MS, limitMs);
   for (const match of text.matchAll(durations)) {
     const unit = match[2][0].toLowerCase();
