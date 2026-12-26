@@ -26,7 +26,9 @@ assert.equal(mobileRecoveryRetryDelay(120_000, false, {}), 30_000);
 assert.equal(mobileRecoveryRetryDelay(16_000, false, { history: [] }), 0);
 assert.equal(mobileRecoveryRetryDelay(10_000, false, { history: [] }), 2000);
 assert.equal(mobileRecoveryRetryDelay(16_000, true, null), 2000);
-assert.equal(mobileRecoveryRetryDelay(60_000, true, { history: [] }), 2000, 'live or restarting streams never expire on an empty read');
+const restartHistory = { history: [{ role: 'assistant', messageKind: 'restart_status', content: 'Restarted. Prometheus is back online.' }] };
+assert.equal(mobileRecoveryRetryDelay(16_000, false, restartHistory), 0, 'a saved restart marker is not an active replay');
+assert.equal(mobileRecoveryRetryDelay(60_000, true, restartHistory), 2000, 'a live replay still holds');
 
 // The exact field shape observed on the phone during the 2026-09-21 failure:
 // recovery reconnects, sees the planned-restart checkpoint already durable in

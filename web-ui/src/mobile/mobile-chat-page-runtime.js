@@ -3141,23 +3141,23 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         collapseEmpty(__pmChat.threads[requestedSession], localAiTurn);
         setBusy(true);
         renderThreadNow();
-        const stillLive = replayStillActive || gatewayRestartContinuity;
-        if (!stillLive) __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
-        const delay = mobileRecoveryRetryDelay(Date.now() - uncertainSince, stillLive, session);
+        if (!replayStillActive) __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
+        const delay = mobileRecoveryRetryDelay(Date.now() - uncertainSince, replayStillActive, session);
         if (delay) {
           scheduleMobileRunRecovery(delay, { force: true, fullRefresh: false });
           return;
         }
-        if (localAiTurn?.streaming) {
+        // A restart marker holds through grace, not forever. A real answer
+        // (which excludes restart rows) must reach the normal merge below.
+        if (!completedDurableTurn && localAiTurn?.streaming) {
           _appendMobileProcess(localAiTurn, 'warn', 'The live connection ended before a terminal frame. The visible tool trace was preserved; you can continue from here.');
           // This is a local warning, not a server final. Do not write an empty
           // answer back over a reply saved while this request was in flight.
           finalizeMobileLiveAiTurn(localAiTurn, { commit: false });
           setBusy(false);
           renderThreadNow();
+          return;
         }
-        delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
-        return;
       }
       // Run-status/replay are now authoritative: only remove the cached
       // streaming turn after a terminal replay or durable history proves that
