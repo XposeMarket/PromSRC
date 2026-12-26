@@ -182,7 +182,7 @@ export interface Job {
   statusUrl?: string;
   responseUrl?: string;
   estimateUsd: number;
-  /** Repriced on successful delivery; failed/canceled jobs never have actual spend. */
+  /** Estimated on delivery, or an explicit provider charge even if canceled. */
   actualUsd?: number;
   /** Explicit USD charge returned by the provider, if present (not a usage estimate). */
   billedUsd?: number;
