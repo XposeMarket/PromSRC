@@ -1,9 +1,8 @@
 import { getConfig } from '../config/config';
 
-// Bump whenever a rate changes, and mark exactly the changed rules `repriced`
-// (clearing the previous version's marks): older stored rows for those models
-// are repriced at read time (usageRowCostMicros); every other row keeps its cost.
-export const MODEL_PRICING_VERSION = '2026-12-claude-5x-v2';
+// Bump when rates or matching rules change: this also invalidates indexed totals.
+const CLAUDE_V2 = '2026-12-claude-5x-v2';
+export const MODEL_PRICING_VERSION = '2026-12-claude-5x-v3';
 
 export interface ResolvedModelPricing {
   provider: string;
@@ -37,7 +36,7 @@ type PricingRule = {
   cacheWrite?: number;
   reasoning?: number;
   source?: ResolvedModelPricing['source'];
-  /** Rate changed in the current MODEL_PRICING_VERSION: older stored rows are repriced on read. */
+  /** Correct pre-v2 estimates for this model on read. */
   repriced?: boolean;
 };
 
@@ -71,8 +70,7 @@ const BUILT_IN_RULES: PricingRule[] = [
   { provider: /^anthropic$/i, model: /fable/i, input: 10.00, output: 50.00, cacheRead: 1.00, cacheWrite: 12.50 },
   // Official rates, platform.claude.com/docs/en/about-claude/pricing (Dec 2026).
   // Must precede the legacy /opus/ and /sonnet/ fallbacks (Opus 4/4.1, Sonnet 4.x prices).
-  // repriced: these rates changed in 2026-12-claude-5x-v2, so older stored rows for
-  // these models are repriced at read time (usageRowCostMicros). No other row is.
+  // Version 2 added these rates but initially missed the 5.6 model IDs.
   { provider: /^anthropic$/i, model: /opus-5[-.][56](?:-|$)/i, input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 5.00, repriced: true },
   { provider: /^anthropic$/i, model: /opus-5(?:$|-\d{8}|-latest)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25, repriced: true },
   { provider: /^anthropic$/i, model: /sonnet-5[-.][56](?:-|$)/i, input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 2.50, repriced: true },
@@ -284,7 +282,7 @@ function cacheReadIsIncludedInInput(provider: string): boolean {
   return /^(openai|openai_codex|xai|gemini|perplexity)$/i.test(provider);
 }
 
-export function estimateModelUsageCost(input: {
+interface UsageCostInput {
   provider: unknown;
   model: unknown;
   inputTokens?: unknown;
@@ -293,8 +291,13 @@ export function estimateModelUsageCost(input: {
   cacheReadTokens?: unknown;
   cacheWriteTokens?: unknown;
   cacheWrite1hTokens?: unknown;
-}, snapshot?: ModelPricingSnapshot): ModelUsageCostEstimate {
-  const pricing = resolveModelPricing(input.provider, input.model, snapshot);
+}
+
+export function estimateModelUsageCost(input: UsageCostInput, snapshot?: ModelPricingSnapshot): ModelUsageCostEstimate {
+  return calculateCost(input, resolveModelPricing(input.provider, input.model, snapshot));
+}
+
+function calculateCost(input: UsageCostInput, pricing: ResolvedModelPricing): ModelUsageCostEstimate {
   const inputTokens = normalizeTokenCount(input.inputTokens);
   if (pricing.source === 'built_in_estimate' && /^(openai|openai_codex)$/.test(pricing.provider) && /^gpt-6\.(?:1-terra|2-(?:astra|sol)|3-astra)(?:-|$)/i.test(pricing.model)) {
     const long = inputTokens > 272000;
@@ -342,33 +345,35 @@ export function estimateContextCostMicros(tokensValue: unknown, provider: unknow
   return roundMicros(tokens, pricing.inputMicrosPerToken);
 }
 
-/**
- * True when a row stored under an older pricing version must be repriced: its
- * model matches a built-in rule whose rate changed in this version (Opus 5.5 was
- * billed at the legacy Opus 4 price, etc.) and no user/config price applies.
- */
-function rowNeedsRepricing(provider: unknown, model: unknown, version: string, snapshot?: ModelPricingSnapshot): boolean {
-  if (version === (snapshot?.version ?? MODEL_PRICING_VERSION)) return false;
-  const p = normalizeProvider(provider);
-  const m = normalizeModel(model);
-  if (!p || !m || findBuiltInRule(p, m)?.repriced !== true) return false;
-  return !readConfigPricing(p, m, snapshot);
+interface UsageCostRow extends Partial<UsageCostInput> {
+  actualModel?: unknown;
+  totalCostMicros?: unknown;
+  pricingVersion?: unknown;
+  pricingSource?: unknown;
 }
 
-/**
- * Cost of one stored usage row. A stored cost is kept, except for rows priced
- * under an older table whose model's built-in rate changed in this version
- * (rowNeedsRepricing): those are repriced from their token counts so the rate
- * fix also corrects history. Every other row keeps the cost it was written with.
- * Rows without a stored cost are estimated. Scans pass one getPricingSnapshot() for
- * every row so no row reads config and the whole sum matches the snapshot signature.
- */
-export function usageRowCostMicros(row: {
-  provider?: unknown; model?: unknown; actualModel?: unknown;
-  inputTokens?: unknown; outputTokens?: unknown; reasoningTokens?: unknown;
-  cacheReadTokens?: unknown; cacheWriteTokens?: unknown; cacheWrite1hTokens?: unknown;
-  totalCostMicros?: unknown; pricingVersion?: unknown; pricingSource?: unknown;
-}, snapshot?: ModelPricingSnapshot): number {
+function rowNeedsRepricing(row: UsageCostRow, model: unknown, version: string, snapshot?: ModelPricingSnapshot): boolean {
+  if (version === (snapshot?.version ?? MODEL_PRICING_VERSION)) return false;
+  const provider = normalizeProvider(row.provider);
+  const name = normalizeModel(model);
+  if (!findBuiltInRule(provider, name)?.repriced || readConfigPricing(provider, name, snapshot)) return false;
+  if (version !== CLAUDE_V2) return true;
+
+  // Both correct and incorrect 5.6 rows carry v2. Only repair a provable match
+  // for the old family fallback, including per-component rounding and 1h writes.
+  const family = /(?:^|-)(opus|sonnet)-5[-.]6(?:-|$)/i.exec(name)?.[1].toLowerCase();
+  if (!family || row.pricingSource !== 'built_in_estimate') return false;
+  const input = family === 'opus' ? 15 : 3;
+  const legacy = calculateCost({ ...row, provider, model: name }, {
+    provider, model: name, source: 'built_in_estimate', pricingVersion: CLAUDE_V2,
+    inputMicrosPerToken: input, outputMicrosPerToken: input * 5, reasoningMicrosPerToken: input * 5,
+    cacheReadMicrosPerToken: input / 10, cacheWriteMicrosPerToken: input * 1.25,
+  });
+  return Number(row.totalCostMicros) === legacy.totalCostMicros;
+}
+
+/** Keep stored costs unless a known built-in pricing correction applies. Never rewrite history. */
+function storedUsageCost(row: UsageCostRow, snapshot?: ModelPricingSnapshot): number | null {
   const stored = Number(row?.totalCostMicros);
   const version = String(row?.pricingVersion || '');
   const model = String(row?.actualModel || '').trim() || row?.model;
@@ -376,17 +381,32 @@ export function usageRowCostMicros(row: {
   const hasStored = row?.totalCostMicros !== undefined && row?.totalCostMicros !== null && Number.isFinite(stored) && stored >= 0;
   // A row priced from a user/config override keeps that cost, even after the override is removed.
   if (hasStored && String(row?.pricingSource || '') === 'config') return Math.round(stored);
-  if (hasStored && (!version || !rowNeedsRepricing(row?.provider, model, version, snapshot))) return Math.round(stored);
-  return estimateModelUsageCost({
-    provider: row?.provider,
-    model,
-    inputTokens: row?.inputTokens,
-    outputTokens: row?.outputTokens,
-    reasoningTokens: row?.reasoningTokens,
-    cacheReadTokens: row?.cacheReadTokens,
-    cacheWriteTokens: row?.cacheWriteTokens,
-    cacheWrite1hTokens: row?.cacheWrite1hTokens,
-  }, snapshot).totalCostMicros;
+  if (hasStored && (!version || !rowNeedsRepricing(row, model, version, snapshot))) return Math.round(stored);
+  return null;
+}
+
+function estimateRow(row: UsageCostRow, snapshot?: ModelPricingSnapshot) {
+  return estimateModelUsageCost({ ...row, provider: row.provider, model: normalizeModel(row.actualModel) || row.model }, snapshot);
+}
+
+export function usageRowCostMicros(row: UsageCostRow, snapshot?: ModelPricingSnapshot): number {
+  return storedUsageCost(row, snapshot) ?? estimateRow(row, snapshot).totalCostMicros;
+}
+
+/** Hub breakdowns must use the same price decision as account and window totals. */
+export function usageRowCostBreakdown(row: UsageCostRow & Partial<ModelUsageCostEstimate>, snapshot: ModelPricingSnapshot) {
+  const stored = storedUsageCost(row, snapshot);
+  const estimate = estimateRow(row, snapshot);
+  if (stored === null) return estimate;
+  const component = (value: number | undefined, fallback: number) => normalizeTokenCount(value ?? fallback);
+  return {
+    totalCostMicros: stored,
+    inputCostMicros: component(row.inputCostMicros, estimate.inputCostMicros),
+    outputCostMicros: component(row.outputCostMicros, estimate.outputCostMicros),
+    reasoningCostMicros: component(row.reasoningCostMicros, estimate.reasoningCostMicros),
+    cacheReadCostMicros: component(row.cacheReadCostMicros, estimate.cacheReadCostMicros),
+    cacheWriteCostMicros: component(row.cacheWriteCostMicros, estimate.cacheWriteCostMicros),
+  };
 }
 
 export function costMicrosToUsd(microsValue: unknown): number {
