@@ -43,6 +43,39 @@ async function main() {
     const pages = await tools.get('connector_notion_search').execute({query:'work'});
     assert.match(pages.result,/Order book[\s\S]*Invoice/);
     assert.equal(JSON.parse(last().body).filter,undefined);
+    const notionCall = (name:string, args:object) => tools.get('connector_notion_' + name).execute(args);
+    const long = 'a'.repeat(1999) + '🚀Z';
+    const joined = (parts:any[]) => parts.map(p => p.text.content).join('');
+    reply({id:'created'});
+    assert.equal((await notionCall('create_page', {parent_page_id:'parent', title:long, content:long})).error, false);
+    const created = JSON.parse(last().body);
+    assert.equal(joined(created.properties.title.title), long);
+    const spans = created.children[0].paragraph.rich_text;
+    assert.deepEqual(spans.map((p:any) => p.text.content.length), [1999, 3]);
+    assert.equal(joined(spans), long);
+    const hundred = Array.from({length:100}, (_, i) => `line ${i}`).join('\n');
+    reply({results: Array(100).fill({})});
+    assert.equal((await notionCall('append_content', {page_id:'page', content:hundred})).error, false);
+    assert.equal(JSON.parse(last().body).children[99].paragraph.rich_text[0].text.content, 'line 99');
+    const before = calls.length;
+    for (const [name, args] of Object.entries({create_page:{parent_page_id:'p',title:'new'}, append_content:{page_id:'p'}, create_database_entry:{database_id:'db',properties:{}}})) {
+      const rejected = await notionCall(name, {...args, content:hundred + '\nextra'});
+      assert.equal(rejected.error, true);
+      assert.match(rejected.result, /100 blocks/);
+    }
+    assert.match((await notionCall('append_content', {page_id:'p', content:'x'.repeat(200001)})).result, /100 text spans/);
+    assert.equal(calls.length, before, 'reject before creating a partial page, row or append');
+    reply({id:'row'});
+    const code = 'x'.repeat(2000) + 'Z';
+    assert.equal((await notionCall('create_database_entry', {database_id:'db',properties:{},content:'```ts\n' + code + '\n```'})).error, false);
+    assert.equal(calls.length, before + 1);
+    assert.equal(joined(JSON.parse(last().body).children[0].code.rich_text), code);
+    const row = {id:'row',properties:{Custom:{type:'title',title:[{plain_text:'Order'},{plain_text:' book'}]},
+      Notes:{rich_text:[{plain_text:'A'},{plain_text:'B'}]}, Count:{number:0}, Done:{checkbox:false}}};
+    reply({results:[row]});
+    assert.equal((await notionCall('query_database', {database_id:'db'})).result, 'row: Custom: Order book | Notes: AB | Count: 0 | Done: false');
+    reply(row); reply({results:created.children});
+    assert.equal((await notionCall('get_page', {page_id:'row'})).result, `# Order book\n\nNotes: AB | Count: 0 | Done: false\n\n${long}`);
     const drive = connector('google_drive');
     reply({files:[]}); await drive.searchFiles("Jim's");
     assert.ok(last().url.searchParams.get('q')?.includes("fullText contains 'Jim\\'s'"));

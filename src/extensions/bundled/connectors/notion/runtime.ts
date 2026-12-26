@@ -18,6 +18,24 @@ async function withConn(fn: (c: NotionConnector) => Promise<PrometheusToolExecut
   try { return await fn(c); } catch (err: any) { return toolError(err?.message || String(err)); }
 }
 
+function plainText(parts: any[] = []): string {
+  return parts.map(part => part.plain_text ?? part.text?.content ?? '').join('');
+}
+
+function pageTitle(page: any): string {
+  const field: any = Object.values(page.properties || {}).find((v: any) => v?.type === 'title');
+  return plainText(page.title ?? field?.title ?? page.properties?.title?.title ?? page.properties?.Name?.title) || '(untitled)';
+}
+
+function propertySummary(page: any, omitTitle = false): string {
+  return Object.entries(page.properties || {}).flatMap(([key, value]: [string, any]) => {
+    if (omitTitle && value?.title) return [];
+    const text = value?.title || value?.rich_text ? plainText(value.title ?? value.rich_text)
+      : value?.select?.name ?? value?.status?.name ?? value?.number ?? value?.checkbox ?? value?.date?.start ?? value?.url ?? value?.email ?? '';
+    return [`${key}: ${text}`];
+  }).join(' | ');
+}
+
 const ext: PrometheusExtensionDefinition = {
   id: ID,
   register(api: PrometheusExtensionApi) {
@@ -44,10 +62,7 @@ const ext: PrometheusExtensionDefinition = {
         const pages = await c.searchPages(args.query || '', args.page_size || 20, 'all');
         if (!pages.length) return toolOk('No pages found.');
         return toolOk(pages.map((p: any) => {
-          const field: any = Object.values(p.properties || {}).find((v: any) => v?.type === 'title');
-          const parts = p.title || field?.title || p.properties?.title?.title || p.properties?.Name?.title || [];
-          const title = parts.map((part: any) => part.plain_text || part.text?.content || '').join('') || '(untitled)';
-          return `${p.id}: ${title} (${p.object}, last edited: ${p.last_edited_time?.slice(0, 10)})`;
+          return `${p.id}: ${pageTitle(p)} (${p.object}, last edited: ${p.last_edited_time?.slice(0, 10)})`;
         }).join('\n'));
       }),
     });
@@ -60,9 +75,8 @@ const ext: PrometheusExtensionDefinition = {
       execute: (args: any) => withConn(async (c) => {
         const page = await c.getPage(args.page_id);
         const blocks = await c.getPageBlocks(args.page_id);
-        const title = (page as any).properties?.title?.title?.[0]?.plain_text || '(untitled)';
-        const content = blocks.map((b: any) => b[b.type]?.rich_text?.map((t: any) => t.plain_text).join('') || '').filter(Boolean).join('\n');
-        return toolOk(`# ${title}\n\n${content || '(no text content)'}`);
+        const content = blocks.map((b: any) => plainText(b[b.type]?.rich_text)).filter(Boolean).join('\n');
+        return toolOk([`# ${pageTitle(page)}`, propertySummary(page, true), content || '(no text content)'].filter(Boolean).join('\n\n'));
       }),
     });
 
@@ -91,8 +105,7 @@ const ext: PrometheusExtensionDefinition = {
       parameters: { type: 'object', required: ['database_id', 'properties'], properties: { database_id: { type: 'string' }, properties: { type: 'object' }, content: { type: 'string' } } },
       connectorId: ID, capability: 'drive', sideEffects: WRITE,
       execute: (args: any) => withConn(async (c) => {
-        const page = await c.createDatabaseEntry(args.database_id, args.properties);
-        if (args.content) await c.appendText((page as any).id, args.content);
+        const page = await c.createDatabaseEntry(args.database_id, args.properties, args.content);
         return toolOk(`Row created: ${(page as any).id}\n${(page as any).url || ''}`);
       }),
     });
@@ -136,13 +149,7 @@ const ext: PrometheusExtensionDefinition = {
       execute: (args: any) => withConn(async (c) => {
         const rows = await c.queryDatabase(args.database_id, args.filter, undefined, args.page_size || 20);
         if (!rows.length) return toolOk('No rows found.');
-        return toolOk(rows.map((r: any) => {
-          const props = Object.entries(r.properties || {}).map(([k, v]: [string, any]) => {
-            const text = v.title?.[0]?.plain_text || v.rich_text?.[0]?.plain_text || v.select?.name || v.number || v.checkbox || '';
-            return `${k}: ${text}`;
-          }).join(' | ');
-          return `${r.id}: ${props}`;
-        }).join('\n'));
+        return toolOk(rows.map((r: any) => `${r.id}: ${propertySummary(r)}`).join('\n'));
       }),
     });
   },

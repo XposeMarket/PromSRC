@@ -10,7 +10,18 @@ import { OAuthConnector, OAuthConnectorConfig, ConnectorTokens } from '../oauth-
 
 export const NOTION_VERSION = '2022-06-28';
 
-const rt = (content: string) => [{ type: 'text', text: { content: content.slice(0, 2000) } }];
+// https://developers.notion.com/reference/request-limits — keep each write atomic.
+function rt(content: string) {
+  const parts = [];
+  for (let start = 0; start < content.length;) {
+    if (parts.length === 100) throw new Error('Notion accepts at most 100 text spans per block. Split the text before sending.');
+    let end = Math.min(start + 2000, content.length);
+    if (end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
+    parts.push({ type: 'text', text: { content: content.slice(start, end) } });
+    start = end;
+  }
+  return parts;
+}
 
 /** Minimal markdown -> Notion blocks: #/##/### headings, -/* bullets, 1. numbered, [ ]/[x] todos, > quotes, ``` code. */
 export function markdownToBlocks(markdown: string): any[] {
@@ -34,7 +45,8 @@ export function markdownToBlocks(markdown: string): any[] {
     if ((m = line.match(/^>\s?(.*)$/))) { blocks.push({ object: 'block', type: 'quote', quote: { rich_text: rt(m[1]) } }); continue; }
     blocks.push({ object: 'block', type: 'paragraph', paragraph: { rich_text: rt(line) } });
   }
-  return blocks.slice(0, 100);
+  if (blocks.length > 100) throw new Error('Notion accepts at most 100 blocks per request. Split the content before sending.');
+  return blocks;
 }
 
 export class NotionConnector extends OAuthConnector {
@@ -126,14 +138,14 @@ export class NotionConnector extends OAuthConnector {
   async updatePage(pageId: string, patch: { properties?: Record<string, any>; archived?: boolean; icon?: any; title?: string }): Promise<any> {
     const body: any = {};
     if (patch.properties) body.properties = patch.properties;
-    if (patch.title) body.properties = { ...(body.properties || {}), title: { title: [{ type: 'text', text: { content: patch.title } }] } };
+    if (patch.title) body.properties = { ...(body.properties || {}), title: { title: rt(patch.title) } };
     if (typeof patch.archived === 'boolean') body.archived = patch.archived;
     if (patch.icon) body.icon = patch.icon;
     return this.notionPost(`/pages/${pageId}`, body, 'PATCH');
   }
 
   async addComment(pageId: string, text: string): Promise<any> {
-    return this.notionPost('/comments', { parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: text } }] });
+    return this.notionPost('/comments', { parent: { page_id: pageId }, rich_text: rt(text) });
   }
 
   async listComments(blockId: string): Promise<any[]> {
@@ -159,7 +171,7 @@ export class NotionConnector extends OAuthConnector {
     const children = content ? markdownToBlocks(content) : [];
     return this.notionPost('/pages', {
       parent: { page_id: parentPageId },
-      properties: { title: { title: [{ type: 'text', text: { content: title } }] } },
+      properties: { title: { title: rt(title) } },
       children,
     });
   }
@@ -172,10 +184,11 @@ export class NotionConnector extends OAuthConnector {
     return data.results || [];
   }
 
-  async createDatabaseEntry(databaseId: string, properties: Record<string, any>): Promise<any> {
+  async createDatabaseEntry(databaseId: string, properties: Record<string, any>, content?: string): Promise<any> {
     return this.notionPost('/pages', {
       parent: { database_id: databaseId },
       properties,
+      ...(content ? { children: markdownToBlocks(content) } : {}),
     });
   }
 }
