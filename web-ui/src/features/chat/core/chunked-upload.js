@@ -41,9 +41,9 @@ function stopIfAborted(signal) {
 // Desktop transport. Mobile passes its own paired-gateway fetch instead.
 export async function requestUploadJson(path, { method, body, signal }) {
   const response = await fetch(path, { method, body, signal, headers: { 'Content-Type': 'application/json' } });
+  if (response.ok) return response.json();
   const json = await response.json().catch(() => null);
-  if (!response.ok) throw Object.assign(new Error(json?.error || `HTTP ${response.status}`), { status: response.status, body: json });
-  return json;
+  throw Object.assign(new Error(json?.error || `HTTP ${response.status}`), { status: response.status, body: json });
 }
 
 // `request(path, init)` resolves parsed JSON, or throws with `status` and `body`.
@@ -92,11 +92,16 @@ export async function uploadFileInChunks(file, { filename, request, signal, onPr
           timeoutMs: 120000,
           signal: attempt.signal,
         });
+        // Mobile may return null for a truncated response. The gateway may
+        // already have saved the piece, so retry with the same upload ID.
+        if (result == null) throw new Error('Upload acknowledgement was interrupted.');
       } catch (error) {
         stopIfAborted(signal);
         const status = Number(error?.status || 0);
-        if (offset === 0 && (status === 404 || status === 405)) result = null;
-        else {
+        if (offset === 0 && (status === 404 || status === 405)) {
+          if (file.size <= LEGACY_LIMIT_BYTES) return null;
+          throw new Error('Update and restart Prometheus on your computer to send files this large.');
+        } else {
           const resumeAt = status === 409 ? Number(error?.body?.received) : NaN;
           const retryable = Number.isSafeInteger(resumeAt) || !status || status === 408 || status === 429 || status >= 500;
           failures += 1;
@@ -112,11 +117,7 @@ export async function uploadFileInChunks(file, { filename, request, signal, onPr
           continue;
         }
       }
-      if (!result?.success) {
-        if (offset > 0) throw new Error(result?.error || 'Upload was interrupted.');
-        if (file.size <= LEGACY_LIMIT_BYTES) return null;
-        throw new Error('Update and restart Prometheus on your computer to send files this large.');
-      }
+      if (!result.success) throw new Error(result.error || 'Upload was interrupted.');
       failures = 0;
       lastProgressAt = Date.now();
       offset = Number(result.received);

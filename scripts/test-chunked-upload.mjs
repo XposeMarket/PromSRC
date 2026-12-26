@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { promises as files } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
@@ -28,6 +29,10 @@ app.post('/api/canvas/upload-chunk', async (req, res) => {
   if (mode === 'old') { res.status(404).send('Cannot POST'); return; }
   if (mode === 'flaky' && calls % 4 === 0) { res.status(503).json({ error: 'restarting' }); return; }
   const result = await receiveUploadChunk(workspace, req.body);
+  if (mode === 'truncated' && (calls === 1 || (result.body.done && calls === 3))) {
+    res.status(200).type('json').send('{');
+    return;
+  }
   // The piece was saved, but the phone never hears about it.
   if (mode === 'flaky' && (calls % 5 === 0 || result.body.done) && !req.app.locals[`lost${req.body.offset}`]) {
     req.app.locals[`lost${req.body.offset}`] = true;
@@ -81,6 +86,14 @@ try {
   assert.equal(readdirSync(join(workspace, 'uploads')).filter((name) => name.endsWith('.mov')).length, 2);
   assert.deepEqual(readdirSync(join(workspace, 'uploads', '.partial')).filter((name) => name.endsWith('.part')), []);
 
+  // Lost acknowledgement bodies on the first and final piece must retry the original ID.
+  mode = 'truncated'; calls = 0;
+  const retried = await upload(4);
+  assert.equal(retried.result?.done, true, retried.error);
+  assert.equal(sha(retried.result.absPath), expected(4));
+  assert.equal(calls, 4);
+  assert.equal(readdirSync(join(workspace, 'uploads')).filter(name => name.endsWith('.mov')).length, 3);
+
   // A long outage (every request and file read failing) pauses, then finishes.
   mode = 'normal';
   const outage = await page.evaluate(async () => {
@@ -128,6 +141,7 @@ try {
   assert.ok(existsSync(join(workspace, 'uploads', '.._.._evil.txt')));
   assert.equal((await receiveUploadChunk(workspace, { uploadId: '../../bad-upload-id', filename: 'a', offset: 0, total: 2, base64: 'aGk=' })).status, 400);
   await receiverChecks();
+  await cleanupCheck();
   await recoveryChecks();
   console.log('Chunked upload: 200 MB, retry/resume, stop, fallback, path, restart, collision, storage and recovery checks passed.');
 } finally {
@@ -159,6 +173,21 @@ async function receiverChecks() {
     const cased = await send(receiveUploadChunk, ids[1], 'case.bin', 'ghi', { total: 9, offset: 6 });
     assert.equal(readFileSync(cased.body.absPath, 'utf8'), 'abcdefghi');
     rmSync(cased.body.absPath);
+    // A lost acknowledgement and an I/O fault must not turn abc + def into abcabc.
+    const piece = (text, offset = 0) => send(receiveUploadChunk, 'up_retry_test_00001', 'retry.bin', text, { offset, total: 6 });
+    await piece('abc');
+    for (const method of ['stat', 'readFile']) {
+      const original = files[method];
+      try {
+        files[method] = async () => { throw Object.assign(new Error('disk busy'), { code: 'EIO' }); };
+        await assert.rejects(piece('abc'), { code: 'EIO' });
+      } finally { files[method] = original; }
+    }
+    assert.equal((await piece('abc')).status, 409);
+    const saved = await piece('def', 3);
+    assert.equal(readFileSync(saved.body.absPath, 'utf8'), 'abcdef');
+    rmSync(saved.body.absPath);
+    await assert.rejects(piece('def', 3), /size mismatch/);
     // Different uploads finishing together under one name both survive.
     const both = await Promise.all(Array.from({ length: 40 }, (_, i) => send(receiveUploadChunk, `up_collision_test_${i}`, 'same.txt', `body ${i}`)));
     assert.equal(new Set(both.map((r) => r.body.absPath)).size, 40);
@@ -180,6 +209,33 @@ async function receiverChecks() {
     for (const ext of ['part', 'json']) utimesSync(join(dir, 'uploads', '.partial', `up_budget_test_00001.${ext}`), old, old);
     assert.equal((await send(receiveUploadChunk, 'up_budget_test_00004', 'z.bin', 'abc', { total: 60 }, 100)).status, 200);
   } finally { cleanUp(dir); }
+}
+
+async function cleanupCheck() {
+  const dir = mkdtempSync(join(tmpdir(), 'prom-chunk-expiry-'));
+  const now = Date.now, timeout = globalThis.setTimeout;
+  const id = 'up_expiry_test_0001';
+  const partial = join(dir, 'uploads', '.partial');
+  const hour = 3600000, start = now();
+  let sweep;
+  try {
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms < 60000) return timeout(fn, ms, ...args);
+      sweep = fn;
+      return { unref() {} };
+    };
+    await receiveUploadChunk(dir, { uploadId: id, filename: 'late.bin', total: 6, offset: 0, base64: 'YWJj' });
+    const later = new Date(start + 3 * hour);
+    utimesSync(join(partial, id + '.part'), later, later);
+    Date.now = () => start + 25 * hour;
+    const first = sweep;
+    await first();
+    assert.equal(readdirSync(partial).length, 2);
+    assert.notEqual(sweep, first);
+    Date.now = () => start + 28 * hour;
+    await sweep();
+    assert.deepEqual(readdirSync(partial), []);
+  } finally { Date.now = now; globalThis.setTimeout = timeout; cleanUp(dir); }
 }
 
 // Without Web Locks: a dead page's claim ends by itself, and a page that lost its claim stops.
