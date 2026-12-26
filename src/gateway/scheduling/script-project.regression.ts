@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'schedule-project-'));
+for (const key of ['PROMETHEUS_DATA_DIR', 'PROMETHEUS_APP_DATA_DIR', 'PROMETHEUS_WORKSPACE_DIR', 'APPDATA', 'HOME', 'USERPROFILE']) process.env[key] = root;
+process.env.PROMETHEUS_CONFIG_PATH = path.join(root, 'config.json');
+const cfg = require('../../config/config').getConfig();
+cfg.getConfigDir = cfg.getWorkspacePath = () => root;
+const { createProject, deleteProject, getProject } = require('../projects/project-store');
+const { CronScheduler } = require('./cron-scheduler');
+const { scheduleJobPatchTool } = require('./schedule-admin-tools');
+const { summarizeCronJob } = require('../tool-builder');
+const options = { storePath: path.join(root, 'jobs.json'), broadcast() {}, handleChat: async () => assert.fail('unexpected model turn') };
+try {
+  const scheduler = new CronScheduler(options);
+  const a = createProject('First');
+  const b = createProject('Second');
+  const job = scheduler.createJob({ name: 'script', prompt: '', kind: 'script', command: 'echo fixture', project_id: a.id, enabled: false });
+  const patch = (project_id: string, action = 'apply', confirm = true) => scheduleJobPatchTool(scheduler, { action, confirm, project_id, job_id: job.id });
+  assert.equal(summarizeCronJob(job).project_id, a.id);
+  assert.deepEqual(patch(b.id, 'preview').data.changes, [{ field: 'project_id', before: a.id, after: b.id }]);
+  assert.equal(patch(b.id, 'apply', false).success, false);
+  assert.equal(patch('../invalid').success, false);
+  assert.throws(() => scheduler.updateJob(job.id, { project_id: 'missing' }), /existing project/);
+  assert.throws(() => scheduler.createJob({ name: 'agent', prompt: 'test', project_id: a.id }), /script schedules only/);
+  assert.equal(job.project_id, a.id);
+  const before = { ...job };
+  assert.equal(patch(b.id).data.job.project_id, b.id);
+  assert.deepEqual(job, { ...before, project_id: b.id });
+  scheduler.updateJob(job.id, { name: 'renamed' });
+  assert.equal(new CronScheduler(options).getJobs().find((j: any) => j.id === job.id).project_id, b.id);
+  assert.deepEqual(getProject(b.id).sessions, []);
+  assert.equal(patch('').data.job.project_id, null);
+  assert.equal(patch(a.id).success, true);
+  deleteProject(a.id);
+  assert.equal(scheduler.getJobs().find((j: any) => j.id === job.id).project_id, undefined);
+  assert.equal(scheduler.getJobStatus(job.id).job.project_id, undefined);
+  assert.equal(job.command, 'echo fixture');
+  assert.equal(patch(b.id).success, true);
+  scheduler.updateJob(job.id, { kind: 'agent', prompt: 'Agent task', command: undefined });
+  assert.equal(job.project_id, undefined, 'changing to an agent detaches script membership');
+  console.log('script schedule project membership: ok');
+} finally { fs.rmSync(root, { recursive: true, force: true }); }
