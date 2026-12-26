@@ -25,7 +25,7 @@ function splitRoute(route: unknown): { provider: string; model: string } {
  */
 export function scheduleReasoningLevels(route: unknown): ReasoningEffort[] {
   const { provider, model } = splitRoute(route);
-  return provider && model ? getReasoningCapability(provider, model).efforts.filter((level) => level !== 'none') : [];
+  return provider && model ? getReasoningCapability(provider, model).efforts.filter((level) => level !== 'none' && level !== 'persistent') : [];
 }
 
 function normalizeLevel(value: unknown): string {

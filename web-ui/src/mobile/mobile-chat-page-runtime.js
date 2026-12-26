@@ -1,3 +1,4 @@
+import { confirmPersistentGoal } from '../components/persistent-goal.js';
 import { mountTaskLive } from './mobile-task-live.js';
 import { voiceInput } from '../voice/voice-input.js';
 
@@ -176,7 +177,7 @@ import {
   isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
   resolveMobileSessionGateway, setActiveGatewayId, setMobileActiveGatewayTarget, setPendingGatewayPair, targetNamespacedId,
 } from './mobile-gateway-catalog.js';
-import { applyMobileDraftModelRouteToSession, attachMobileButtonHaptic, pmHaptic } from './mobile-model-badge.js';
+import { applyMobileDraftModelRouteToSession, mobileDraftModelRoute, attachMobileButtonHaptic, pmHaptic } from './mobile-model-badge.js';
 import { renderVoicePage } from './mobile-pages.js';
 import {
   ICONS, isMobileChatPinned, toggleMobileChatPin, refreshMobileDrawerSessions, escapeHtml, invalidateMobileDrawerSessions,
@@ -7456,6 +7457,14 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
 
     const liveActiveSessionId = String(__pmChat.activeSessionId || '').trim();
     const isUnsavedDraftSession = requestedSession === MOBILE_CHAT_SESSION_ID || liveActiveSessionId === MOBILE_CHAT_SESSION_ID;
+    let goalChoice;
+    if (!fromQueue && !options.resumedUpload && /^\/goal\s/i.test(msg) && !mobileAgentFieldForSend(busySessionId)) {
+      goalChoice = await confirmPersistentGoal(msg, busySessionId, mobileGatewayFetch, isUnsavedDraftSession ? mobileDraftModelRoute() : undefined);
+      if (goalChoice === null || !stillInChat()) {
+        if (__pmChat.lastMobileSendAttempt?.key === sendAttemptKey) __pmChat.lastMobileSendAttempt = null;
+        return;
+      }
+    }
     let actualSessionId = isUnsavedDraftSession ? createMobileChatSessionId() : requestedSession;
     let projectSessionCreated = false;
     if (isUnsavedDraftSession && targetProjectId) {
@@ -7742,6 +7751,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     }
     const stream = streamChat({
       message: messageForApi,
+      reasoning: goalChoice,
       sessionId: actualSessionId,
       attachments: visionAttachments,
       attachmentPreviews: files.map(_sanitizeMobileAttachmentPreviewForServer),

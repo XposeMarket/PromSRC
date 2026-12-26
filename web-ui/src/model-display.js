@@ -11,6 +11,7 @@ export function formatReasoningDisplayName(effort) {
   const raw = String(effort || '').trim().toLowerCase();
   const value = raw === 'none' || raw === 'minimal' ? 'low' : raw;
   if (!value || value === 'default' || value === 'provider_default') return '';
+  if (value === 'persistent') return 'Persistent ∞';
   if (value === 'xhigh' || value === 'extra_high') return 'Extra High';
   return titleWord(value);
 }

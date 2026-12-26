@@ -225,6 +225,7 @@ async function execute(request: ModelCallWorkerRequest, signal: AbortSignal, bat
       omitIntradayNotes: request.options?.omitIntradayNotes,
       cacheWorkload: request.options?.cacheWorkload,
       turnUserOrdinal: request.options?.turnUserOrdinal,
+      persistentDeadlineAt: request.options?.persistentDeadlineAt,
       abortSignal: signal,
       onToken: (value) => batcher.enqueue('token', value),
       onThinking: (value) => batcher.enqueue('thinking', value),

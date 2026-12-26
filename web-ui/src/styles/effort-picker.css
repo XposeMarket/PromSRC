@@ -1,3 +1,4 @@
+@import './persistent-goal.css';
 .model-switcher-panel:has(.ep-picker), #settings-modal .sk-pop:has(.ep-picker) {
   width:min(390px,calc(100vw - 24px)) !important; padding:8px !important; overflow:hidden;
   border-radius:17px !important; display:flex; flex-direction:column; box-sizing:border-box;

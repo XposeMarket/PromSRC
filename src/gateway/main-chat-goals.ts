@@ -1,3 +1,4 @@
+import { persistentDeadline, utcClock } from '../providers/codex-persistent';
 import { randomUUID } from 'crypto';
 import { getConfig } from '../config/config';
 import { getOllamaClient } from '../agents/ollama-client';
@@ -318,7 +319,7 @@ function statusLine(goal: MainChatGoalState | null): string {
   return bits.join('\n');
 }
 
-export function handleMainChatGoalCommand(sessionId: string, message: string, source: 'manual' | 'startup' = 'manual'): MainChatGoalCommandResult {
+export function handleMainChatGoalCommand(sessionId: string, message: string, source: 'manual' | 'startup' = 'manual', persistentMinutes?: number): MainChatGoalCommandResult {
   const policy = resolveMainChatGoalPolicy();
   const raw = String(message || '').trim();
   if (!/^\/goal(?:\s|$)/i.test(raw)) {
@@ -356,6 +357,9 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
         ...endPause(goal, now),
         ...(revised ? {
           goal: revised,
+          ...(goal.persistentDeadlineAt !== undefined ? {
+            persistentDeadlineAt: Math.min(goal.persistentDeadlineAt, persistentDeadline(now, revised)),
+          } : {}),
           requirementsLedger: goal.requirementsLedger?.map(item => item.source === 'initial_goal' ? { ...item, text: revised, at: now } : item),
           lastReason: 'Objective revised by user.',
           completionRejections: 0,
@@ -451,11 +455,15 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
   }
 
   if (current) archiveMainChatGoal(sessionId, current);
-  const next = setMainChatGoal(sessionId, nowGoal(sessionId, arg));
+  const initial = nowGoal(sessionId, arg);
+  if (source === 'manual' && persistentMinutes !== undefined) {
+    initial.persistentDeadlineAt = persistentDeadline(initial.createdAt, arg, persistentMinutes * 60_000);
+  }
+  const next = setMainChatGoal(sessionId, initial);
   return {
     handled: true,
     message: next
-      ? `Started main-chat goal mode.\n${statusLine(next)}\n\nPrometheus will keep working until the goal is done, blocked, paused, cleared, or stopped.`
+      ? `Started main-chat goal mode.${next.persistentDeadlineAt ? ` Persistent ∞ until ${utcClock(next.persistentDeadlineAt)}.` : ''}\n${statusLine(next)}\n\nPrometheus will keep working until the goal is done, blocked, paused, cleared, or stopped.`
       : 'Could not start main-chat goal mode.',
     shouldStartRunner: !!next,
     goal: next,

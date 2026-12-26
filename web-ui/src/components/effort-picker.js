@@ -1,5 +1,5 @@
 import { renderProviderLogo } from './provider-logo.js';
-import { effortOptions, formatReasoningSelectorLabel } from '../reasoning-capabilities.js';
+import { effortOptions, formatReasoningSelectorLabel, PERSISTENT_NOTE } from '../reasoning-capabilities.js';
 
 // Shared across open panels, not written to the user's model configuration.
 const stars = new Set();
@@ -44,6 +44,10 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   range.setAttribute('aria-label', title);
   const labels = node(root, 'div', 'ep-labels');
   const controls = levels.map(({ label }, i) => button(labels, '', label, `${title}: ${label}`, () => { paint(i); apply(); }));
+  // Settings swaps the rail for segmented buttons on phone. Keep the warning common to both.
+  if (levels.some(l => l.value === 'persistent')) {
+    node(parent.classList.contains('ep-inline') ? parent : root, 'div', 'ep-cost', `Persistent ∞: ${PERSISTENT_NOTE}`);
+  }
   let start = Math.max(0, levels.findIndex(l => l.value === value));
   function paint(i) {
     range.value = String(i);

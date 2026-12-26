@@ -133,6 +133,7 @@ import {
 } from '../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../providers/model-pricing';
 import { normalizeReasoningEffort } from '../../providers/reasoning-capabilities';
+import { persistentTurnActive } from '../chat/persistent-turn';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../session';
@@ -1002,6 +1003,7 @@ function reconcileMainChatExecutionOwners(now = Date.now()): void {
 
     const streamAgeMs = Math.max(0, now - Number(stream.startedAt || now));
     const semanticStallMs = Math.max(0, now - Number(stream.lastSemanticProgressAt || now));
+    if (persistentTurnActive(runtime.id, now)) continue;
     const ageExceeded = isMainChatExecutionAgeExceeded({
       now,
       startedAt: stream.startedAt,
@@ -2020,7 +2022,8 @@ export function resolveConfiguredAgentReasoning(
   const activeRef = `${String(providerId || '').trim()}/${String(model || '').trim()}`.toLowerCase();
   const matching = candidates.find((key) => String(defaults[key] || '').trim().toLowerCase() === activeRef && reasoning[key]);
   if (matching) {
-    return normalizeReasoningEffort(String(providerId || ''), String(model || ''), reasoning[matching]);
+    const level = normalizeReasoningEffort(String(providerId || ''), String(model || ''), reasoning[matching]);
+    return level === 'persistent' && matching === 'main_chat' && executionMode !== 'interactive' ? undefined : level;
   }
 
   // A subagent with no explicit reasoning override inherits the selected
@@ -2029,13 +2032,15 @@ export function resolveConfiguredAgentReasoning(
   const providerReasoning = providerId
     ? String(cfg?.llm?.providers?.[providerId]?.reasoning_effort || '').trim()
     : '';
-  return providerReasoning
+  return providerReasoning && providerReasoning.toLowerCase() !== 'persistent'
     ? normalizeReasoningEffort(String(providerId || ''), String(model || ''), providerReasoning)
     : undefined;
 }
 export type ReasoningOptions = {
   enabled?: boolean;
-  level?: 'low' | 'medium' | 'high' | 'xhigh' | 'extra_high' | 'max' | 'ultra';
+  level?: 'low' | 'medium' | 'high' | 'xhigh' | 'extra_high' | 'max' | 'ultra' | 'persistent';
+  goalPersistent?: boolean;
+  goalLimitMinutes?: number;
 };
 export const ROLLING_COMPACTION_SUMMARY_PREFIX = '[Rolling context summary]';
 export const LEGACY_COMPACTION_SUMMARY_PREFIX = '[Compacted context summary]';
@@ -2974,16 +2979,6 @@ registerRoomsVoiceRoutes(router, requireSafeSessionParam);
 
 // ── Get single session by ID ──────────────────────────────────────────────────
 registerSessionsDetailRoutes(router, { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus });
-
-
-// Explicit per-chat model route. This is intentionally unrelated to the
-// existing session `pinned`/favorite flag above.
-
-
-// Older transcript pages use an opaque anchor cursor instead of asking clients
-// to redownload a progressively larger suffix. The anchor is scoped to the
-// session and remains stable when new turns append at the end of the history.
-
 
 export { handleChat, runInteractiveTurn, bindTeamNotificationTargetFromSession };
 

@@ -19,6 +19,14 @@ import { buildAgentIdentity, renderIdentityPrompt } from '../../agents/identity-
 import { resolveConfiguredAgentRouting } from '../../agents/model-routing.js';
 import { writeAgentPromptFile } from '../../agents/agent-prompt-file.js';
 
+function supportsPersistentAgent(agent: SubagentDefinition) {
+  const route = resolveConfiguredAgentRouting(getConfig().getConfig(), agent, { agentType: 'subagent', fallbackToPrimary: true });
+  return route.reasoningSource === 'agent_override' && route.reasoningEffort === 'persistent';
+}
+function validatePersistentAgent(agent: SubagentDefinition) {
+  if (!supportsPersistentAgent(agent)) throw new Error('Persistent requires openai_codex/gpt-6.3-astra.');
+}
+
 export interface SubagentDefinition {
   id: string;
   name: string;
@@ -561,6 +569,7 @@ export class SubagentManager {
       version: '1.0',
     } as any;
 
+    if (definition.reasoning_effort === 'persistent') validatePersistentAgent(definition);
     // Persist
     const agentDir = path.join(this.storePath, id);
     fs.mkdirSync(agentDir, { recursive: true });
@@ -901,7 +910,7 @@ export class SubagentManager {
 
     if (patch.reasoning_effort !== undefined || patch.reasoningEffort !== undefined) {
       const reasoningEffort = String(patch.reasoning_effort ?? patch.reasoningEffort ?? '').trim().toLowerCase();
-      const allowedReasoningEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+      const allowedReasoningEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
       if (!reasoningEffort) {
         delete next.reasoning_effort;
       } else if (!allowedReasoningEfforts.has(reasoningEffort)) {
@@ -909,6 +918,10 @@ export class SubagentManager {
       } else {
         next.reasoning_effort = reasoningEffort;
       }
+    }
+    if (next.reasoning_effort === 'persistent') {
+      if (patch.reasoning_effort !== undefined || patch.reasoningEffort !== undefined) validatePersistentAgent(next);
+      else if (patch.model !== undefined && !supportsPersistentAgent(next)) delete next.reasoning_effort;
     }
     if (patch.pet !== undefined) {
       // Empty string (or an invalid id) clears the pet back to auto (hash of the agent id).
@@ -1182,7 +1195,7 @@ export const subagentSpawnTool = {
           model: { type: 'string', description: 'Optional provider/model override.' },
           reasoning_effort: {
             type: 'string',
-            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
             description: 'Optional provider/model-aware reasoning effort.',
           },
         },

@@ -1,7 +1,7 @@
 import { ICONS, escapeHtml, renderMobileHeader, wireHeaderActions } from './mobile-shell.js';
 import { mobileGatewayFetch, loadGatewayStatus, loadVoiceStatus } from './mobile-api.js';
 import { prettifyModelName } from './mobile-model-badge.js';
-import { effortOptions, reasoningCapability, supportsFastSpeed, validEffort } from '../reasoning-capabilities.js';
+import { effortOptions, reasoningCapability, supportsFastSpeed, validEffort, PERSISTENT_NOTE } from '../reasoning-capabilities.js';
 import { ensureMobileSettingsStyles } from './mobile-style-owners.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
@@ -502,10 +502,11 @@ function renderProviderFields(provider, cfg = {}) {
     `;
   }
   if (provider === 'openai_codex') {
-    const codexEfforts = effortOptions(provider, cfg.model || 'gpt-6.1-sol').map(v => ({ value: v, label: v || 'provider default' }));
+    const codexEfforts = effortOptions(provider, cfg.model || 'gpt-6.1-sol').map(v => ({ value: v, label: v === 'persistent' ? 'Persistent ∞' : v || 'provider default' }));
     return `
       ${field('Model', select(modelId, modelOptions(provider, modelsForProvider(provider, cfg.model || 'gpt-6.1-sol')), cfg.model || 'gpt-6.1-sol'))}
       ${field('Reasoning Effort', select(effortId, codexEfforts, cfg.reasoning_effort || ''))}
+      ${codexEfforts.some(e => e.value === 'persistent') ? `<small class="ep-cost">Persistent ∞: ${PERSISTENT_NOTE}</small>` : ''}
       ${supportsFastSpeed(provider, cfg.model || 'gpt-6.1-sol') ? field('Speed', select(`pm-speed-${provider}`, [{value:'standard',label:'Standard'},{value:'fast',label:'Fast'}], cfg.speed || (cfg.fast_mode === true ? 'fast' : 'standard'))) : ''}
       <div class="pm-settings-callout">Connect or disconnect the ChatGPT account from Credentials/Auth controls on desktop if OAuth needs renewal.</div>
     `;

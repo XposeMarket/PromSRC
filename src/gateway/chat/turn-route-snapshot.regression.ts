@@ -101,4 +101,8 @@ assert.equal(otherAccountTurn.contextProfile.contextAccountId, 'other-account');
 assert.equal(otherAccountTurn.contextProfile.contextWindowTokens, 272000);
 assert.equal(otherAccountTurn.contextBudget.contextWindowTokens, 272000);
 
+const costly = routeConfig('openai_codex', 'gpt-6.3-astra', 'persistent');
+assert.equal(captureTurnRouteSnapshot({ config: costly, model: 'gpt-6.3-astra' }, { buildProvider: fakeFactory }).reasoningEffort, undefined);
+assert.equal(snapshot(costly, 'openai_codex', 'gpt-6.3-astra').reasoningEffort, 'persistent');
+
 console.log(`turn-route snapshot regression passed (${calls.length} deterministic snapshots)`);

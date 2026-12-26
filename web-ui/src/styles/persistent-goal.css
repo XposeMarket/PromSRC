@@ -1,0 +1,13 @@
+.ep-cost { display:block; margin-top:8px; font-size:12px; line-height:1.4; color:var(--t-muted); text-wrap:pretty; }
+.pm-persistent-goal { margin:auto; box-sizing:border-box; max-height:calc(100dvh - 36px); width:min(392px,calc(100vw - 36px)); padding:24px; border-radius:var(--pm-radius-shell,14px); background:var(--t-panel); border:1px solid var(--t-border); color:var(--t-text); font-family:var(--t-font-ui); box-shadow:0 16px 64px color-mix(in srgb,var(--t-bg) 70%,transparent); }
+.pm-persistent-goal::backdrop { background:color-mix(in srgb,var(--t-bg) 60%,transparent); backdrop-filter:blur(4px); }
+.pm-persistent-goal form { display:grid; gap:12px; font-size:14px; line-height:1.45; }
+.pm-persistent-goal strong { font-size:16px; }
+.pm-persistent-goal .goal-task { max-height:24vh; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; }
+.pm-persistent-goal small { color:var(--t-muted); font-size:13px; }
+.pm-persistent-goal :is(label,footer) { display:flex; gap:8px; align-items:center; }
+.pm-persistent-goal input[type=checkbox] { width:18px; height:18px; accent-color:var(--t-accent); }
+.pm-persistent-goal input[type=number] { box-sizing:border-box; margin-left:auto; width:96px; color:inherit; background:var(--t-bg); border:1px solid var(--t-border); border-radius:8px; padding:8px; font-size:16px; }
+.pm-persistent-goal footer { justify-content:flex-end; margin-top:4px; }
+.pm-persistent-goal button { font:inherit; font-weight:600; color:inherit; background:var(--t-raised); border:1px solid var(--t-border); cursor:pointer; min-height:44px; padding:8px 16px; border-radius:8px; }
+.pm-persistent-goal button.primary { background:var(--t-accent); color:var(--t-bg); }
