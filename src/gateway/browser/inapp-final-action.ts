@@ -470,7 +470,7 @@ export async function inAppTargetRefusal(
 }
 
 function unreadableTarget(target: InAppTarget): string {
-  return finalActionOutcomeLine('unsupported', `Prometheus could not read what is at ${describeTarget(target)} without running page script, so it cannot tell whether it is a final action. Nothing was sent. Take browser_observe(action:"snapshot") and use a ref from it.`);
+  return finalActionOutcomeLine('unsupported', `Prometheus could not read what is at ${describeTarget(target)} with confidence. This is a target verification limit, not a detected form: frames, a capped snapshot or an unreadable target can prevent verification. Nothing was sent. Take browser_observe(action:"snapshot") and use browser_act(action:"click", ref:NUMBER) for a matching control instead of retrying coordinates.`);
 }
 
 /**

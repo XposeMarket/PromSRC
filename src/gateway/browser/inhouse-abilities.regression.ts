@@ -15,6 +15,8 @@ import * as browserSessions from './sessions';
 import { browserDrag, browserPressKey } from '../browser-tools';
 import { normalizeBrowserWrapperTool } from '../agents-runtime/wrapper-normalizers';
 import { getBrowserToolDefinitions } from './definitions';
+import { boundedBrowserSnapshot, renderInAppSnapshotRows } from './snapshot-format';
+import { browserSnapshotDelta } from './watch';
 
 // PR #1086 Astra r1: non-fatal so a run on the pre-fix commit lists each failing r1 check.
 const r1Failures: string[] = [];
@@ -105,6 +107,15 @@ async function main() {
   assert.deepEqual(normalizeBrowserWrapperTool('browser_session', { action: 'viewport', mobile: true }), { name: 'browser_viewport', args: { mobile: true } });
   assert.deepEqual(normalizeBrowserWrapperTool('browser_act', { action: 'drag', from_ref: 3, to_ref: 9 }), { name: 'browser_drag', args: { from_ref: 3, to_ref: 9 } });
   const session = getBrowserToolDefinitions().find((d: any) => d?.function?.name === 'browser_session');
+  assert.match(session.function.description, /new_tab requires an existing session/);
+  assert.match(getBrowserToolDefinitions().find(d => d.function.name === 'browser_act').function.description, /click_and_download requires a numeric ref/);
+  const secret = 'GOCSPX-' + 'synthetic'.repeat(3);
+  const row = { ref: 2, role: 'button', name: `Copy ${secret}` };
+  const rendered = renderInAppSnapshotRows({ elements: [row, { ref: 3, role: 'button', name: 'Next photo' }] });
+  assert.match(rendered.text, /@2 \[button\] Copy \[redacted\]/);
+  assert.match(rendered.text, /@3 \[button\] Next photo/);
+  assert.equal(rendered.elements[0].name, row.name, 'dispatch still verifies the original target');
+  assert.doesNotMatch(boundedBrowserSnapshot(`client_secret=synthetic123\nCopy ${secret}`), /synthetic/);
   const props = session.function.parameters.properties;
   assert.ok(props.action.enum.includes('viewport'));
   for (const key of ['width', 'height', 'zoom']) assert.equal(props[key].type, 'number');
@@ -127,6 +138,7 @@ async function main() {
           : { ok: true, from: { x: 5, y: 5, label: '(5, 5)' }, to: { x: 155, y: 5, label: '(155, 5)' }, method: 'pointer', moves: 12, warning: 'The page did not receive the press; check the start point.' });
       }
       if (route === 'snapshot') {
+        if (body.sessionId === 'private-label') return reply({ tabId: 't1', snapshot: row.name, elements: [row] });
         return reply({ url: 'http://127.0.0.1/compose.html', title: 'Compose', snapshot: 'Page: Compose\nURL: http://127.0.0.1/compose.html\nElements (3):\n@1 [button] Continue\n@2 [button] Send\n@3 [div] Card B',
           elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Continue', isInput: false }, { ref: 2, role: 'button', tag: 'button', name: 'Send', isInput: false }, { ref: 3, role: 'div', tag: 'div', name: 'Card B', isInput: false }],
           // Completeness facts Electron's snapshot carries: an empty point is trusted only on a complete read.
@@ -145,6 +157,15 @@ async function main() {
     process.env.PROMETHEUS_ELECTRON_BROWSER_RPC_URL = `http://127.0.0.1:${(server.address() as any).port}`;
     process.env.PROMETHEUS_ELECTRON_BROWSER_RPC_TOKEN = 'test-token';
     inHouseSessions.set('chat-1', { sessionId: 'chat-1', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 });
+
+    inHouseSessions.set('private-label', { ...inHouseSessions.get('chat-1')!, sessionId: 'private-label' });
+    try {
+      for (const observe of [browserSnapshotInHouse, browserSnapshotDelta]) {
+        const result = await observe('private-label');
+        assert.match(result, /Copy \[redacted\]/);
+        assert.doesNotMatch(result + inHouseSessions.get('private-label')?.lastSnapshot, /synthetic/);
+      }
+    } finally { inHouseSessions.delete('private-label'); }
 
     // Drag: refs (bound to a structured snapshot), then coordinates.
     browserSessions.rememberInAppSnapshotElements('chat-1', { tabId: 't1', url: 'http://127.0.0.1/board.html',
