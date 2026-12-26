@@ -516,10 +516,12 @@ export async function maybeRunMidWorkflowCompaction(input: {
     };
     if (!shouldCompact) {
       if (background && !background.pending && enabled() && input.routeSnapshot && hasIdleWorker()) {
-        const frozen = snapshotSource(request, input.messages, Math.min(input.frontier ?? Infinity, durableFrontier(input.sessionId)));
-        background.start(session, pool, projectedTokens, triggerTokens, input.abortSignal?.signal, async (signal, charge) => {
-          if (signal.aborted || !hasIdleWorker()) return;
-          return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge);
+        background.start(session, pool, projectedTokens, triggerTokens, input.abortSignal?.signal, () => {
+          const frozen = snapshotSource(request, input.messages, Math.min(input.frontier ?? Infinity, durableFrontier(input.sessionId)));
+          return async (signal, charge) => {
+            if (signal.aborted || !hasIdleWorker()) return;
+            return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge);
+          };
         });
       }
       return { compacted: false, projectedTokens, triggerTokens };

@@ -29,10 +29,11 @@ export class BackgroundCompaction<T> {
   constructor(readonly sessionId: string, readonly report: Report) {}
 
   start(owner: object, pool: string, projected: number, trigger: number,
-    signal: AbortSignal | undefined, prepare: (signal: AbortSignal, charge: (tokens: number) => void) => Promise<T | undefined>) {
+    signal: AbortSignal | undefined, capture: () => (signal: AbortSignal, charge: (tokens: number) => void) => Promise<T | undefined>) {
     if (signal?.aborted || active.has(this.sessionId) || busy.has(pool) || this.limited(pool)) return;
     const prior = waste.get(owner);
     if (prior?.resumeAt && projected < prior.resumeAt) return;
+    const prepare = capture(); // Freeze the admitted frontier before yielding.
     if (prior?.resumeAt) waste.delete(owner);
     const id = randomUUID();
     const controller = new AbortController();
