@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  mobileRecoveryFinal,
   MOBILE_STREAM_IDLE_TIMEOUT_MS,
   readChunkWithIdleTimeout,
   isMobileStreamStallError,
@@ -388,3 +389,16 @@ async function runLoop(reader, timers, { idleMs = MOBILE_STREAM_IDLE_TIMEOUT_MS,
 }
 
 console.log('mobile turn lifecycle regression: ok');
+
+{
+  const first = [{ role: 'user', clientRequestId: 'A' }, { role: 'assistant', clientRequestId: 'A', content: 'The first answer.' }];
+  const prompt = { role: 'user', clientRequestId: 'B' };
+  const final = { role: 'assistant', clientRequestId: 'B', content: 'The second answer.' };
+  const recover = history => mobileRecoveryFinal(history, 'B', row => !row.checkpoint);
+  for (const history of [[], first, [...first, prompt], [prompt, first[1]], [final],
+    [prompt, { ...final, streaming: true }], [prompt, { ...final, checkpoint: true }],
+    [prompt, { ...final, _clientRequestId: 'B' }], [prompt, { ...final, messageKind: 'background_agent_run' }]]) {
+    assert.equal(recover(history), null, 'insufficient evidence must leave the stream replayable');
+  }
+  assert.equal(recover([...first, prompt, final]), final.content);
+}
