@@ -8,9 +8,11 @@ async function main(): Promise<void> {
   process.env.PROMETHEUS_DATA_DIR = root;
   process.env.PROMETHEUS_WORKSPACE_DIR = root;
 
+  // Use the router's CommonJS cache: a second tsx module instance has its own write queue.
+  const session = require('./session') as typeof import('./session');
   try {
-    const { deliverToTargets } = await import('./delivery-router');
-    const { addMessage, getSession, flushSession, listSessionSummaries } = await import('./session');
+    const { deliverToTargets } = require('./delivery-router') as typeof import('./delivery-router');
+    const { addMessage, getSession, flushSession, flushPendingSessionWrites, listSessionSummaries, getHistoryForApiCall } = session;
     const sessionId = 'mobile_delivery_reconnect_regression';
     const sessionPath = path.join(root, '.prometheus', 'sessions', `${sessionId}.json`);
     const attachmentPath = path.join(root, 'proof.txt');
@@ -28,7 +30,7 @@ async function main(): Promise<void> {
     }, { broadcastWS: (event) => events.push(event) });
 
     assert.equal(textResult.ok, true);
-    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flushPendingSessionWrites();
     let history = JSON.parse(fs.readFileSync(sessionPath, 'utf-8')).history;
     assert.equal(history.length, 1);
     assert.equal(history[0].messageKind, 'delivery');
@@ -46,7 +48,6 @@ async function main(): Promise<void> {
     assert.equal(isLegacyInlineDeliveryRow(legacyInline), true);
     assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, messageId: 'delivery_x' }), false);
     assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, channelLabel: '' }), false);
-    const { getHistoryForApiCall } = await import('./session');
     const legacySession = 'legacy_inline_delivery_regression';
     const keyedShot = { role: 'assistant', messageKind: 'delivery', channelLabel: 'delivery', messageId: 'delivery_shot', content: 'Shot', timestamp: legacyInline.timestamp - 2, files: [{ kind: 'image', path: '/w/shot.png' }], canvasFiles: ['/w/shot.png'] };
     getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, keyedShot as any, legacyInline as any];
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
     }, { broadcastWS: (event) => events.push(event) });
 
     assert.equal(screenshotResult.ok, true);
-    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flushPendingSessionWrites();
     history = JSON.parse(fs.readFileSync(sessionPath, 'utf-8')).history;
     const screenshot = history.at(-1);
     const frozenPath = String(screenshot?.files?.[0]?.path || '');
@@ -101,7 +102,7 @@ async function main(): Promise<void> {
         batchCount: 2,
       }, { broadcastWS: (event) => events.push(event) });
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flushPendingSessionWrites();
 
     const stored = JSON.parse(fs.readFileSync(sessionPath, 'utf-8'));
     assert.equal(stored.history.length, 3);
@@ -144,6 +145,38 @@ async function main(): Promise<void> {
     });
     assert.equal(telegramResult.ok, true, JSON.stringify(telegramResult));
     assert.deepEqual(telegramMessages, [{ chatId: 424242, text: 'Durable origin routing works.' }]);
+
+    // Exercise the real splitter and fallback without connecting a bot.
+    const { TelegramChannel } = await import('./comms/telegram-channel');
+    const bot = Object.create(TelegramChannel.prototype);
+    bot.config = { enabled: true, botToken: 'fixture', allowedUserIds: [10, 11] };
+    const calls: any[] = [];
+    const route = (text: string, id = telegramSessionId) => deliverToTargets({ sessionId: id, target: 'telegram', text }, { telegramChannel: bot });
+    bot.apiCall = async (_: string, body: any) => { calls.push(body); };
+    const unicode = 'a'.repeat(3999) + '🚗';
+    assert.equal((await route(unicode)).ok, true);
+    assert.deepEqual(calls.splice(0).map(c => c.text), ['a'.repeat(3999), '🚗']);
+    bot.apiCall = async (_: string, body: any) => {
+      calls.push(body);
+      if (body.parse_mode) throw new Error("Bad Request: can't parse entities");
+      if (body.text.startsWith('b') || body.chat_id === 11) throw new Error('rejected');
+    };
+    assert.deepEqual(await bot.sendTextWithReceipt(42, '<b>hello</b>', 7), { sent: 1, total: 1 });
+    assert.deepEqual(calls.splice(0).map(c => [c.message_thread_id, c.text]), [[7, '<b>hello</b>'], [7, 'hello']]);
+    const partial = await route('a'.repeat(4000) + 'b'.repeat(4000) + 'c');
+    assert.equal(partial.ok, false);
+    assert.deepEqual(partial.delivered, []);
+    assert.match(partial.errors.join(), /partial delivery .*2\/3/);
+    assert.equal(calls.splice(0).length, 6);
+    assert.match((await route('bad')).errors.join(), /0\/1/);
+    assert.match((await route('ok', 'fanout_fixture')).errors.join(), /1\/2/);
+    bot.config.enabled = false;
+    assert.equal((await route('disabled')).ok, false);
+    bot.config.enabled = true;
+    let attempts = 0;
+    bot.apiCall = async () => { attempts++; throw new Error('timeout'); };
+    assert.equal((await route('uncertain')).ok, false);
+    assert.equal(attempts, 1, 'no duplicate on ambiguous failure');
 
     // target "all"/"mobile" must reach the phone with a web push that opens the
     // sending session (Dec 2026: the escalation desk's needs_raul question went
@@ -223,7 +256,7 @@ async function main(): Promise<void> {
     assert.match(bus?.entries[1].value || '', /Files: a\.png, b\.png/);
 
     // History backfill shows pre-existing deliveries once, never ones already on the bus.
-    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flushPendingSessionWrites();
     const taskHistory = getSession(`task_${task.id}`).history;
     assert.equal(taskDeliveryBackfill(task.id, taskHistory).length, 0);
     const legacy = taskDeliveryBackfill(task.id, [...taskHistory, { role: 'assistant', messageKind: 'delivery', messageId: 'delivery_old', content: 'Old update', timestamp: 1, channel: 'web' }]);
@@ -256,7 +289,7 @@ async function main(): Promise<void> {
     const bgNotice = bgEvents.find((event) => event.type === 'delivery_notification');
     assert.equal(bgNotice?.sessionId, 'prom_spawner_chat');
     assert.equal(bgNotice?.taskId, undefined);
-    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flushPendingSessionWrites();
     assert.equal(getSession('prom_spawner_chat').history.at(-1)?.content, 'Worker finding');
     assert.ok(!fs.existsSync(path.join(root, '.prometheus', 'sessions', 'background_bg_regression.json')));
 
@@ -267,6 +300,9 @@ async function main(): Promise<void> {
 
     console.log('delivery router reconnect regression passed');
   } finally {
+    await session.flushPendingSessionWrites();
+    await session.flushPendingChatAuditWrites();
+    require('./memory-index/recall-index').closeRecallIndex(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
