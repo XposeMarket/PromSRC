@@ -32,6 +32,100 @@ async function main() {
     const connector = (id: string): any => Object.assign(getConnector(id)!, {isConnected: () => true, getValidAccessToken: async () => 'fixture'});
     const tools = new Map<string, any>();
     for (const ext of [notion, github, vercel, slackRuntime]) ext.register({registerConnector() {}, registerTool(t: any) {tools.set(t.name, t)}} as any);
+    // Exercise the bundled list_commits tool with real OAuth and an isolated vault,
+    // before the other request-shape tests stub getValidAccessToken.
+    const gh = getConnector('github')!;
+    gh.saveCredentials('fixture-id', 'fixture-secret');
+    const listCommits = () => tools.get('connector_github_list_commits').execute({owner:'org', repo:'project'});
+    const callback = async () => {
+      const state = new URL(gh.startFlow('42').authUrl).searchParams.get('state')!;
+      const mock = globalThis.fetch;
+      const pending = gh.handleCallback('fixture-code', state);
+      const duringExchange = globalThis.fetch;
+      const result = await pending;
+      assert.equal(duringExchange, mock, 'OAuth must not replace process-wide fetch, even while awaiting the token');
+      return result;
+    };
+    const checkTokenPost = (call: typeof calls[number], grant: string) => {
+      assert.equal(call.url.href, 'https://github.com/login/oauth/access_token');
+      assert.equal(call.method, 'POST');
+      assert.equal(call.headers.Accept, 'application/json');
+      assert.equal(call.headers['Content-Type'], 'application/x-www-form-urlencoded');
+      const params = new URLSearchParams(call.body);
+      assert.equal(params.get('grant_type'), grant);
+      return params;
+    };
+    reply({error:'bad_verification_code', error_description:'private-marker', access_token:'must-not-save'});
+    const rejected = await callback();
+    assert.equal(rejected.success, false);
+    assert.match(rejected.error || '', /bad_verification_code/);
+    assert.doesNotMatch(rejected.error || '', /private-marker|must-not-save/);
+    assert.equal(gh.loadTokens(), null);
+    assert.ok(checkTokenPost(last(), 'authorization_code').get('code_verifier'));
+    reply({refresh_token:'must-not-save'});
+    assert.match((await callback()).error || '', /no access token/);
+    assert.equal(gh.loadTokens(), null);
+
+    reply({access_token:'old', refresh_token:'rotate-me', expires_in:1, scope:'repo'});
+    reply({id:42, login:'fixture'});
+    assert.equal((await callback()).success, true);
+    const expired = gh.loadTokens()!;
+    assert.equal(expired.account_id, '42');
+    reply({access_token:'fresh', refresh_token:'rotated', expires_in:28800});
+    reply([{sha:'abcd1234', commit:{message:'fixture commit', author:{name:'tester'}}}]);
+    assert.match((await listCommits()).result, /abcd123 fixture commit/);
+    assert.equal(checkTokenPost(calls.at(-2)!, 'refresh_token').get('refresh_token'), 'rotate-me');
+    assert.equal(last().url.pathname, '/repos/org/project/commits');
+    assert.equal(last().headers.Authorization, 'Bearer fresh');
+    assert.equal(last().headers.Accept, 'application/vnd.github+json');
+    assert.equal(gh.loadTokens()?.refresh_token, 'rotated');
+    assert.equal(gh.loadTokens()?.account_id, '42');
+
+    // GitHub can return errors with HTTP 200, even in its default form encoding.
+    for (const response of [
+      new Response('error=bad_refresh_token&error_description=private-marker', {headers:{'Content-Type':'application/x-www-form-urlencoded'}}),
+      Response.json({error:'bad_refresh_token', error_description:'private-marker', access_token:'must-not-save'}),
+    ]) {
+      gh.saveTokens(expired);
+      replies.push(response);
+      const before = calls.length;
+      await assert.rejects(listCommits(), /needs to be reconnected.*bad_refresh_token/);
+      assert.equal(gh.authStatus().state, 'reauth_required');
+      assert.doesNotMatch(gh.authStatus().reason || '', /private-marker|must-not-save/);
+      await assert.rejects(gh.getValidAccessToken(), /needs to be reconnected/);
+      assert.equal(calls.length, before + 1, 'no REST call or retry after a rejected grant');
+    }
+    gh.saveTokens(expired);
+    for (const response of [
+      Response.json({refresh_token:'must-not-save', expires_in:3600}),
+      Response.json({access_token:'  '}),
+      Response.json({error:'temporarily_unavailable', access_token:'must-not-save'}),
+      new Response('error=private-marker&error_description=must-not-save'),
+      new Response('private-marker: invalid JSON'),
+      Response.json({error:'private-marker', error_description:'must-not-save'}, {status:503}),
+    ]) {
+      replies.push(response);
+      await assert.rejects(listCommits(), (error: Error) => {
+        assert.match(error.message, /token refresh failed/);
+        assert.doesNotMatch(error.message, /private-marker|must-not-save|Unexpected token/);
+        return true;
+      });
+      assert.deepEqual(gh.loadTokens(), expired, 'never extend an old grant or mark a transient failure as rejected');
+    }
+    // The stored slot can switch accounts while the token request is in flight.
+    const other = {...expired, account_id:'99', account_email:'other', refresh_token:'other-refresh', access_token:'other-access'};
+    reply({access_token:'stale-success'});
+    const pending = listCommits();
+    gh.saveTokens(other);
+    await assert.rejects(pending, /account changed while refreshing/);
+    assert.deepEqual(gh.loadTokens(), other);
+    gh.saveTokens(expired);
+    reply({error:'bad_refresh_token'});
+    const staleFailure = listCommits();
+    gh.saveTokens(other);
+    await assert.rejects(staleFailure, /bad_refresh_token/);
+    assert.deepEqual(gh.loadTokens(), other, 'a stale rejection must not flag the replacement account');
+
     connector('github');
     reply({items:[{number:3, state:'open', title:'example', html_url:'https://example.org/3'}]});
     const issues = await tools.get('connector_github_search').execute({query:'repo:org/project', type:'issues'});
