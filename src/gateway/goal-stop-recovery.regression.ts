@@ -50,6 +50,9 @@ try {
   assert.ok(shortened.persistentDeadlineAt! < bounded.persistentDeadlineAt!);
   assert.equal(handleMainChatGoalCommand(boundedId, '/goal revise Check more. Stop after 2 hours.').goal?.persistentDeadlineAt, shortened.persistentDeadlineAt);
   handleMainChatGoalCommand(boundedId, '/goal clear');
+  const perf = handleMainChatGoalCommand(boundedId, '/goal Optimize the API so p95 responds within 2 seconds', 'manual', 60).goal!;
+  assert.equal(perf.persistentDeadlineAt, perf.createdAt + 3_600_000);
+  handleMainChatGoalCommand(boundedId, '/goal clear');
   const runtimeId = registerLiveRuntime({ kind: 'main_chat_goal', sessionId, label: 'Regression goal', abortSignal: { aborted: false } });
   const continuation = createMainChatTimer({ sessionId, instruction: 'Verify the pending changes', fromGoalTurn: true, dueAt: new Date(0) });
   assert.equal(continuation.origin?.goalId, started.goal!.id, 'Goal runtime timers must get durable ownership automatically');

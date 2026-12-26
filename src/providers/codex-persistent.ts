@@ -17,14 +17,16 @@ export function isPersistentRoute(provider: string, model: string, effort: unkno
 }
 
 export function persistentDeadline(start: number, text: string, limitMs = PERSISTENT_LIMIT_MS): number {
-  // A structured goal limit is authoritative. Also respect shorter explicit durations in the task.
-  const durations = /\b(?:stop (?:after|in)|time (?:limit|budget)[: ]*|no more than|at most|within|for up to|limit(?:ed)? to)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
+  // Match an explicit instruction, never a performance criterion like “respond within 2 seconds”.
+  // Keep in sync with persistentGoalLimitSeconds in the confirmation dialog.
+  const durations = /(?:^|[.!?;,\n]|\band\b)\s*(?:please\s+)?(?:stop (?:after|in)|(?:task )?time (?:limit|budget)\s*:?)\s*(\d+(?:\.\d+)?)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi;
   let ms = Math.min(PERSISTENT_LIMIT_MS, limitMs);
   for (const match of text.matchAll(durations)) {
     const unit = match[2][0].toLowerCase();
-    ms = Math.min(ms, Number(match[1]) * (unit === 'h' ? 3600000 : unit === 'm' ? 60000 : 1000));
+    const seconds = Number(match[1]) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+    if (seconds >= 1) ms = Math.min(ms, Math.floor(seconds) * 1000);
   }
-  return start + Math.floor(ms);
+  return start + Math.round(ms);
 }
 
 export function remainingPersistentMs(deadline: number | undefined, now = Date.now()): number {

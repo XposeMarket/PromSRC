@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { getReasoningCapability, normalizeReasoningEffort, normalizeSpeed, supportsFastSpeed } from '../dist/providers/reasoning-capabilities.js';
 import { reasoningCapability, supportsFastSpeed as browserSupportsFastSpeed } from '../web-ui/src/reasoning-capabilities.js';
+import { persistentGoalLimitSeconds } from '../web-ui/src/components/persistent-goal.js';
+
+assert.equal(persistentGoalLimitSeconds('Optimize the API so p95 responds within 2 seconds'), 86400);
+assert.equal(persistentGoalLimitSeconds('Finish in at most 90 seconds. Stop after 3 hours.'), 10800);
+assert.equal(persistentGoalLimitSeconds('Keep each retry limited to 5 seconds'), 86400);
+assert.equal(persistentGoalLimitSeconds('Stop after 0 minutes'), 86400);
+assert.equal(persistentGoalLimitSeconds('Time budget: 3 hours. Stop after 45 seconds.'), 45);
 
 const efforts = (provider, model) => getReasoningCapability(provider, model).efforts;
 

@@ -137,6 +137,11 @@ async function main(): Promise<void> {
     const started = Date.now();
     const deadline = persistentDeadline(started, 'Fix X. Done when tests pass. Stop after 10 minutes.');
     assert.equal(deadline, started + 600_000);
+    assert.equal(persistentDeadline(started, 'Optimize the API so p95 responds within 2 seconds', 3_600_000), started + 3_600_000);
+    assert.equal(persistentDeadline(started, 'Finish in at most 90 seconds. Stop after 3 hours.'), started + 10_800_000);
+    assert.equal(persistentDeadline(started, 'Keep each retry limited to 5 seconds'), started + 86_400_000);
+    assert.equal(persistentDeadline(started, 'Stop after 0 minutes', 60_000), started + 60_000);
+    assert.equal(persistentDeadline(started, 'Time budget: 3 hours. Stop after 45 seconds.'), started + 45_000);
     assert.equal(remainingPersistentMs(persistentDeadline(started, ''), started + 43_200_000), 43_200_000);
     assert.throws(() => remainingPersistentMs(deadline, deadline), /expired/);
     await codex.chat(history, astra, { think: 'persistent', persistentDeadlineAt: deadline });
