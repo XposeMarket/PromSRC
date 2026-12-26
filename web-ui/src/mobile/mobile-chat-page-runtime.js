@@ -127,7 +127,7 @@ import {
 import {
   PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE, __pmChat, _activeMobileThread, _getMobileQueuedPrompts, _markMobileSessionRunning,
   _mobileTimelineEntries, _newMobileClientRequestId, _nowTime, mobileChatRuntimeAdapter, mobileStreamRenderScheduler,
-  mobileTimelineController, assignReceipts as setReceipts, receipts as sharedReceipts,
+  mobileTimelineController, selectMobileThreadOwner, assignReceipts as setReceipts, receipts as sharedReceipts,
 } from './chat/state.js';
 import { _setMobileChatSteerContinuationTurn, _renderMobileQueuedPromptsPanel, _settleMobileChatSteerWorkflow } from './chat/steer.js';
 import { _loadMobileThreadCache, _saveMobileThreadCache, _scheduleMobileThreadCacheSave } from './chat/thread-cache.js';
@@ -251,19 +251,23 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   const preferredGatewayId = requestedSession === MOBILE_CHAT_SESSION_ID
     ? (currentGateway?.gatewayId || rememberedChatContext.gatewayId || getActiveGatewayId())
     : (rememberedChatContext.gatewayId || currentGateway?.gatewayId || getActiveGatewayId());
-  const gatewayTarget = resolveMobileSessionGateway(requestedSession, {
+  if (__pmChat.mobilePageInstanceToken !== mobilePageInstanceToken) return;
+  // A scoped drawer link identifies a specific chat, not a suggestion for
+  // the first computer that happened to bind this same local session id.
+  const gatewayTarget = routedTarget ? getGateway(routedTarget.gatewayId) : resolveMobileSessionGateway(requestedSession, {
     // A fresh chat belongs to this PWA's gateway. Remembered context is still
     // preferred for an existing session so a reload does not silently move a
     // remote chat onto the phone's current gateway after a restart.
-    pendingGatewayId: routedTarget?.gatewayId
-      || boundTarget?.gatewayId
-      || preferredGatewayId,
-    fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID && !routedTarget?.gatewayId,
+    pendingGatewayId: preferredGatewayId,
+    fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID,
   });
-  if (routedTarget?.gatewayId && requestedSession !== MOBILE_CHAT_SESSION_ID) {
-    bindMobileSessionTarget(requestedSession, routedTarget.gatewayId, { started: true });
-  } else if (requestedSession !== MOBILE_CHAT_SESSION_ID && gatewayTarget?.gatewayId && !boundTarget?.gatewayId) {
-    bindMobileSessionTarget(requestedSession, gatewayTarget.gatewayId, { started: true });
+  if (!gatewayTarget && (routedTarget || boundTarget)) {
+    page.innerHTML = '<div class="pm-session-empty">This chat’s gateway is unavailable. Reconnect it to continue this chat.</div>';
+    return;
+  }
+  if (requestedSession !== MOBILE_CHAT_SESSION_ID && gatewayTarget) {
+    if (!boundTarget) bindMobileSessionTarget(requestedSession, gatewayTarget.gatewayId, { started: true });
+    selectMobileThreadOwner(requestedSession, gatewayTarget.gatewayId);
   }
   setMobileActiveGatewayTarget(gatewayTarget);
   try {
@@ -280,7 +284,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     && !isCurrentGateway(gatewayTarget)
     && gatewayTarget.execution?.enabled !== true
     ? probeGateway(gatewayTarget).then((freshGateway) => {
-      if (freshGateway) {
+      if (freshGateway && isCurrentMobilePage()) {
         setMobileActiveGatewayTarget(freshGateway);
         try { window.__pmMobileActiveSessionGateway = freshGateway.gatewayId || ''; } catch {}
       }
@@ -848,10 +852,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   }
 
   function currentChatGateway() {
-    const bound = getMobileSessionTarget(requestedSession);
+    if (routedTarget && requestedSession === routedTarget.targetId) return getGateway(routedTarget.gatewayId);
     return resolveMobileSessionGateway(requestedSession, {
-      pendingGatewayId: bound?.gatewayId || pendingGatewayId,
-      fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID && !routedTarget?.gatewayId,
+      pendingGatewayId, fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID,
     });
   }
 
