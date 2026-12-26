@@ -1804,8 +1804,14 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     });
     const categoryOrder = new Map([...normalizedActiveCategories].map((category, index) => [category, index + 1]));
     const rank = (tool: any): number => {
-      const category = getToolCategory(String(tool?.function?.name || ''));
-      return category === null ? 0 : (categoryOrder.get(category) ?? categoryOrder.get('prometheus_source_read') ?? Number.MAX_SAFE_INTEGER);
+      const name = String(tool?.function?.name || '');
+      const category = getToolCategory(name);
+      if (category === null) return 0;
+      let rank = categoryOrder.get(category) ?? Number.MAX_SAFE_INTEGER;
+      for (const alias of getAdditionalToolCategories(name)) {
+        rank = Math.min(rank, categoryOrder.get(alias) ?? Number.MAX_SAFE_INTEGER);
+      }
+      return rank;
     };
     filteredTools.sort((left: any, right: any) => {
       const group = rank(left) - rank(right);
