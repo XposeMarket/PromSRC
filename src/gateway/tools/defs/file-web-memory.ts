@@ -123,9 +123,9 @@ export function getFileWebMemoryTools(): any[] {
           required: ['action'],
           properties: {
             action: { type: 'string', enum: ['run', 'start', 'status', 'log', 'wait', 'kill', 'submit'], description: 'Command/process action.' },
-            command: { type: 'string', description: 'Required for start and shell syntax. For Windows action:run only, prefer program+argv or search for a single git/node/rg command. Use cwd rather than cd; pass an explicit path to rg (e.g. .). Never combine forms.' },
-            program: { type: 'string', enum: ['git','node','rg'], description: 'Windows action:run only (captured, non-PTY). Literal argv, no shell. Use command for start.' },
-            argv: { type:'array', items:{type:'string'}, description:'Windows action:run only. Exact arguments to program; no shell escaping. Use command for start.' },
+            command: { type: 'string', description: 'For start or shell syntax. Windows run: prefer program+argv or search. Never combine forms. Use cwd, not cd; give rg a path (e.g. .).' },
+            program: { type: 'string', enum: ['git','node','rg'], description: 'Windows action:run only (captured, non-PTY); use command for start.' },
+            argv: { type:'array', items:{type:'string'}, description:'Windows action:run only. Literal args, no shell; use command for start.' },
             search: {type:'object', required:['text'], additionalProperties:false, properties:{ text:{type:'string'}, directory:{type:'string'}, glob:{type:'string'}, regex:{type:'boolean'} }, description:'Direct Windows rg search, literal by default; directory defaults to cwd. Example: {text:"needle",directory:"src",glob:"*.ts"}.' },
             parallel_safe: { type: 'boolean', description: 'For independent, non-elevated run/start calls only. Set true with a distinct parallel_key when the command does not depend on another result or compete for the same mutable resource.' },
             parallel_key: { type: 'string', description: 'Resource ID, e.g. repo-a. Same key stays serial.' },
