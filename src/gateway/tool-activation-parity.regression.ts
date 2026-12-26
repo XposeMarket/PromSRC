@@ -8,7 +8,9 @@ import { detectKeywordToolCategories } from '../runtime/tool-category-keyword-ro
 import { evaluateToolDispatch, type ToolDispatchRequest } from './chat/tool-dispatch-policy';
 import { withDesktopVision, desktopOcrChoiceFromArgs, shouldSkipDesktopOcr } from './desktop/ocr-policy';
 import { extractDesktopCaptureAfter } from './chat/chat-helpers';
-import { buildToolCatalog, handleToolSearchTool, searchToolCatalog, summarizeToolCatalog } from './tool-search';
+import { buildToolCatalog, handleToolSearchTool, invalidateToolCatalog, searchToolCatalog, summarizeToolCatalog } from './tool-search';
+import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
+import { isRegisteredToolName } from './tool-builder';
 
 // ── 1. Strong intent: loads only on unambiguous operation wording ──────────────
 const positives: Array<[string, string]> = [
@@ -146,6 +148,30 @@ assert.deepEqual(detectStrongToolCategoryIntent('Do not use browser_act or media
   const calls: string[] = [];
   const activated: string[] = [];
   const execute = async (name: string, args: any) => { calls.push(name); return { name, args, result: 'ok', error: false }; };
+  const registry = getExtensionRuntimeRegistry();
+  const original = registry.getConnectorIdForTool;
+  const originalDefinitions = registry.listConnectedConnectorToolDefinitions;
+  const direct = 'connector_fixture_bulk';
+  registry.getConnectorIdForTool = name => name === direct ? 'fixture' : original.call(registry, name);
+  try {
+    assert.equal(isRegisteredToolName(direct), true);
+    assert.equal(isRegisteredToolName(direct + '_invented'), false);
+    // Exercise real catalog rebuilds, including when initial discovery exceeds the cache TTL.
+    registry.listConnectedConnectorToolDefinitions = () => [{ name: direct, description: 'bulk', parameters: { properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } }];
+    invalidateToolCatalog();
+    const result = await handleToolSearchTool('tool_search', { query: direct }, execute);
+    assert.match(result!.result, /ids:string\[\]/);
+    const bad = await handleToolSearchTool('tool_call', { name: direct, arguments: { ids: 'one' } }, execute);
+    assert.ok(bad?.error && /ids must be a JSON array/.test(bad.result));
+    assert.equal(calls.length, 0);
+    const valid = await handleToolSearchTool('tool_call', { name: direct, arguments: { ids: ['one'] } }, execute);
+    assert.equal(valid?.error, false);
+    assert.deepEqual(calls.splice(0), [direct]);
+  } finally {
+    registry.getConnectorIdForTool = original;
+    registry.listConnectedConnectorToolDefinitions = originalDefinitions;
+    invalidateToolCatalog();
+  }
   const ok = await handleToolSearchTool('tool_call', { name: 'set_current_model', arguments: { model: 'anthropic/claude-haiku-5-5' } }, execute, { activateCategory: (category) => activated.push(category) });
   assert.equal(ok?.error, false);
   assert.deepEqual(calls, [], 'native tools are loaded, never proxied through tool_call');

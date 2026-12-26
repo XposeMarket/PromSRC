@@ -26,7 +26,7 @@ export const TOOL_CATEGORY_REPRESENTATIVE_TOOLS: Readonly<Partial<Record<ToolCat
   automation_recovery: ['prometheus_request_ops'],
   automation_sessions: ['prometheus_thread_ops'],
   runtime_admin: ['diagnostic_packet'],
-  external_apps: ['x_search_ops'],
+  external_apps: ['x_search_ops', 'x_posts'],
   integration_admin: ['connection_ops'],
   proposal_admin: ['write_proposal'],
   composite_tools: ['list_composites'],
@@ -54,8 +54,10 @@ export const TOOL_CATEGORY_REPRESENTATIVE_TOOLS: Readonly<Partial<Record<ToolCat
 export function preserveActivatedToolCategoriesForTurnOverride(
   activeCategories: Iterable<string> | undefined,
   browserVisionModeActive: boolean,
+  verifiedExternalApps = false,
 ): Set<string> {
   const categories = new Set<string>(activeCategories || []);
+  if (verifiedExternalApps) categories.add('external_apps');
   if (browserVisionModeActive) {
     categories.add('browser_automation');
     categories.add('browser');
