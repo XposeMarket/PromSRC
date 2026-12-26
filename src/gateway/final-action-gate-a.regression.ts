@@ -694,6 +694,7 @@ async function main() {
     assert.match(String(blocked.results[0].details), /BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
     const unreadable = JSON.parse(await browserTools.browserRunSmokeSteps(SID, [{ click: 'button.primary' }]));
     assert.match(String(unreadable.results[0].details), /UNSUPPORTED FORM: Prometheus could not read what is at selector/);
+    assert.match(String(unreadable.results[0].details), /retry the same action/);
     assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no click for a protected or unreadable selector');
     const ok = JSON.parse(await browserTools.browserRunSmokeSteps(SID, [{ click: '#continue' }]));
     assert.equal(ok.ok, true, JSON.stringify(ok));
@@ -849,7 +850,10 @@ async function main() {
     // Frame rows on the page (scan count 0 does not hide them).
     snapshotFacts = FULL_READ;
     snapshotElements = [...SMALL_ELEMENTS, { ref: 8, role: 'a', tag: 'a', name: 'Ad', isInput: false, selector: '', frame: 'ads.example', bounds: box(900, 700) }];
-    assert.match(await run('browser_drag', { from_x: 50, from_y: 15, to_x: 250, to_y: 15 }), /could not read what is at \(50, 15\)/, 'drag ends too');
+    const refusedDrag = await run('browser_drag', { from_x: 50, from_y: 15, to_x: 250, to_y: 15 });
+    assert.match(refusedDrag, /could not read what is at \(50, 15\)/, 'drag ends too');
+    assert.match(refusedDrag, /retry the same action/);
+    assert.doesNotMatch(refusedDrag, /action:"click"/);
     // Main page at its element cap, ordinary row under the point.
     snapshotElements = [SMALL_ELEMENTS[0], ...Array.from({ length: 239 }, (_, i) => ({ ref: i + 2, role: 'a', tag: 'a', name: `Link ${i}`, isInput: false, selector: '', bounds: box(0, 5000 + i * 40) }))];
     assert.match(await run('browser_vision_click', { x: 50, y: 15 }), /could not read what is at \(50, 15\)/);
@@ -868,7 +872,9 @@ async function main() {
     const from = requests.length;
     assert.match(await run('browser_vision_type', { x: 50, y: 55, text: 'hi' }), /^ERROR: BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
     snapshotFacts = { ...FULL_READ, framesScanned: 1 };
-    assert.match(await run('browser_vision_type', { x: 500, y: 500, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    const refusedType = await run('browser_vision_type', { x: 500, y: 500, text: 'hi' });
+    assert.match(refusedType, /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    assert.doesNotMatch(refusedType, /action:"click"/);
     snapshotFacts = FULL_READ;
     assert.match(await run('browser_vision_type', { x: -5, y: 10, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: coordinates must be finite, non-negative/);
     assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no focus click, no text');
