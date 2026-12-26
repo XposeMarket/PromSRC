@@ -258,7 +258,7 @@ function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targe
 
 async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Promise<string> {
   const telegram = deps.telegramChannel;
-  if (!telegram) return 'telegram unavailable';
+  if (!telegram) throw new Error('channel unavailable');
   const sessionId = String(payload.sessionId || '').trim();
   const text = String(payload.text || payload.caption || '').trim();
   const caption = String(payload.caption || payload.text || '').trim();
@@ -290,7 +290,13 @@ async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Pr
     await telegram.sendToAllowed(`${caption || 'File'}\n${payload.attachmentPath}`);
     return 'telegram allowed users';
   }
-  if (!text) return 'telegram skipped empty text';
+  if (!text) throw new Error('empty message');
+  if (typeof telegram.sendTextWithReceipt === 'function') {
+    const { sent, total } = await telegram.sendTextWithReceipt(chatId, text);
+    if (!total) throw new Error('no available recipients');
+    if (sent !== total) throw new Error(`${sent ? 'partial delivery' : 'delivery unconfirmed'} (${sent}/${total} text chunks confirmed)`);
+    return chatId ? 'telegram chat' : 'telegram allowed users';
+  }
   if (chatId && typeof telegram.sendMessage === 'function') {
     await telegram.sendMessage(chatId, text);
     return 'telegram chat';

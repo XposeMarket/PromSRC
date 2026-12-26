@@ -2671,20 +2671,30 @@ export class TelegramChannel {
     }
   }
 
-  /** Send a single message */
+  /** Bot replies remain best-effort; routed deliveries need an explicit receipt. */
   async sendMessage(chatId: number, text: string, messageThreadId?: number): Promise<void> {
+    const { sent, total } = await this.sendTextWithReceipt(chatId, text, messageThreadId);
+    if (sent < total) console.error(`[Telegram] Only ${sent}/${total} text chunks confirmed`);
+  }
+
+  async sendTextWithReceipt(chatId: number | null, text: string, messageThreadId?: number) {
     const outbound = stripInternalToolNotes(text) || String(text || '').trim();
-    if (!outbound) return;
+    const recipients = chatId === null ? this.getAllowedUserIds() : [chatId];
+    if (!outbound || !recipients.length || !this.config.enabled || !this.config.botToken) return { sent: 0, total: 0 };
     // Telegram messages max 4096 chars — split if needed
     const chunks = this.splitMessage(outbound, 4000);
-    for (const chunk of chunks) {
-      await this.apiCall('sendMessage', {
-        chat_id: chatId,
-        text: chunk,
-        message_thread_id: messageThreadId || undefined,
-        parse_mode: 'HTML',
-      }).catch(async () => {
-        // HTML parse failed — strip tags and retry as plain text
+    let sent = 0;
+    for (const recipient of recipients) {
+      const target = { chat_id: recipient, message_thread_id: messageThreadId || undefined };
+      for (const chunk of chunks) {
+        try {
+          await this.apiCall('sendMessage', { ...target, text: chunk, parse_mode: 'HTML' });
+          sent++;
+          continue;
+        } catch (error) {
+          // A lost reply may already have delivered the message. Only retry explicit HTML rejections.
+          if (!/parse (?:entities|text)|unsupported (?:start|end) tag|entity end|can't find end/i.test(String(error))) continue;
+        }
         const plain = chunk
           .replace(/<br\s*\/?>/gi, '\n')
           .replace(/<\/p>/gi, '\n')
@@ -2694,11 +2704,13 @@ export class TelegramChannel {
           .replace(/&gt;/g, '>')
           .replace(/&quot;/g, '"')
           .replace(/&#39;/g, "'");
-        return this.apiCall('sendMessage', { chat_id: chatId, text: plain, message_thread_id: messageThreadId || undefined }).catch((err: any) => {
-          console.error(`[Telegram] sendMessage failed even as plain text: ${err?.message}`);
-        });
-      });
+        try {
+          await this.apiCall('sendMessage', { ...target, text: plain });
+          sent++;
+        } catch { /* Unconfirmed: count it in total, not sent. */ }
+      }
     }
+    return { sent, total: chunks.length * recipients.length };
   }
 
   private tgEscape(value: any): string {
@@ -7383,6 +7395,7 @@ export class TelegramChannel {
       if (splitAt <= maxLen * 0.5) splitAt = remaining.lastIndexOf(' ', maxLen);
       // Hard cut only as last resort
       if (splitAt <= 0) splitAt = maxLen;
+      if (splitAt > 1 && /[\uD800-\uDBFF]/.test(remaining[splitAt - 1])) splitAt--;
       chunks.push(remaining.slice(0, splitAt));
       remaining = remaining.slice(splitAt).trimStart();
     }
