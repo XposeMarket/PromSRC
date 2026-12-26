@@ -70,7 +70,7 @@ async function main(): Promise<void> {
               { id: 'msg_astra', type: 'message', phase: 'commentary', content: [{ type: 'output_text', text: 'Checking' }] },
               { type: 'function_call', call_id: 'call_astra', name: 'lookup', arguments: '{"key":"status"}' },
             ],
-            usage: { input_tokens: 20, output_tokens: 8, input_tokens_details: { cached_tokens: 5 } },
+            usage: { input_tokens: 20, output_tokens: 8, total_tokens: stream ? 0 : undefined, input_tokens_details: { cached_tokens: 5 }, output_tokens_details: { reasoning_tokens: 6 } },
           } })}\n\n`,
         ]);
       };
@@ -94,6 +94,8 @@ async function main(): Promise<void> {
       assert.equal(result.message.item_id, 'msg_astra');
       assert.equal(result.usage?.inputTokens, 20);
       assert.equal(result.usage?.outputTokens, 8);
+      assert.equal(result.usage?.reasoningTokens, 6);
+      assert.equal(result.usage?.totalTokens, 28);
       assert.deepEqual(tokens, stream ? ['Checking'] : []);
 
       globalThis.fetch = async (_url, init) => {
