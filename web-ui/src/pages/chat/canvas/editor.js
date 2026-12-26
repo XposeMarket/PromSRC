@@ -470,6 +470,12 @@ export function canvasRenderTabs() {
   const diffModeBtn = document.getElementById('canvas-diff-btn');
   const previewModeBtn = document.getElementById('canvas-preview-btn');
   const saveBtn = document.getElementById('canvas-save-btn');
+  const saving = !!tab && !!canvasFileState(tab).saving;
+  if (saveBtn && saveBtn.disabled !== saving) {
+    saveBtn.disabled = saving;
+    if (saving) saveBtn.textContent = 'Saving…';
+    else saveBtn.innerHTML = '<iconify-icon icon="solar:diskette-bold-duotone" width="14" height="14"></iconify-icon> Save';
+  }
   if (codeModeBtn) codeModeBtn.classList.toggle('active', !tab || (tab.mode !== 'preview' && tab.openMode !== 'diff'));
   if (diffModeBtn) {
     diffModeBtn.style.display = tab?.diffAvailable || tab?.openMode === 'diff' ? '' : 'none';
@@ -707,6 +713,13 @@ if (typeof document !== 'undefined' && !window.__promCanvasSaveMenuInstalled) {
   window.addEventListener('scroll', positionCanvasSaveMenu, { passive: true, capture: true });
 }
 
+// Keep in-flight writes and refresh ownership out of persisted chat state.
+const fileStates = new WeakMap();
+export function canvasFileState(tab) {
+  if (!fileStates.has(tab)) fileStates.set(tab, {});
+  return fileStates.get(tab);
+}
+
 async function canvasSave(target = 'workspace') {
   const tab = canvasTabs.find(t => t.id === activeCanvasTabId);
   if (!tab) { addProcessEntry('warn', 'Canvas: no file open to save.'); return; }
@@ -722,20 +735,28 @@ async function canvasSave(target = 'workspace') {
     return;
   }
 
-  const btn = document.getElementById('canvas-save-btn');
-  if (btn) { btn.textContent = 'Saving…'; btn.disabled = true; }
-  try {
-    let data = null;
-    if (saveTarget === 'workspace' && !writePath && previousPath && tab.inWorkspace === false) {
+  const { content, name, inWorkspace } = tab;
+  const state = canvasFileState(tab);
+  state.refresh = null;
+  const previous = state.saving;
+  const save = async () => {
+    // A queued second save to an external file must reuse the first copy.
+    if (saveTarget === 'workspace' && !writePath && inWorkspace === false) {
+      writePath = tab.workspacePath || '';
+    }
+    let data;
+    if (saveTarget === 'workspace' && !writePath && previousPath && inWorkspace === false) {
       const response = await fetch('/api/canvas/workspace-copy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sourcePath: previousPath, filename: tab.name, content: tab.content }),
+        body: JSON.stringify({ sourcePath: previousPath, filename: name, content }),
       });
       data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || 'Could not create workspace copy');
       writePath = String(data.absPath || data.path || '').trim();
-      if (previousPath && previousPath !== writePath) canvasNotifyClose(previousPath);
+      if (!writePath) throw new Error('Missing workspace copy path');
+      if (!canvasTabs.includes(tab) || tab.diskPath !== previousPath) return;
+      if (previousPath !== writePath) canvasNotifyClose(previousPath);
       tab.workspacePath = writePath;
       tab.diskPath = writePath;
       tab.inWorkspace = true;
@@ -743,36 +764,40 @@ async function canvasSave(target = 'workspace') {
     } else {
       writePath = writePath || previousPath;
       if (!writePath) {
-        const blob = new Blob([tab.content], { type: 'text/plain;charset=utf-8' });
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
-        anchor.href = url; anchor.download = tab.name; anchor.click();
+        anchor.href = url; anchor.download = name; anchor.click();
         URL.revokeObjectURL(url);
-        addProcessEntry('info', `Canvas: downloaded ${tab.name}`);
+        addProcessEntry('info', `Canvas: downloaded ${name}`);
         return;
       }
       const response = await fetch('/api/canvas/file', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: writePath, content: tab.content }),
+        body: JSON.stringify({ path: writePath, content }),
       });
       data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || 'Save failed');
     }
-    tab.dirty = false;
-    tab.externalChanged = false;
-    tab.savedContent = tab.content;
-    canvasRenderTabs();
+    if (!canvasTabs.includes(tab)) return;
+    // Saving an external original does not also save a distinct workspace copy.
+    if (tab.diskPath === writePath) {
+      tab.savedContent = content;
+      tab.dirty = tab.content !== content;
+      if (!tab.dirty) tab.externalChanged = false;
+    }
     persistActiveChat();
     addProcessEntry('info', `Canvas: saved ${saveTarget} → ${writePath}`);
-  } catch (error) {
+  };
+  const pending = (previous || Promise.resolve()).then(save).catch(error => {
     addProcessEntry('error', `Canvas: save error — ${error?.message || error}`);
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = '<iconify-icon icon="solar:diskette-bold-duotone" width="14" height="14"></iconify-icon> Save';
-    }
-  }
+  });
+  state.saving = pending;
+  canvasRenderTabs();
+  await pending;
+  if (state.saving === pending) state.saving = null;
+  canvasRenderTabs();
 }
 
 function canvasSaveOriginal() {
