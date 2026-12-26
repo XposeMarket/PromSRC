@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { filterToolDefinitionsForWorkspaceMode } from '../runtime/workspace-tool-mode';
 import { buildTools } from './tool-builder';
+import { preserveActivatedToolCategoriesForTurnOverride as turnCategories } from './tool-category-provisioning';
 import {
   TOOL_CATEGORY_REPRESENTATIVE_TOOLS,
   verifyToolCategorySurface,
@@ -10,6 +11,14 @@ const deps = {
   getMCPManager: () => ({ getAllTools: () => [] }),
   skipDynamicExtensionTools: true,
 };
+
+const external = buildTools(deps as any, new Set(['external_apps']));
+assert.ok(verifyToolCategorySurface('external_apps', external).ok);
+const refreshed = new Set<string>();
+const nextRound = buildTools(deps, turnCategories(refreshed, false, true));
+assert.ok(verifyToolCategorySurface('external_apps', nextRound).ok, 'same turn survives lost session cache');
+assert.ok(!buildTools(deps, turnCategories(refreshed, false)).some(t => t.function.name === 'x_posts'), 'no carry into a new turn');
+assert.deepEqual(verifyToolCategorySurface('external_apps', external.filter(t => t.function.name !== 'x_posts'), { unboundedTools: external }).missingTools, ['x_posts']);
 
 const categories = [
   'browser_automation',

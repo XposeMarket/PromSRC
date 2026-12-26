@@ -956,10 +956,15 @@ export async function handleChatUntraced(
       isSyntheticThreadSupervisionReview || isSupervisionLoop,
     );
   };
+  // A concurrent session refresh can drop turn-only categories. Keep an
+  // explicitly verified external surface for this invocation only; rebuild
+  // through the same filters and provider cap, never bypass dispatch.
+  let verifiedExternalApps = false;
   const buildSwitchModelToolCategories = (): Set<string> => {
     return preserveActivatedToolCategoriesForTurnOverride(
       getActivatedToolCategories(sessionId),
       browserVisionModeActive,
+      verifiedExternalApps,
     );
   };
   const buildToolsForGeneration = (generationOverride: any): any[] => {
@@ -1038,7 +1043,7 @@ export async function handleChatUntraced(
 
     for (const tool of toolDefs) {
       const name = toolNameOf(tool);
-      if (PRIORITY_TOOL_NAMES.has(name)) add(tool);
+      if (PRIORITY_TOOL_NAMES.has(name) || name === 'x_search_ops' || name === 'x_posts') add(tool);
     }
     for (const tool of toolDefs) add(tool);
 
@@ -1062,7 +1067,7 @@ export async function handleChatUntraced(
     model: currentModelCapabilities.model || modelOverride || '',
     source: 'current_turn',
   }): { unbounded: any[]; provider: any[] } => {
-    const categoryOverride = generationOverride?.source === 'turn_override'
+    const categoryOverride = generationOverride?.source === 'turn_override' || verifiedExternalApps
       ? buildSwitchModelToolCategories()
       : undefined;
     // workspace_read covers file_tree/search_files/validate_file; advertise the
@@ -2310,6 +2315,7 @@ export async function handleChatUntraced(
           // assigning it here prevents a same-turn stale surface from being
           // observed by intermediate loop guards or telemetry.
           tools = providerSurface.provider;
+          if (requestedToolCategory === 'external_apps') verifiedExternalApps = true;
         }
       }
       if (isBackgroundSpawn && linkedVoiceWorkgroup && !toolResult?.error) {

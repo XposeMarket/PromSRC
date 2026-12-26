@@ -10,6 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { normalizeWorkspaceWrapperTool, stripBrowserPlaceholderArgs, normalizeBrowserWrapperTool } from './wrapper-normalizers';
 import { saveScreenshotToWorkspace } from './handlers/screenshot-save';
+import { getFileWebMemoryTools } from '../tools/defs/file-web-memory';
+
+const fields = (name: string) => getFileWebMemoryTools().find(t => t.function.name === name).function.parameters.properties;
+assert.match(fields('workspace_edit').patch.description, /--- and \+\+\+ workspace-relative.*absolute.*patchset/);
+for (const key of ['program', 'argv']) assert.match(fields('workspace_run')[key].description, /action:run only.*command for start/);
 
 // 1) workspace_run: command plus a differently-quoted program/argv is ONE command.
 {
