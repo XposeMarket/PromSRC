@@ -36,6 +36,7 @@ const { webMediaCapabilityExecutor: executor } = load('src/gateway/agents-runtim
   return {};
 });
 for (const name of ['analyze_image', 'analyze_video', 'video_analyze_imported_video']) {
+  assert.ok(executor.canHandle(name), `${name}: the registry can dispatch to the web/media executor`);
   const isImage = name === 'analyze_image';
   const data = isImage ? { file_path: 'latest frame.bmp', visual_inputs: [{ path: 'downloads/frozen.bmp' }] }
     : { visual_inputs: [{ path: 'downloads/sheet #1.png', artifactKind: 'contact_sheet' }], sample_frames: ['unused.png'] };
@@ -91,7 +92,12 @@ try {
   let failExtractedManifest = false;
   let captureReady = false;
   let captureFail = false;
-  const { executeAnalyzeImage, executeAnalyzeVideo } = load('src/tools/media-analysis.ts', name => {
+  // Use the real read guard and workspace boundaries with fixture-only configuration.
+  const fixtureConfig = {
+    workspace: { path: directory },
+    tools: { permissions: { files: { blocked_paths: [path.join(directory, 'blocked')] } } },
+  };
+  const { executeAnalyzeImage, executeAnalyzeVideo } = load('src/tools/media-analysis.ts', function resolve(name) {
     if (name === 'child_process') return {
       execFile: (...args) => args.at(-1)(null, 'Python 3', ''),
       spawn: (_binary, args) => {
@@ -118,8 +124,10 @@ try {
     if (name === '../gateway/chat/vision-image-normalize.js') return require('../src/gateway/chat/vision-image-normalize.ts');
     if (name === '../runtime/dependencies.js') return { resolveRuntimeBinary: name => name };
     if (name === './media-analysis-visuals.js') return { snapshotAnalysisVisual };
-    if (name === './workspace-context.js') return { getActiveWorkspace: value => value };
-    if (name === '../config/config.js') return { getConfig: () => ({ getConfig: () => ({ workspace: { path: directory } }) }) };
+    if (name === './media-read-path.js') return load('src/tools/media-read-path.ts', resolve);
+    if (name === './workspace-boundary.js') return require('../src/tools/workspace-boundary.ts');
+    if (name === './workspace-context.js') return require('../src/tools/workspace-context.ts');
+    if (name === '../config/config.js') return { getConfig: () => ({ getConfig: () => fixtureConfig }) };
     if (name === '../gateway/vision-chat.js') return {
       primarySupportsVision: () => true,
       buildVisionImagePart: (data, mime) => ({ type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } }),
@@ -150,6 +158,12 @@ try {
     if (name.startsWith('.')) return {};
     return require(name);
   });
+  const blocked = await executeAnalyzeImage({ file_path: 'blocked/secret.png' });
+  assert.equal(blocked.success, false);
+  assert.match(blocked.error, /blocked directory/);
+  const outside = await executeAnalyzeVideo({ file_path: '../outside.mp4' });
+  assert.equal(outside.success, false);
+  assert.match(outside.error, /outside workspace/);
   const analyzed = await executeAnalyzeImage({ file_path: file });
   assert.equal(analyzed.success, true, analyzed.error);
   const input = analyzed.data.visual_inputs[0];
