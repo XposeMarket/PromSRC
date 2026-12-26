@@ -33,7 +33,7 @@ type RunInteractiveTurn = (
   attachments?: any,
   modelOverride?: string,
   /** syntheticTimer marks a real timer turn; routing never trusts the "[Timer fired]" text itself. */
-  flags?: { syntheticTimer?: boolean; mainChatUsageNotice?: boolean; usagePauseId?: string },
+  flags?: { syntheticTimer?: boolean; mainChatUsageNotice?: boolean; usagePauseId?: string; predecessorRuntimeId?: string },
 ) => Promise<{ type: string; text: string; thinking?: string; toolResults?: any[]; artifacts?: any[] }>;
 
 export interface TimerSteerRequest {
@@ -305,6 +305,9 @@ export class MainChatTimerRunner {
         if (timer.origin?.usagePause) {
           if (this.runningTimerId || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
+        } else if (timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId) {
+          // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
+          if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
         // One timer turn at a time. The rest wait for the next pass.
         if (this.runningTimerId) continue;
@@ -410,7 +413,10 @@ export class MainChatTimerRunner {
         undefined,
         undefined,
         undefined,
-        resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume } : { syntheticTimer: true },
+        resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume }
+          : timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId
+            ? { syntheticTimer: true, predecessorRuntimeId: timer.origin.predecessorRuntimeId }
+            : { syntheticTimer: true },
       );
       const text = String(result?.text || '').trim();
       if (abortSignal.aborted) {

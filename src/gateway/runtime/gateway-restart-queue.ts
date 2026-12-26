@@ -18,6 +18,7 @@ import { writeFileAtomicSync } from '../state-file-quarantine';
 
 export interface QueuedRestartRequester {
   sessionId: string;
+  predecessorRuntimeId?: string;
   reason: string;
   continuation?: string;
   requestedAt: number;
@@ -194,7 +195,11 @@ export function queueGatewayRestart(input: {
     const previous = existing.requesters.find((entry) => entry.sessionId === input.requester.sessionId);
     const requesters = existing.requesters.filter((entry) => entry.sessionId !== input.requester.sessionId);
     // A re-request without a continuation keeps the earlier one instead of wiping it.
-    requesters.push({ ...input.requester, continuation: input.requester.continuation || previous?.continuation });
+    requesters.push({
+      ...input.requester,
+      continuation: input.requester.continuation || previous?.continuation,
+      predecessorRuntimeId: input.requester.predecessorRuntimeId || (input.requester.continuation ? undefined : previous?.predecessorRuntimeId),
+    });
     // ranAsQueued is dropped: a restart already under way does not cover this request.
     const pending: PendingGatewayRestart = {
       ...existing,
@@ -457,7 +462,7 @@ export function scheduleQueuedRestartContinuations(
     const keys = [...queued.keys()];
     if (keys.some((key) => restartFollowUpCovers(key, job.key))) continue;
     for (const key of keys) if (restartFollowUpCovers(job.key, key)) queued.delete(key);
-    queued.set(job.key, { key: job.key, sessionId: job.sessionId, instruction: job.instruction, createdAt: now, attempts: 0 });
+    queued.set(job.key, { key: job.key, sessionId: job.sessionId, instruction: job.instruction, predecessorRuntimeId: job.requester.predecessorRuntimeId, createdAt: now, attempts: 0 });
   }
   if (!queued.size) return 0;
   let created = 0;
@@ -470,7 +475,7 @@ export function scheduleQueuedRestartContinuations(
         instruction: wake.instruction,
         dueAt: new Date(now + 5_000),
         label: 'Queued gateway restart finished',
-        origin: { restartQueueKey: wake.key },
+        origin: { restartQueueKey: wake.key, predecessorRuntimeId: wake.predecessorRuntimeId },
       });
       created += 1;
     } catch (error: any) {
@@ -490,6 +495,7 @@ export function scheduleQueuedRestartContinuations(
 
 export interface PendingWakeup {
   key: string;
+  predecessorRuntimeId?: string;
   sessionId: string;
   instruction: string;
   createdAt: number;

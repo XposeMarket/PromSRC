@@ -455,6 +455,7 @@ export async function handleChatUntraced(
     // Canonical stable turn id (root turn for restart-recovered turns), never the
     // per-attempt runtime id, so retries and deliveries survive a restart.
     backgroundParentTurnId: editLogTurnId,
+    planRuntimeId: progressState.manualStepAdvance ? runtimeOptions?.runtimeId : undefined,
     toolCallId: String(toolCallId || '').trim() || undefined,
     supportsDirectMediaObservation: currentModelCapabilities.hasVision,
     executionPolicy: handleChatGoalExecutionPolicy,
@@ -819,6 +820,7 @@ export async function handleChatUntraced(
           : allBuiltTools.filter((t: any) => !alwaysStrip.has(String(t?.function?.name || '')) && !interactiveStrip.has(String(t?.function?.name || '')));
   };
   let loopGateToolActive = false;
+  let restartHandoffPending = false;
   const LOOP_CONTINUE_TOOL_DEF = {
     type: 'function',
     function: {
@@ -1995,6 +1997,8 @@ export async function handleChatUntraced(
   const DUPLICATE_SKIP_THRESHOLD = 5;
   const EQUIVALENT_READ_FAILURE_LIMIT = 2;
   const seenToolCalls = new Map<string, number>();
+  // The image gate and the retry must agree even if the provider reordered keys.
+  const duplicateKey = (name: string, args: any) => `${name}:${name === 'analyze_image' ? digestCanonicalToolArgs(args) : JSON.stringify(args)}`;
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
     name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args)
@@ -2055,7 +2059,7 @@ export async function handleChatUntraced(
       pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
     } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
       // This call is the first with the new result; earlier repeats no longer count.
-      seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
+      seenToolCalls.set(duplicateKey(toolName, args), 1);
       forgetLoopCalls(toolName, argsDigest);
       recordLoopCall(recentToolCalls, toolName, argsDigest);
     }
@@ -2280,6 +2284,10 @@ export async function handleChatUntraced(
       : null;
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
+      if (toolName === 'gateway_restart' && !toolResult.error) {
+        if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
+        else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;
+      }
       if (requestedToolCategory && !toolResult.error) {
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
@@ -4614,7 +4622,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
       const manualPlanHasOpenSteps =
-        !goalLifecycleClosed && progressState.manualStepAdvance
+        !goalLifecycleClosed && !restartHandoffPending && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
       const shouldForceBrowserRetry =
@@ -4955,7 +4963,9 @@ Do not produce prose. Use the canonical thread tool now.` });
       // If model dumped massive reasoning with no usable reply, generate a fallback
       const emptyModelFinalFallback = 'ERROR: The model returned an empty response. Please retry the message or switch models.';
       let finalText = sanitizeFinalReply(
-        openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
+        restartHandoffPending && progressState.manualStepAdvance && getProgressRemaining() > 0
+          ? (runtimeOptions?.runtimeId ? 'Restart queued. This plan will continue after the gateway restarts.' : 'Restart queued. This chat will get a follow-up after the gateway restarts.')
+          : openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
         { preflightReason: preflightReasonForTurn },
       );
       finalText = stripInvisibleFillerRuns(finalText);
@@ -5236,7 +5246,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (held) return true;
         if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
         if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
-        const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
+        const key = duplicateKey(entry.toolName, entry.toolArgs);
         const count = (repeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
         repeatCounts.set(key, count);
         return count > DUPLICATE_SKIP_THRESHOLD;
@@ -5504,10 +5514,15 @@ Do not produce prose. Use the canonical thread tool now.` });
         const targetSig = targetToolName ? `${targetToolName}:${hashArgs(targetArgs)}` : '';
         const ok = !!targetToolName && reason.length >= 12;
         const resultText = ok
-          ? `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
+          ? targetToolName === 'analyze_image'
+            ? 'Image reinspection allowed once. Retry analyze_image with the exact arguments; use a focused crop if the image exceeds the input budget.'
+            : `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
           : 'Loop gate was not acknowledged. Provide tool_name, the exact args object, and a concrete reason explaining why repeated use is required.';
         if (ok) {
-          loopContinueAllowed.add(targetSig);
+          if (targetToolName === 'analyze_image') {
+            // Restore one slot, not an unlimited exemption for large media.
+            seenToolCalls.set(targetSig, DUPLICATE_SKIP_THRESHOLD - 1);
+          } else loopContinueAllowed.add(targetSig);
           loopGateToolActive = false;
           loopWarnNudged.delete(targetSig);
           loopBlockNudged.delete(targetSig);
@@ -5699,7 +5714,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
       const allowRepeatedTool = toolName === 'clock__curr_time' || allowsRepeatedCall(toolName, toolArgs);
-      const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
+      const callKey = duplicateKey(toolName, toolArgs);
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;
         seenToolCalls.set(callKey, callCount);
@@ -5736,6 +5751,10 @@ Do not produce prose. Use the canonical thread tool now.` });
             });
             continue;
           }
+          // Widely spaced image observations can age out of both the model's
+          // image budget and the short loop window. Offer the named recovery
+          // tool even when only the turn-wide duplicate guard has fired.
+          if (toolName === 'analyze_image') loopGateToolActive = true;
           console.log(`[v2] SKIP: duplicate tool call ${toolName}(${JSON.stringify(toolArgs).slice(0, 80)}) [x${callCount}]`);
           messages.push({
             role: 'tool',

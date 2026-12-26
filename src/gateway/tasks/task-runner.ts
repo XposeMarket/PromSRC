@@ -14,7 +14,7 @@ import crypto from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
-import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
+import { saveBackgroundExecution, persistWorkerOutcome, isExecutionRenameBusy, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
 import { backgroundExecutionIds, vetoBackgroundRestart, backgroundRestartVetoed } from './background-execution-store';
 import { confirmRemoteWorkerControl } from '../live-runtime-registry';
 import { getApprovalQueue } from '../verification-flow';
@@ -1142,7 +1142,14 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         const forceCheckpoint = event === 'tool_call' || event === 'tool_result';
         if (!record.parentDeleted && (forceCheckpoint || Date.now() - lastExecutionCheckpointAt >= 1200)) {
           record.continuationHistory = getSession(sessionId).history.slice();
-          saveBackgroundExecution(record);
+          try { saveBackgroundExecution(record); }
+          catch (error) {
+            // A pre-dispatch ledger entry is mandatory; a progress/result
+            // checkpoint can be superseded by the next full save. The last
+            // durable outstanding call stays outstanding until then.
+            if (event === 'tool_call' || !isExecutionRenameBusy(error, record.id)) throw error;
+            console.warn(`[Background Agent] ${record.id} checkpoint locked; retrying on the next save`);
+          }
           lastExecutionCheckpointAt = Date.now();
         }
         const frame = appendBackgroundAgentStreamEvent(record.backgroundStream, event, data);
@@ -1243,7 +1250,9 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         persistBackgroundSessionCheckpoint(true, finalText, String((chatResult as any)?.reasoningSummary || ''));
         finishBackgroundAgentStream(record.backgroundStream);
         persistBackgroundVoiceWorker(record);
-        queueBackgroundResultForForeground(record);
+        const persisted = await persistWorkerOutcome(record, () => _ephemeralBackgroundRuns.get(record.id) === record, () => persistBackgroundReceipt(record));
+        if (!persisted || record.operatorCancelled || record.parentDeleted) return;
+        queueBackgroundResultForForeground(record, { persistReceipt: false });
         console.log(`[Background Agent] ${record.id} completed`);
 
         emitBackgroundAgentDone(record, 'completed', { result: record.result }, sessionId);
