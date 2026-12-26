@@ -117,6 +117,15 @@ function requiredText(value: unknown, field: string): string {
   return text;
 }
 
+/** A registered tool name or "general". Models often name the action too
+ * ("workspace_edit apply_patch"), so a registered leading tool name is kept. */
+function reportSubject(subject: string, isRegisteredTool: (name: string) => boolean): string {
+  if (subject === 'general' || isRegisteredTool(subject)) return subject;
+  const tool = subject.split(/[\s(.:/]/, 1)[0];
+  if (tool && tool !== subject && isRegisteredTool(tool)) return tool;
+  throw new Error(`Unknown tool subject: ${subject}. Use a registered tool name (for example workspace_edit) or "general".`);
+}
+
 export function addProblemReport(
   workspacePath: string,
   input: Record<string, unknown>,
@@ -126,8 +135,7 @@ export function addProblemReport(
 ): { report: ProblemReportRecord; deduplicated: boolean } {
   const kind = String(input.kind || '') as ProblemReportKind;
   if (!PROBLEM_REPORT_KINDS.includes(kind)) throw new Error(`kind must be one of: ${PROBLEM_REPORT_KINDS.join(', ')}`);
-  const subject = requiredText(input.subject, 'subject');
-  if (subject !== 'general' && !isRegisteredTool(subject)) throw new Error(`Unknown tool subject: ${subject}`);
+  const subject = reportSubject(requiredText(input.subject, 'subject'), isRegisteredTool);
   const expected = requiredText(input.expected, 'expected');
   const happened = requiredText(input.happened, 'happened');
   const workaround = requiredText(input.workaround, 'workaround');
