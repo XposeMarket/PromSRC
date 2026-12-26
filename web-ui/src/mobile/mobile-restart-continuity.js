@@ -116,6 +116,14 @@ export function shouldHoldStreamingTurn({
   return !completedDurableTurn;
 }
 
+// Only a successful history read can expire an unresolved streaming row.
+// During an outage keep the request attached, but back off foreground polling.
+export function mobileRecoveryRetryDelay(elapsedMs, stillLive, session) {
+  if (stillLive || elapsedMs < 15_000) return 2000;
+  if (Array.isArray(session?.history)) return 0;
+  return Math.min(30_000, 5000 * Math.floor(elapsedMs / 15_000));
+}
+
 /**
  * True when the remembered run is mid planned-restart suspension.
  *
