@@ -35,7 +35,7 @@ import { observeComposerPlacement, resolveMobileKeyboardComposerTop } from './ch
 import { canRecoverMobileStreamingTurn } from './mobile-chat-recovery-state.js';
 import { createMobileChatCamera } from './mobile-chat-camera.js';
 import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
-import { createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
+import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
 import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange } from '../chat/external-agent-sidebar.js';
@@ -2672,70 +2672,17 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const statusBelongsToCompletedTurn = !!statusClientRequestId
         && !!latestAssistantRequestId
         && statusClientRequestId === latestAssistantRequestId;
-      const normalizeRecoveryAnswer = (value) => String(value || '').replace(/\s+/g, ' ').trim();
-      const localLatestAssistantText = normalizeRecoveryAnswer(_mobileMessageCopyText(latestAssistantTurn));
-      const statusLatestAssistantText = normalizeRecoveryAnswer(status?.latestAssistant?.content);
-      const recoveredLatestAssistant = [...recoveredSessionHistory].reverse().find((turn) => {
-        const role = String(turn?.role || '').toLowerCase();
-        return (role === 'ai' || role === 'assistant') && !isMobileDeliveryRow({ ...turn, role: 'ai' }) && _mobileAssistantHasVisibleAnswer(turn);
-      }) || null;
-      const recoveredLatestAssistantText = normalizeRecoveryAnswer(_mobileMessageCopyText(recoveredLatestAssistant));
-      const answerMatchesLocal = (candidateText) => !!candidateText
-        && !!localLatestAssistantText
-        && (candidateText === localLatestAssistantText
-          || candidateText.startsWith(localLatestAssistantText)
-          || localLatestAssistantText.startsWith(candidateText));
-      const durableStatusAnswerMatchesLocal = answerMatchesLocal(statusLatestAssistantText);
-      const durableHistoryAnswerMatchesLocal = answerMatchesLocal(recoveredLatestAssistantText);
-      const durableAssistantTimestamp = Number(
-        status?.latestAssistant?.timestamp
-        || recoveredLatestAssistant?.timestamp
-        || recoveredLatestAssistant?.workEndedAt
-        || 0,
-      ) || 0;
-      const durableAnswerTimestampMatchesTurn = !durableAssistantTimestamp
-        || !latestAssistantStartAt
-        || durableAssistantTimestamp >= latestAssistantStartAt - 60_000;
-      const newerUserArrivedAfterAssistant = latestAssistantStartAt > 0
-        && latestUserAt > latestAssistantStartAt + 1_000;
-      // A status response can briefly keep the old runtime active after the
-      // server has already persisted its answer. If the durable latest answer
-      // matches the visible local row, this is a completion proof even when a
-      // cache/replay pass accidentally left `streaming` set to true.
-      const staleActiveStatusWithStreamingAnswer = status?.active === true
-        && latestAssistantTurn?.role === 'ai'
-        && latestAssistantTurn.streaming === true
-        && !!localLatestAssistantText
-        && (durableStatusAnswerMatchesLocal || durableHistoryAnswerMatchesLocal)
-        && durableAnswerTimestampMatchesTurn
-        && !newerUserArrivedAfterAssistant
-        && !statusClaimsNewerTurn
-        && (statusBelongsToCompletedTurn
-          || (runStartedAt > 0 && latestAssistantStartAt > 0
-            && Math.abs(runStartedAt - latestAssistantStartAt) <= 60_000));
-      if (staleActiveStatusWithStreamingAnswer) {
-        const localThread = __pmChat.threads[requestedSession] || [];
-        if (recoveredSessionHistory.length) {
-          __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(
-            requestedSession,
-            recoveredSessionHistory,
-            localThread,
-            { preserveLocalHistory: recoveredSessionHistoryPartial },
-          );
-        }
-        const currentThread = _activeMobileThread();
-        const completedTurn = currentThread.includes(latestAssistantTurn)
-          ? latestAssistantTurn
-          : [...currentThread].reverse().find((turn) => turn?.role === 'ai' && _mobileAssistantHasVisibleAnswer(turn));
-        if (completedTurn) {
-          completedTurn._pmFinalReceived = true;
-          finalizeMobileLiveAiTurn(completedTurn);
-        } else {
-          _clearMobileActiveRun(requestedSession);
-          _markMobileSessionRunning(requestedSession, false);
-          _finalizeMobileMainPlanForTurn(requestedSession);
-          setBusy(false);
-        }
+      const liveRow = aiTurn?.streaming ? aiTurn : latestAssistantTurn?.streaming ? latestAssistantTurn : null;
+      const canonical = status?.active && liveRow && !recoverySteerBoundary && statusBelongsToCompletedTurn
+        && latestUserRequestId === statusClientRequestId && liveRow._clientRequestId === statusClientRequestId
+        && mobileRecoveryFinal(recoveredSessionHistory, statusClientRequestId,
+          row => _mobileHistoryHasCompletedTurnSince([row], runStartedAt, { activeRunKind }));
+      if (canonical) {
+        _finishMobileVisualStreamText(liveRow);
+        liveRow.body = { ...liveRow.body, text: canonical };
+        liveRow.content = canonical;
+        liveRow._pmFinalReceived = true;
+        finalizeMobileLiveAiTurn(liveRow);
         _flushThreadRender(threadEl, body, requestedSession);
         hideReconnectingStatus();
         delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
@@ -2786,7 +2733,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         _saveMobileThreadCache(requestedSession, _activeMobileThread());
         return;
       }
-      if (status?.active && runStartedAt > 0 && _mobileHistoryHasCompletedTurnSince(recoveredSessionHistory, runStartedAt, { activeRunKind })) {
+      if (!liveRow && status?.active && runStartedAt > 0 && _mobileHistoryHasCompletedTurnSince(recoveredSessionHistory, runStartedAt, { activeRunKind })) {
         const localThread = __pmChat.threads[requestedSession] || [];
         __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(
           requestedSession,
