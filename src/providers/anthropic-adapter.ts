@@ -19,6 +19,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { addAnthropicBeta, checksThinkingPrefix, logInputTransformations, prepareAnthropicContinuation } from './anthropic-tool-continuation';
 import { anthropicToolClearingEdit, anthropicToolClearingTriggerTokens, parseAppliedContextEdits } from './anthropic-context-editing';
+import { enableResumption, disableRejectedBeta, availableToken, resumeMessages, ResumeRejected, type AnthropicSegment } from './anthropic-resumption';
 import type { ProviderContextEdits } from './LLMProvider';
 import { classifyToolFromManifest } from '../runtime/tool-category-manifest';
 import { canonicalAnthropicToolValue } from './anthropic-tool-cache';
@@ -1175,6 +1176,8 @@ export class AnthropicAdapter implements LLMProvider {
       addAnthropicBeta(headers, 'context-management-2025-06-27');
       body.context_management = { edits: [anthropicToolClearingEdit(clearingTrigger)] };
     }
+    const remaining = options?.anthropicResumesRemaining ?? 3;
+    if (officialRoute && this.id === 'anthropic' && anthropicCfg.resumable_messages !== false && remaining > 0) enableResumption(body, headers);
     const requestedSystem = body.system;
     const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
     applyAnthropicHistoryAnchor(body, anthropicStableCacheTtl(cacheWorkload));
@@ -1287,7 +1290,7 @@ export class AnthropicAdapter implements LLMProvider {
       // extra usage in bursts; the next bad window must show exactly what was
       // sent (headers minus auth, full body). Local only, last 12 kept.
       try {
-        if (this.configDir && isOutOfExtraUsageError(raw)) {
+        if (this.configDir && !body.resumption?.token && isOutOfExtraUsageError(raw)) {
           const dir = join(this.configDir, 'logs', 'anthropic-rejected-requests');
           mkdirSync(dir, { recursive: true });
           const safeHeaders: Record<string, string> = {};
@@ -1324,7 +1327,7 @@ export class AnthropicAdapter implements LLMProvider {
       }
       throw Object.assign(new Error(`${this.id} API error ${response.status}: ${raw.slice(0, 500)}`), {
         status: response.status, rateLimitHeaders: collectRateLimitHeaders(response),
-        accountFailover: isOAuth && isAnthropicAccountFailure(response.status, raw, isOutOfExtraUsageError(raw)),
+        accountFailover: !body.resumption?.token && isOAuth && isAnthropicAccountFailure(response.status, raw, isOutOfExtraUsageError(raw)),
       });
     };
 
@@ -1369,6 +1372,8 @@ export class AnthropicAdapter implements LLMProvider {
           return response;
         }
         const raw = await response.text().catch(() => '');
+        if (response.status === 400 && disableRejectedBeta(body, headers, raw)) continue;
+        if (body.resumption?.token && [400, 404, 410, 413, 422].includes(response.status)) throw new ResumeRejected();
         // 529 / overloaded_error is Anthropic capacity, not this request. Back
         // off and resend the same body instead of killing the whole turn.
         if (isAnthropicOverloadResponse(response.status, raw)
@@ -1386,7 +1391,7 @@ export class AnthropicAdapter implements LLMProvider {
         // wrapper-covered duplicates). Attempt 2 rejected too -> last retry
         // with the minimal core surface. Either way the model is told which
         // tools were omitted, so "active" in the prompt never lies silently.
-        if (attempt <= 2 && isOAuth && isOutOfExtraUsageError(raw) && !options?.abortSignal?.aborted) {
+        if (!body.resumption?.token && attempt <= 2 && isOAuth && isOutOfExtraUsageError(raw) && !options?.abortSignal?.aborted) {
           try {
             await rejectRequest(response, raw, attempt);
           } catch { /* logged; retrying */ }
@@ -1427,8 +1432,9 @@ export class AnthropicAdapter implements LLMProvider {
       }
     };
 
-    // If onToken callback provided, use streaming mode
-    if (options?.onToken) {
+    const startedTools = new Set<string>();
+    const read = async (): Promise<AnthropicSegment> => {
+      if (!options?.onToken) return this.parseResponse(await (await send()).json(), model, accountId);
       body.stream = true;
       // An overloaded_error can also arrive as an SSE event after HTTP 200
       // (2026-09-25 Vita thread: a 7m28s turn died on one such event). Retry
@@ -1443,12 +1449,16 @@ export class AnthropicAdapter implements LLMProvider {
           onModelEvent: options.onModelEvent
             ? (event: any) => {
               if (event?.type === 'assistant_delta' || String(event?.type || '').startsWith('tool_call')) committed = true;
+              if (event.type === 'tool_call_start') {
+                if (startedTools.has(event.id)) return;
+                startedTools.add(event.id);
+              }
               options.onModelEvent?.(event);
             }
             : undefined,
         };
         try {
-          return accept(await this.parseStreamingResponse(response, model, tracked, accountId));
+          return await this.parseStreamingResponse(response, model, tracked, accountId);
         } catch (err: any) {
           const message = String(err?.message || err || '');
           if (committed || streamRetry >= ANTHROPIC_OVERLOAD_MAX_RETRIES
@@ -1459,18 +1469,14 @@ export class AnthropicAdapter implements LLMProvider {
           if (options?.abortSignal?.aborted) throw err;
         }
       }
-    }
-
-    const response = await send();
-
-
-    const data = await response.json() as any;
-    return accept(this.parseResponse(data, model, accountId));
+    };
+    return accept(await resumeMessages(body, remaining, read, (content, stop_reason) =>
+      this.parseResponse({ content, stop_reason }, model, accountId), options?.abortSignal));
   }
 
   // --- Parse Anthropic streaming SSE response ----------------------------------
 
-  private async parseStreamingResponse(response: Response, model: string, options: ChatOptions, accountId = this.accountId): Promise<ChatResult> {
+  private async parseStreamingResponse(response: Response, model: string, options: ChatOptions, accountId = this.accountId): Promise<AnthropicSegment> {
     const reader = response.body?.getReader();
     if (!reader) throw new Error('No response body from Anthropic streaming endpoint');
 
@@ -1598,13 +1604,14 @@ export class AnthropicAdapter implements LLMProvider {
               if (delta.type === 'text_delta') {
                 if (native) native.text = (native.text || '') + (delta.text || '');
                 textContent += delta.text || '';
+                if (event.replayed) continue;
                 options.onToken?.(delta.text || '');
                 if (delta.text) options.onModelEvent?.({ type: 'assistant_delta', text: delta.text, nativeType: 'content_block_delta.text_delta', provider: this.id, model });
 	              } else if (delta.type === 'thinking_delta') {
 	                const thinkDelta = delta.thinking || '';
 	                const thinkingIsSummary = !/claude-3/i.test(String(model || ''));
 	                thinking += thinkDelta;
-	                if (thinkDelta) {
+	                if (thinkDelta && !event.replayed) {
 	                  // Claude 4+ returns SUMMARIZED thinking (we also request display:'summarized'),
 	                  // the same user-safe class as OpenAI reasoning summaries. Route it through the
 	                  // visible reasoning-summary channel so every provider renders identically.
@@ -1617,7 +1624,7 @@ export class AnthropicAdapter implements LLMProvider {
                 if (blocks[idx]) {
                   const part = delta.partial_json || '';
                   blocks[idx].inputJson += part;
-                  if (part && blocks[idx].type === 'tool_use') {
+                  if (part && !event.replayed && blocks[idx].type === 'tool_use') {
                     options.onModelEvent?.({ type: 'tool_call_delta', id: blocks[idx].id || `tool_${idx}`, name: blocks[idx].name || '', argumentsDelta: part, nativeType: 'content_block_delta.input_json_delta', provider: this.id, model });
                   }
                 }
@@ -1627,6 +1634,11 @@ export class AnthropicAdapter implements LLMProvider {
             if (type === 'content_block_stop') {
               const idx = event.index ?? 0;
               const block = blocks[idx];
+              if (event.incomplete) {
+                delete blocks[idx];
+                toolCalls.length = 0;
+                continue;
+              }
               if (block) block.stopped = true;
               if (block?.type === 'tool_use') {
                 let parsedInput: any;
@@ -1710,6 +1722,8 @@ export class AnthropicAdapter implements LLMProvider {
       thinking: thinking || undefined,
       usage: this.mergeStreamingUsage(inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens),
       ...(contextEdits ? { contextEdits } : {}),
+      completeBlocks: Object.values(blocks).filter(b => b.stopped).map(b => b.native),
+      resumptionToken: incomplete ? undefined : availableToken(stopDetails),
       stopReason: effectiveStopReason,
       incompleteCause: effectiveStopReason === 'incomplete_stream' ? incompleteCause : undefined,
     };
@@ -1747,7 +1761,7 @@ export class AnthropicAdapter implements LLMProvider {
   // Claude Opus 4.7+ (and every 5-series model) can end a turn with
   // stop_reason: 'refusal' � HTTP 200, but no content. Without this the caller
   // sees a silently empty assistant turn instead of an explanation.
-  // stop_details is populated ONLY for refusals, so guard before reading it.
+  // A refusal's available_on_other_model token is not a same-model continuation.
   private refusalText(stopReason: unknown, stopDetails: any): string | undefined {
     if (String(stopReason || '') !== 'refusal') return undefined;
     const category = String(stopDetails?.category || '').trim();
@@ -1761,7 +1775,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   // --- Parse Anthropic response ? ChatResult ----------------------------------
 
-  private parseResponse(data: any, model: string, accountId = this.accountId): ChatResult {
+  private parseResponse(data: any, model: string, accountId = this.accountId): AnthropicSegment {
     logInputTransformations(data.input_transformations);
     let textContent = '';
     let thinking = '';
@@ -1797,7 +1811,8 @@ export class AnthropicAdapter implements LLMProvider {
 
     const contextEdits = parseAppliedContextEdits(data.context_management);
     if (contextEdits) console.warn(`[anthropic] ${model}: server cleared ${contextEdits.clearedToolUses} tool result(s), ${contextEdits.clearedInputTokens} input tokens (backstop; compaction should have run first)`);
-    return { message, thinking: thinking || undefined, usage: this.parseUsage(data.usage), ...(contextEdits ? { contextEdits } : {}), stopReason: data.stop_reason || undefined };
+    return { completeBlocks: data.content || [], resumptionToken: availableToken(data.stop_details),
+      message, thinking: thinking || undefined, usage: this.parseUsage(data.usage), ...(contextEdits ? { contextEdits } : {}), stopReason: data.stop_reason || undefined };
   }
 
   // --- Generate (single prompt) ------------------------------------------------

@@ -459,6 +459,7 @@ function buildProviderPayload(page, currentLlm) {
   if (effort && validEffort(provider, cfg.model, effort)) cfg.reasoning_effort = effort;
   else delete cfg.reasoning_effort;
   if (provider === 'anthropic') {
+    cfg.resumable_messages = boolValue(page, 'pm-anthropic-resume');
     cfg.extended_thinking = boolValue(page, 'pm-anthropic-thinking');
     const budget = Number(val(page, 'pm-anthropic-budget'));
     if (budget) cfg.thinking_budget = budget;
@@ -517,6 +518,7 @@ function renderProviderFields(provider, cfg = {}) {
     return `
       ${field('Model', select(modelId, modelOptions(provider, modelsForProvider(provider, cfg.model || 'claude-sonnet-5')), cfg.model || 'claude-sonnet-5'))}
       ${anthropicEfforts.length > 1 ? field('Thinking Effort', select(effortId, anthropicEfforts, cfg.reasoning_effort || '')) : ''}
+      ${toggleRow('pm-anthropic-resume', 'Continue long replies automatically', cfg.resumable_messages !== false, 'Each continuation is billed separately.')}
       ${toggleRow('pm-anthropic-thinking', 'Extended thinking', cfg.extended_thinking === true)}
       ${supportsFastSpeed(provider, cfg.model || 'claude-sonnet-5') ? field('Speed', select(`pm-speed-${provider}`, [{value:'standard',label:'Standard'},{value:'fast',label:'Fast'}], cfg.speed || (cfg.fast_mode === true ? 'fast' : 'standard'))) : ''}
       ${cap.thinkingMode === 'manual' ? field('Thinking Budget', select('pm-anthropic-budget', ['2048','5000','10000','16000','24000','32000'], String(cfg.thinking_budget || '10000'))) : ''}

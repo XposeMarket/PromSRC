@@ -39,6 +39,7 @@ export interface ModelCallChatRequest {
     speed?: 'standard' | 'fast';
     omitIntradayNotes?: boolean;
     cacheWorkload?: string;
+    anthropicResumesRemaining?: number;
     turnUserOrdinal?: number;
     persistentDeadlineAt?: number;
   };

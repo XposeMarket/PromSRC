@@ -84,6 +84,8 @@ Inspect tool implementation/callsite plus `main-chat-route.ts` before changing m
 
 `factory.ts` uses config (`llm.provider`, provider settings, accounts and vault-backed tokens) to return an `LLMProvider`. `provider-registry.ts` supplies provider descriptors/defaults/runtime capabilities and is the extension point for provider metadata. `openai-compat-adapter.ts` handles compatible chat-completion style APIs; native adapters keep provider-specific wire differences. OpenAI Codex uses OAuth account selection and a separate request path; `chatgpt-web/` handles web-session integration. Local providers such as Ollama target local model hosts.
 
+Anthropic long replies: Settings → Models → Anthropic → Continue long replies automatically (`llm.providers.anthropic.resumable_messages`, default on for supported official models). Interactive and task turns share three separately billed resumes across tool rounds. `anthropic-resumption.ts` keeps tokens local to the account request, appends only complete blocks, and rebuilds replayed deltas without displaying them twice. Missing, rejected or exhausted tokens leave ordinary response recovery in charge. Refusal tokens for another model are ignored.
+
 Provider request failures must retain their native evidence: HTTP status, structured error type/body/headers, account/model, retryability, stop/incomplete state, and any reset timing. Avoid blanket fallback or retry that hides which route actually answered. Adapter-specific recovery (such as Anthropic overload/capacity retry) is not the same as switching to another configured provider.
 
 ## Config & knobs

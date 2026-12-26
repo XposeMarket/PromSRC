@@ -79,6 +79,7 @@ export type ModelStreamEvent =
   | { type: 'provider_event'; nativeType: string; data?: unknown; provider?: string; model?: string };
 
 export interface ChatOptions {
+  anthropicResumesRemaining?: number;
   /** Runtime workload kind for provider stable-prefix caching; unknown keeps short TTL. */
   cacheWorkload?: string;
   /** Zero-based user ordinal starting the active turn, not a wire parameter. */
@@ -142,6 +143,7 @@ export interface ProviderContextEdits {
 }
 
 export interface ChatResult {
+  anthropicResumes?: number;
   message: ChatMessage;
   thinking?: string;
   usage?: ModelUsage;

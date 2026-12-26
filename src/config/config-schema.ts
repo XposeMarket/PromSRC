@@ -77,6 +77,7 @@ const AnthropicProviderSchema_LLM = z.object({
   reasoning_effort: ReasoningEffortSchema,
   speed: z.enum(['standard', 'fast']).optional(),
   extended_thinking: z.boolean().optional(),
+  resumable_messages: z.boolean().optional(),
   // Anthropic cache controls: default volatile context after history; retain up to
   // eight static tool categories across turns. False restores per-turn expiry.
   volatile_context_in_system: z.boolean().optional(),
