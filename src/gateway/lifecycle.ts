@@ -204,12 +204,12 @@ export interface RestartContext {
   queuedRestart?: {
     id: string;
     requestedAt: number;
-    requesters: Array<{ sessionId: string; reason: string; continuation?: string; requestedAt: number }>;
+    requesters: import('./runtime/gateway-restart-queue').QueuedRestartRequester[];
     /** The queue runner fired it, so no running turn is waiting on this restart. */
     firedByQueue?: boolean;
   };
   /** Internal: a draining host asks its replacement to queue this restart for the given chat. */
-  queueRequester?: { sessionId: string; reason: string; continuation?: string; requestedAt: number };
+  queueRequester?: import('./runtime/gateway-restart-queue').QueuedRestartRequester;
   originChannel?: 'web' | 'mobile' | 'telegram' | 'discord' | 'whatsapp' | 'unknown';
   respondToTelegram?: boolean;
   previousTelegramChatId?: string;

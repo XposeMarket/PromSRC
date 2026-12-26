@@ -1548,21 +1548,23 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             // restart once the gateway is quiet and wakes this chat after boot.
             const requester = {
               sessionId,
+              predecessorRuntimeId: deps.planRuntimeId,
               reason,
               continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
               requestedAt: Date.now(),
             };
             if (args.force !== true && draining) {
-              await gracefulRestart({ ...ctx, queueRequester: requester });
+              const outcome = await gracefulRestart({ ...ctx, queueRequester: requester });
+              if (outcome === 'handoff_aborted' || outcome === 'spawn_failed') return { name, args, result: `Restart was not queued (${outcome}).`, error: true };
               return {
-                name, args,
+                name, args, extra: { restartQueued: true },
                 result: 'Restart queued on the new gateway; this turn is finishing on the previous process. It runs automatically, and this chat then gets one follow-up turn. Do NOT set timers or poll for this. End your turn now.',
                 error: false,
               };
             }
             if (args.force !== true && otherTurns.length) {
               const { pending, merged } = restartQueue.queueGatewayRestart({ ctx, requester });
-              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false };
+              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false, extra: { restartQueued: true } };
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.

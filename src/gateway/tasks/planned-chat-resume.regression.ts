@@ -107,6 +107,7 @@ async function main() {
    const events: Array<[string,any]> = []; let passes=0;
    client.chatWithThinking = async (_messages:any, _role:any, opts:any) => {
      assert(++passes < 24,'finalization retries are bounded');
+     if (passes === 1) assert.ok(opts.tools.some((tool:any) => tool.function?.name === 'complete_plan_step'), 'the continuation must actually advertise step advancement');
      if (finish && passes===2) return {message:{role:'assistant',content:'',tool_calls:[{id:'step3',type:'function',function:{name:'complete_plan_step',arguments:{note:'Verified restarted instance is healthy.'}}}]}};
      const content = finish && passes>2 ? 'Verification complete.' : 'PREMATURE SUCCESS';
      opts.onToken?.(content); return {message:{role:'assistant',content}};
@@ -123,6 +124,38 @@ async function main() {
    events.push([e,p]); if(e==='progress_state') plans.recordPlannedChatProgress(id,usageSid,p,msg,undefined,msg);
  },undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:id,mainChatUsageNotice:true});
  const tool=(name:string,args:any)=>({message:{role:'assistant',content:'',tool_calls:[{id:name,type:'function',function:{name,arguments:args}}]}});
+ // Exercise the real finalization and duplicate guards without a restart or image provider.
+ const { setToolExecutionOverrideForTesting } = require('../agents-runtime/subagent-executor');
+ let imageReads = 0;
+ setToolExecutionOverrideForTesting((name:string,args:any) => {
+   if (name === 'gateway_restart') return { name, args, error: false, result: 'Queued.', extra: { restartQueued: true } };
+   if (name === 'analyze_image') { imageReads++; return { name, args, error: false, result: 'Image delivered.' }; }
+   return null;
+ });
+ try {
+   sessions.setActivatedToolCategories(sid, ['runtime_admin']);
+   let passes = 0;
+   client.chatWithThinking = async () => ++passes === 1 ? tool('gateway_restart', { reason: 'fixture' }) : { message: { role: 'assistant', content: 'Wait for restart.' } };
+   const handoff = await handleChat('Check the restart',sid,()=>{},undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:'before-queue',predecessorRuntimeId:'pre-restart'});
+   assert.equal(passes, 2, 'successful queue ends the turn without a plan nudge');
+   assert.match(handoff.text, /Restart queued.*continue/);
+   const imageSid = 'mobile_repeat_image';
+   sessions.setActivatedToolCategories(imageSid, ['media_assets']);
+   const args = { file_path: 'fixture.png', prompt: 'Compare' };
+   passes = 0;
+   client.chatWithThinking = async (_m:any, _r:any, opts:any) => {
+     if (++passes === 7) {
+       assert.ok(opts.tools.some((t:any) => t.function?.name === 'tool_loop_continue'));
+       assert.equal(imageReads, 5, 'sixth read is gated');
+       return tool('tool_loop_continue', { tool_name:'analyze_image', args: { prompt: args.prompt, file_path: args.file_path }, reason:'Reinspect a pruned image for comparison' });
+     }
+     return passes <= 9 ? tool('analyze_image', args) : { message: { role:'assistant', content:'Compared.' } };
+   };
+   await handleChat('Compare the images with analyze_image',imageSid,()=>{},undefined,undefined,undefined,undefined,'interactive');
+   assert.equal(passes, 10);
+   assert.equal(imageReads, 6, 'acknowledgement restores one read, not unlimited replay');
+ } finally { setToolExecutionOverrideForTesting(null); }
+
  let rounds=0; const usageEvents:Array<[string,any]>=[];
  client.chatWithThinking=async(messages:any[])=>{
    // Every tool round must preserve the user's literal assignment, not a secondary advisor's rewrite.

@@ -149,6 +149,8 @@ async function main(): Promise<void> {
   const otherPid = Number(child.pid);
   const anHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   rewriteOnDisk(created.id, (timer) => {
+    // Model a timer already due at boot, independent of module import time.
+    timer.dueAt = anHourAgo;
     timer.firedAt = anHourAgo;
     timer.updatedAt = anHourAgo;
     timer.ownerPid = otherPid;

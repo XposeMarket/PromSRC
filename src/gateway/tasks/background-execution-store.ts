@@ -23,10 +23,11 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code !== 'ESRCH'; }
 }
 /** Windows briefly refuses to replace a file another handle (AV, indexer, reader) has open. */
+const sharingViolation = (error: any): boolean => ['EPERM', 'EBUSY', 'EACCES'].includes(String(error?.code));
 function renameWithRetry(from: string, to: string): void {
   for (let attempt = 0; ; attempt++) {
     try { fs.renameSync(from, to); return; } catch (error: any) {
-      if (attempt >= 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(String(error?.code))) throw error;
+      if (attempt >= 7 || !sharingViolation(error)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
     }
   }
@@ -51,6 +52,33 @@ export function saveBackgroundExecution(record: Record<string, any>): void {
     try { fs.unlinkSync(temp); } catch { /* renamed or failed creation */ }
   }
 }
+// Never retry the worker, a foreground delivery, or an ownership claim. A busy
+// checkpoint file may stay locked longer than the synchronous rename window.
+export function isExecutionRenameBusy(error: any, id: string): boolean {
+  return sharingViolation(error) && error.syscall === 'rename' && error.dest === target(id);
+}
+
+export async function persistWorkerOutcome(record: Record<string, any>, current: () => boolean, save: () => void): Promise<boolean> {
+  const state = record.state;
+  for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
+    if (!current() || record.parentDeleted || record.operatorCancelled || record.state !== state) return false;
+    if (attempt > 0) {
+      // A sharing violation may also block the read. Never write without
+      // confirming ownership, or throw into a failure path that would save.
+      const existing = readBackgroundExecution(record.id);
+      if (!existing && attempt < 3) continue;
+      if (!existing || existing.ownerToken !== ownerToken || existing.ownerPid !== process.pid) {
+        console.warn(`[Background Agent] ${record.id} checkpoint ownership could not be confirmed; stopped the retry`);
+        return false;
+      }
+    }
+    try { save(); return true; } catch (error) {
+      if (!isExecutionRenameBusy(error, record.id) || attempt >= 3) throw error;
+    }
+  }
+}
+
 /** Removes a pruned execution snapshot; a missing file is already pruned. */
 // Separate, monotone operator veto: never race a draining owner's envelope write.
 export function vetoBackgroundRestart(id: string): void {
