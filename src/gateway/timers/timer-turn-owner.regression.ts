@@ -28,7 +28,7 @@ assert.match(runner, /if \(abortSignal\.aborted\) \{[\s\S]*?throw new Error\(`Ti
 // 4. The runner claims a timer for this process before running it, and does not
 //    run one it failed to claim (cancelled, or already running in another gateway).
 const fire = runner.slice(runner.indexOf('private async fireTimer'), runner.indexOf('const firedUserMessage'));
-assert.match(fire, /if \(!claimMainChatTimerForRun\(timer\.id, firedAt\)\) return;/, 'fireTimer must claim the timer and stop when the claim fails');
+assert.match(fire, /const claimed = claimMainChatTimerForRun\(timer\.id, firedAt, 'run'\);\s*if \(!claimed\) return;\s*await this\.runTimerTurn\(claimed, firedAt\);/, 'fireTimer runs only the successful claim, never its old scan result');
 assert.ok(
   fire.indexOf('claimMainChatTimerForRun(') < fire.indexOf('this.runningTimerId = timer.id'),
   'the claim must come before this process records the timer as its running one',

@@ -307,8 +307,8 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           if (Object.keys(patch).length === 0) {
             return { name, args, result: `timer(${action}) needs at least one of instruction/prompt, label, mode, delay_seconds, or due_at`, error: true };
           }
-          const updated = updateMainChatTimer(timerId, patch);
-          if (!updated) return { name, args, result: `Timer not found: ${timerId}`, error: true };
+          const updated = updateMainChatTimer(timerId, patch, { onlyIfEditable: true });
+          if (!updated) return { name, args, result: `Timer is no longer available to edit: ${timerId}`, error: true };
           deps.broadcastWS?.({ type: 'timer_updated', timer: updated, sessionId: updated.sessionId });
           return {
             name,
