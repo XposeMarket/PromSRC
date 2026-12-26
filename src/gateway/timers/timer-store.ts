@@ -247,14 +247,18 @@ export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: 
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
 
+function isDue(timer: MainChatTimer, nowMs: number): boolean {
+  return (timer.status === 'pending' || timer.status === 'due_waiting')
+    // Command wakes wait for exit, not the placeholder time.
+    && (!timer.origin?.processRunId || timer.origin.processExited === true)
+    && Date.parse(timer.dueAt) <= nowMs;
+}
+
 export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
   const nowMs = now.getTime();
   return loadStore().timers
-    .filter((timer) => timer.status === 'pending' || timer.status === 'due_waiting')
-    // A command-exit wake waits for the exit, not for its placeholder time (process/exit-wake.ts).
-    .filter((timer) => !timer.origin?.processRunId || timer.origin.processExited === true)
-    .filter((timer) => new Date(timer.dueAt).getTime() <= nowMs)
-    .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
+    .filter(timer => isDue(timer, nowMs))
+    .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
 }
 
 /**
@@ -262,7 +266,7 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
  * owner. Returns null when the timer is no longer due (cancelled, or already
  * claimed by another gateway process); the caller must not run it then.
  */
-export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString()): MainChatTimer | null {
+export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString(), expectedMode?: MainChatTimerMode): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
   return updateMainChatTimer(timerId, {
@@ -270,20 +274,31 @@ export function claimMainChatTimerForRun(id: string, firedAt: string = new Date(
     firedAt,
     ownerPid: timerOwnerPid,
     ownerStartedAt: timerOwnerStartedAt,
-  }, { onlyIfWaiting: true });
+  }, { onlyIfDue: true, expectedMode });
 }
 
 /**
  * `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled.
  * `ifRunningSince`: unchanged unless this firing still runs, so a late retry cannot undo a newer change.
  */
-export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean; ifRunningSince?: string } = {}): MainChatTimer | null {
+export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: {
+  onlyIfWaiting?: boolean;
+  onlyIfDue?: boolean;
+  expectedMode?: MainChatTimerMode;
+  onlyIfEditable?: boolean;
+  ifRunningSince?: string;
+} = {}): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
   return mutateTimerStore((store, save) => {
     const idx = store.timers.findIndex((timer) => timer.id === timerId);
     if (idx < 0) return null;
     const current = store.timers[idx];
+    // A due scan is only a hint. Recheck under the same lock as the claim;
+    // a mode change must go through the correct delivery path on the next tick.
+    if (options.onlyIfDue && !isDue(current, Date.now())) return null;
+    if (options.expectedMode && getMainChatTimerMode(current) !== options.expectedMode) return null;
+    if (options.onlyIfEditable && ['running', 'completed', 'cancelled'].includes(current.status)) return null;
     if (options.onlyIfWaiting && current.status !== 'pending' && current.status !== 'due_waiting') return null;
     if (options.ifRunningSince && (current.status !== 'running' || current.firedAt !== options.ifRunningSince)) return current;
     // A settling async timer turn must not undo an owner's cancellation.

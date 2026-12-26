@@ -520,7 +520,7 @@ export async function executeVoiceAgentTool(sessionId: string, name: string, arg
           if (Number.isFinite(due.getTime())) patch.dueAt = due.toISOString();
         }
         if (patch.dueAt) patch.status = 'pending';
-        const updated = Object.keys(patch).length ? updateMainChatTimer(timerId, patch) : null;
+        const updated = Object.keys(patch).length ? updateMainChatTimer(timerId, patch, { onlyIfEditable: true }) : null;
         return voiceToolResult(!!updated, updated ? `Timer updated for ${new Date(updated.dueAt).toLocaleString()}.` : 'Timer update failed.', { timer: updated || undefined });
       }
       if (action === 'create') {
