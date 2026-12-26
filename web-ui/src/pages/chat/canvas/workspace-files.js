@@ -10,7 +10,7 @@ import {
 import { canvasOpen, toggleCanvas } from './panel-layout.js';
 import {
   activeCanvasTabId, applyCanvasViewMode, canvasEditor, canvasOpenTab, canvasRenderTabs, canvasTabs, canvasUpdatePreview,
-  renderCanvasDiffInto, setCanvasEditorValue,
+  canvasFileState, renderCanvasDiffInto, setCanvasEditorValue,
 } from './editor.js';
 import { getCanvasLang, normalizeCanvasPath } from './paths.js';
 import { getMimeType } from '../composer/attachments.js';
@@ -353,7 +353,10 @@ export async function refreshOpenCanvasFiles(payload = {}, options = {}) {
       || canvasChangePathMatches(tab.diskPath, candidate.oldPath || candidate.old_path)
     ));
     if (!change) return;
-    if (tab.dirty && options.force !== true) {
+    const state = canvasFileState(tab);
+    const refresh = state.refresh = {};
+    const before = tab.content;
+    if (state.saving || (tab.dirty && options.force !== true)) {
       if (!tab.externalChanged) showToast('Canvas file changed', `${tab.name} has newer workspace content. Save or reload it to review.`, 'info', 4500);
       tab.externalChanged = true;
       return;
@@ -370,6 +373,8 @@ export async function refreshOpenCanvasFiles(payload = {}, options = {}) {
     try {
       const response = await fetch(`/api/canvas/file?path=${encodeURIComponent(targetPath)}`);
       const data = await response.json();
+      if (state.refresh !== refresh || !canvasTabs.includes(tab) || tab.diskPath !== oldPath) return;
+      if (tab.content !== before) { tab.externalChanged = true; return; }
       if (!response.ok || !data.success) throw new Error(data.error || 'File is no longer available');
       const fileName = targetPath.split(/[\\/]/).filter(Boolean).pop() || tab.name;
       if (data.isImage) {
@@ -413,7 +418,7 @@ export async function refreshOpenCanvasFiles(payload = {}, options = {}) {
       }
       refreshed += 1;
     } catch {
-      tab.externalChanged = true;
+      if (state.refresh === refresh) tab.externalChanged = true;
     }
   }));
   if (refreshed) {
