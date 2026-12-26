@@ -378,6 +378,16 @@ function getRuntimeLedgerPath(): string {
   return path.join(getRuntimeStateDir(), 'active-runtimes.json');
 }
 
+/** A cached registration isn't enough to retire a durable continuation. */
+export function hasPersistedChatRequest(sessionId: string, requestId: string): boolean {
+  const file = getRuntimeLedgerPath();
+  if (!fs.existsSync(file)) return false;
+  const ledger: RuntimeLedger = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return Object.values(ledger.runtimes).some(rt => rt.kind === 'main_chat'
+    && rt.sessionId === sessionId && rt.clientRequestId === requestId);
+}
+
+
 function getRuntimeEventsPath(): string {
   return path.join(getRuntimeStateDir(), 'runtime-events.ndjson');
 }

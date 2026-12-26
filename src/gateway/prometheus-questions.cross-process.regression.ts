@@ -44,6 +44,49 @@ async function main() {
   const fresh = host.create(createPrometheusQuestionPayload({ sessionId: 's4', questions: [{ id: 'z', label: 'Z?' }] }));
   assert.equal(replacement.cancel(fresh.id)?.status, 'cancelled', 'direct cancel sees a card created since boot without a prior list');
   const answeredElsewhere = host.create(createPrometheusQuestionPayload({ sessionId: 's5', questions: [{ id: 'q', label: 'Q?' }] }));
+  const parked = host.create(createPrometheusQuestionPayload({ sessionId: 's6', questions: [{ id: 'q', label: 'Resume?' }] }));
+  assert.ok(host.park(parked.id, 'runtime-6'));
+  assert.equal(replacement.get(parked.id)?.status, 'pending');
+  assert.ok(host.submit(parked.id, [{ id: 'q', text: 'first' }]));
+  assert.equal(replacement.submit(parked.id, [{ id: 'q', text: 'second' }]), null);
+  const boot = new PrometheusQuestionQueue();
+  assert.equal(boot.get(parked.id)?.answers?.[0].text, 'first');
+  await boot.drainResumes(async () => 'retry');
+  const receipts = new Set<string>();
+  for (let i = 0; i < 2; i++) await new PrometheusQuestionQueue().drainResumes(async (row, key) => {
+    assert.equal(row.sessionId, 's6');
+    assert.equal(row.parkedRuntimeId, 'runtime-6');
+    assert.equal(receipts.has(key), false);
+    receipts.add(key);
+    return 'admitted';
+  });
+  assert.equal(receipts.size, 1);
+  let unexpected = 0;
+  let deliveries = 0;
+  for (const writer of [host, replacement]) {
+    const late = host.create(createPrometheusQuestionPayload({ sessionId: 'late', questions: [{ id: 'q', label: 'Late?' }] }));
+    assert.ok(host.park(late.id, 'late-host'));
+    host.onResolve(late.id, () => { deliveries++; });
+    writer.submit(late.id, [{ id: 'q', text: 'yes' }]);
+    host.syncFromDisk(true);
+    const reboot = new PrometheusQuestionQueue();
+    reboot.onResolve(late.id, () => assert.fail('second waiter'));
+    await reboot.drainResumes(async () => { unexpected++; return 'retry'; });
+  }
+  assert.equal(deliveries, 2);
+  const moved = host.create(createPrometheusQuestionPayload({ sessionId: 'moved', questions: [{ id: 'q', label: 'Continue?' }] }));
+  host.park(moved.id, 'old');
+  host.submit(moved.id, [{ id: 'q', text: 'yes' }]);
+  const { evaluateRestartReplay } = await import('./chat/restart-replay-guard');
+  await replacement.drainResumes(async (row, key) => {
+    const at = Date.parse(row.resolvedAt!);
+    assert.equal(evaluateRestartReplay({ interruptedAt: at, clientRequestId: key }, [{ role: 'user', timestamp: at + 5000, content: 'new task' }]).replay, false);
+    return 'terminal';
+  });
+  assert.equal(new PrometheusQuestionQueue().get(moved.id)?.resumeOwner, 'terminal');
+  await new PrometheusQuestionQueue().drainResumes(async () => { unexpected++; return 'retry'; });
+  assert.equal(unexpected, 0, 'no duplicate waiter or terminal retry');
+
   assert.equal(replacement.get(answeredElsewhere.id)?.status, 'pending');
   host.submit(answeredElsewhere.id, [{ id: 'q', text: 'yes' }], '', 'web');
   assert.equal(replacement.cancel(answeredElsewhere.id), null, 'stale local pending cannot overwrite an answer');

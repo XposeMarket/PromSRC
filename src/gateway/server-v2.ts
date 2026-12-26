@@ -41,7 +41,10 @@ import { getVault } from '../security/vault';
 import { getOllamaClient } from '../agents/ollama-client';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getWorkspace, setWorkspace, clearHistory, flushAllSessions, flushPendingSessionWrites, flushPendingChatAuditWrites, getChatAuditPersistenceStatus, getSessionPersistenceStatus, getSessionCacheStatus } from './session';
 import { stopAutoSettleScheduler } from './auto-settle';
-import { compactRuntimeStateOnStartup, flushLiveRuntimePersistence, getLiveRuntimePersistenceStatus, warmLiveRuntimePersistence, listLiveRuntimes, type LiveRuntimeSnapshot } from './live-runtime-registry';
+import { getPrometheusQuestionQueue } from './prometheus-questions';
+import { sessionExists, getSessionExternalAgent } from './session';
+import { evaluateRestartReplay } from './chat/restart-replay-guard';
+import { hasPersistedChatRequest, compactRuntimeStateOnStartup, flushLiveRuntimePersistence, getLiveRuntimePersistenceStatus, warmLiveRuntimePersistence, listLiveRuntimes, type LiveRuntimeSnapshot } from './live-runtime-registry';
 import { evaluateUpdatePreflight } from '../update/canonical-updater';
 import { runBootMd } from './boot';
 import { setupErrorResponseEndpoint } from './errors/error-response-endpoint-integrated';
@@ -1656,6 +1659,41 @@ async function startGatewayListeners(): Promise<void> {
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }
+    // The answer and pending intent share one atomic write. A lost HTTP response
+    // needs no client retry. Use the ordinary cross-process recovery claim and lease.
+    if (!skipInPreview('runtime-recovery')) void recoveryGate.then(async function drainAnswers() {
+      if (shuttingDown || draining) return;
+      try {
+        await getPrometheusQuestionQueue().drainResumes(async (card, requestId) => {
+          const { sessionId, parkedRuntimeId } = card;
+          if (shuttingDown || draining || !parkedRuntimeId) return 'retry';
+          if (!sessionExists(sessionId)) return 'terminal';
+          const admitted = () => hasPersistedChatRequest(sessionId, requestId);
+          const history = getHistory(sessionId, 80);
+          if (admitted() || history.some((row: any) => row.role === 'assistant'
+            && (row.clientRequestId || row._clientRequestId) === requestId)) return 'admitted';
+          const at = Date.parse(card.resolvedAt || '');
+          const expired = !Number.isFinite(at) || Date.now() - at > 86400000;
+          if (!expired && (isRuntimeHostedByLiveHandoffHost(listLiveRuntimes().find(rt => rt.id === parkedRuntimeId))
+            || listLiveRuntimes().some(rt => rt.sessionId === sessionId && (rt.kind === 'main_chat' || rt.kind === 'main_chat_goal')))) return 'retry';
+          if (expired || getSessionExternalAgent(sessionId) || !evaluateRestartReplay({ startedAt: at, interruptedAt: at, clientRequestId: requestId }, history).replay) {
+            const text = `Your answer to “${card.title}” was saved. The interrupted turn did not resume automatically. Send “continue” to pick it up.`;
+            addMessage(sessionId, { role: 'assistant', content: text, timestamp: Date.now() });
+            broadcastWS({ type: 'system_event', sessionId, source: 'question_recovery', text });
+            return 'terminal';
+          }
+          const message = `Continue the interrupted work using the answer to question ${card.id}. Do not repeat completed actions.\n${card.prompt}\nUser answers: ${JSON.stringify({ answers: card.answers, generalOther: card.generalOther })}`;
+          const continuation = { id: requestId, sessionId, clientRequestId: requestId, startedAt: at,
+            interruptedAt: at, recoveryData: { message, rootTurnId: parkedRuntimeId } };
+          const before = getLiveRuntimePersistenceStatus();
+          if (before.blocked || !retriggerInterruptedMainChat(continuation)) return 'retry';
+          await flushLiveRuntimePersistence();
+          const after = getLiveRuntimePersistenceStatus();
+          return !draining && !shuttingDown && !after.blocked && !after.ledgerDirty && after.failed === before.failed && admitted() ? 'admitted' : 'retry';
+        });
+      } catch (error) { console.warn('[runtime-recovery] Question continuation pending:', error); }
+      if (!draining && !shuttingDown) setTimeout(drainAnswers, 3000).unref();
+    });
     // New mobile turns start at listen: their recall waits for the workers itself.
     if (!shuttingDown && !draining && !skipInPreview('mobile-main-chat-queue')) {
       try { getChatRouterModule().startMobileMainChatQueue(() => !shuttingDown && !draining); }

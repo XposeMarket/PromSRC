@@ -1189,6 +1189,11 @@ export function recoverInterruptedRuntimes(opts: {
           continue;
         }
         if (runtime.kind === 'main_chat' && !plannedRestartTool && mainChatRuntimeAwaitingQuestion(runtime)) {
+          const questions = getPrometheusQuestionQueue();
+          const candidates = questions.listPending().filter(q => q.sessionId === runtime.sessionId
+            && q.originType === 'main_chat' && !q.taskId && !q.kind && !q.loginHandoff
+            && Date.parse(q.createdAt) >= runtime.startedAt && !questions.hasResolveCallback(q.id));
+          if (candidates.length === 1) questions.park(candidates[0].id, runtime.id);
           markDurableRuntimeRecovered(runtime.id, 'interrupted', {
             recovery: 'chat_awaiting_question',
             sessionId: runtime.sessionId,
