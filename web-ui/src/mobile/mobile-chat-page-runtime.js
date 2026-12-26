@@ -27,7 +27,7 @@ import { parentOwnedFileChanges } from '../features/chat/core/file-change-owners
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
-import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
+import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, mobileRecoveryRetryDelay, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
 import { isMobileQuestionOnlyRow as isQuestionOnly } from './mobile-question-rows.js';
 import { isMobileDeliveryRow } from './mobile-thread-order.js';
 import { resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
@@ -2487,12 +2487,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         // Recovery only reconciles the visible tail. Fetching the whole session
         // (multi-MB on long threads) delayed rendering the active turn by
         // seconds every time the app returned to the foreground.
-        (fullRefresh || force) ? loadMobileChatSession(requestedSession, {
-          force: true,
-          historyLimit: PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
-          processLimit: 60,
-          fullProcess: false,
-        }).catch(() => null) : Promise.resolve(null),
+        (fullRefresh || force) ? fetchMobileFirstHistoryPage().catch(() => null) : Promise.resolve(null),
         loadMobileBackgroundStatuses(requestedSession).catch(() => null),
       ]);
       const recoveredBackgroundStatuses = Array.isArray(backgroundStatusResponse?.statuses) ? backgroundStatusResponse.statuses : [];
@@ -3056,7 +3051,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const replayEvents = Array.isArray(replay?.events) ? replay.events : [];
       await recoverBackgroundDock(replayEvents);
       if (!isCurrentRecoveryTarget()) return;
-      const session = await loadMobileChatSession(requestedSession).catch(() => null);
+      // An unavailable fresh read must not fall back to a stale cache hit.
+      const session = (fullRefresh || force) ? prefetchedSession : await fetchMobileFirstHistoryPage().catch(() => null);
       if (!isCurrentRecoveryTarget()) return;
       _rememberMobileSessionGoal(session, requestedSession);
       _renderMobileGoalPill(goalStrip, requestedSession);
@@ -3072,7 +3068,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const inactiveRecoveryClientRequestId = String(
         status?.run?.clientRequestId
         || status?.activeRun?.clientRequestId
-        || remembered?.clientRequestId
+        || recoveryIdentity.clientRequestId
         || '',
       ).trim();
       const latestLocalAssistant = _findLatestAssistantTurn(localThread);
@@ -3086,6 +3082,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         : null;
       const replayStillActive = replay?.active === true || replay?.stream?.active === true;
       if (!isCurrentRecoveryTarget()) return;
+      // Adopting a run clears uncertainty. Preserve the same inactive run's
+      // original deadline before either adoption below, including replay.
+      const uncertainSince = Number(__pmChat.mobileRecoveryUncertainSince[requestedSession]) || Date.now();
       if (localAiTurn && replayEvents.length) {
         _adoptMobileActiveRunState(requestedSession, {
           run: status?.run || status?.activeRun || null,
@@ -3142,19 +3141,23 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         collapseEmpty(__pmChat.threads[requestedSession], localAiTurn);
         setBusy(true);
         renderThreadNow();
-        const uncertainSince = Number(__pmChat.mobileRecoveryUncertainSince[requestedSession] || 0) || Date.now();
-        __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
-        const graceElapsed = Date.now() - uncertainSince >= 15_000;
-        if (!graceElapsed || replayStillActive) {
-          scheduleMobileRunRecovery(2000, { force: true, fullRefresh: false });
+        if (!replayStillActive) __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
+        const delay = mobileRecoveryRetryDelay(Date.now() - uncertainSince, replayStillActive, session);
+        if (delay) {
+          scheduleMobileRunRecovery(delay, { force: true, fullRefresh: false });
           return;
         }
-        if (localAiTurn?.streaming) {
+        // A restart marker holds through grace, not forever. A real answer
+        // (which excludes restart rows) must reach the normal merge below.
+        if (!completedDurableTurn && localAiTurn?.streaming) {
           _appendMobileProcess(localAiTurn, 'warn', 'The live connection ended before a terminal frame. The visible tool trace was preserved; you can continue from here.');
-          finalizeMobileLiveAiTurn(localAiTurn);
+          // This is a local warning, not a server final. Do not write an empty
+          // answer back over a reply saved while this request was in flight.
+          finalizeMobileLiveAiTurn(localAiTurn, { commit: false });
+          setBusy(false);
+          renderThreadNow();
+          return;
         }
-        delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
-        return;
       }
       // Run-status/replay are now authoritative: only remove the cached
       // streaming turn after a terminal replay or durable history proves that
@@ -3292,6 +3295,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       };
     } else {
       delete __pmChat.activeRuns[sid];
+      delete __pmChat.mobileRecoveryUncertainSince[sid];
     }
     __pmChat.busy = Object.values(__pmChat.activeRuns).some((run) => run?.busy);
     if (wasBusy !== !!busy) invalidateMobileDrawerSessions('chat-run-state');
