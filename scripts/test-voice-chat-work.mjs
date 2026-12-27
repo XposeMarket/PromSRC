@@ -163,6 +163,39 @@ for (const mobile of [false, true]) {
 }
 console.log('Both Codex transcript adapters, runtime-pinned correction, waiting request and interruption passed.');
 
+// A new item may arrive without speech_started (Codex bridge). A replay of
+// the same item must not release the slot, and a failed job never starts it.
+for (const interrupt of ['input_audio_buffer.speech_started', 'conversation.item.input_audio_transcription.delta', null]) {
+  for (const terminal of ['final', 'done', 'error']) {
+    const conn = { sessionId: 'chat', voicePolicy: policy, dc: { readyState: 'open' } };
+    const sent = [], replies = [];
+    const say = id => {
+      assert.ok(commitSpeech(conn, { item_id: id }, id));
+      submitSpeech({ conn, intent: 'request', current: () => true, sessionId: 'chat',
+        submit: (text, opts) => sent.push({ text, ...opts }), output: r => replies.push(r.ok) });
+    };
+    say('first');
+    const emit = type => sent[0].onVoiceEvent({ type, streamId: 'a', clientRequestId: 'spoken:first', success: true, voiceSuccess: true });
+    emit('ui_preflight');
+    say('old');
+    const waiting = conn.voiceWork.waiting;
+    assert.equal(commitSpeech(conn, { item_id: 'old' }, 'old'), false);
+    assert.equal(conn.voiceWork.waiting, waiting);
+    if (interrupt) {
+      observeSpeech(conn, { type: interrupt });
+      assert.equal(conn.voiceWork.waiting, null);
+    }
+    say('new');
+    assert.deepEqual(replies, [true]);
+    emit(terminal);
+    emit('done');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(sent.map(s => s.text), terminal === 'error' ? ['first'] : ['first', 'new']);
+    if (sent[1]) sent[1].onVoiceEvent({ type: 'error', clientRequestId: 'spoken:new' });
+    assert.deepEqual(replies, [true, false]);
+  }
+}
+
 // Exercise the actual preference handlers with a disposable gateway configuration.
 const config = { voice: { defaults: { voice: 'keep' } }, llm: { provider: 'typed' } };
 const manager = { getConfig: () => config, updateConfig: patch => Object.assign(config, patch) };
