@@ -1074,7 +1074,10 @@ const toolBuildCache = new Map<string, { at: number; ttlMs: number; tools: any[]
 const registeredToolNames = new Set<string>();
 
 export function isRegisteredToolName(name: string): boolean {
-  return registeredToolNames.has(String(name || '').trim());
+  const key = String(name || '').trim();
+  // Direct connector tools remain callable through tool_call even when a
+  // wrapper replaces their schemas. Registration here grants no execution.
+  return registeredToolNames.has(key) || !!getExtensionRuntimeRegistry().getConnectorIdForTool(key);
 }
 
 export function getProblemReportToolDefinitions(mode: 'off' | 'on_request' | 'auto'): any[] {
