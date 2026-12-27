@@ -55,7 +55,7 @@ for (const id of ['pm-chat-mode-launcher', 'pm-chat-mode-voice', 'pm-chat-mode-k
 }
 assert.match(sourceShell, /keyboard:\s*'<svg/, 'mobile shell must provide the keyboard icon');
 assert.match(sourceApi, /chatModelRoute: s\?\.chatModelRoute/, 'mobile session summaries must retain per-chat model routing');
-assert.match(sourceShell, /_drawerDefaultModel[\s\S]*_mobileSessionModelLogo/, 'drawer logos must support chats inheriting the default model');
+assert.match(sourceShell, /function _mobileSessionModelLogo\(session\)[\s\S]*?session\?\.chatModelRoute[\s\S]*?session\?\.lastModel/, 'drawer logos use that chat’s route or last answer, never another computer’s settings');
 assert.match(sourceModelBadge, /sheet\.__pmReasoningGestureDispose\?\.\(\)/, 'reasoning haptic sensor must be removed with its sheet');
 assert.match(sourcePages, /form class="pm-composer[\s\S]*pm-composer-mode-hidden[\s\S]*aria-hidden="true" inert/, 'chat composer must start behind the mode launcher');
 assert.match(sourcePages, /function setChatComposerMode\(open,/, 'chat must have an explicit composer mode state transition');

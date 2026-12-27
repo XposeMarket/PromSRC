@@ -21,8 +21,10 @@ const predicateSrc = mobileShell.match(/const inProject = \(session\) => ([\s\S]
 assert.ok(predicateSrc, 'drawer must use a single inProject predicate');
 assert.match(pairingRouter, /membership = listSessionProjectMembership\(\)/);
 assert.match(pairingRouter, /_safeCatalogSession\(project \? \{ \.\.\.session, projectId: project.id, projectName: project.name/);
-const projectSessionIds = new Set(['prom_lw_qa', 'mobile_lw_root', 'prom_other', 'chat_3']);
-const inProject = new Function('projectSessionIds', 'gatewayId', '_drawerSessionView', `return (session) => ${predicateSrc[1]};`)(projectSessionIds, 'gw_abc', 'active');
+const projectSessionIds = new Set(['gw_abc::prom_lw_qa', 'mobile_lw_root', 'gw_abc::prom_other', 'chat_3']);
+const predicate = new Function('projectSessionIds', '_drawerSessionView', `return (session) => ${predicateSrc[1]};`);
+const inProject = predicate(projectSessionIds, 'active');
+assert.ok(predicate(new Set(), 'settled')({id:'gw_xyz::detached', projectId:'old'}), 'settled project chats remain excluded');
 assert.equal(inProject({ id: 'gw_abc::prom_lw_qa', targetSessionId: 'prom_lw_qa' }), true);
 assert.equal(inProject({ id: 'gw_abc::prom_other', targetSessionId: 'prom_other', gatewayId: 'gw_abc', projectId: 'proj_1' }), true);
 assert.equal(inProject({ id: 'gw_other::prom_x', targetSessionId: 'prom_x', gatewayId: 'gw_other', projectId: 'proj_remote' }), false);
