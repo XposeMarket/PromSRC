@@ -475,7 +475,7 @@ function liveTraceGroups(entries) {
   return groups.map((group, index) => ({ ...group, id: liveTraceGroupStableKey(group, index) }));
 }
 
-function hasToolGroup(groups) {
+function liveTraceHasToolGroup(groups) {
   return groups.some((group) =>
     (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0
   );
@@ -982,7 +982,7 @@ export function completedTraceOpen(id) {
 export function completedAssistantTrace(msg) {
   const entries = desktopWorkflowTraceEntriesForMessage(msg);
   const groups = liveTraceGroups(entries);
-  return { entries, groups, hasTools: hasToolGroup(groups) };
+  return { entries, groups, hasTools: liveTraceHasToolGroup(groups) };
 }
 export function renderCompletedAssistantTraceDrawer(msg, trace = () => completedAssistantTrace(msg)) {
   const { entries, groups, hasTools } = trace();
