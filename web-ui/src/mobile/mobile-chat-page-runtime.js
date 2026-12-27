@@ -54,7 +54,7 @@ import { wsEventBus } from '../ws.js';
 import { _adoptMobileActiveRunState, _clearMobileActiveRun, _readMobileActiveRun, _rememberMobileActiveRun } from './chat/active-run.js';
 import { _wireMobileProcessRunActions } from './chat/approval-copy.js';
 import {
-  _installMobileApprovalBridge, _mobileBackgroundSpawnIdFromSessionId, _reconcileMobilePendingApprovals,
+  _getPendingApprovalsForSession, _installMobileApprovalBridge, _mobileBackgroundSpawnIdFromSessionId, _reconcileMobilePendingApprovals,
   _upsertMobilePendingApproval,
 } from './chat/approvals.js';
 import { notifyMobileModelChanged } from './chat/completion-toasts.js';
@@ -4367,7 +4367,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         .map((msg, index) => ({ msg, index }))
         .filter(({ msg, index }) => msg && msg.sideChatBoundary !== true && !_isMobileHiddenTranscriptMessage(msg, index));
       setInnerHTMLPreservingVisuals(sideThreadEl, visible.length
-        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', {})).join('')
+        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', { sessionId: sideState.link?.id })).join('')
         : '<div class="pm-mobile-side-empty">Start the side chat from /side.</div>');
     }
     sideState.sideThreadRendered = true;
@@ -4678,9 +4678,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }
   }
 
-  async function sendMobileSideMessage(text = '') {
+  if (sideThreadEl) sideThreadEl.replyHistory = id => !sideState.backgroundAgentId && sideState.link?.id === id ? sideState.thread : null;
+
+  async function sendMobileSideMessage(text = '', options = {}) {
     const link = sideState.link;
     const sideId = String(link?.id || '').trim();
+    const { reply } = options;
+    if (reply && (!reply.current() || reply.sessionId !== sideId || sideState.busy || sideState.backgroundAgentId)) return false;
     const msg = String(text || sideInput?.value || '').trim();
     const backgroundId = String(sideState.backgroundAgentId || '').trim();
     if (backgroundId) {
@@ -4750,12 +4754,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (!sideId) {
       return;
     }
-    if (sideInput) {
+    if (sideInput && !reply) {
       sideInput.value = '';
       resizeSideInput();
     }
     const thread = Array.isArray(sideState.thread) ? sideState.thread : (sideState.thread = []);
-    thread.push(_makeMobileUserMessage(msg));
+    const userTurn = _makeMobileUserMessage(msg);
+    thread.push(userTurn);
     const aiTurn = {
       role: 'ai',
       streaming: true,
@@ -4772,9 +4777,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     sideState.streamingSideId = sideId;
     setMobileSideBusy(true);
     renderMobileSideSheet();
-    const clientRequestId = _newMobileClientRequestId(sideId);
+    const clientRequestId = reply?.clientRequestId || _newMobileClientRequestId(sideId);
+    if (reply) reply.clientRequestId = clientRequestId;
+    let accepted = false;
     let sideTurnFinished = false;
     const stream = streamChat({ message: msg, sessionId: sideId, clientRequestId }, {
+      onAccepted: () => { accepted = true; options.onCardAccepted?.(); },
       onEvent: (evt) => {
         const applied = applyMobileSideStreamEvent(aiTurn, evt);
         if (applied === 'final' || applied === 'done' || applied === 'error') finishMobileSideTurn();
@@ -4800,8 +4808,22 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       finishMobileSideTurn();
     } };
 
+    return true;
+
     function finishMobileSideTurn() {
       const ownsSideState = sideState.streamingSideId === sideId;
+      if (reply && !accepted && !sideTurnFinished) {
+        sideTurnFinished = true;
+        for (const row of [aiTurn, userTurn]) if (thread.includes(row)) thread.splice(thread.indexOf(row), 1);
+        if (ownsSideState) {
+          setMobileSideBusy(false);
+          sideState.abort = null;
+          sideState.streamingSideId = '';
+          renderMobileSideSheet();
+        }
+        options.onCardRejected();
+        return;
+      }
       if (sideTurnFinished) {
         if (ownsSideState) {
           setMobileSideBusy(false);
@@ -7255,6 +7277,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const sendGatewayId = currentChatGateway()?.gatewayId;
     const stillInChat = () => page.isConnected && busySessionId === requestedSession
       && currentChatGateway()?.gatewayId === sendGatewayId && window.__pmMobileActiveGatewayId === sendGatewayId;
+    const { reply } = options;
+    if (reply) {
+      if (!stillInChat() || reply.gatewayId !== sendGatewayId || !reply.current() || _getPendingQuestionForSession(reply.sessionId)
+        || _getPendingApprovalsForSession(reply.sessionId).length || _getMobileQueuedPrompts(reply.sessionId).length) return false;
+      if (reply.side) return sendMobileSideMessage(text, options);
+      if (reply.sessionId !== busySessionId || busySessionId === MOBILE_CHAT_SESSION_ID) return false;
+    }
     if (options.queueSessionId && (options.queueSessionId !== busySessionId || options.queueGatewayId !== sendGatewayId || !stillInChat())) return;
     if (!options.fromQueue && mobileManualCompact().sendBlockReason(busySessionId)) {
       pmToast(mobileManualCompact().sendBlockReason(busySessionId), 'info');
@@ -7288,8 +7317,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // still be pending. A session-qualified key lets that duplicate through.
     const sendAttemptKey = `${sendGatewayId}|${msg}|${files.map((file) => `${String(file?.name || '').trim().toLowerCase()}:${String(file?.size || file?.bytes || '').trim()}`).join(',')}`;
     const previousSendAttempt = __pmChat.lastMobileSendAttempt;
-    if (!options.fromQueue && !options.resumedUpload && previousSendAttempt?.key === sendAttemptKey && Date.now() - Number(previousSendAttempt.at || 0) < 8000) return;
-    __pmChat.lastMobileSendAttempt = { key: sendAttemptKey, at: Date.now() };
+    if (!reply && !options.fromQueue && !options.resumedUpload && previousSendAttempt?.key === sendAttemptKey && Date.now() - Number(previousSendAttempt.at || 0) < 8000) return;
+    if (!reply) __pmChat.lastMobileSendAttempt = { key: sendAttemptKey, at: Date.now() };
     let selectedGateway = currentChatGateway();
     if (!selectedGateway) {
       pmToast(
@@ -7403,6 +7432,10 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     };
     const retryingQueueReceipt = !fromQueue && await durableQueue.matchesRetry({ gatewayId: sendGatewayId, sessionId: busySessionId }, msg, files, { excludedSkillIds, selectedSkillIds }).catch(() => false);
     if (!stillInChat()) return;
+    // Never steer or silently queue an optional answer behind a newer turn.
+    if (reply && (!reply.current() || locallyBusy || retryingQueueReceipt || __pmChat.activeRuns?.[busySessionId]?.busy
+      || _getMobileQueuedPrompts(busySessionId).length || _getPendingQuestionForSession(busySessionId)
+      || _getPendingApprovalsForSession(busySessionId).length)) return false;
     // Another copy may already have posted this to the queue: only the queue recognises it.
     if (locallyBusy || retryingQueueReceipt || options.queueId) {
       await enqueueDurably(busySessionId);
@@ -7479,7 +7512,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const activeThread = __pmChat.threads[actualSessionId] || (__pmChat.threads[actualSessionId] = []);
     __pmChat.thread = activeThread;
     // Same id on resume, so the gateway can recognise a send it already has.
-    const clientRequestId = options.resumedUpload && options.clientRequestId || _newMobileClientRequestId(actualSessionId);
+    const clientRequestId = reply?.clientRequestId || options.resumedUpload && options.clientRequestId || _newMobileClientRequestId(actualSessionId);
+    if (reply) reply.clientRequestId = clientRequestId;
     if (!options.fromCard && !fromQueue && !options.skipUserBubble && String(input?.value || '').trim() === msg) resetComposerInput();
     const activeTurnStartedAt = Date.now();
     if (!__pmChat.sentClientRequestIds || typeof __pmChat.sentClientRequestIds !== 'object') __pmChat.sentClientRequestIds = {};
@@ -7724,6 +7758,17 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         if (applied === 'final' || applied === 'done' || applied === 'error') finishAiTurn();
       },
       onError: (err) => {
+        if (reply && !requestAccepted) {
+          backlogRejected = true;
+          recoveringExistingServerTurn = err?.chatPresentation?.key === 'session-turn-active' || aiTurn._pmAdmissionPending !== true;
+          clearRejectedAdmission(recoveringExistingServerTurn);
+          if (!recoveringExistingServerTurn) {
+            _clearMobileActiveRun(actualSessionId);
+            setBusy(false, actualSessionId);
+          }
+          options.onCardRejected();
+          return;
+        }
         if (stoppedByUser || err?.name === 'AbortError') return;
         sendFailed = true;
         if (err?.mobileStreamDisconnected && !requestAccepted) options.onQueueUncertain?.();
@@ -7834,6 +7879,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       runtimeId: __pmChat.activeRuns[actualSessionId]?.runtimeId || '',
     };
     __pmChat.abort = abortHandle;
+    return true;
   }
   window.__pmMobileSendMessage = sendMessage;
 

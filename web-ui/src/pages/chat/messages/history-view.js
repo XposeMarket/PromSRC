@@ -1,4 +1,5 @@
 // Markup for chat history, the live message and the shared composer.
+import { replyOwner } from '../../../cards/card-utils.js';
 import { renderAgentPet } from '../../../components/agent-pets.js';
 import { escHtml } from '../../../utils.js';
 import { isManualCompactRow, isManualCompactStatusRow } from '../../../features/chat/core/manual-compact.js';
@@ -160,9 +161,11 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       ? `<div class="msg-role">${channelTag}</div>`
       : '';
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
+    const reply = !isUser && !options.live && !msg.streaming && !msg._backgroundAgentLive && assistantContentHtml.includes('pc-questions')
+      ? replyOwner(renderSessionId, msg) : '';
     const actionsHtml = options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
-    <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
+    <div${reply} class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
         <div class="msg-bubble-stack">
           ${renderWorkflowTransitionLabelHtml(msg, workflowLabel)}

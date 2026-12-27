@@ -13,6 +13,9 @@ const core = selectPresentationInstruction({ routingText: 'fix the bug' });
 const routingText = 'chart my spend vs last month';
 const visual = selectPresentationInstruction({ routingText });
 assert.ok(core.stable.length > 0 && core.stable.length <= 1100);
+assert.match(core.stable, /"questions":\[\{"text":.*"choices":\["/);
+assert.match(core.stable, /"label":"Scenic","reply":"Take the scenic route\."/);
+
 assert.ok(!core.stable.includes(PROM_VIZ_REFERENCE));
 assert.equal(core.volatile, '');
 assert.equal(visual.stable, core.stable);
