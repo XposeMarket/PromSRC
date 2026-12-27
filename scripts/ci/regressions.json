@@ -18,7 +18,7 @@
     }
   },
   "regressions": [
-    { "name": "Claude CLI credential handoff, terminal framing and cancellation", "run": ["node --import tsx src/auth/anthropic-cli-connect.regression.ts", "npm run test:onboarding-first-start", "node --import tsx src/providers/anthropic-connection.regression.ts"], "seconds": 5 },
+    { "name": "Claude CLI credential handoff, terminal framing and cancellation", "run": ["node --import tsx src/auth/anthropic-cli-connect.regression.ts", "npm run test:api-key-paste", "npm run test:onboarding-first-start", "node --import tsx src/providers/anthropic-connection.regression.ts"], "seconds": 5 },
     { "name": "Streaming replies grow in place and never fight the reader's scroll", "run": "node scripts/test-stream-answer-stability.mjs", "seconds": 5 },
     { "name": "A reply that lost a stream chunk ends with the saved answer, once", "run": ["node scripts/test-mobile-reconnect-live-row-identity.regression.mjs", "node --import tsx src/gateway/history-reconciliation.regression.ts"], "seconds": 3 },
     { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 4 },

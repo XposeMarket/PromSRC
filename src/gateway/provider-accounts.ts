@@ -225,7 +225,14 @@ export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: s
   if (requested) return at(requested);
   if (!hasAccountsMap) return at('');
   const preferred = String(cfg.defaultAccountId || '').trim();
-  return at(preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0]);
+  return at(preferred && Object.hasOwn(accounts!, preferred) ? preferred : Object.keys(accounts!)[0]);
+}
+
+/** Provider-wide reads follow the configured default, not the legacy vault key.
+ * A named lookup is always exact, including the old synthesized 'default' slot.
+ * Never borrow another account's credentials to turn a disconnected card green. */
+export function resolveAnthropicReadAccount(rawAnthropic: unknown, requestedId?: string): string | undefined {
+  return String(requestedId || '').trim() || resolveAnthropicKeyTarget(rawAnthropic).targetId || undefined;
 }
 
 /**

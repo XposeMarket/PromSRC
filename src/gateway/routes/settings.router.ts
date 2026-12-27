@@ -11,7 +11,7 @@ import { getConfig } from '../../config/config';
 import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/workspace-tool-mode.js';
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
-import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount } from '../provider-accounts';
+import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicReadAccount } from '../provider-accounts';
 import { pasteAnthropicKey } from './anthropic-key-route';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
@@ -73,7 +73,7 @@ const clearXApiCredentials = (...args: any[]) => require('../../auth/x-api-oauth
 const completeXApiOAuthWithCode = (...args: any[]) => require('../../auth/x-api-oauth').completeXApiOAuthWithCode(...args);
 const refreshXAITools = () => require('../../extensions/xai-extension-adapter').refreshXAITools();
 // Anthropic auth (setup-token flow)
-const anthropicIsConnected = (...args: any[]) => require('../../auth/anthropic-oauth').isConnected(...args);
+const anthropicReadAccount = (id: string) => resolveAnthropicReadAccount((getConfig().getConfig() as any)?.llm?.providers?.anthropic, id);
 const anthropicLoadTokens  = (...args: any[]) => require('../../auth/anthropic-oauth').loadTokens(...args);
 const anthropicClearTokens = (...args: any[]) => require('../../auth/anthropic-oauth').clearTokens(...args);
 const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthropic-oauth').storeSetupToken(...args);
@@ -2841,10 +2841,9 @@ router.post('/api/auth/x-api/disconnect', (req, res, next) => requireProtectedOw
 router.get('/api/auth/anthropic/status', (_req, res) => {
   const configDir = CONFIG_DIR_PATH;
   const accountId = String((_req.query as any)?.accountId || '').trim();
-  const connected = anthropicIsConnected(configDir, accountId || undefined);
-  const tokens    = connected ? anthropicLoadTokens(configDir, accountId || undefined) : null;
+  const tokens = anthropicLoadTokens(configDir, anthropicReadAccount(accountId));
   res.json({
-    connected,
+    connected: !!tokens,
     auth_type:  tokens?.auth_type || null,
     stored_at:  tokens?.stored_at || null,
     account_id: tokens?.account_id || null,
@@ -2935,7 +2934,7 @@ router.post('/api/auth/anthropic/test', async (req, res) => {
   const accountId = String(req.body?.accountId || '').trim();
   try {
     const { AnthropicAdapter } = require('../../providers/anthropic-adapter');
-    const adapter = new AnthropicAdapter({ configDir, accountId: accountId || undefined });
+    const adapter = new AnthropicAdapter({ configDir, accountId: anthropicReadAccount(accountId) });
     const configuredModel = String((getConfig().getConfig() as any)?.llm?.providers?.anthropic?.model || '').trim();
     const requestedModel = String(req.body?.model || configuredModel || 'claude-haiku-4-5-20251001').trim();
     if (!/^claude-[a-z0-9-]{1,100}$/.test(requestedModel)) {
