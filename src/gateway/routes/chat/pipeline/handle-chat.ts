@@ -1661,7 +1661,7 @@ export async function handleChatUntraced(
   if (seedProgressFromStoredGoalPlan()) {
     tools = buildProviderToolSurface(initialGenerationOverride).provider;
   } else if (!backgroundPlanToolsActive && !hasDurableTaskPlan) {
-    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
+    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId, runtimeOptions?.runtimeId);
     if (prior) {
       declaredPlanSummary = prior.title;
       resumedPlanContext = `Continue this saved plan without repeating completed steps:\n${prior.runtimeProgress.items.map((item, i) => `${i + 1}. [${item.status}] ${item.text}`).join('\n')}`;

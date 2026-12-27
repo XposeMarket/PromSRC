@@ -154,6 +154,29 @@ async function main() {
    assert.equal(timerRows()[0]?.resumedFromRuntimeId,'timer-prior');
    assert.equal(timerRows()[0]?.status,'completed');
    assert.equal(timerRows()[0]?.originalAssignment,'Original deployment');
+   assert.equal(await plans.resolveResumableChatPlan(timerSid,'Continue'), undefined, 'timer finished before manual continuation');
+   assert.equal(await plans.resolveResumableChatPlan(timerSid,'Check again','timer-prior'), undefined, 'duplicate timer');
+   assert.equal(await plans.resolveResumableChatPlan(timerSid,'Check again',timerRows()[0].runtimeId), undefined, 'finished checklist');
+
+   const manualSid = 'mobile_manual_first';
+   sessions.getSession(manualSid);
+   plans.recordPlannedChatProgress('queued',manualSid,checkpoint,'Deploy');
+   plans.finishPlannedChatRun('queued','interrupted');
+   assert.equal((await plans.resolveResumableChatPlan(manualSid,'Continue')).runtimeId,'queued');
+   plans.resumePlannedChatRun('queued','manual',manualSid);
+   assert.equal(await plans.resolveResumableChatPlan(manualSid,'Verify','queued','late-timer'),undefined,'wait for pending successor');
+   assert.equal((await plans.resolveResumableChatPlan(manualSid,'Verify','queued','manual')).runtimeId,'queued','own crash-recovery link');
+   plans.recordPlannedChatProgress('manual',manualSid,{...checkpoint,items:items.map(item=>({...item,status:'done'}))},'Deploy','queued');
+   plans.finishPlannedChatRun('manual','completed');
+   const reasons: string[] = [];
+   client.chatWithThinking = async () => ({message:{role:'assistant',content:'Restart confirmed.'}});
+   const followUp = await require('../routes/chat.router').runInteractiveTurn('[Timer fired] Verify restart',manualSid,
+     (event:string, data:{reason:string}) => { if(event === 'progress_state') reasons.push(data.reason); },
+     undefined,{aborted:false,signal:new AbortController().signal},undefined,undefined,undefined,undefined,undefined,{syntheticTimer:true,predecessorRuntimeId:'queued'});
+   assert.match(followUp.text,/Restart confirmed/);
+   assert(!reasons.includes('plan_resumed'),'late timer cannot restore the old checklist');
+   assert.deepEqual(plans.listPlannedChatRuns().filter((r:{sessionId:string})=>r.sessionId===manualSid).map((r:{runtimeId:string})=>r.runtimeId),['manual']);
+
    const imageSid = 'mobile_repeat_image';
    sessions.setActivatedToolCategories(imageSid, ['media_assets']);
    const args = { file_path: 'fixture.png', prompt: 'Compare' };
