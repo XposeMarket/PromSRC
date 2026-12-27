@@ -305,14 +305,18 @@ export function estimateModelUsageCost(input: {
     pricing.reasoningMicrosPerToken *= (long ? 1.5 : 1);
   }
   const outputTokens = normalizeTokenCount(input.outputTokens);
-  const reasoningTokens = normalizeTokenCount(input.reasoningTokens);
+  // OpenAI reports reasoning inside output. Allocate it to its own price
+  // bucket once, even when the configured reasoning and output rates differ.
+  const inclusive = pricing.provider === 'openai' || pricing.provider === 'openai_codex';
+  const reasoningTokens = Math.min(normalizeTokenCount(input.reasoningTokens), inclusive ? outputTokens : Infinity);
+  const billableOutputTokens = inclusive ? outputTokens - reasoningTokens : outputTokens;
   const cacheReadTokens = normalizeTokenCount(input.cacheReadTokens);
   const cacheWriteTokens = normalizeTokenCount(input.cacheWriteTokens);
   const billableInputTokens = cacheReadIsIncludedInInput(pricing.provider)
     ? Math.max(0, inputTokens - cacheReadTokens)
     : inputTokens;
   const inputCostMicros = roundMicros(billableInputTokens, pricing.inputMicrosPerToken);
-  const outputCostMicros = roundMicros(outputTokens, pricing.outputMicrosPerToken);
+  const outputCostMicros = roundMicros(billableOutputTokens, pricing.outputMicrosPerToken);
   const reasoningCostMicros = roundMicros(reasoningTokens, pricing.reasoningMicrosPerToken);
   const cacheReadCostMicros = roundMicros(cacheReadTokens, pricing.cacheReadMicrosPerToken);
   const cacheWrite1hTokens = pricing.provider === 'anthropic'

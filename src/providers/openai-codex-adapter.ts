@@ -233,7 +233,8 @@ function parseUsage(usage: any): ModelUsage | undefined {
     || usage.prompt_tokens_details?.cached_tokens
     || 0,
   );
-  const totalTokens = Number(usage.total_tokens || (inputTokens + outputTokens + reasoningTokens));
+  // Reasoning is a breakdown of output_tokens, not additional tokens.
+  const totalTokens = Number(usage.total_tokens) || inputTokens + outputTokens;
   return {
     inputTokens,
     outputTokens,
