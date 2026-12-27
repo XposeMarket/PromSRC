@@ -26,7 +26,7 @@ export function remoteComputerCard(approval) {
     title: String(card.title || 'Another computer'),
     summary: String(card.summary || ''),
     detail: String(card.detail || ''),
-    label: card.type === 'join' ? 'Check code' : 'Command',
+    label: { join: 'Check code', chat: 'First command' }[card.type] || 'Command',
     facts: (Array.isArray(card.facts) ? card.facts : []).map(String),
     files: (Array.isArray(card.files) ? card.files : []).map(String),
   };

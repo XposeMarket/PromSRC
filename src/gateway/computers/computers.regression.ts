@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Executor } from './executor';
-import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
+import { ACCESS_MS, ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
 import {
   CONNECT_PATH, PROTOCOL, canonicalJson, checkCode, deniedCommand, deviceIdFor, generateKeys, jobDigest, nonce, normalizeEndpoint, sha256, sign, verify,
   type JobGrant, type JobSpec, type Transcript,
@@ -264,7 +264,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(fs.readFileSync(path.join(source, 'in.txt'), 'utf8'), 'hello\r\n', 'the original changed');
     assert.ok(fs.existsSync(path.join(source, 'gone.txt')));
     const card = bench.cards.at(-1)!;
-    assert.deepEqual([card.type, card.detail, card.summary], ['job', `${node} job.js`, 'Check it']);
+    assert.deepEqual([card.type, card.detail, card.summary], ['chat', `${node} job.js`, 'Check it']);
+    assert.match(card.facts[0], /^For 8 hours, this chat can run more commands on Mac and send it files without asking again/);
     assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}.*${job.digest.slice(0, 16)}`));
     assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);
     const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, SLOW);
@@ -276,9 +277,9 @@ const tests: Array<[string, () => Promise<void> | void]> = [
 
     const failed = await bench.home.wait((await bench.run(`${node} -e "process.exit(3)"`)).id, SLOW);
     assert.deepEqual([failed.receipt!.state, failed.receipt!.exitCode], ['failed', 3]);
-    const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02 })).id, SLOW);
+    const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02, chatId: 'slow' })).id, SLOW);
     assert.equal(slow.receipt!.state, 'timed_out');
-    assert.ok(bench.cards.at(-1)!.facts.includes('Stops after 1.2 seconds.'), bench.cards.at(-1)!.facts.join(' '));
+    assert.ok(bench.cards.at(-1)!.facts.includes('This first command sends no files and stops after 1.2 seconds.'), bench.cards.at(-1)!.facts.join(' '));
 
     // The other computer cannot write its record: refused, nothing run, and free again afterwards.
     const ledger = path.join(dir, 'ledger');
@@ -317,10 +318,70 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.add('Second');
     bench.answer = () => new Promise(() => {});
     const waiting = bench.home.submit({ chatId: 'chat', computer: 'Second', command: write, signal: abort.signal });
-    await until('the card', () => bench.cards.at(-1)?.type === 'job' && bench.cards.length === cards + 2);
+    await until('the card', () => bench.cards.at(-1)?.type === 'chat' && bench.cards.length === cards + 2);
     abort.abort();
     assert.match((await waiting).notRun!, /Cancelled/);
     assert.ok(!fs.existsSync(mark), 'a job ran');
+    await bench.stop();
+  }],
+
+  ['one yes covers one chat on one computer, for 8 hours or until it is ended', async () => {
+    const bench = await new Bench().start();
+    const { executor, dir } = await bench.add();
+    await bench.add('Second');
+    const { id } = bench.home.find('Mac');
+    const cards = (): number => bench.cards.filter((card) => card.type === 'chat').length;
+    const ok = async (chatId: string, asked: number, computer = 'Mac', more = {}): Promise<void> => {
+      const before = cards();
+      const job = await bench.home.wait((await bench.run('echo ok', { chatId, computer, ...more })).id, SLOW);
+      assert.deepEqual([job.receipt?.state, cards() - before], ['succeeded', asked], `${chatId} on ${computer}`);
+    };
+    await ok('a', 1);
+    await ok('a', 0);
+    await ok('b', 1);
+    await ok('a', 1, 'Second');
+    assert.ok(bench.home.accessLeft('a', id) > ACCESS_MS - 600_000);
+    assert.equal(bench.home.accessLeft('c', id), 0);
+
+    // A no gives nothing, and does not take away what another chat has.
+    bench.answer = () => false;
+    assert.match((await bench.run('echo no', { chatId: 'c' })).notRun!, /not approved/);
+    assert.equal(bench.home.accessLeft('c', id), 0);
+    await ok('a', 0);
+    bench.answer = () => true;
+
+    // A job must end within the time that is left. A changed clock or sleep never adds time.
+    const access = (bench.home as any).access.get(JSON.stringify(['a', id]));
+    access.wall += 10 * ACCESS_MS;
+    access.mono -= ACCESS_MS - 300_000;
+    await ok('a', 0, 'Mac', { maxMinutes: 4 });
+    await ok('a', 1, 'Mac', { maxMinutes: 10 });
+    (bench.home as any).access.get(JSON.stringify(['a', id])).wall -= ACCESS_MS;
+    await ok('a', 1);
+
+    // Ending it stops what that chat is running there, and leaves other chats alone.
+    const long = await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { chatId: 'a' });
+    assert.equal((await bench.home.endAccess('b', 'Mac')).stopping, null);
+    assert.equal(long.stopRequested, undefined, 'another chat stopped it');
+    const ended = await bench.home.endAccess('a', 'Mac');
+    assert.deepEqual([ended.had, ended.stopping?.id], [true, long.id]);
+    assert.equal((await bench.home.wait(long.id, SLOW)).receipt!.state, 'cancelled');
+    await ok('a', 1);
+
+    // Closing the program there ends it, and so does restarting Home. Nothing on disk can bring it back.
+    await executor.close();
+    const again = new Executor({ dir, log: () => {}, renewMs: 300, watchdog: { command: process.execPath, args: [...process.execArgv, cli, '__watchdog'] } });
+    bench.executors.push(again);
+    await until('offline', () => !bench.home.list().find((device) => device.id === id)!.online);
+    await again.start();
+    await until('online again', () => bench.home.list().find((device) => device.id === id)!.online);
+    await ok('a', 1);
+    await bench.restartHome();
+    await until('online after the restart', () => bench.home.list().find((device) => device.id === id)!.online);
+    await ok('a', 1);
+    assert.ok(!('access' in JSON.parse(fs.readFileSync(bench.options.stateFile, 'utf8'))));
+    await bench.home.remove('Mac');
+    assert.equal(bench.home.accessLeft('a', id), 0);
     await bench.stop();
   }],
 
@@ -343,14 +404,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const mark = path.join(root, 'cancelled-in-time');
     const seen = new Set((JSON.parse(fs.readFileSync(bench.options.stateFile, 'utf8')).jobs as Job[]).map((item) => item.id));
     bench.answer = () => { setImmediate(() => { for (const item of (bench.home as any).jobs.values()) if (!seen.has(item.id)) void bench.home.cancel(item.id); }); return true; };
-    const early = await bench.home.wait((await bench.run(`${node} -e "setTimeout(()=>require('fs').writeFileSync('${mark.replace(/\\/g, '/')}','x'),1500)"`)).id, SLOW);
+    const early = await bench.home.wait((await bench.run(`${node} -e "setTimeout(()=>require('fs').writeFileSync('${mark.replace(/\\/g, '/')}','x'),1500)"`, { chatId: 'early' })).id, SLOW);
     assert.ok(early.notRun || early.receipt!.state === 'cancelled', JSON.stringify(early));
     await pause(1_800);
     assert.ok(!fs.existsSync(mark), 'a cancelled job kept running');
 
     // A failed save after the yes must not send the job or leave the computer stuck.
     bench.answer = () => { const home = bench.home as any; const save = home.save; home.save = () => { home.save = save; return Promise.reject(new Error('disk full')); }; return true; };
-    assert.match((await bench.run('echo no')).notRun!, /disk full/);
+    assert.match((await bench.run('echo no', { chatId: 'full disk' })).notRun!, /disk full/);
     bench.answer = () => true;
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
     await bench.stop();

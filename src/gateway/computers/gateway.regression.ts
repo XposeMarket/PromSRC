@@ -46,7 +46,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
 
   // ---- only the owner can approve ----
-  const card = { type: 'job' as const, chatId: 'chat_main', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
+  const card = { type: 'chat' as const, chatId: 'chat_main', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
   const ask = async (): Promise<{ id: string; answer: Promise<boolean>; abort: AbortController }> => {
     const abort = new AbortController();
     const answer = requestOwnerApproval(card, abort.signal);
@@ -164,7 +164,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no', folder: root })).result, /outside the folders/);
   const running = ops({ action: 'run', computer: 'test mac', command: 'node test.js', folder: 'demo', purpose: 'Run the demo test' });
   const jobCard = await until('the job card', pending);
-  assert.deepEqual([jobCard.remoteComputer.type, jobCard.remoteComputer.detail, jobCard.sessionId], ['job', 'node test.js', 'chat_main']);
+  assert.deepEqual([jobCard.remoteComputer.type, jobCard.remoteComputer.detail, jobCard.sessionId], ['chat', 'node test.js', 'chat_main']);
   resolveApprovalDecision({ approvalId: jobCard.id, decision: 'approved', ownerVerified: true });
   const result = await running;
   assert.equal(result.error, false, result.result);
@@ -173,6 +173,21 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal(fs.readFileSync(path.join(workspace, 'computer-jobs', jobId, 'files', 'report.json'), 'utf8'), '{"passed":3}');
   assert.equal(fs.existsSync(path.join(project, 'report.json')), false, 'the original folder changed');
   console.log(`\n${result.result}\n`);
+
+  // The same chat goes on without a card. Its helpers, other chats and a chat that ended it do not.
+  const second = await ops({ action: 'run', computer: 'Test Mac', command: 'echo again' });
+  assert.match(second.result, /succeeded/);
+  assert.match((await ops({ action: 'list' })).result, /this chat may use it for 7 h 5\d min more/);
+  assert.match((await ops({ action: 'list' }, 'chat_other')).result, /this chat needs approval to use it/);
+  for (const blocked of ['cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, blocked)).result, /main_chat_only/, blocked);
+  assert.match((await ops({ action: 'end', computer: 'Test Mac' })).result, /This chat can no longer use Test Mac/);
+  for (const chat of ['chat_other', 'chat_main']) {
+    const refused = ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, chat);
+    const asked = await until(`${chat} to be asked`, pending);
+    assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
+    resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });
+    assert.match((await refused).result, /not approved/, chat);
+  }
 
   // Turning it off takes the tool away at once; removing ends the other side.
   assert.match((await ops({ action: 'remove', computer: 'Test Mac' })).result, /was removed/);
