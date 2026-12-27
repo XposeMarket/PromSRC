@@ -381,6 +381,7 @@
     {
       "name": "Verify memory worker readiness and cold-elastic admission",
       "run": [
+        "node --import tsx src/gateway/process/idle-helper-policy.regression.ts",
         "npm run test:memory-worker-readiness",
         "npm run test:automatic-memory-search",
         "npx tsx src/gateway/memory-index/automatic-memory-prewarm.regression.ts"
