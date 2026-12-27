@@ -19,7 +19,7 @@
  * 3. LAUNCH COST (src/gateway/core/server.ts)
  *    Every app launch revalidates the whole module graph. Files were compressed
  *    before the 304 check, and compressed even for the desktop app on the same
- *    machine, which blocked a starting gateway for about a second.
+ *    machine, all on the main thread of a gateway that is still starting.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
