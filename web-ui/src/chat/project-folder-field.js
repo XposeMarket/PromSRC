@@ -29,12 +29,23 @@ export function projectFolderFieldHtml(prefix = 'pm', value = '') {
 }
 
 /** Folders the connected agents already use, minus ones linked to a project. */
-export async function suggestedProjectFolders() {
-  try { await loadExternalAgents(); } catch { return []; }
+export async function suggestedProjectFolders(request) {
+  // A drawer sheet can belong to a different computer than the open chat.
+  // Keep scoped reads out of the foreground agent and folder caches.
+  let agents;
+  try {
+    if (request) agents = (await request('/api/external-agents'))?.agents || [];
+    else { await loadExternalAgents(); agents = selectableAgents(); }
+  } catch { return []; }
   const seen = new Map();
-  for (const agent of selectableAgents()) {
-    let list = [];
-    try { list = await loadAgentFolders(agent.id, { fresh: true }); } catch { list = []; }
+  for (const agent of Array.isArray(agents) ? agents : []) {
+    if (!agent?.selectable || agent.kind === 'contact') continue;
+    let list;
+    try {
+      list = request ? (await request(`/api/external-agents/${encodeURIComponent(agent.id)}/folders`))?.folders
+        : await loadAgentFolders(agent.id, { fresh: true });
+    } catch { continue; }
+    if (!Array.isArray(list)) continue;
     for (const f of list) {
       if (!f?.path || f.projectId) continue;
       const key = String(f.path).replace(/[\\/]+$/, '').toLowerCase();
@@ -45,7 +56,8 @@ export async function suggestedProjectFolders() {
 }
 
 /** Fill suggestions into a rendered folder field (no-op if the field is missing). */
-export function wireProjectFolderField(root) {
+export function wireProjectFolderField(root, request) {
+  const accessRequest = request || externalAgentRequest;
   const field = root?.querySelector?.('[data-project-folder-field]');
   if (!field || field.dataset.wired) return;
   field.dataset.wired = '1';
@@ -83,7 +95,7 @@ export function wireProjectFolderField(root) {
     const mine = ++checkSeq;
     if (!value) return show('');
     try {
-      const access = await externalAgentRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`);
+      const access = await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`);
       if (mine === checkSeq && field.isConnected) render(access);
     } catch { if (mine === checkSeq) show(''); }
   }
@@ -99,8 +111,8 @@ export function wireProjectFolderField(root) {
     try {
       const value = String(input?.value || '').trim();
       const result = revoke
-        ? await externalAgentRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`, { method: 'DELETE' })
-        : await externalAgentRequest('/api/projects/folder-access', { method: 'POST', body: { path: value } });
+        ? await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`, { method: 'DELETE' })
+        : await accessRequest('/api/projects/folder-access', { method: 'POST', body: JSON.stringify({ path: value }) });
       if (result?.error) throw new Error(result.error);
       render(result);
     } catch (error) {
@@ -108,7 +120,7 @@ export function wireProjectFolderField(root) {
     }
   });
   if (input?.value) void checkAccess();
-  void suggestedProjectFolders().then((paths) => {
+  void suggestedProjectFolders(request).then((paths) => {
     if (!field.isConnected) return;
     if (list) list.innerHTML = paths.map((p) => `<option value="${esc(p)}"></option>`).join('');
     const top = paths.slice(0, 4);
@@ -132,7 +144,7 @@ export function readProjectFolder(root) {
  * Inline "New project" form for Move to project. `create({ name, workspacePath })`
  * must create the project and move the chat; it throws with a readable message.
  */
-export function mountMoveNewProjectForm(container, { create, onCancel, prefix = 'pm-move' } = {}) {
+export function mountMoveNewProjectForm(container, { create, onCancel, request, prefix = 'pm-move' } = {}) {
   container.innerHTML = `<form class="pm-move-new-project" novalidate>
     <label class="pm-project-folder-label" for="${prefix}-name">Project name</label>
     <input id="${prefix}-name" class="pm-project-folder-input" data-move-name type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
@@ -147,7 +159,7 @@ export function mountMoveNewProjectForm(container, { create, onCancel, prefix = 
   const nameInput = container.querySelector('[data-move-name]');
   const error = container.querySelector('.pm-move-new-project-error');
   const submit = container.querySelector('[data-move-create]');
-  wireProjectFolderField(container);
+  wireProjectFolderField(container, request);
   container.querySelector('[data-move-cancel]')?.addEventListener('click', (event) => { event.preventDefault(); onCancel?.(); });
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();

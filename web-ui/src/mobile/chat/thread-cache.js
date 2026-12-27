@@ -2,7 +2,7 @@
 import { MOBILE_CHAT_SESSION_ID, buildMobileVisionPreviewUrl } from '../mobile-api.js';
 import {
   PM_MOBILE_THREAD_CACHE_ENTRY_CHAR_BUDGET, PM_MOBILE_THREAD_CACHE_KEY, PM_MOBILE_THREAD_CACHE_LEGACY_KEY,
-  PM_MOBILE_THREAD_CACHE_MAX, PM_MOBILE_THREAD_CACHE_SESSION_MAX, PM_MOBILE_THREAD_CACHE_TOTAL_CHAR_BUDGET, __pmChat,
+  PM_MOBILE_THREAD_CACHE_MAX, PM_MOBILE_THREAD_CACHE_SESSION_MAX, PM_MOBILE_THREAD_CACHE_TOTAL_CHAR_BUDGET, __pmChat, mobileThreadCacheKey,
 } from './state.js';
 import { _isMobileMessageCacheable } from './history/server-mapping.js';
 import { _mobileThreadLooksRoleGrouped } from './history/dedupe.js';
@@ -298,7 +298,7 @@ function _trimMobileThreadCacheToBudget(thread) {
 }
 
 export function _saveMobileThreadCache(sessionId, thread) {
-  const sid = String(sessionId || '').trim();
+  const sid = mobileThreadCacheKey(String(sessionId || '').trim());
   if (!sid || sid === MOBILE_CHAT_SESSION_ID) return;
   try {
     let safe = _trimMobileThreadCacheToBudget(thread);
@@ -363,7 +363,7 @@ function _readMobileThreadCacheStore() {
 }
 
 export function _loadMobileThreadCache(sessionId) {
-  const sid = String(sessionId || '').trim();
+  const sid = mobileThreadCacheKey(String(sessionId || '').trim());
   if (!sid || sid === MOBILE_CHAT_SESSION_ID) return [];
   try {
     const store = _readMobileThreadCacheStore();

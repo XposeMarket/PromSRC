@@ -35,7 +35,7 @@ const rowsSrc = extractFunction('web-ui/src/mobile/mobile-shell.js', '_projectSe
 const makeRows = (pinnedIds) => new Function(
   '_drawerExpandedProjectIds', '_isPinned', '_hydrateDrawerSessionStates', '_sessionButtonHtml',
   `${rowsSrc}; return _projectSessionRows;`,
-)(new Set(['proj_1']), (id) => pinnedIds.includes(id), (rows) => rows, (s) => `[${s.id}]`);
+)(new Set(['proj_1', 'gw_a::proj_1']), (id) => pinnedIds.includes(id), (rows) => rows, (s) => `[${s.id}]`);
 const project = { id: 'proj_1', name: 'OUTSIDE DC', sessions: [{ id: 'p1' }, { id: 'p2' }] };
 const pinnedHtml = makeRows(['p1'])(project);
 assert.ok(pinnedHtml.includes('[p1]'), 'pinned chat stays in its project');
@@ -48,22 +48,34 @@ console.log('test-mobile-project-chat-drawer: PASS');
 // Catalog is ready before Projects. Use exactly the same membership for
 // collapsed headers, expanded rows and filtering, even for off-page runs.
 const shell = 'web-ui/src/mobile/mobile-shell.js';
-const view = new Function('targetNamespacedId', `${extractFunction(shell, '_projectView')}; return _projectView;`)((g, id) => `${g}::${id}`);
-const page = { sessions: [{ ...projectChat, id: 'gw_a::a', targetSessionId: 'a', gatewayId: 'gw_a' }, { ...projectChat, gatewayId: 'gw_b', projectId: 'remote' }], projectRuns: new Map([['gw_a', new Set(['a','p1'])]]) };
+const scopedId = extractFunction('web-ui/src/mobile/mobile-gateway-catalog.js', 'targetNamespacedId');
+const view = new Function(`${scopedId}; ${extractFunction('web-ui/src/mobile/mobile-drawer-projects.js', 'projectView')}; return projectView;`)();
+const summary = g => ({ ...projectChat, id: `${g}::a`, targetSessionId: 'a', gatewayId: g });
+const page = { sessions: [summary('gw_a'), summary('gw_b')], projectRuns: new Map([['gw_a', new Set(['a','p1'])]]) };
 const cold = view([], page, 'gw_a');
 assert.deepEqual(cold.map(p => p.name), ['OUTSIDE DC']);
-assert.equal(cold[0].sessions[0].id, 'a');
-assert.equal(cold[0].sessions[0].drawerId, 'gw_a::a');
+assert.equal(cold[0].id, 'gw_a::proj_1');
+assert.equal(cold[0].sessions[0].id, 'gw_a::a');
+assert.equal(cold[0].sessions[0].targetSessionId, 'a');
+const [remote] = view([project], page, 'gw_b');
+assert.equal(remote.id, 'gw_b::proj_1');
+assert.deepEqual(remote.sessions.map(s => s.id), ['gw_b::p1','gw_b::p2','gw_b::a']);
+assert.ok(!remote.sessions.some(s => s.activeRun), 'runs do not leak between computers');
+assert.equal(view([project], {sessions:[]}, '')[0].sessions[0].id, 'p1', 'legacy single computer uses plain IDs');
 const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_drawerRowMeta')}; ${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
 for (const ids of [['a','p1'],['p1'],[]]) {
   page.projectRuns.set('gw_a', new Set(ids));
   const [p] = view([project], page, 'gw_a');
   assert.equal((card(p).match(/\[spinner\]/g) || []).length, ids.length ? 1 : 0);
-  assert.ok(makeRows(['gw_a::p1'])(p).includes('[p1]'));
+  assert.ok(makeRows(['gw_a::p1'])(p).includes('[gw_a::p1]'));
 }
 assert.deepEqual(project.sessions, [{id:'p1'},{id:'p2'}]);
-assert.equal(view([project], {...page,projectsResolved:true}, 'gw_a')[0].sessions.length,2,'authoritative detach wins');
-assert.deepEqual(view([], {...page,projectsResolved:true}, 'gw_a'), [], 'deleted project cannot be resurrected');
+page.projectsResolved = new Set(['gw_a']);
+assert.equal(view([project], page, 'gw_a')[0].sessions.length,2,'authoritative detach wins');
+assert.deepEqual(view([], page, 'gw_a'), [], 'deleted project cannot be resurrected');
+assert.equal(view([], page, 'gw_b').length, 1, 'one computer cannot resolve another computer’s snapshot');
+const [fromPin] = view([], {sessions:[]}, 'gw_a', [summary('gw_a')]);
+assert.equal(fromPin.sessions[0].id, 'gw_a::a', 'older pin belongs to the correct project on first paint');
 const load = new Function('mobileGatewayFetch','console', `async ${extractFunction(shell,'_loadDrawerProjects')}; return _loadDrawerProjects;`);
 for (const [data,expected] of [[{},null],[{projects:[]},[]],[[],[]],[[{id:'bad',sessions:{}}],null]]) assert.deepEqual(await load(async()=>data,console)(),expected);
 assert.equal(await load(async()=>{throw Error('offline')},{warn(){}})(),null);
