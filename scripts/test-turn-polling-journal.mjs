@@ -8,19 +8,20 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { restoreCheckpointTimeline } from '../web-ui/src/features/chat/runtime/checkpoint-timeline.js';
-import { latestStreamSteer, continuationFrames } from '../web-ui/src/features/chat/runtime/chat-steer-events.js';
 import { readPageSource } from './lib/page-source.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-polling-'));
 process.env.PROMETHEUS_DATA_DIR = home;
 process.env.PROMETHEUS_WORKSPACE_DIR = home;
+// tsx can hand a module over whole, as its default export, depending on the Node version.
+const load = async (file) => { const loaded = await import(file); return loaded.default || loaded; };
 const read = (file) => readPageSource(path.join(root, file));
 
 try {
-  const shared = await import('../src/gateway/routes/chat/shared.ts');
-  const { summarizeMobileRuntime } = shared.default || shared;
+  const { summarizeMobileRuntime } = await load('../src/gateway/routes/chat/shared.ts');
+  const { restoreCheckpointTimeline } = await load('../web-ui/src/features/chat/runtime/checkpoint-timeline.js');
+  const { latestStreamSteer, continuationFrames } = await load('../web-ui/src/features/chat/runtime/chat-steer-events.js');
 
   const prose = (content) => ({ type: 'think', content, extra: { event: 'token_narration_boundary', source: 'agent_thought', visibility: 'user', reasoningKind: 'full_thought' } });
   const tool = (n) => ({ type: 'tool', content: 'Preparing workspace_read', extra: { event: 'tool_call', toolName: 'workspace_read', toolCallId: `call-${n}` } });

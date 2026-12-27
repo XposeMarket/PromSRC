@@ -38,7 +38,8 @@ export function truncateRuntimeProcessText(value: unknown, max = 4000): string {
 const journalEpoch = Date.now().toString(36);
 const journalEntryIds = new WeakMap<object, number>();
 let journalEntrySeq = 0;
-function checkpointJournalRev(entries: any[]): string {
+type JournalEntry = Record<string, unknown>;
+function checkpointJournalRev(entries: JournalEntry[]): string {
   const last = entries[entries.length - 1];
   if (!last || typeof last !== 'object') return `${journalEpoch}.0.${entries.length}`;
   let id = journalEntryIds.get(last);
@@ -69,13 +70,13 @@ export function summarizeMobileRuntime(runtime: any, options: { journal?: string
       }
     : null;
   const connectionMessage = activeTool ? foregroundConnectionMessage(activeTool, Date.now() - activeTool.lastUpdateAt) : '';
-  const journal: any[] = Array.isArray(checkpoint?.processEntries) ? checkpoint.processEntries : [];
+  const journal: JournalEntry[] = Array.isArray(checkpoint?.processEntries) ? checkpoint.processEntries : [];
   const journalRev = checkpointJournalRev(journal);
   const journalOmitted = options.journal === '0' || options.journal === journalRev;
   const checkpointProcessEntries = !journalOmitted
     ? journal
       .slice(-500)
-      .map((entry: any) => sanitizeProcessEntryForUi(entry, { textLimit: 4000, extraLimit: 4000 }))
+      .map((entry) => sanitizeProcessEntryForUi(entry, { textLimit: 4000, extraLimit: 4000 }))
     : [];
   return {
     id: String(runtime?.id || ''),
