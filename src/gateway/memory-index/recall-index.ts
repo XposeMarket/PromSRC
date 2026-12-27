@@ -764,7 +764,9 @@ export async function searchRecallSemantic(
   keywordHits: RecallHit[] = [],
 ): Promise<SemanticRecallSection | null> {
   let sem: { hits: Array<{ rowid: number; similarity: number }>; model: string; coverage: number };
-  try { sem = await require('./recall-embeddings').semanticRecallSearch(workspacePath, params.query, 40); } catch { return null; }
+  // A global top-k can be entirely duplicates or excluded sessions. Walk
+  // ranked IDs until enough eligible hits survive, without embedding twice.
+  try { sem = await require('./recall-embeddings').semanticRecallSearch(workspacePath, params.query, Infinity, 0.55); } catch { return null; }
   if (!sem.hits.length) return null;
   const db = openDb(workspacePath);
   if (!db) return null;
@@ -777,12 +779,9 @@ export async function searchRecallSemantic(
   const perSession = new Map<string, number>();
   const get = db.prepare('SELECT source, session_id, role, ts, path, title, body FROM recall_fts WHERE rowid = ?');
   const out: RecallHit[] = [];
-  // nomic-embed-text similarities: ~0.55+ is on-topic, ~0.65+ is a close match.
-  const FLOOR = 0.55;
   const { referenceSourceAllowed, forgottenReferenceSessions } = require('../resources/reference-library');
   const hiddenReferenceSessions = forgottenReferenceSessions(workspacePath);
   for (const h of sem.hits) {
-    if (h.similarity < FLOOR) break;
     const r = get.get(h.rowid) as any;
     if (!r) continue;
     if (!referenceSourceAllowed(workspacePath, { sessionId: r.session_id, path: r.path }, hiddenReferenceSessions)) continue;
@@ -794,11 +793,11 @@ export async function searchRecallSemantic(
     // dedupe by content too so one hit doesn't fill two slots.
     const bodyKey = String(r.body || '').replace(/\s+/g, ' ').trim().slice(0, 160).toLowerCase();
     if (seen.has(key) || seen.has(bodyKey)) continue;
-    seen.add(key);
-    seen.add(bodyKey);
     const sess = String(r.session_id || r.path);
     const n = perSession.get(sess) || 0;
     if (n >= 2) continue;
+    seen.add(key);
+    seen.add(bodyKey);
     perSession.set(sess, n + 1);
     out.push({
       source: r.source,
