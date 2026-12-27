@@ -931,7 +931,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charBefore: Number(args.char_before) || undefined,
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
-          includeLockfiles: args.include_lockfiles === true,
+          // Naming a lockfile is the opt-in, unless the caller explicitly turned lockfiles off.
+          includeLockfiles: args.include_lockfiles === true
+            || (args.include_lockfiles === undefined && fs.statSync(searchDir).isFile()),
           pathOnly: pathLookup,
           signal: deps.abortSignal?.signal,
         });

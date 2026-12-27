@@ -46,6 +46,12 @@ async function main(): Promise<void> {
     }
     assert.match((await find('search', path.join(workspace, 'dist', 'one.js'))).result, /needle here/, 'absolute file path');
     assert.match((await find('search', 'dist')).result, /needle elsewhere/, 'directories still search every file');
+    assert.doesNotMatch((await find('search', 'dist/one.js', { exclude: 'one.js' })).result, /needle here/, 'an explicit exclude still wins');
+    fs.writeFileSync(path.join(workspace, 'package-lock.json'), '{"needle":"locked"}\n');
+    assert.match((await find('search', 'package-lock.json')).result, /locked/, 'a named lockfile is searched');
+    assert.match((await find('search', 'package-lock.json', { include_lockfiles: true })).result, /locked/);
+    assert.doesNotMatch((await find('search', 'package-lock.json', { include_lockfiles: false })).result, /locked/, 'an explicit false still wins');
+    assert.doesNotMatch((await find('search', '.')).result, /locked/, 'directory searches still skip lockfiles by default');
     const missing = await find('search', 'dist/none.js');
     assert.equal(missing.error, true);
     assert.match(missing.result, /not found/);

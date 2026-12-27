@@ -187,6 +187,17 @@ export async function runBoundedWorkspaceSearch(
   type DirNode = { dir: string; depth: number; files: Array<{ abs: string; rel: string; name: string }>; children: DirNode[] };
   const rootNode: DirNode = { dir: options.searchDir, depth: 0, files: [], children: [] };
 
+  const addFile = (node: DirNode, file: DirNode['files'][number], relForIgnore: string): void => {
+    if (shouldSkipSearchPath(relForIgnore, file.name, {
+      excludes: options.excludes,
+      gitignoreRules: options.gitignoreRules,
+    }) || (!options.includeLockfiles && /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb)$/i.test(file.rel))) {
+      filesSkipped += 1;
+      return;
+    }
+    node.files.push(file);
+  };
+
   const enumerate = async (node: DirNode): Promise<void> => {
     let entries: fs.Dirent[] = [];
     try {
@@ -216,25 +227,15 @@ export async function runBoundedWorkspaceSearch(
         continue;
       }
       if (!entry.isFile()) continue;
-      if (shouldSkipSearchPath(relForIgnore, entry.name, {
-        excludes: options.excludes,
-        gitignoreRules: options.gitignoreRules,
-      })) {
-        filesSkipped += 1;
-        continue;
-      }
-      if (!options.includeLockfiles && /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb)$/i.test(rel)) {
-        filesSkipped += 1;
-        continue;
-      }
-      node.files.push({ abs, rel, name: entry.name });
+      addFile(node, { abs, rel, name: entry.name }, relForIgnore);
     }
   };
 
   // A search aimed at one file reads just that file instead of listing a directory.
   const rootIsFile = await fs.promises.stat(options.searchDir).then((stat) => stat.isFile(), () => false);
   if (rootIsFile) {
-    rootNode.files.push({ abs: options.searchDir, rel: options.displayRoot, name: path.basename(options.searchDir) });
+    const name = path.basename(options.searchDir);
+    addFile(rootNode, { abs: options.searchDir, rel: options.displayRoot.replace(/\\/g, '/'), name }, name);
   } else {
     let frontier: DirNode[] = [rootNode];
     let enumeratedEntries = 0;
