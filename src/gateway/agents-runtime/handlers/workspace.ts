@@ -854,7 +854,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         }
         let resolvedDir: { absPath: string; normalizedRel: string; displayPath: string };
         try {
-          resolvedDir = resolveAllowedWorkspacePath(String(directoryArg), { requireDirectory: true, allowEmpty: true, readOnlyDiagnostics: true });
+          // One file is a valid target too, as grep_source already allows.
+          resolvedDir = resolveAllowedWorkspacePath(String(directoryArg), { allowEmpty: true, readOnlyDiagnostics: true });
+          if (!fs.existsSync(resolvedDir.absPath)) throw new Error(`"${directoryArg}" not found`);
         } catch (err: any) {
           return { name, args, result: `ERROR: ${err?.message || String(err)}`, error: true };
         }
@@ -929,7 +931,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           charBefore: Number(args.char_before) || undefined,
           charAfter: Number(args.char_after) || undefined,
           charWindow: Number(args.char_window) || undefined,
-          includeLockfiles: args.include_lockfiles === true,
+          // Naming a lockfile is the opt-in, unless the caller explicitly turned lockfiles off.
+          includeLockfiles: args.include_lockfiles === true
+            || (args.include_lockfiles === undefined && fs.statSync(searchDir).isFile()),
           pathOnly: pathLookup,
           signal: deps.abortSignal?.signal,
         });
