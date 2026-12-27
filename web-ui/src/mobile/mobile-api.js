@@ -1906,21 +1906,21 @@ export async function createMobileChatSession(sessionId, { title = 'New Chat' } 
   });
 }
 
-export async function createMobileProject(name, workspacePath = '') {
+export async function createMobileProject(name, workspacePath = '', request = mfetch) {
   const projectName = String(name || '').trim();
   if (!projectName) throw new Error('Project name required');
   const folder = String(workspacePath || '').trim();
-  return mfetch('/api/projects', {
+  return request('/api/projects', {
     method: 'POST',
     body: JSON.stringify({ name: projectName, ...(folder ? { workspacePath: folder } : {}) }),
   });
 }
 
 /** Update a project's Instructions and/or linked folder (folder '' unlinks). */
-export async function updateMobileProject(projectId, updates = {}) {
+export async function updateMobileProject(projectId, updates = {}, request = mfetch) {
   const pid = String(projectId || '').trim();
   if (!pid) throw new Error('Project id required');
-  return mfetch(`/api/projects/${encodeURIComponent(pid)}`, { method: 'PATCH', body: JSON.stringify(updates) });
+  return request(`/api/projects/${encodeURIComponent(pid)}`, { method: 'PATCH', body: JSON.stringify(updates) });
 }
 
 export async function createMobileProjectChatSession(projectId, { title = 'New Chat' } = {}) {
@@ -1933,24 +1933,24 @@ export async function createMobileProjectChatSession(projectId, { title = 'New C
 }
 
 // Moves an EXISTING chat into a project (leaves any other project). Membership only.
-export async function attachMobileSessionToProject(projectId, sessionId) {
+export async function attachMobileSessionToProject(projectId, sessionId, request = mfetch) {
   const pid = String(projectId || '').trim();
   const sid = String(sessionId || '').trim();
   if (!pid) throw new Error('Project id required');
   if (!sid) throw new Error('Session id required');
-  return mfetch(`/api/projects/${encodeURIComponent(pid)}/sessions/attach`, {
+  return request(`/api/projects/${encodeURIComponent(pid)}/sessions/attach`, {
     method: 'POST',
     body: JSON.stringify({ sessionId: sid }),
   });
 }
 
 // Removes project membership only. The chat is kept (deleteChat=false).
-export async function detachMobileSessionFromProject(projectId, sessionId) {
+export async function detachMobileSessionFromProject(projectId, sessionId, request = mfetch) {
   const pid = String(projectId || '').trim();
   const sid = String(sessionId || '').trim();
   if (!pid) throw new Error('Project id required');
   if (!sid) throw new Error('Session id required');
-  return mfetch(`/api/projects/${encodeURIComponent(pid)}/sessions/${encodeURIComponent(sid)}?deleteChat=false`, {
+  return request(`/api/projects/${encodeURIComponent(pid)}/sessions/${encodeURIComponent(sid)}?deleteChat=false`, {
     method: 'DELETE',
   });
 }
