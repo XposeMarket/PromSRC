@@ -88,6 +88,27 @@ function syncAttributes(current, next) {
   }
 }
 
+// A renderer may answer "this row is already on screen" with an empty shell that
+// carries the mounted row's own identity attributes plus this marker, instead of
+// rebuilding markup the reconcile below would throw away. See mountedTimelineRows.
+export const MOUNTED_ROW_ATTR = 'data-chat-row-mounted';
+
+export function mountedTimelineRows(root) {
+  const rows = new Map();
+  for (const node of Array.from(root?.children || [])) {
+    const key = rowKey(node);
+    if (!key) continue;
+    // A repeated key cannot be matched by name alone: never offer it for reuse.
+    rows.set(key, rows.has(key) ? null : {
+      tagName: node.tagName,
+      className: node.className,
+      index: node.getAttribute('data-chat-message-index'),
+      signature: node.getAttribute('data-chat-row-signature'),
+    });
+  }
+  return rows;
+}
+
 function sameRenderSignature(current, next) {
   const currentSignature = current.getAttribute?.('data-chat-row-signature') || current.getAttribute?.('data-pm-row-signature');
   const nextSignature = next.getAttribute?.('data-chat-row-signature') || next.getAttribute?.('data-pm-row-signature');
@@ -270,6 +291,13 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
     : ((node, markup) => { node.innerHTML = markup; });
   const nextKeys = nextChildren.map((nextNode, index) => directKey(nextNode, index, nextOccurrences));
   const nextByKey = new Map(nextChildren.map((nextNode, index) => [nextKeys[index], nextNode]));
+  // Never commit an empty shell. If its row is gone or changed, leave the DOM
+  // alone and let the caller render the rows in full.
+  const isShell = (node) => node?.hasAttribute?.(MOUNTED_ROW_ATTR) === true;
+  if (nextChildren.some((node, index) => isShell(node)
+    && !(existing.has(nextKeys[index]) && sameRenderSignature(existing.get(nextKeys[index]), node)))) {
+    return Object.freeze({ missing: true, created: 0, updated: 0, removed: 0, reused: 0, total: currentChildren.length, durationMs: now() - startedAt });
+  }
   // A row that is about to lose its live content may be adopted by a new row
   // that carries the same content (options.adoptRow decides), so interactive
   // visuals keep their browsing context instead of reloading. Candidates are
@@ -282,6 +310,7 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
   const adoptable = typeof options.adoptRow === 'function'
     ? currentChildren.filter((node, index) => {
       const sameKeyNext = nextByKey.get(currentKeys[index]);
+      if (isShell(sameKeyNext)) return false;
       return !sameKeyNext || isTransientRow(node) || !options.adoptRow(node, sameKeyNext);
     })
     : [];

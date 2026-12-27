@@ -5,7 +5,7 @@ import { escHtml, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../..
 import { syncDesktopQuestionCardControls } from '../../../features/chat/questions/desktop-question-view.js';
 import { allocateTimelinePaneBudgets } from '../../../features/chat/timeline/weighted-timeline.js';
 import {
-  captureKeyedScrollState, reconcileKeyedTimelinePanes, reconcileKeyedTimelineRows, swapKeyedTimelineSession,
+  captureKeyedScrollState, mountedTimelineRows, reconcileKeyedTimelinePanes, reconcileKeyedTimelineRows, swapKeyedTimelineSession,
 } from '../../../features/chat/timeline/keyed-dom.js';
 import { bindMessageNavigatorWave } from '../../../chat/message-navigator-wave.js';
 import { renderNewChatGlanceHtml } from '../../../chat/new-chat-glance.js';
@@ -371,12 +371,13 @@ export function renderChatMessages() {
   // A new chat on the left of a split still gets its landing page instead of a blank pane.
   const splitMainEmpty = splitActive && visibleHistory.length === 0 && !voicePendingHtml && !sessionLoadNotice
     && !isSessionThinking(window.activeChatSessionId);
-  const mainHtml = splitMainEmpty ? renderSplitPaneWelcomeHtml(projectWelcome) : sessionLoadNotice
+  const renderMainHtml = (mountedRows = null) => sessionLoadNotice
     + renderDesktopTimelinePager(mainTimeline, window.activeChatSessionId)
-    + renderVisibleChatHistoryHtml(window.chatHistory || [], { entries: mainTimeline.paintEntries, sessionId: window.activeChatSessionId })
+    + renderVisibleChatHistoryHtml(window.chatHistory || [], { entries: mainTimeline.paintEntries, sessionId: window.activeChatSessionId, mountedRows })
     + voicePendingHtml + renderSessionThinkingHtml(window.activeChatSessionId)
     + renderDesktopTimelineTailControl(mainTimeline, window.activeChatSessionId);
   if (splitActive) {
+    const mainHtml = splitMainEmpty ? renderSplitPaneWelcomeHtml(projectWelcome) : renderMainHtml();
     const sideTimelineKey = sideActive
       ? `desktop:side:${getSideChatSession()?.id || ''}`
       : `desktop:side:background:${backgroundAgentRecord?.id || ''}`;
@@ -425,13 +426,14 @@ export function renderChatMessages() {
   }
 
   container.classList.remove('side-chat-split-shell');
-  reconcileKeyedTimelineRows(container, mainHtml, {
+  const commitRows = (html) => reconcileKeyedTimelineRows(container, html, {
     scroller: container,
     scrollState: keepChatPlace ? {..._timelineScroll,nearBottom:false} : _timelineScroll,
     followBottom: !keepChatPlace && !window.chatMessagesUserScrolledUp,
     setContents: setInnerHTMLPreservingVisuals,
     ...visualRowAdoption,
   });
+  if (commitRows(renderMainHtml(mountedTimelineRows(container))).missing) commitRows(renderMainHtml());
   restoreProcessPanelScroll(_panelScroll);
   syncDesktopQuestionComposerPopover(window.activeChatSessionId);
   restoreQuestionDraftState(_questionDraft);
