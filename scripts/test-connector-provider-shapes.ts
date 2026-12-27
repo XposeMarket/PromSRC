@@ -11,6 +11,7 @@ import notion from '../src/extensions/bundled/connectors/notion/runtime.js';
 import github from '../src/extensions/bundled/connectors/github/runtime.js';
 import vercel from '../src/extensions/bundled/connectors/vercel/runtime.js';
 import slackRuntime from '../src/extensions/bundled/connectors/slack/runtime.js';
+import stripeRuntime from '../src/extensions/bundled/connectors/stripe/runtime.js';
 import * as xNames from '../src/extensions/bundled/connectors/x/x-api-tools.js';
 import { LINKEDIN_VERSION } from '../src/integrations/connectors/linkedin.js';
 
@@ -31,7 +32,7 @@ async function main() {
     initConnectorRegistry(dir);
     const connector = (id: string): any => Object.assign(getConnector(id)!, {isConnected: () => true, getValidAccessToken: async () => 'fixture'});
     const tools = new Map<string, any>();
-    for (const ext of [notion, github, vercel, slackRuntime]) ext.register({registerConnector() {}, registerTool(t: any) {tools.set(t.name, t)}} as any);
+    for (const ext of [notion, github, vercel, slackRuntime, stripeRuntime]) ext.register({registerConnector() {}, registerTool(t: any) {tools.set(t.name, t)}} as any);
     connector('github');
     reply({items:[{number:3, state:'open', title:'example', html_url:'https://example.org/3'}]});
     const issues = await tools.get('connector_github_search').execute({query:'repo:org/project', type:'issues'});
@@ -152,6 +153,19 @@ async function main() {
       delete process.env.STRIPE_SECRET_KEY; stripe.cfg.clientId='';
       stripe.loadCredentialsFromVault=()=>{stripe.cfg.clientId='fixture'};
       assert.equal(await stripe.getValidAccessToken(),'fixture');
+      reply({available: [{amount:12345,currency:'jpy'}, {amount:-75,currency:'eur'}],
+        pending: [{amount:500,currency:'JPY'}, {amount:12340,currency:'kwd'}]});
+      const balance = await tools.get('connector_stripe_get_balance').execute({});
+      assert.equal(balance.result, 'Stripe Account Balance:\n  Available: 12345 JPY\n  Available: -0.75 EUR\n  Pending: 500 JPY\n  Pending: 12.340 KWD');
+      const cases: [number, string, string][] = [
+        [12345,'usd','123.45 USD'], [12345,'jpy','12345 JPY'], [0,'krw','0 KRW'], [10,'KWD','0.010 KWD'],
+        [500,'isk','5.00 ISK'], [500,'ugx','5.00 UGX'], [1045,'huf','10.45 HUF'], [80045,'twd','800.45 TWD'],
+        [0,'usd','0.00 USD'], [500,'','(amount unavailable)'],
+      ];
+      reply({data: cases.map(([amount,currency], i) => ({id:`ch_${i}`, amount, currency, created:1, status:'ok'}))});
+      const charges = await tools.get('connector_stripe_list_charges').execute({});
+      assert.deepEqual(charges.result.split('\n').map((line:string) => line.split(' | ')[0]),
+        cases.map(([, , expected], i) => `ch_${i}: ${expected}`));
     } finally { if(saved !== undefined) process.env.STRIPE_SECRET_KEY=saved; }
     assert.equal(LINKEDIN_VERSION,process.env.LINKEDIN_API_VERSION || '202611');
     const video=join(dir,'test.mp4'); const size=6*1024*1024;
