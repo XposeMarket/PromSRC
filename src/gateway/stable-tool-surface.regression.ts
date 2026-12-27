@@ -26,6 +26,13 @@ const browser = surface(['browser_automation']);
 const browserWorkspace = surface(['browser_automation', 'workspace_write']);
 assert.deepEqual(browserWorkspace.slice(0, browser.length), browser, 'ordered cache entries must not conflate category activation order');
 assert.deepEqual(new Set(names(workspaceBrowser)), new Set(names(browserWorkspace)), 'activation order changes position, not capabilities');
+for (const [first, second] of [['desktop_automation', 'browser_automation'], ['browser_automation', 'desktop_automation']]) {
+  const prior = surface([first]);
+  const next = surface([first, second]);
+  assert.deepEqual(next.slice(0, prior.length), prior, `keep shared tools with ${first}`);
+  assert.equal(names(next).filter(name => name === 'request_final_action_approval').length, 1);
+}
+
 assert.deepEqual(surface(['file_ops']), workspace, 'category aliases retain canonical ordering');
 assert.equal(new Set(names(workspaceBrowser)).size, workspaceBrowser.length, 'no duplicate tools');
 assert.ok(names(core).includes('request_tool_category'));
