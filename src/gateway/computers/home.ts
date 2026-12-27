@@ -36,7 +36,7 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
-type Access = { instanceId: string; mono: number; wall: number };
+type Access = { instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
 
 export type ApprovalCard = { type: 'join' | 'chat' | 'clear'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
 export type HomeOptions = {
@@ -48,8 +48,9 @@ export type HomeOptions = {
   requestApproval: (card: ApprovalCard, signal: AbortSignal) => Promise<boolean>;
   audit?: (event: string, details: Record<string, unknown>) => void;
   onOutput?: (job: Job, text: string) => void;
-  /** Tests shorten this. */
+  /** Tests shorten these. */
   graceMs?: number;
+  accessMs?: number;
 };
 
 export type JobRequest = {
@@ -59,6 +60,7 @@ export type JobRequest = {
 
 const MAX_WAITING_CONNECTIONS = 20;
 export const ACCESS_MS = 8 * 60 * 60_000;
+const pair = (chatId: string, deviceId: string): string => JSON.stringify([chatId, deviceId]);
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max);
 const SHOWN_FILES = 500;
 const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
@@ -95,6 +97,8 @@ export class ComputerHome {
   private live = new Map<string, Live>();
   /** By chat and computer. Never written to disk, so no file can grant it and a restart ends it. */
   private access = new Map<string, Access>();
+  /** How often each chat stopped using a computer, so a job asked for before that cannot still go out. */
+  private endings = new Map<string, number>();
   private waiters = new Map<string, Set<() => void>>();
   private aborts = new Map<string, AbortController>();
   private graceTimers = new Map<string, NodeJS.Timeout>();
@@ -181,24 +185,46 @@ export class ComputerHome {
 
   /** Milliseconds left for this chat on this computer, or 0. Both clocks count, so neither sleep nor a changed clock extends it. */
   accessLeft(chatId: string, deviceId: string): number {
-    const access = this.access.get(JSON.stringify([chatId, deviceId]));
+    const access = this.access.get(pair(chatId, deviceId));
+    if (!access) return 0;
     const device = this.devices.get(deviceId);
-    if (!access || !device || device.removedAt || device.descriptor.instanceId !== access.instanceId) return 0;
-    return Math.max(0, ACCESS_MS - Math.max(mono() - access.mono, Date.now() - access.wall));
+    const left = (this.options.accessMs ?? ACCESS_MS) - Math.max(mono() - access.mono, Date.now() - access.wall);
+    if (left > 0 && device && !device.removedAt && device.descriptor.instanceId === access.instanceId) return left;
+    // Once over it stays over, whatever a clock says next.
+    this.forgetAccess(chatId, deviceId);
+    return 0;
   }
 
-  /** Takes effect at once, and stops whatever this chat is running there. */
+  private forgetAccess(chatId: string, deviceId: string): void {
+    clearTimeout(this.access.get(pair(chatId, deviceId))?.timer);
+    this.access.delete(pair(chatId, deviceId));
+  }
+
+  private allow(chatId: string, device: Device, instanceId: string): void {
+    this.forgetAccess(chatId, device.id);
+    // Sending files takes time too, so a job can still be running when the time is up. It stops then.
+    const timer = setTimeout(() => {
+      this.forgetAccess(chatId, device.id);
+      void this.stopFor(chatId, device.id, ['sending', 'running', 'disconnected']).catch(() => { /* the job keeps its own time limit */ });
+    }, this.options.accessMs ?? ACCESS_MS);
+    timer.unref();
+    this.access.set(pair(chatId, device.id), { instanceId, mono: mono(), wall: Date.now(), timer });
+    this.options.audit?.('computer_chat_allowed', { computer: device.name, id: device.id, chatId });
+  }
+
+  private stopFor(chatId: string, deviceId: string, states: JobState[]): Promise<Job[]> {
+    return Promise.all([...this.jobs.values()].filter((job) => job.chatId === chatId && job.deviceId === deviceId && states.includes(job.state)).map((job) => this.cancel(job.id)));
+  }
+
+  /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
   async endAccess(chatId: string, wanted: string): Promise<{ device: Device; had: boolean; stopping: Job | null }> {
     const device = this.find(wanted);
     const had = this.accessLeft(chatId, device.id) > 0;
-    this.access.delete(JSON.stringify([chatId, device.id]));
-    let stopping: Job | null = null;
-    for (const job of this.jobs.values()) {
-      if (job.chatId !== chatId || job.deviceId !== device.id || ['finished', 'unknown'].includes(job.state)) continue;
-      stopping = await this.cancel(job.id);
-    }
+    this.forgetAccess(chatId, device.id);
+    this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
-    return { device, had, stopping };
+    const stopped = await this.stopFor(chatId, device.id, ['awaiting_approval', 'sending', 'running', 'stopping', 'disconnected']);
+    return { device, had, stopping: stopped.find((job) => job.approvedAt) || null };
   }
 
   // ---- joining -------------------------------------------------------------
@@ -516,7 +542,10 @@ export class ComputerHome {
     const minutes = request.maxMinutes ?? 10;
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > LIMITS.maxMinutes) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${LIMITS.maxMinutes}.`);
     this.ready(device);
+    const endings = this.endings.get(pair(request.chatId, device.id));
+    const ended = (): boolean => this.endings.get(pair(request.chatId, device.id)) !== endings;
     const snapshot: Snapshot = request.folder ? await captureSnapshot(request.folder, { paths: request.paths, executable: request.executable }) : { files: [], omitted: [], data: new Map() };
+    if (ended()) throw new ComputerError('ended', `This chat stopped using ${device.name}, so this was not run.`);
     const ranOn = structuredClone(this.ready(device).device.descriptor);
     const { instanceId } = ranOn;
     const spec: JobSpec = {
@@ -531,12 +560,12 @@ export class ComputerHome {
       id: spec.jobId, deviceId: device.id, deviceName: device.name, instanceId, chatId: request.chatId, command, purpose: spec.purpose, source: spec.source, digest, inputDigest, ranOn,
       fileCount: spec.files.length, totalBytes, omitted: spec.omitted, maxRuntimeMs: spec.maxRuntimeMs, state: 'awaiting_approval', createdAt: Date.now(),
     };
+    const abort = new AbortController();
     this.jobs.set(job.id, job);
+    this.aborts.set(job.id, abort);
     await this.save();
     this.options.audit?.('computer_job_requested', { id: job.id, computer: device.name, command, files: job.fileCount, digest });
 
-    const abort = new AbortController();
-    this.aborts.set(job.id, abort);
     const outside = (): void => abort.abort();
     request.signal?.addEventListener('abort', outside, { once: true });
     if (request.signal?.aborted) abort.abort();
@@ -551,7 +580,7 @@ export class ComputerHome {
         detail: command,
         facts: [
           `For ${ACCESS_MS / 3_600_000} hours, this chat can run more commands on ${device.name} and send it files without asking again.`,
-          `To end it sooner, tell Prom to stop using ${device.name}, or close its Terminal window. Restarting Prometheus also ends it.`,
+          `To end it sooner, tell Prom to stop using ${device.name}, or close its Terminal window. Restarting Prometheus also ends it, but a command that is already running may finish.`,
           `Commands run as the person signed in on ${device.name}, with their access. They are not sandboxed.`,
           `This first command ${job.fileCount ? `sends ${job.fileCount} file${job.fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${spec.source ? ` from ${spec.source}` : ''}${secrets ? `, leaves out ${secrets} that may hold secrets` : ''},` : 'sends no files'} and stops after ${duration(spec.maxRuntimeMs)}.`,
           `${ranOn.osVersion} ${ranOn.arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`,
@@ -563,8 +592,8 @@ export class ComputerHome {
       this.aborts.delete(job.id);
       request.signal?.removeEventListener('abort', outside);
     }
-    if (!approved || abort.signal.aborted) {
-      this.settle(job, { state: 'finished', notRun: abort.signal.aborted ? 'Cancelled before it was approved.' : 'It was not approved.' });
+    if (!approved || abort.signal.aborted || ended()) {
+      this.settle(job, { state: 'finished', notRun: abort.signal.aborted || ended() ? 'Cancelled before it was approved.' : 'It was not approved.' });
       return job;
     }
     job.approvedAt = Date.now();
@@ -574,14 +603,12 @@ export class ComputerHome {
       if (this.devices.get(device.id)?.removedAt) throw new ComputerError('removed', `${device.name} was removed.`);
       connection = this.ready(device);
       if (connection.device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
+      if (allowed && !this.accessLeft(request.chatId, device.id)) throw new ComputerError('ended', `The time this chat could use ${device.name} ran out.`);
     } catch (error) {
       this.settle(job, { state: 'finished', notRun: error instanceof Error ? error.message : String(error) });
       return job;
     }
-    if (!allowed) {
-      this.access.set(JSON.stringify([request.chatId, device.id]), { instanceId, mono: mono(), wall: Date.now() });
-      this.options.audit?.('computer_chat_allowed', { computer: device.name, id: device.id, chatId: request.chatId, job: job.id });
-    }
+    if (!allowed) this.allow(request.chatId, device, instanceId);
     job.state = 'sending';
     this.live.set(job.id, { spec, data: snapshot.data, output: '' });
     // On disk before it leaves, so a crash here is seen as "may have run".
@@ -651,6 +678,8 @@ export class ComputerHome {
     for (const abort of this.aborts.values()) abort.abort();
     for (const connection of this.connections.values()) connection.ws.terminate();
     for (const timer of this.graceTimers.values()) clearTimeout(timer);
+    for (const access of this.access.values()) clearTimeout(access.timer);
+    this.access.clear();
     await this.saving.catch(() => { /* reported to its caller */ });
   }
 }
