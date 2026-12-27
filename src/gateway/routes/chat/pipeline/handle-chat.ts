@@ -3225,7 +3225,7 @@ Do not produce prose. Use the canonical thread tool now.` });
   const appendBrowserVisionObservation = async (
     toolName: string,
     reason: string,
-    result: { error?: boolean; args?: Record<string, any>; data?: any },
+    result: Parameters<typeof takeBrowserObservationScreenshot>[2],
   ): Promise<void> => {
     const frame = await takeBrowserObservationScreenshot(sessionId, toolName, result, browserVisionScreenshot);
     const preview = frame ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser', frame) : undefined;
