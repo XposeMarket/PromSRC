@@ -249,7 +249,7 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
     const code = randomCode();
     const parent = getParent && getParent();
     const window = new BrowserWindow({
-      width: 420, height: routePath === BRAIN_PATH || approval ? 560 : 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      width: 420, height: approval ? 620 : routePath === BRAIN_PATH ? 560 : 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       title: WINDOW_TITLE, alwaysOnTop: true, show: false, autoHideMenuBar: true, backgroundColor: '#111111',
       parent: parent && !parent.isDestroyed() ? parent : undefined, modal: !!(parent && !parent.isDestroyed()),
       webPreferences: { preload: path.join(__dirname, 'owner-consent-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false },
