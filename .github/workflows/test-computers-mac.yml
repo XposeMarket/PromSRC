@@ -1,0 +1,26 @@
+name: Test jobs on another computer (macOS, temporary branch only)
+on:
+  push:
+    branches: [test/computer-execution-mac]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm rebuild better-sqlite3 esbuild || true
+      - run: sw_vers && uname -m && node --version && echo "$SHELL"
+      - name: Join, run, stop, crash, removal and tampering
+        run: node --import tsx src/gateway/computers/computers.regression.ts
+      - name: The pasted join command and computer_ops
+        if: always()
+        run: node --import tsx src/gateway/computers/gateway.regression.ts
