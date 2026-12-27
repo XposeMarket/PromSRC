@@ -1176,7 +1176,8 @@ export class AnthropicAdapter implements LLMProvider {
       addAnthropicBeta(headers, 'context-management-2025-06-27');
       body.context_management = { edits: [anthropicToolClearingEdit(clearingTrigger)] };
     }
-    const remaining = options?.anthropicResumesRemaining ?? 3;
+    const budget = options?.anthropicResumesRemaining ?? 0;
+    const remaining = Number.isSafeInteger(budget) ? budget : 0;
     if (officialRoute && this.id === 'anthropic' && anthropicCfg.resumable_messages !== false && remaining > 0) enableResumption(body, headers);
     const requestedSystem = body.system;
     const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
@@ -1471,7 +1472,8 @@ export class AnthropicAdapter implements LLMProvider {
       }
     };
     return accept(await resumeMessages(body, remaining, read, (content, stop_reason) =>
-      this.parseResponse({ content, stop_reason }, model, accountId), options?.abortSignal));
+      this.parseResponse({ content, stop_reason }, model, accountId), options?.abortSignal,
+      error => isTransientStreamTransportError(error) || isAnthropicOverloadStreamError(String(error))));
   }
 
   // --- Parse Anthropic streaming SSE response ----------------------------------

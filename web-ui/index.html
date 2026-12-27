@@ -4600,7 +4600,12 @@
                   </select>
                 </div>
                 <div class="settings-search-row">
-                  <label for="settings-anthropic-resume" class="settings-search-row-label">Continue long replies automatically</label>
+                  <label for="settings-anthropic-resume" class="settings-search-row-label">
+                    <span class="settings-row-label-stack">
+                      <span>Continue long replies automatically</span>
+                      <span class="settings-row-hint">Up to 3 continuations per turn, each billed separately.</span>
+                    </span>
+                  </label>
                   <label class="settings-profile-toggle" title="Each continuation is billed separately">
                     <input id="settings-anthropic-resume" type="checkbox" checked>
                     <span class="settings-profile-toggle-track" aria-hidden="true"><span class="settings-profile-toggle-thumb"></span></span>
