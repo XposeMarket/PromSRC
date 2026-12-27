@@ -30,7 +30,9 @@ const folder = (files: Record<string, string | Buffer> = {}): string => {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
-async function until<T>(what: string, check: () => T | Promise<T>, ms = 20_000): Promise<NonNullable<T>> {
+/** Generous, because this suite also runs beside others on busy machines. A pass never waits this long. */
+const SLOW = 120_000;
+async function until<T>(what: string, check: () => T | Promise<T>, ms = SLOW): Promise<NonNullable<T>> {
   const end = Date.now() + ms;
   for (;;) {
     const value = await check();
@@ -89,6 +91,7 @@ class Bench {
   async restartHome(): Promise<void> { await this.home.close(); this.cut(); this.home = new ComputerHome(this.options); await this.home.load(); }
   cut(): void { for (const socket of this.links) socket.destroy(); }
   offline(value: boolean): void { this.stalled = value; if (value) this.cut(); }
+  get clients(): Set<WebSocket> { return this.sockets.clients; }
   get online(): boolean { return this.home.list()[0]?.online === true; }
 
   async add(name = 'Mac', options: { leaseMs?: number; renewMs?: number } = {}): Promise<{ executor: Executor; lines: string[]; dir: string; ended: string[] }> {
@@ -246,7 +249,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     process.env.PROM_TEST_API_KEY = 'must-not-travel';
     const source = folder({ 'in.txt': 'hello\r\n', 'gone.txt': 'x', 'job.js': `const fs=require('fs');console.log('KEY='+(process.env.PROM_TEST_API_KEY||'none'));console.error('to stderr');fs.appendFileSync('in.txt','more');fs.writeFileSync('new/../made.txt','made');fs.writeFileSync('.env','S=1');fs.unlinkSync('gone.txt');console.log(process.cwd());` });
     fs.mkdirSync(path.join(source, 'new')); fs.writeFileSync(path.join(source, 'new', 'k.txt'), 'k');
-    const job = await bench.home.wait((await bench.run(`${node} job.js`, { folder: source, purpose: 'Check it', sourceLabel: 'demo' })).id, 30_000);
+    const job = await bench.home.wait((await bench.run(`${node} job.js`, { folder: source, purpose: 'Check it', sourceLabel: 'demo' })).id, SLOW);
     delete process.env.PROM_TEST_API_KEY;
     assert.equal(job.state, 'finished', JSON.stringify(job));
     assert.deepEqual([job.receipt!.state, job.receipt!.exitCode, job.receipt!.stopConfirmed], ['succeeded', 0, true]);
@@ -264,16 +267,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([card.type, card.detail, card.summary], ['job', `${node} job.js`, 'Check it']);
     assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}.*${job.digest.slice(0, 16)}`));
     assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);
-    const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, 30_000);
+    const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, SLOW);
     assert.equal(twin.inputDigest, job.inputDigest, 'the same files have different fingerprints');
     assert.notEqual(twin.digest, job.digest);
     bench.home.list()[0].descriptor.tools.node = '0.0.0';
     assert.notEqual(job.ranOn.tools.node, '0.0.0', 'an old result changed with the computer');
     await until('the job folder to be removed', () => !fs.existsSync(path.join(dir, 'jobs', job.id)));
 
-    const failed = await bench.home.wait((await bench.run(`${node} -e "process.exit(3)"`)).id, 30_000);
+    const failed = await bench.home.wait((await bench.run(`${node} -e "process.exit(3)"`)).id, SLOW);
     assert.deepEqual([failed.receipt!.state, failed.receipt!.exitCode], ['failed', 3]);
-    const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02 })).id, 30_000);
+    const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02 })).id, SLOW);
     assert.equal(slow.receipt!.state, 'timed_out');
     assert.ok(bench.cards.at(-1)!.facts.includes('Stops after 1.2 seconds.'), bench.cards.at(-1)!.facts.join(' '));
 
@@ -281,10 +284,10 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const ledger = path.join(dir, 'ledger');
     fs.renameSync(ledger, `${ledger}.away`);
     fs.writeFileSync(ledger, 'not a folder');
-    assert.match((await bench.home.wait((await bench.run('echo no')).id, 30_000)).notRun!, /refused/);
+    assert.match((await bench.home.wait((await bench.run('echo no')).id, SLOW)).notRun!, /refused/);
     fs.rmSync(ledger);
     fs.renameSync(`${ledger}.away`, ledger);
-    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, 30_000)).receipt!.state, 'succeeded', 'it stayed busy');
+    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded', 'it stayed busy');
     await bench.stop();
   }],
 
@@ -330,17 +333,17 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await assert.rejects(bench.run('echo second'), code('busy'));
     const requested = await bench.home.cancel(job.id);
     assert.equal(requested.state, 'stopping', 'it claimed to be stopped before the computer confirmed');
-    const done = await bench.home.wait(job.id, 30_000);
+    const done = await bench.home.wait(job.id, SLOW);
     assert.deepEqual([done.state, done.receipt!.state, done.receipt!.stopConfirmed], ['finished', 'cancelled', true]);
     await assertStopped(file);
-    const next = await bench.home.wait((await bench.run('echo again')).id, 30_000);
+    const next = await bench.home.wait((await bench.run('echo again')).id, SLOW);
     assert.equal(next.receipt!.state, 'succeeded');
 
     // Cancelled right after the yes, before the job has left.
     const mark = path.join(root, 'cancelled-in-time');
     const seen = new Set((JSON.parse(fs.readFileSync(bench.options.stateFile, 'utf8')).jobs as Job[]).map((item) => item.id));
     bench.answer = () => { setImmediate(() => { for (const item of (bench.home as any).jobs.values()) if (!seen.has(item.id)) void bench.home.cancel(item.id); }); return true; };
-    const early = await bench.home.wait((await bench.run(`${node} -e "setTimeout(()=>require('fs').writeFileSync('${mark.replace(/\\/g, '/')}','x'),1500)"`)).id, 30_000);
+    const early = await bench.home.wait((await bench.run(`${node} -e "setTimeout(()=>require('fs').writeFileSync('${mark.replace(/\\/g, '/')}','x'),1500)"`)).id, SLOW);
     assert.ok(early.notRun || early.receipt!.state === 'cancelled', JSON.stringify(early));
     await pause(1_800);
     assert.ok(!fs.existsSync(mark), 'a cancelled job kept running');
@@ -349,7 +352,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => { const home = bench.home as any; const save = home.save; home.save = () => { home.save = save; return Promise.reject(new Error('disk full')); }; return true; };
     assert.match((await bench.run('echo no')).notRun!, /disk full/);
     bench.answer = () => true;
-    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, 30_000)).receipt!.state, 'succeeded');
+    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
     await bench.stop();
   }],
 
@@ -373,10 +376,10 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
     await until('the job to stop by itself', async () => { const before = size(file); await pause(400); return size(file) === before; });
     bench.offline(false);
-    await until('the report', () => job.state === 'finished', 40_000);
+    await until('the report', () => job.state === 'finished');
     assert.deepEqual([job.receipt!.state, job.receipt!.stopConfirmed], ['interrupted', true]);
     await until('online', () => bench.online);
-    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, 30_000)).receipt!.state, 'succeeded');
+    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
     await bench.stop();
   }],
 
@@ -391,7 +394,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     };
     const join = bench.home.createJoin({ chatId: 'chat', name: 'Mac', endpoint: bench.endpoint });
     const first = start(['join', '--home', bench.endpoint, '--key', bench.options.keys.publicKey, '--code', join.id]);
-    await until('online', () => bench.online, 40_000).catch((error) => { throw new Error(`${error.message}\n${first.text()}`); });
+    await until('online', () => bench.online).catch((error) => { throw new Error(`${error.message}\n${first.text()}`); });
     const second = start(['run']);
     await until('the second copy to refuse', () => second.child.exitCode !== null);
     assert.match(second.text(), /already running/);
@@ -403,7 +406,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await until('the watchdog to stop the job', async () => { const before = size(file); await pause(500); return size(file) === before; });
     await until('unknown', () => job.state === 'unknown');
     const again = start(['run']);
-    await until('the report', () => job.receipt, 40_000);
+    await until('the report', () => job.receipt);
     assert.deepEqual([job.state, job.receipt!.state], ['unknown', 'unknown'], 'an unknown ending was reported as known');
     await until('online', () => bench.online);
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
@@ -412,7 +415,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
     bench.answer = () => true;
     assert.equal(await bench.home.clear(job.id, 'chat'), true);
-    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, 30_000)).receipt!.state, 'succeeded');
+    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
     again.child.kill('SIGKILL');
     await bench.stop();
   }],
@@ -428,11 +431,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await executor.close();
     fs.writeFileSync(path.join(dir, 'ledger', `${job.id}.json`), '{ cut o');
     bench.offline(false);
-    const again = new Executor({ dir, log: () => {}, renewMs: 300, watchdog: { command: process.execPath, args: [...process.execArgv, cli, '__watchdog'] } });
+    const lines: string[] = [];
+    const again = new Executor({ dir, log: (line) => lines.push(line), renewMs: 300, watchdog: { command: process.execPath, args: [...process.execArgv, cli, '__watchdog'] } });
     bench.executors.push(again);
     await again.start();
     await until('online', () => bench.online);
-    await pause(500);
+    // A late confirmation for that job must not end the program.
+    for (const client of bench.clients) client.send(JSON.stringify({ t: 'receipt_ack', jobId: job.id }));
+    await until('the unreadable record to be noticed', () => lines.some((line) => line.includes('Could not update a job record')));
     assert.deepEqual([job.state, job.notRun], ['unknown', undefined]);
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
     await bench.stop();
@@ -446,7 +452,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.restartHome();
     const restored = bench.home.job(finishing.id)!;
     assert.equal(restored.state, 'disconnected');
-    await until('the report', () => restored.receipt, 40_000);
+    await until('the report', () => restored.receipt);
     assert.deepEqual([restored.state, restored.receipt!.state], ['finished', 'succeeded']);
 
     await until('online', () => bench.online);
@@ -496,7 +502,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(removed.stopping!.id, job.id);
     assert.equal(bench.home.list().length, 0);
     await assert.rejects(bench.run('echo no'), code('not_found'));
-    await until('it to let go', () => ended.includes('revoked') && !fs.existsSync(path.join(dir, 'identity.json')), 40_000);
+    await until('it to let go', () => ended.includes('revoked') && !fs.existsSync(path.join(dir, 'identity.json')));
     await assertStopped(file);
     assert.equal((await bench.home.wait(job.id, 10_000)).receipt!.state, 'cancelled');
 

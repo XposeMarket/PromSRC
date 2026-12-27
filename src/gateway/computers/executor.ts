@@ -187,7 +187,7 @@ export class Executor {
           if (message.final === true) void this.end('denied');
         } else if (message.t === 'revoked') {
           this.log('Home removed this computer. Stopping any work and forgetting that Home.');
-          void this.forget('revoked');
+          void this.end('revoked');
         } else if (this.ready) this.handle(message);
       } catch (error) { this.fail(error); }
     });
@@ -270,7 +270,9 @@ export class Executor {
       if (sent && message.epoch === this.epoch) { this.lease = sent; this.renewals.delete(message.seq); }
     } else if (message.t === 'job') void this.admit(message.spec, message.grant, message.sig).catch((error) => this.refuse(message?.spec?.jobId, error));
     else if (message.t === 'cancel' && this.job?.spec.jobId === message.jobId) this.stopJob('cancelled', 'Stopped from Home.');
-    else if (message.t === 'receipt_ack' && typeof message.jobId === 'string') void this.acknowledged(message.jobId);
+    else if (message.t === 'receipt_ack' && typeof message.jobId === 'string') {
+      void this.acknowledged(message.jobId).catch((error) => this.log(`Could not update a job record: ${error.message}`));
+    }
   }
 
   private refuse(jobId: unknown, error: unknown): void {
@@ -527,12 +529,9 @@ export class Executor {
   private async end(reason: 'revoked' | 'denied' | 'refused'): Promise<void> {
     if (this.ended) return;
     await this.close('Home removed this computer.');
+    // Before onEnd, which closes the program.
+    if (reason === 'revoked') await forgetHome(this.options.dir).catch((error) => this.log(`Could not remove everything: ${error.message}`));
     this.options.onEnd?.(reason);
-  }
-
-  private async forget(reason: 'revoked'): Promise<void> {
-    await this.end(reason);
-    await forgetHome(this.options.dir);
   }
 
   /** Tells Home this computer is leaving, then forgets it. */
