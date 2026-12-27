@@ -24,6 +24,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawn as spawnChild } from 'child_process';
 import { storeSetupToken } from './anthropic-oauth';
+import { ClaudeSetupScreen, readClaudeSetupField, SETUP_GEOMETRY } from './claude-setup-screen';
 
 export type AnthropicCliConnectState =
   | 'idle'
@@ -58,6 +59,7 @@ interface Flow {
   finishedAt: number | null;
   cliPath: string | null;
   term: any | null;
+  screen: ClaudeSetupScreen | null;
   tmpDir: string | null;
   output: string;
   timeout: NodeJS.Timeout | null;
@@ -196,6 +198,7 @@ function cleanup(f: Flow): void {
   if (f.submitReturn) clearTimeout(f.submitReturn);
   f.timeout = null; f.urlPoll = null; f.tokenSettle = null; f.submitReturn = null;
   f.authUrl = null; f.manualUrl = null;
+  f.screen?.dispose(); f.screen = null;
   try { f.term?.kill(); } catch { /* already gone */ }
   f.term = null;
   if (f.tmpDir) {
@@ -282,6 +285,7 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string, 
     finishedAt: null,
     cliPath,
     term: null,
+    screen: null,
     tmpDir: null,
     output: '',
     timeout: null,
@@ -317,10 +321,10 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string, 
     const isCmd = /\.(cmd|bat)$/i.test(cliPath);
     const file = isCmd ? (process.env.ComSpec || 'cmd.exe') : cliPath;
     const args = isCmd ? ['/d', '/s', '/c', cliPath, 'setup-token'] : ['setup-token'];
+    f.screen = new ClaudeSetupScreen();
     f.term = pty.spawn(file, args, {
       name: 'xterm-256color',
-      cols: 400,
-      rows: 60,
+      ...SETUP_GEOMETRY,
       cwd: os.homedir(),
       env: { ...process.env, BROWSER: shim, FORCE_COLOR: '0', CI: '' },
     });
@@ -338,29 +342,43 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string, 
       const manual = urls.find(isManualSignIn);
       if (manual) f.manualUrl = manual;
     }
-    if (!f.tokenSettle && extractSetupToken(f.output, false)) {
-      // A complete, delimited field is safe even when the CLI stays open.
+    if (f.tokenSettle) clearTimeout(f.tokenSettle);
+    f.tokenSettle = null;
+    f.screen?.write(chunk, () => {
+      if (!active(f)) return;
       f.tokenSettle = setTimeout(() => {
         f.tokenSettle = null;
-        const value = active(f) && extractSetupToken(f.output, false);
+        if (!active(f) || !f.screen) return;
+        const { value } = readClaudeSetupField(f.screen.read());
         if (value) void saveOnce(f, value);
       }, 250);
-    }
+    });
   });
 
   f.term.onExit(({ exitCode, signal }: { exitCode: number; signal?: number }) => {
     if (!active(f)) return;
-    const value = exitCode === 0 && !signal ? extractSetupToken(f.output) : null;
-    if (value) { void saveOnce(f, value); return; }
-    const painted = cleanTerminalOutput(f.output).replace(/\s+/g, '');
+    if (f.tokenSettle) clearTimeout(f.tokenSettle);
+    f.tokenSettle = null;
+    f.screen?.drain(() => complete(exitCode, signal));
+  });
+
+  function complete(exitCode: number, signal?: number): void {
+    if (!active(f) || !f.screen) return;
+    const screen = f.screen.read();
+    const field = readClaudeSetupField(screen);
+    const painted = (screen + '\n' + cleanTerminalOutput(f.output)).replace(/\s+/g, '');
+    const approved = /tokencreatedsuccessfully|YourOAuthtoken/i.test(painted);
+    // Legacy line output only, never a fallback to unrendered control bytes.
+    const value = field.value || (!approved ? extractSetupToken(screen) : null);
+    if (exitCode === 0 && !signal && value) { void saveOnce(f, value); return; }
     const message = signal ? 'Claude Code was interrupted before sign-in completed.'
       : /version.{0,100}(?:tooold|outofdate)|upgradeclaudecode|pleaseupdateclaude/i.test(painted) ? 'Claude Code needs an update before you can sign in.'
       : /oautherror|authenticationfailed|failedtoexchangecode|loginfailed/i.test(painted) ? 'Claude Code reported a sign-in error after opening the browser.'
-      : /tokencreatedsuccessfully|YourOAuthtoken/i.test(painted) ? 'Claude approved sign-in, but Prometheus could not read the complete credential.'
+      : approved ? `Claude approved sign-in, but Prometheus could not read the complete credential (${field.issue || 'unexpected exit'}).`
       : exitCode === 0 ? 'Claude Code closed without returning a usable credential.'
       : `Claude Code exited before connecting (code ${exitCode}).`;
-    finish(f, 'failed', `${message} Retry, or run claude setup-token in Terminal and paste the result in Settings → Models → Anthropic, not chat.`);
-  });
+    finish(f, 'failed', `${message} Retry, or run claude setup-token in Terminal and paste the result in Settings → Models & providers → Anthropic, not chat.`);
+  }
 
   f.urlPoll = setInterval(() => {
     if (!active(f)) return;

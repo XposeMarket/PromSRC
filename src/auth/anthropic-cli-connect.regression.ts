@@ -24,6 +24,10 @@ async function run() {
   const save = async (candidate: string) => { saved.push(candidate); return true; };
   const status = cli.getAnthropicCliConnectStatus;
   const writes: string[] = [];
+  async function settled() {
+    for (let i = 0; i < 100 && !status().finishedAt; i++) await wait(10);
+    assert.ok(status().finishedAt, 'terminal drain did not settle');
+  }
   let emit = (_chunk: string) => {};
   let exit = (_event: { exitCode: number }) => {};
   try {
@@ -56,7 +60,7 @@ async function run() {
     assert.deepEqual(writes, ['sample#state', '\r']);
     for (let i = 0; i < paint.length; i += 7) emit(paint.slice(i, i + 7));
     exit({ exitCode: 0 });
-    await wait(0);
+    await settled();
     assert.equal(status().state, 'connected');
     assert.equal(status().authUrl, null);
     assert.deepEqual(saved, [value]);
@@ -74,13 +78,39 @@ async function run() {
     assert.equal(saved.length, 1);
     start(async () => { throw new Error(value); });
     emit(paint); exit({ exitCode: 0 });
-    await wait(0);
+    await settled();
     assert.equal(status().state, 'failed');
     assert(!JSON.stringify(status()).includes(value));
     start(); emit(paint); await wait(310); exit({ exitCode: 0 });
     assert.equal(status().state, 'connected');
     assert.deepEqual(saved, [value, value]);
-    console.log('PASS Claude CLI: framed and legacy output, incomplete/ambiguous frames, code input, stale/cancelled PTY, vault failure, exactly-once save');
+    // Ink keeps cells already painted on an earlier screen, even inside the
+    // credential and anchors. The final set of writes alone is NOT the text.
+    const prior = ['Authorizing', ' '.repeat(10) + title[10], ' '.repeat(24) + value[24], '    e'].join('\r\n');
+    const edit = (row: number, line: string, keep: number) =>
+      `\x1b[${row};1H${line.slice(0, keep)}\x1b[${keep + 2}G${line.slice(keep + 1)}\x1b[K`;
+    const redraw = '\x1b[1;1H✓ Long-lived authentication token created successfully!\x1b[K'
+      + edit(2, title.trim(), 10) + edit(3, value, 24) + edit(4, end.trim(), 4);
+    const replay = async (first: string, last: string, code = 0) => {
+      start(); emit(first);
+      for (let i = 0; i < last.length; i += 3) emit(last.slice(i, i + 3));
+      exit({ exitCode: code }); // race the final asynchronous terminal write
+      await settled();
+      assert(!JSON.stringify(status()).includes(value.slice(0,20)));
+      return status().state;
+    };
+    assert.equal(await replay(prior, redraw), 'connected');
+    assert.deepEqual(saved, [value, value, value], 'the skipped character survives');
+    assert.equal(await replay(prior.replace(value[24], ' '), redraw), 'failed', 'a real hole must not be removed');
+    assert.equal(await replay(prior, redraw, 1), 'failed');
+    assert.equal(await replay('', title + value + '\r\n'), 'failed');
+    assert.equal(await replay('', title + value + '\r\n' + value + end), 'failed');
+    assert.equal(await replay('', title + value + end + '\x1b[2J\x1b[HCancelled'), 'failed', 'erased frames never fall back to raw bytes');
+    assert.equal(await replay('', value + '\r\n'), 'connected', 'legacy plain token at clean exit');
+    assert.deepEqual(saved, [value, value, value, value]);
+    start(); emit(prior + redraw); cli.cancelAnthropicCliConnect(); exit({exitCode:0}); await wait(20);
+    assert.equal(status().state, 'cancelled'); assert.equal(saved.length, 4);
+    console.log('PASS Claude CLI: terminal diff repaints, cursor gaps, wrapped fields, drain/exit race, erased frames, legacy, stale/cancelled PTY, exactly-once save');
   } finally {
     cli.cancelAnthropicCliConnect();
     pty.spawn = original;
