@@ -43,12 +43,8 @@ const button = (action, label, cls = 'link', attributes = '') =>
 const back = button('back', ICON.arrowL + 'Back');
 const dismiss = button('dismiss', '×', 'dismiss', 'aria-label="Dismiss questions" title="Dismiss questions"');
 
-function showHistory(box, questions) {
-  if (box.dataset.state === 'history') return;
-  box.dataset.state = 'history';
-  box.hidden = false;
-  box.innerHTML = `<details><summary>${questions.length === 1 ? 'Question' : 'Questions'}</summary>${questions.map(q => `<div>${esc(q.text)}</div>`).join('')}</details>`;
-  mounted.delete(box);
+function summary(questions) {
+  return `<details><summary>${questions.length === 1 ? 'Question' : 'Questions'}</summary>${questions.map(q => `<div>${esc(q.text)}</div>`).join('')}</details>`;
 }
 
 function paint(box, view, focus = false) {
@@ -56,10 +52,12 @@ function paint(box, view, focus = false) {
   const { step, picks, pending, error } = draft;
   const multi = questions.length > 1;
   const q = questions[step];
-  box.dataset.state = 'active';
+  box.dataset.state = draft.dismissed ? 'dismissed' : 'active';
   box.hidden = false;
   const group = (title, html) => `<div role="group" aria-label="${esc(title)}">${html}</div>`;
-  if (q) {
+  if (draft.dismissed) {
+    box.innerHTML = summary(questions);
+  } else if (q) {
     const marks = questions.map((_, i) => `<i class="${i === step ? 'current' : i < step ? 'done' : ''}"></i>`).join('');
     const progress = multi ? `<div class="pc-q-bar"><span class="pc-q-position"><span aria-hidden="true">${marks}</span>${step + 1} of ${questions.length}</span>${step ? back : dismiss}</div>` : '';
     const choices = q.choices.map(({ label }, i) => button('pick', esc(label), 'choice',
@@ -85,6 +83,7 @@ function paint(box, view, focus = false) {
     }
     resize();
   }
+  box.parentElement.querySelectorAll('.pc-followup').forEach(btn => { btn.disabled = !!pending; });
   if (pending) box.querySelectorAll('button, textarea').forEach(control => { control.disabled = true; });
   if (error) box.insertAdjacentHTML('beforeend', '<div role="alert">Not sent. Try again when this chat is ready.</div>');
   if (focus) box.querySelector('.pc-q-ask, strong')?.focus({ preventScroll: true });
@@ -102,7 +101,15 @@ export function hydrateReplyQuestions(root) {
     const active = owner.current(last);
     // Navigation, a hidden footer or a detached pane is not a new message.
     if (last && !draft?.pending && replyMessageKey(last) !== owner.messageId) drafts.delete(owner.key);
-    if (!active || draft?.retired) return showHistory(box, questions);
+    if (!active || draft?.retired) {
+      if (box.dataset.state !== 'history') {
+        box.dataset.state = 'history';
+        box.hidden = false;
+        box.innerHTML = summary(questions);
+        mounted.delete(box);
+      }
+      return;
+    }
     if (!draft) {
       draft = { sessionId: owner.sessionId, step: 0, picks: [] };
       drafts.set(owner.key, draft);
@@ -151,7 +158,8 @@ export function handleReplyAction(box, btn, action) {
     return;
   }
   if (action === 'reply-dismiss') {
-    drafts.set(owner.key, { sessionId: owner.sessionId, retired: true });
+    // Drop the question draft, not the independent suggestions on this turn.
+    drafts.set(owner.key, { sessionId: owner.sessionId, dismissed: true });
     hydrateReplyQuestions(document);
     return;
   }

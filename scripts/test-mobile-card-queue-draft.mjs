@@ -89,7 +89,7 @@ try {
     window.calls = [];
     window.__pmMobileSendMessage = (text, options) => { calls.push({ text, options }); return true; };
     window.draw = () => {
-      const row = id => `<section${replyOwner(id, rendered, 'g')}>${renderInteractiveCard('followups','same',JSON.stringify({questions: group}))}</section>`;
+      const row = id => `<section${replyOwner(id, rendered, 'g')}>${renderInteractiveCard('followups','same',JSON.stringify({questions: group, items: ['Map both', 'Find lunch']}))}</section>`;
       document.querySelector('main').innerHTML = `<div id="pm-chat-thread">${row('a')}</div><div id="pm-mobile-side-thread">${row('b')}</div>`;
       document.getElementById('pm-mobile-side-thread').replyHistory = () => [last];
       hydrateCards();
@@ -132,6 +132,23 @@ try {
   assert.equal(await main.locator('textarea').count(), 0);
   await page.evaluate(() => { window.__pmMobileActiveGatewayId = 'other'; document.querySelector('#pm-mobile-side-thread .pc-q-choice').click(); });
   assert.equal(await page.evaluate(() => calls.length), 2);
+  const side = page.locator('#pm-mobile-side-thread');
+  const suggest = side.locator('.pc-followup').first();
+  await suggest.evaluate(b => b.click()); // stale gateway
+  assert.equal(await page.evaluate(() => calls.length), 2);
+  await page.evaluate(() => { window.__pmMobileActiveGatewayId = 'g'; draw(); });
+  await suggest.tap(); // arrow while the group is still active
+  assert.equal(await page.evaluate(() => calls[2].text), 'Map both');
+  await page.evaluate(() => calls[2].options.onCardRejected());
+  await side.getByRole('button', { name: 'Dismiss questions' }).tap();
+  await page.evaluate(() => draw());
+  assert.equal(await side.locator('.pc-questions button').count(), 0);
+  assert.equal(await side.locator('.pc-followup:visible').count(), 2);
+  assert.equal(await page.evaluate(() => calls.length), 3);
+  await suggest.evaluate(b => { b.click(); b.click(); });
+  assert.deepEqual(await page.evaluate(() => calls.slice(3).map(c => [c.text, c.options.reply.sessionId, c.options.attachments])), [['Map both', 'b', []]]);
+  await page.evaluate(() => calls[3].options.onCardAccepted());
+  assert.equal(await side.locator('.pc-followup:visible').count(), 0);
   await page.evaluate(async () => {
     delete window.__pmMobileSendMessage;
     window.activeChatSessionId = 'desktop'; window.chatHistory = [{ role: 'assistant', timestamp: 14 }];

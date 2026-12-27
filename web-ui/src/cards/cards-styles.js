@@ -72,8 +72,8 @@ export const CARD_CSS = `
 .pc-followups:has(>.pc-questions){grid-template-columns:minmax(0,1fr);margin-top:16px}
 .pc-followups:has(>.pc-questions[hidden]),.pc-questions[data-state=history]~.pc-followup{display:none}
 .pc-questions{--q-accent:var(--skin-accent,var(--pc-accent));color:var(--pc-text);padding:8px 0 16px;border-bottom:1px solid var(--pc-line);text-align:start;overflow-wrap:anywhere}
-.pc-questions[data-state=history]{color:var(--pc-muted);font-size:.9em;padding:8px 0}
-.pc-questions summary{cursor:pointer}
+.pc-questions:is([data-state=history],[data-state=dismissed]){color:var(--pc-muted);font-size:.9em;padding:8px 0}
+.pc-questions summary{cursor:pointer;min-height:44px;align-content:center}
 .pc-questions button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:40px;min-width:44px;font:inherit;cursor:pointer;border:none;background:transparent;color:inherit;padding:0}
 .pc-questions :is(button,textarea):focus-visible{outline:2px solid var(--q-accent);outline-offset:2px}
 .pc-questions button:disabled{opacity:.55;cursor:default}

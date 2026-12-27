@@ -278,7 +278,11 @@ function copyPublicWebVendorAssets() {
   copyVendorFile('node_modules/@iconify/iconify/dist/iconify.min.js', 'iconify/iconify.min.js');
   copyVendorFile('node_modules/@lottiefiles/lottie-player/dist/lottie-player.js', 'lottie-player/lottie-player.js');
   copyVendorFile('node_modules/chart.js/dist/chart.umd.js', 'chart/chart.umd.js');
-  copyVendorFile('web-ui/vendor/prom-viz/prom-viz.js', 'prom-viz/prom-viz.js');
+  // The inline chat Viz Kit is a standalone script outside the app bundler.
+  // Compact its public copy without renaming the API or changing the HELP source.
+  const viz = fs.readFileSync(path.join(SRC_WEB_UI, 'vendor/prom-viz/prom-viz.js'), 'utf8');
+  const { code } = require('esbuild').transformSync(viz, { minifyWhitespace: true, charset: 'utf8', legalComments: 'inline' });
+  writeFileIfChanged(path.join(OUT_ROOT, 'vendor/prom-viz/prom-viz.js'), code);
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.js', 'maplibre/maplibre-gl.js');
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.css', 'maplibre/maplibre-gl.css');
   copyVendorFile('node_modules/mermaid/dist/mermaid.min.js', 'mermaid/mermaid.min.js');
