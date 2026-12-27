@@ -675,8 +675,9 @@ export class ProcessSupervisor {
 
     let lastChunkAt = 0;
     // After the run settles, a surviving child's output is read and dropped, so its pipe never breaks.
-    child.stdout.setEncoding('utf8').on('data', (text) => { lastChunkAt = Date.now(); if (!settled) onChunk('stdout', text); });
-    child.stderr.setEncoding('utf8').on('data', (text) => { lastChunkAt = Date.now(); if (!settled) onChunk('stderr', windowsPS ? timing.filterStderr(text) : text); });
+    // Quiet time counts from when a chunk is handled, so a slow consumer is not mistaken for silence.
+    child.stdout.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stdout', text); lastChunkAt = Date.now(); });
+    child.stderr.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stderr', windowsPS ? timing.filterStderr(text) : text); lastChunkAt = Date.now(); });
     child.once('exit', (code, signal) => {
       timing.exited();
       if (record.mode === 'foreground') settleAfterExit(code, signal);

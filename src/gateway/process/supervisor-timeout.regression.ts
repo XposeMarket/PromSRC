@@ -35,10 +35,11 @@ child.unref();
     const serverScript = path.join(root, 'server.cjs');
     const launcherScript = path.join(root, 'launcher.cjs');
     const survived = path.join(root, 'survived.txt');
-    fs.writeFileSync(serverScript, `setTimeout(() => process.stdout.write('late line\\n'), 700);
+    const serverSource = `setTimeout(() => process.stdout.write('late line\\n'), 700);
 setTimeout(() => process.stdout.write('after settle\\n'), 5000);
 setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, 'ok'), 5500);
-`);
+`;
+    fs.writeFileSync(serverScript, serverSource);
     fs.writeFileSync(launcherScript, fs.readFileSync(parentScript, 'utf8')
       .replace(JSON.stringify(childScript), JSON.stringify(serverScript)) + "console.log('server healthy');\n");
     const launch = { command: `node "${launcherScript}"`, cwd: root, timeoutMs: 20_000 };
@@ -54,6 +55,25 @@ setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, '
     assert.ok(fs.existsSync(survived), 'the server outlives the run: printing afterwards does not break its pipe');
     assert.doesNotMatch(String(supervisor.get(launched.runId)?.outputPreview), /after settle/, 'a finished run stays unchanged');
 
+    // A consumer that blocks longer than the quiet window must not lose the lines queued behind it.
+    fs.writeFileSync(serverScript, [['first', 500], ['next', 1600], ['tail', 3100]]
+      .map(([text, at]) => `setTimeout(() => process.stdout.write('${text}\\n'), ${at});`).join('\n'));
+    let blocks = 0;
+    const slow = await supervisor.spawn({
+      ...launch,
+      mode: 'foreground',
+      onStdoutChunk: (text) => {
+        if (!/first|next/.test(text) || blocks++ >= 2) return;
+        const until = Date.now() + 2_100;
+        while (Date.now() < until) { /* synchronous consumer */ }
+      },
+    });
+    const slowExit = await slow.wait();
+    assert.match(slowExit.stdout, /first\s+next\s+tail/, 'every line is captured behind a slow consumer');
+    assert.equal(slowExit.reason, 'exit');
+    assert.equal(slowExit.timedOut, false);
+
+    fs.writeFileSync(serverScript, serverSource);
     fs.rmSync(survived);
     const supervised = await supervisor.spawn({ ...launch, mode: 'background' });
     const supervisedExit = await supervised.wait();
