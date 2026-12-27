@@ -18,9 +18,13 @@ vm.runInContext(section(projects, 'function projectPinned(', 'function setLocalP
 assert.equal((w.renderProjectChatRows().match(/data-project-chat-group/g)||[]).length,40);
 assert.equal(rows.length,0,'collapsed projects must not build hidden chat rows');
 assert.equal(requests.length,0,'collapsed projects must not request Git state');
+// The gateway returns sidebar order, not raw activity order. Keep even an older
+// project chat ahead of the most recent one, without dropping its live metadata.
+catalogue[3].sessions.reverse();
+catalogue[3].sessions.splice(1, 0, catalogue[3].sessions.pop());
 expanded.add('p3'); expanded.add('p5');
 w.renderProjectChatRows({query:'title3_1'});
-assert.equal(rows.length,25); assert.equal(rows[0],'live'); assert.equal(requests.length,1); assert.equal(requests[0].length,25);
+assert.equal(rows.length,25); assert.equal(rows[0],'live'); assert.equal(rows[1],'title3_0'); assert.equal(requests.length,1); assert.equal(requests[0].length,25);
 rows.length=requests.length=0; w.renderProjectChatRows();
 assert.equal(rows.length,50); assert.equal(requests.length,1); assert.equal(requests[0].length,50);
 expanded.clear(); rows.length=requests.length=0; w.renderProjectChatRows(); assert.equal(rows.length+requests.length,0);

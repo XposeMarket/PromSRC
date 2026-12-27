@@ -30,6 +30,7 @@ import crypto from 'crypto';
 import os from 'os';
 import { getConfig } from '../../config/config.js';
 import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
+import { hydrateProjectSessions } from './project-session-hydration.js';
 import {
   assertSafeStorageId,
   isSafeStorageId,
@@ -40,6 +41,8 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ProjectSession {
+  /** Rank within this project only, independent of the global pinned shortcut. */
+  projectOrder?: number;
   id: string;
   title: string;
   createdAt: number;
@@ -606,6 +609,74 @@ export function listProjects(): Project[] {
   }
   for (const id of [...cache.keys()]) if (!present.has(id)) cache.delete(id);
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// Sidebar projection only. listProjects() must keep its updatedAt order: it also
+// determines membership precedence for legacy chats found in two projects.
+function sidebarOrderFile(): string {
+  return storageFilePath(getProjectsDir(), 'sidebar', '.order', 'project sidebar');
+}
+
+function readProjectRanks(forWrite = false): Map<string, number> {
+  try {
+    const ranks = JSON.parse(fs.readFileSync(sidebarOrderFile(), 'utf8'));
+    if (!ranks || typeof ranks !== 'object' || Array.isArray(ranks) || !Object.values(ranks).every(Number.isSafeInteger)) {
+      throw new Error('Invalid project sidebar order');
+    }
+    return new Map(Object.entries<number>(ranks));
+  } catch (err: any) {
+    if (err.code === 'ENOENT') return new Map();
+    if (forWrite) throw err;
+    console.warn('[ProjectStore] Cannot read sidebar order; using activity');
+    return new Map();
+  }
+}
+
+export function listSidebarProjects(hydrate: (project: Project) => Project = p => hydrateProjectSessions(p, getSessionSummaryById)): Project[] {
+  const ranks = readProjectRanks();
+  const activity = (s: ProjectSession & { lastMessageAt?: number }) => s.lastMessageAt || s.updatedAt || s.createdAt || 0;
+  const rank = (s: ProjectSession) => Math.max(s.projectOrder || 0, activity(s) * 1000);
+  const projects = listProjects().map(hydrate);
+  const seen = new Set<string>();
+  for (const project of projects) {
+    // Resolve duplicate legacy memberships before applying display order.
+    project.sessions = project.sessions.filter(s => {
+      if (seen.has(s.id)) return false;
+      seen.add(s.id);
+      return true;
+    });
+    project.sessions.sort((a, b) => rank(b) - rank(a));
+    const latest = project.sessions.reduce((at, s) => Math.max(at, activity(s)), project.updatedAt);
+    ranks.set(project.id, Math.max(ranks.get(project.id) || 0, (project.pinnedAt || latest) * 1000));
+  }
+  return projects.sort((a, b) => Number(!!b.pinnedAt) - Number(!!a.pinnedAt) || ranks.get(b.id)! - ranks.get(a.id)!);
+}
+
+/** Order only known peers. No chat writes, membership changes, or synthetic activity. */
+export function reorderProjectSidebar(ids: unknown, projectId?: unknown): boolean {
+  if (!Array.isArray(ids) || ids.length < 2 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !isSafeStorageId(id))) return false;
+  const base = Date.now() * 1000 + ids.length;
+  const order = new Map(ids.map((id, i) => [id, base - i]));
+  if (projectId !== undefined) {
+    if (typeof projectId !== 'string' || !isSafeStorageId(projectId)) return false;
+    const project = loadProjectFromDisk(projectId);
+    if (!project) return false;
+    const members = new Set(project.sessions.map(s => s.id));
+    if (!ids.every(id => members.has(id))) return false;
+    for (const row of project.sessions) if (order.has(row.id)) row.projectOrder = order.get(row.id);
+    saveProject(project);
+  } else {
+    const projects = listProjects();
+    const known = new Map(projects.map(p => [p.id, !!p.pinnedAt]));
+    if (!known.has(ids[0]) || !ids.every(id => known.get(id) === known.get(ids[0]))) return false;
+    // One atomic write rather than rewriting every project's metadata on a move.
+    const ranks = readProjectRanks(true);
+    for (const id of ranks.keys()) if (!known.has(id)) ranks.delete(id);
+    for (const [id, rank] of order) ranks.set(id, rank);
+    writeTextAtomic(sidebarOrderFile(), JSON.stringify(Object.fromEntries(ranks)));
+  }
+  return true;
 }
 
 export function getProject(id: string): Project | null {

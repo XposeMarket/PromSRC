@@ -2105,21 +2105,32 @@ function beginSidebarSessionDrag(event) {
     event.preventDefault();
     return;
   }
-  _sidebarDraggedSessionId = String(card?.dataset?.sessionId || '').trim();
+  _sidebarDraggedSessionId = String(card?.dataset?.sessionId || card?.dataset?.projectId || '').trim();
   _sidebarDraggedCard = card;
   if (!_sidebarDraggedSessionId) {
     event.preventDefault();
     return;
   }
   card.classList.add('is-dragging');
-  event.dataTransfer?.setData('text/plain', _sidebarDraggedSessionId);
+  // The split-pane drop zone treats any plain text payload as a chat ID.
+  event.dataTransfer?.setData(card.dataset.sessionId ? 'text/plain' : 'application/x-prometheus-project', _sidebarDraggedSessionId);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function sidebarDropAllowed(source, target) {
+  if (!source?.isConnected || !target?.isConnected || source === target) return false;
+  const from = source.closest('[data-project-chat-group]');
+  const to = target.closest('[data-project-chat-group]');
+  if (!from && !to) return source.dataset.sessionId !== target.dataset.sessionId;
+  if (!from || !to) return false;
+  if (source.dataset.sessionId) return from === to && !!target.dataset.sessionId;
+  return !target.dataset.sessionId && from.parentElement === to.parentElement
+    && from.classList.contains('pinned-project') === to.classList.contains('pinned-project');
 }
 
 function allowSidebarSessionDrop(event) {
   const card = event.currentTarget;
-  const targetId = String(card?.dataset?.sessionId || '').trim();
-  if (!_sidebarDraggedSessionId || !_sidebarDraggedCard || targetId === _sidebarDraggedSessionId) return;
+  if (!sidebarDropAllowed(_sidebarDraggedCard, card)) return;
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   card.classList.add('drag-over');
@@ -2273,10 +2284,10 @@ async function dropSidebarSession(event) {
   const target = event.currentTarget;
   const draggedId = _sidebarDraggedSessionId;
   const draggedCard = _sidebarDraggedCard;
-  const targetId = String(target?.dataset?.sessionId || '').trim();
+  const targetId = String(target?.dataset?.sessionId || target?.dataset?.projectId || '').trim();
   const sourceList = draggedCard?.parentElement;
   const targetList = target?.parentElement;
-  if (!draggedId || !draggedCard || !targetId || draggedId === targetId || !sourceList || !targetList) {
+  if (!draggedId || !targetId || !sidebarDropAllowed(draggedCard, target) || !sourceList || !targetList) {
     endSidebarSessionDrag();
     return;
   }
@@ -2300,13 +2311,24 @@ async function dropSidebarSession(event) {
       }
     }
 
-    const targetIds = sidebarSessionIdsInList(targetList).filter((id) => id !== draggedId);
+    const group = target.closest('[data-project-chat-group]');
+    const isProject = group && !target.dataset.sessionId;
+    const peers = isProject
+      ? Array.from(group.parentElement.children).filter(el => el.dataset.projectChatGroup && el.classList.contains('pinned-project') === group.classList.contains('pinned-project')).map(el => el.dataset.projectChatGroup)
+      : sidebarSessionIdsInList(targetList);
+    const targetIds = peers.filter(id => id !== draggedId);
     const targetRect = target.getBoundingClientRect?.();
     let insertionIndex = targetIds.indexOf(targetId);
     if (insertionIndex < 0) insertionIndex = targetIds.length;
     if (targetRect && event.clientY > targetRect.top + targetRect.height / 2) insertionIndex += 1;
     targetIds.splice(insertionIndex, 0, draggedId);
 
+    if (group) {
+      if (peers.some((id, i) => id !== targetIds[i])) {
+        await window.reorderProjectSidebar(targetIds, isProject ? undefined : group.dataset.projectChatGroup);
+      }
+      return;
+    }
     let orderedIds = targetIds;
     if (isMainSidebarMove) {
       const pinnedList = document.getElementById('pinned-chats-list');
@@ -2322,7 +2344,7 @@ async function dropSidebarSession(event) {
     renderSessionsList();
     if (_channelsViewOpen) renderChannelsList();
   } catch (error) {
-    if (typeof showToast === 'function') showToast('Could not reorder this thread', 'error');
+    if (typeof showToast === 'function') showToast('Could not save sidebar order', 'error');
   } finally {
     endSidebarSessionDrag();
   }

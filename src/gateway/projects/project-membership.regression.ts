@@ -266,6 +266,40 @@ async function main(): Promise<void> {
       seed('chat_route');
       storeApi.attachSessionToProject(routed.id, 'chat_route');
 
+      const peer = storeApi.createProject('Sidebar peer');
+      seed('chat_peer');
+      storeApi.attachSessionToProject(routed.id, 'chat_peer');
+      const before = storeApi.getProject(routed.id)!;
+      const order = (body: unknown) => call('POST', '/api/projects/reorder', body);
+      const sidebar = async () => (await call('GET', '/api/projects')).json;
+      const ids = [routed.id, peer.id];
+      const chats = ['chat_route', 'chat_peer'];
+      assert.equal((await order({ ids })).status, 200);
+      assert.equal((await order({ ids: chats, projectId: routed.id })).status, 200);
+      const sorted = await sidebar();
+      assert.deepEqual(sorted.slice(0, 2).map((p: any) => p.id), ids);
+      assert.deepEqual(sorted[0].sessions.map((s: any) => s.id), chats);
+      assert.equal(storeApi.getProject(routed.id)!.updatedAt, before.updatedAt);
+      for (const body of [{ ids: [peer.id, peer.id] }, { ids: [peer.id, 'missing'] }, { ids: chats, projectId: peer.id }, { ids, projectId: null }]) {
+        assert.equal((await order(body)).status, 400);
+      }
+      assert.deepEqual(await run({ action: 'reorder_projects', ordered_ids: [...chats].reverse(), project_id: routed.id }), { reordered: 2 });
+      assert.deepEqual((await sidebar())[0].sessions.map((s: any) => s.id), [...chats].reverse());
+      await call('PATCH', `/api/projects/${peer.id}`, { pinned: true });
+      assert.equal((await sidebar())[0].id, peer.id);
+      assert.equal((await order({ ids })).status, 400, 'stale drag cannot cross pinned groups');
+      await call('PATCH', `/api/projects/${peer.id}`, { pinned: false });
+      assert.ok(!storeApi.getProject(peer.id)!.pinnedAt);
+      const ranksFile = path.join(path.dirname(projectFile(peer.id)), 'sidebar.order');
+      const savedRanks = fs.readFileSync(ranksFile, 'utf8');
+      fs.writeFileSync(ranksFile, '{');
+      assert.ok((await sidebar()).some((p: any) => p.id === peer.id), 'broken order does not hide projects');
+      assert.equal((await order({ ids })).status, 500);
+      assert.equal(fs.readFileSync(ranksFile, 'utf8'), '{', 'do not overwrite unreadable ranks');
+      fs.writeFileSync(ranksFile, savedRanks);
+      storeApi.detachSessionFromProject(routed.id, 'chat_peer');
+      assert.equal((await order({ ids: chats, projectId: routed.id })).status, 400, 'stale drag cannot reattach');
+
       const badChat = await call('DELETE', `/api/projects/${routed.id}/sessions/chat_route?deleteChat=garbage`);
       assert.equal(badChat.status, 400, 'deleteChat=garbage is 400');
       assert.equal(storeApi.findProjectBySessionId('chat_route')?.id, routed.id, 'bad deleteChat changes nothing (still owned)');

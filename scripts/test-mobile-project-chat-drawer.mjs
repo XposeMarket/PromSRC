@@ -10,7 +10,7 @@ function extractFunction(file, name) {
   const start = src.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} not found in ${file}`);
   let depth = 0;
-  let i = src.indexOf('{', start);
+  let i = src.indexOf('{', src.indexOf(')', start));
   for (; i < src.length; i += 1) {
     if (src[i] === '{') depth += 1;
     else if (src[i] === '}') { depth -= 1; if (depth === 0) break; }
@@ -70,6 +70,33 @@ for (const ids of [['a','p1'],['p1'],[]]) {
   assert.ok(makeRows(['gw_a::p1'])(p).includes('[gw_a::p1]'));
 }
 assert.deepEqual(project.sessions, [{id:'p1'},{id:'p2'}]);
+const helpers = 'web-ui/src/mobile/mobile-drawer-projects.js';
+const payload = new Function(`${extractFunction(helpers, 'projectOrderPayload')}; return projectOrderPayload;`)();
+const apply = new Function(`${extractFunction(helpers, 'applyProjectOrder')}; return applyProjectOrder;`)();
+const parse = id => { const [gatewayId,targetId] = id.split('::'); return { gatewayId,targetId }; };
+const move = payload(['gw_b::p2','gw_b::p1'], remote.id, 'gw_b', parse);
+assert.deepEqual(move, { ids:['p2','p1'], projectId:project.id });
+assert.throws(() => payload(['gw_b::p1','gw_a::p1'], remote.id, 'gw_b', parse));
+const snapshot = [structuredClone(project), {id:'other'}];
+apply(snapshot, move);
+apply(snapshot, {ids:['other',project.id]});
+assert.deepEqual(snapshot.map(p => p.id), ['other',project.id]);
+assert.deepEqual(view(snapshot, page, 'gw_b')[1].sessions.slice(0,2).map(s => s.id), ['gw_b::p2','gw_b::p1']);
+
+// A compatibility mouse event during touch auto-scroll must not move or release the lift.
+const listeners = {}, positions = [], lift = { pointerDown:true, reordering:true, mouse:false };
+new Function('document', '_sessLift', '_moveDrawerSessionReorder', `let _sessLiftGlobalInstalled = false;
+  ${extractFunction('web-ui/src/mobile/mobile-shell.js', '_installSessLiftGlobalHandlers')}
+  _installSessLiftGlobalHandlers();`)({ addEventListener: (name, fn) => { listeners[name] = fn; } }, lift, y => positions.push(y));
+listeners.touchmove({ touches:[{ clientX:150, clientY:750 }] });
+listeners.pointermove({ pointerType:'mouse', clientX:150, clientY:480 });
+listeners.pointerup({ pointerType:'mouse' });
+assert.deepEqual(positions, [750]);
+assert.equal(lift.pointerDown, true);
+lift.mouse = true;
+listeners.pointermove({ pointerType:'mouse', clientX:150, clientY:500 });
+assert.deepEqual(positions, [750,500]);
+
 page.projectsResolved = new Set(['gw_a']);
 assert.equal(view([project], page, 'gw_a')[0].sessions.length,2,'authoritative detach wins');
 assert.deepEqual(view([], page, 'gw_a'), [], 'deleted project cannot be resurrected');
