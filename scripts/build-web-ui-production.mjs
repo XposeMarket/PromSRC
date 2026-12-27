@@ -403,6 +403,22 @@ function validateManifest() {
   return manifest;
 }
 
+// A module finds the styles and images next to it through import.meta.url. In a
+// bundle that is the address of a shared chunk, so those files were not found:
+// packaged apps showed the open-chat tabs without their stylesheet. Give each
+// module the address of its own source copy, which both servers have.
+const moduleAddresses = {
+  name: 'module-addresses',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]web-ui[\\/]src[\\/].*\.js$/ }, (args) => {
+      const source = fs.readFileSync(args.path, 'utf8');
+      if (!source.includes('import.meta.url')) return undefined;
+      const relative = toPosix(path.relative(path.join(WEB_UI_ROOT, 'src'), args.path));
+      const address = JSON.stringify(`${LOCAL ? '/src' : '/static'}/${relative}`);
+      return { contents: source.replaceAll('import.meta.url', `new URL(${address}, location.origin).href`), loader: 'js' };
+    });
+  },
+};
 // Shared by both builds.
 const common = {
   absWorkingDir: ROOT,
@@ -432,6 +448,7 @@ const JS_OUTPUT = {
   assetNames: 'media/[name]-[hash]',
   external: ['/assets/*', '/vendor/*'],
   format: 'esm',
+  plugins: [moduleAddresses],
   splitting: true,
   treeShaking: true,
 };

@@ -31,6 +31,7 @@ try {
   const { tryRawWebStaticFastPath } = await load('../src/gateway/core/server.ts');
   const { currentLocalWebUiDocument, getLocalWebUiRoot } = await load('../src/gateway/core/local-web-ui.ts');
   const requests = [];
+  const missing = [];
   let app;
   server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://fixture');
@@ -39,6 +40,7 @@ try {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(apiFixture(pathname)));
     } else if (!tryRawWebStaticFastPath(req, res, app)) {
+      missing.push(pathname);
       res.statusCode = 404;
       res.end();
     }
@@ -106,6 +108,7 @@ try {
   browser = await chromium.launch({ headless: true });
   const open = async () => {
     requests.length = 0;
+    missing.length = 0;
     const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const errors = [];
@@ -118,9 +121,13 @@ try {
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(500);
     const globals = await page.evaluate(() => Object.keys(window).filter((key) => typeof window[key] === 'function').sort());
+    const styles = await page.evaluate(() => [...document.querySelectorAll('.app, #prom-multi-chat-tabs, #sidebar, #right-panel, .chat-input-area')].map((node) => {
+      const style = getComputedStyle(node);
+      return [node.id || node.className, style.display, style.color, style.backgroundColor, style.padding, node.offsetWidth, node.offsetHeight].join(' ');
+    }));
     const publicBuild = await page.evaluate(() => window.PROMETHEUS_PUBLIC_BUILD === true);
     await context.close();
-    return { globals, errors, publicBuild, files: new Set(requests.filter((name) => /\.(js|css)$/.test(name))) };
+    return { globals, errors, publicBuild, missing: missing.filter((name) => name !== '/ws'), styles, files: new Set(requests.filter((name) => /\.(js|css)$/.test(name))) };
   };
   const plain = await open();
   assert.ok([...plain.files].some((name) => name === '/src/desktop-entry.js'));
@@ -129,8 +136,11 @@ try {
   assert.ok(!bundled.files.has('/src/desktop-entry.js') && [...bundled.files].some((name) => name.startsWith('/build/entries/desktop-')));
   assert.ok(bundled.files.size < plain.files.size / 2, `${plain.files.size} files plain, ${bundled.files.size} bundled`);
   assert.deepEqual(bundled.errors, plain.errors);
-  const missing = (from, list) => from.filter((name) => !list.includes(name));
-  assert.deepEqual([missing(plain.globals, bundled.globals), missing(bundled.globals, plain.globals)], [[], []], 'both publish the same functions');
+  const without = (from, list) => from.filter((name) => !list.includes(name));
+  assert.deepEqual([without(plain.globals, bundled.globals), without(bundled.globals, plain.globals)], [[], []], 'both publish the same functions');
+  assert.deepEqual([plain.missing, bundled.missing], [[], []], 'styles and images that modules load by address');
+  assert.ok(plain.styles.length >= 4);
+  assert.deepEqual(bundled.styles, plain.styles, 'both look the same');
   assert.equal(bundled.publicBuild, false, 'a source checkout keeps its developer features');
   console.log(`local web UI: ${plain.files.size} files plain, ${bundled.files.size} bundled, ${plain.globals.length} equal globals; edits, removals, open windows, phones and packaged apps passed`);
 } finally {
