@@ -1132,13 +1132,13 @@ export async function executeWebSearch(args: {
   fetch_max_chars?: number;
   provider_timeout_ms?: number;
   queries?: string[];
-}): Promise<ToolResult> {
+}, deadlineAt?: number): Promise<ToolResult> {
   const extraQueries = normalizeSearchQueries(args.queries).filter((q) => q !== String(args.query || '').trim());
   if (extraQueries.length) return executeWebSearchQueries({ ...args, queries: undefined }, extraQueries);
   if (!args.query?.trim()) return { success: false, error: 'query is required' };
   let limit = Math.min(args.max_results ?? 5, 10);
   if (isPriceQuery(args.query)) limit = Math.max(limit, 5);
-  const providerTimeoutMs = resolveSearchProviderTimeoutMs(args.provider_timeout_ms);
+  let providerTimeoutMs = resolveSearchProviderTimeoutMs(args.provider_timeout_ms);
 
   const cfg = getSearchConfig();
   const providerRaw = String(args.provider || '').trim().toLowerCase();
@@ -1254,8 +1254,21 @@ export async function executeWebSearch(args: {
     attempted: [],
   };
 
+  // Shopping shares one deadline across the serial fallback chain. Reserve a
+  // fair share for each configured engine, reclaiming time after fast failures.
+  const ready: Record<string, unknown> = {
+    brave: cfg.braveKey, tinyfish: cfg.tinyfishKey, tavily: cfg.tavilyKey, google: cfg.googleKey && cfg.googleCx,
+  };
+  let remaining = providerOrder.filter(id => !(id in ready) || ready[id]).length;
+  const perProviderLimit = providerTimeoutMs;
   let lastErr = null;
   for (const provider of providerOrder) {
+    if (deadlineAt !== undefined) {
+      const left = deadlineAt - Date.now();
+      if (left <= 0) break;
+      providerTimeoutMs = Math.min(perProviderLimit, Math.max(1, Math.floor(left / Math.max(1, remaining))));
+      if (!(provider in ready) || ready[provider]) remaining--;
+    }
     const extraProvider = getExtraSearchProvider(provider);
     if (extraProvider) {
       const cred = cfg.extra?.[extraProvider.field];
@@ -1418,8 +1431,8 @@ export async function executeWebSearch(args: {
   }
 
   if (!useMultiEngine) {
-    const attempted = diagnostics.attempted[diagnostics.attempted.length - 1];
-    const selectedProvider = providerOverride || cfg.preferred;
+    const attempted = diagnostics.attempted.find(a => a.status === 'failed') || diagnostics.attempted[0];
+    const selectedProvider = attempted?.provider || providerOverride || cfg.preferred;
     return {
       success: false,
       error: `${selectedProvider} search failed${attempted?.reason ? ` (${attempted.reason})` : ''}.`,
@@ -3610,7 +3623,7 @@ export async function executeShoppingSearchProducts(args: {
   // seconds, never leave the chat "waiting for shopping search" for minutes.
   const deadlineAt = Date.now() + SHOPPING_SEARCH_BUDGET_MS;
   const search = await raceDeadline(
-    executeWebSearch({ query: searchQuery, max_results: Math.min(10, Math.max(5, maxResults)), provider }),
+    executeWebSearch({ query: searchQuery, max_results: Math.min(10, Math.max(5, maxResults)), provider }, deadlineAt - 4000),
     Math.max(1000, deadlineAt - Date.now() - 4000),
     { success: false, error: `Product search timed out after ${Math.round((SHOPPING_SEARCH_BUDGET_MS - 4000) / 1000)}s waiting for the search provider.` } as ToolResult,
   );
