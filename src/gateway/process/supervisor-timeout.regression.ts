@@ -31,6 +31,35 @@ child.unref();
     assert.ok(Date.now() - started < 5_500,
       'a timed-out shell must settle even when a detached child holds its output pipes open');
     assert.equal(supervisor.get(run.runId)?.state, 'exited');
+    // The launcher exits at once; the server it left behind keeps the pipes open and keeps printing later.
+    const serverScript = path.join(root, 'server.cjs');
+    const launcherScript = path.join(root, 'launcher.cjs');
+    const survived = path.join(root, 'survived.txt');
+    fs.writeFileSync(serverScript, `setTimeout(() => process.stdout.write('late line\\n'), 700);
+setTimeout(() => process.stdout.write('after settle\\n'), 5000);
+setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, 'ok'), 5500);
+`);
+    fs.writeFileSync(launcherScript, fs.readFileSync(parentScript, 'utf8')
+      .replace(JSON.stringify(childScript), JSON.stringify(serverScript)) + "console.log('server healthy');\n");
+    const launch = { command: `node "${launcherScript}"`, cwd: root, timeoutMs: 20_000 };
+    const launchedAt = Date.now();
+    const launched = await supervisor.spawn({ ...launch, mode: 'foreground' });
+    const launchExit = await launched.wait();
+    assert.equal(launchExit.reason, 'exit', 'a command that exited is finished, not timed out');
+    assert.equal(launchExit.exitCode, 0);
+    assert.equal(launchExit.timedOut, false);
+    assert.match(launchExit.stdout, /server healthy[\s\S]*late line/, 'output just after exit is still captured');
+    assert.ok(Date.now() - launchedAt < 5_000, 'it settles without waiting for the server');
+    while (!fs.existsSync(survived) && Date.now() - launchedAt < 15_000) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(fs.existsSync(survived), 'the server outlives the run: printing afterwards does not break its pipe');
+    assert.doesNotMatch(String(supervisor.get(launched.runId)?.outputPreview), /after settle/, 'a finished run stays unchanged');
+
+    fs.rmSync(survived);
+    const supervised = await supervisor.spawn({ ...launch, mode: 'background' });
+    const supervisedExit = await supervised.wait();
+    assert.match(supervisedExit.stdout, /after settle/, 'a supervised run still follows the server until it ends');
+    assert.equal(supervisedExit.reason, 'exit');
+
     const outputScript = path.join(root, 'output.cjs');
     fs.writeFileSync(outputScript, 'process.stdout.write("first\\n"); setTimeout(() => process.stderr.write("second\\n"), 80);\n');
     const liveOutput: string[] = [];
