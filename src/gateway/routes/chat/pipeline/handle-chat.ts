@@ -2628,7 +2628,7 @@ export async function handleChatUntraced(
   // (src/runtime/role-instructions.ts), linted against each role's tool surface.
   const executionModeSystemBlock = buildExecutionModeRules(executionMode);
   const responseStyleInstruction = buildResponseStyleRule(executionMode);
-  const visualPresentationInstruction = selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText: String([...history].reverse().find((entry) => entry?.role === 'assistant')?.content || '') });
+  const recentAssistantText = String([...history].reverse().find((entry) => entry?.role === 'assistant')?.content || '');
 const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-chat tool category and editor surface, not a separate assistant runtime. Use media_generate(action:"image"|"video") (media_generation category) for one-shot image or MP4 generation; generate_image/generate_video are compatibility aliases. Use the creative wrapper tools (creative_project, creative_scene, creative_image_ops, creative_video_ops, creative_hyperframes_ops, creative_quality_ops) directly for editable canvas, image, video, timeline, animation, HTML Motion, HyperFrames, Remotion, captioned clip, promo video, motion export, or multi-clip workspace work. switch_creative_mode only selects or clears editor workspace state; it must not change the assistant persona, prompt contract, history, or non-creative tool availability. Normal tools such as desktop_*, browser_*, run_command, scheduling, proposals, memory, connectors, and Codex/source tools remain valid while a Creative workspace is open. Creative work must be visual-first: after meaningful edits, call creative_project(action:"get_state") or creative_video_ops(action:"render_snapshot") before deciding the next edit. These tools render actual canvas screenshots/frames and inject them into vision context like browser/desktop screenshots. For video workspace work, prefer HTML Motion / HyperFrames / Remotion / Pretext sources and use creative_hyperframes_ops with action list_templates, apply_template, create_clip, read_clip, patch_clip, list_blocks or apply_component, and Pretext text-fit tools when they fit. Before presenting or exporting creative work, run direct visual self-review with creative_video_ops(action:"render_snapshot"); for video, use sampleTimesMs or frame batches when playback inspection matters.';
   const hyperframesAgentRoutingInstruction = 'HyperFrames agent policy: when the user asks to create, compose, import, edit, lint, QA, materialize, or export HyperFrames video, prefer real HyperFrames sources over recreated lookalikes. Prefer first-class hyperframes_* and creative_* tools when they can create source-backed catalog clips correctly; public desktop builds bundle the HyperFrames packages but do not rely on a user-installed global Node/npm/npx. If first-class tools fail or lack catalog access, use the packaged Prometheus runtime path surfaced by tool output or settings/runtime diagnostics before falling back to ambient commands, and report exact CLI/runtime errors. Do not substitute hand-authored catalog labels, CSS mockups, or recreated components after the user asked for HyperFrames catalog/registry output. Start with hyperframes_browse_catalog or bundled catalog discovery, customize with HyperFrames/source-backed edits, then run lint/inspect/QA/export only after visual review. Use creative_list_hyperframes_components, creative_sync_hyperframes_catalog, and creative_apply_hyperframes_component only for low-level compatibility or migration work.';
   const creativeDebuggingInstruction = 'Creative debugging tools: when working in video mode, use video_render_frame, video_render_contact_sheet, video_analyze_frame, video_analyze_timeline, video_check_keyframes, video_check_caption_timing, video_check_audio_sync, video_extract_clip_frames, and video_analyze_imported_video when those names fit the job. Use creative_element_inventory for a complete layer/timeline inventory with text, timing, animation, visibility, provenance, and validation details. Use creative_frame_trace to see which elements are actually active at exact timestamps, with resolved opacity/transform/z-order/source information. Use creative_frame_diff to compare two timestamps and detect what changed, appeared, disappeared, or stayed static. Use creative_history_status, creative_undo, and creative_redo to recover from destructive resets, bad template applications, failed batch edits, or visual regressions; after undo/redo, render or inspect the scene before continuing. For image mode, use image_get_element_at_point, image_get_overlaps, image_get_bounds_summary, image_check_text_overflow, image_check_contrast, and image_detect_empty_regions when diagnosing composition/layout issues. Use creative_export_trace before or after export when you need certainty about the scene hash, render/export job, saved scene, active export, or whether stale/cached output was used. Before risky rebuilds or large experiments, call creative_checkpoint with action "save"; restore a checkpoint if the design gets worse. If a scene is contaminated by duplicated ids, offscreen debris, stale template residue, editor artifacts, hidden layers, or ghost content, call creative_purge_scene first. Only call creative_reset_scene with force=true after a checkpoint/export or when the user explicitly asked for a fresh blank scene. Do not keep patching a corrupted video timeline when purge plus inventory/trace gives a cleaner path.';
@@ -2652,9 +2652,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
     '- Do not ask the manager to manually broadcast ordinary reply_to_team messages. Use internal_watch only for explicit background task ids returned by team tools, not for the reply_to_team broadcast path.',
   ].join('\n');
 
-  const buildBaseSystemPrompt = (): string => {
-    const smallContextPrompt = Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0) > 0
-      && Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0) <= 16_384;
+  const buildBaseSystemPrompt = (smallContextPrompt: boolean, stablePresentation: string): string => {
     if (isBrainThoughtRuntime) {
       return [
         'You are Thought, an internal supervisory cognition process inside Prometheus.',
@@ -2716,7 +2714,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       // Viz Kit and creative guidance (~9k chars). It cannot fit next to the
       // tool surface in an 8k window, and those models do not drive the
       // interactive renderers anyway. Behavioral rules above are kept.
-      smallContextPrompt ? 'Answer in plain text or markdown. Use tools to act; keep replies short.' : visualPresentationInstruction,
+      stablePresentation,
       teamRoutingBlock,
       smallContextPrompt ? '' : creativeBlock,
       `${responseStyleInstruction} Keep internal reasoning private. Be transparent about actions and results, and greet naturally without tools.`,
@@ -2725,6 +2723,8 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
     ].filter(Boolean);
     return baseParts.join('\n');
   };
+  // Turn-local memo: visual intent only affects the tail and is fixed for this turn.
+  // The key already covers changes to the model and context window.
   let cachedFullSystemPromptKey = '';
   let cachedFullSystemPrompt = '';
   const buildSystemPrompt = (mode: 'full' | 'switch_model'): string => {
@@ -2749,13 +2749,18 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       return value;
     };
     if (mode === 'full' && cachedFullSystemPromptKey === cacheKey) return markSystemPromptBuilt(cachedFullSystemPrompt, true);
-    const baseSystemPrompt = buildBaseSystemPrompt();
+    const windowTokens = Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0);
+    const smallContext = windowTokens > 0 && windowTokens <= 16_384;
+    const presentation = isBootStartupTurn || isBrainThoughtRuntime
+      ? { stable: '', volatile: '' }
+      : selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText, smallContext });
+    const baseSystemPrompt = buildBaseSystemPrompt(smallContext, presentation.stable);
     const modelSystemBlock = (isBootStartupTurn || isBrainThoughtRuntime) ? '' : currentModelSystemBlock;
     if (mode === 'switch_model') {
       return markSystemPromptBuilt(assembleCacheAwareSystemPrompt({
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: switchModelPersonalityCtx || '',
-        volatileParts: [`Current date: ${dateStr}, ${timeStr}.`, resourceContextBlock],
+        volatileParts: [`Current date: ${dateStr}, ${timeStr}.`, presentation.volatile, resourceContextBlock],
       }), false);
     }
     if (isBrainThoughtRuntime) {
@@ -2788,6 +2793,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
           codingContextPacketDecision.block,
         ],
         volatileAfterPersonality: [
+          presentation.volatile,
           resourceContextBlock,
           callerContext,
           browserStateCtx,
@@ -2810,6 +2816,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
         codingContextPacketDecision.block,
       ],
       volatileAfterPersonality: [
+        presentation.volatile,
         callerContext,
         browserStateCtx,
         resourceContextBlock,
