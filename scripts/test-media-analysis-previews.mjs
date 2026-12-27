@@ -73,7 +73,9 @@ assert.equal(previews('analyze_video', { data: { visual_inputs: frames } }).leng
 assert.equal(previews('analyze_video', { data: { contact_sheets: [{ path: 'sheet.png' }], sample_frames: ['frame.png'] } })[0].artifactKind, 'contact_sheet');
 assert.equal(previews('analyze_video', { data: { sample_frames: ['a.png', { path: 'b.png' }, 'a.png', null] } }).length, 2);
 
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-analysis-preview-'));
+// Evidence manifests require physical paths, including on macOS (/var -> /private/var).
+const fixturePrefix = path.join(fs.realpathSync(os.tmpdir()), 'prom-analysis-preview-');
+const directory = fs.mkdtempSync(fixturePrefix);
 try {
   const file = path.join(directory, 'latest.png');
   fs.writeFileSync(file, 'first screenshot');
@@ -218,6 +220,8 @@ try {
   assert.equal(fallback.success, true, fallback.error);
   assert.equal(fallback.data.visual_inputs.length, 12);
   assert.notEqual(fallback.data.output_dir, videoResult.data.output_dir);
+  assert.ok(videoResult.data.analysis_manifest, videoResult.data.analysis_manifest_error);
+  assert.ok(fallback.data.analysis_manifest, fallback.data.analysis_manifest_error);
   assert.equal(fs.existsSync(path.join(directory, videoResult.data.analysis_manifest)), true);
   assert.equal(fs.existsSync(path.join(directory, fallback.data.analysis_manifest)), true);
   const manifest = JSON.parse(readPageSource(path.join(directory, fallback.data.analysis_manifest)));
@@ -272,7 +276,7 @@ try {
   assert.equal(skippedCapture.success, true, skippedCapture.error);
   assert.equal(skippedCapture.data.reference_capture.status, 'skipped');
 } finally {
-  assert.ok(directory.startsWith(path.join(os.tmpdir(), 'prom-analysis-preview-')));
+  assert.ok(directory.startsWith(fixturePrefix));
   fs.rmSync(directory, { recursive: true, force: true });
 }
 
