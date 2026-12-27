@@ -23,7 +23,7 @@
  * The caller is responsible for detecting DM chats (msg.chat.type === 'private').
  */
 
-import { telegramHtmlToPlain } from './telegram-format';
+import { reopenCodeFence, telegramHtmlToPlain } from './telegram-format';
 
 const TELEGRAM_HARD_MAX_CHARS = 4096;
 const DEFAULT_MAX_CHARS = 4000;
@@ -99,7 +99,9 @@ export interface TelegramStreamingMessage {
   abort: () => void;
   /** Number of distinct message bubbles created so far (1 = single bubble). */
   bubbleCount: () => number;
-  /** True if any text has been committed to Telegram. */
+  /** Raw text that no confirmed message contains, for the caller to send another way. */
+  undeliveredText: () => string;
+  /** True once a real message, not just a draft preview, reached Telegram. */
   hasCommitted: () => boolean;
   /** Snapshot of the last text actually delivered (across all bubbles). */
   lastDeliveredText: () => string;
@@ -141,6 +143,7 @@ export function createTelegramStreamingMessage(
   let accumulatedText = '';
   let pendingChanged = false; // true when accumulatedText differs from the last commit
   let lastDeliveredText = '';
+  let confirmedChars = 0; // raw characters in real messages; draft previews do not count
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastCommittedAt = 0;
   let inFlight: Promise<void> | undefined;
@@ -188,7 +191,7 @@ export function createTelegramStreamingMessage(
     if (draftActive && !stopped) {
       const snapshot = accumulatedText;
       // A preview holds one message, so a long reply shows its newest part.
-      const rendered = render(snapshot.slice(-maxChars));
+      const rendered = render(reopenCodeFence(snapshot.slice(0, -maxChars)) + snapshot.slice(-maxChars));
       const text = rendered.text.trimEnd();
       if (!text) {
         pendingChanged = false;
@@ -238,10 +241,11 @@ export function createTelegramStreamingMessage(
     const slice = snapshot.slice(bubble.offset);
     const overflows = slice.length > maxChars;
     const part = overflows ? (options.splitText?.(slice) || slice.slice(0, maxChars)) : slice;
-    const rendered = render(part);
+    const rendered = render(reopenCodeFence(snapshot.slice(0, bubble.offset)) + part);
     const text = rendered.text.trimEnd();
     const landed = async (delivered: string): Promise<void> => {
       lastDeliveredText = snapshot.slice(0, bubble.offset) + delivered;
+      confirmedChars = bubble.offset + part.length;
       lastCommittedAt = Date.now();
       pendingChanged = overflows || accumulatedText !== snapshot;
       if (!overflows) return;
@@ -258,8 +262,7 @@ export function createTelegramStreamingMessage(
       }
     };
     if (!text) {
-      if (overflows) await landed('');
-      else pendingChanged = false;
+      await landed(''); // nothing visible in this part
       return;
     }
 
@@ -489,7 +492,11 @@ export function createTelegramStreamingMessage(
     end,
     abort,
     bubbleCount: () => bubbles.length,
-    hasCommitted: () => bubbles.some(b => b.messageId !== undefined) || draftLastSentText !== '',
+    hasCommitted: () => hasRealMessage(),
+    undeliveredText: () => {
+      const rest = accumulatedText.slice(confirmedChars);
+      return rest.trim() ? reopenCodeFence(accumulatedText.slice(0, confirmedChars)) + rest : '';
+    },
     lastDeliveredText: () => lastDeliveredText,
   };
 }

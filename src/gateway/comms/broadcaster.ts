@@ -1174,7 +1174,8 @@ export async function sendTelegramNotification(text: string): Promise<void> {
   await _telegramChannel?.sendToAllowed(content);
 }
 
-export function sendTeamNotificationToChannels(text: string, teamId?: string): void {
+/** Team events are previews of work in progress, so they stay text only. `finished` replies also upload embeds. */
+export function sendTeamNotificationToChannels(text: string, teamId?: string, finished = false): void {
   const content = String(text || '').trim();
   if (!content) return;
   const targets = teamId ? getTeamNotificationTargets(teamId, 'telegram') : [];
@@ -1182,11 +1183,13 @@ export function sendTeamNotificationToChannels(text: string, teamId?: string): v
     for (const t of targets) {
       const chatId = Number(String(t.peerId || '').trim());
       if (Number.isFinite(chatId) && chatId > 0) {
-        _telegramChannel?.sendRichMessage(chatId, content).catch(() => {});
+        _telegramChannel?.sendMessage(chatId, content).catch(() => {});
       }
     }
-  } else {
+  } else if (finished) {
     _telegramChannel?.sendToAllowed(content).catch(() => {});
+  } else {
+    _telegramChannel?.sendTextWithReceipt(null, content).catch(() => {});
   }
   sendDiscordNotification(content).catch(() => {});
   sendWhatsAppNotification(content).catch(() => {});

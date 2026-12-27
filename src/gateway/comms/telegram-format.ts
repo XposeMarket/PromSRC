@@ -11,8 +11,9 @@ const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm']);
 const MAX_EMBEDS = 10;
 
 // Code first: nothing inside it is Markdown. An unclosed fence or <pre> runs to the end.
-const CODE_SOURCE = '```(?:[\\w+#.-]*[ \\t]*\\n)?([\\s\\S]*?)(?:```|$)|(<pre\\b[^>]*>[\\s\\S]*?(?:</pre>|$))|(<code\\b[^>]*>[\\s\\S]*?</code>)|`([^`\\n]+)`';
-const EMBED_SOURCE = '!\\[([^\\]\\n]*)\\]\\(<?([^)>\\n]+?)>?\\)';
+const BLOCK_CODE_SOURCE = '```(?:[\\w+#.-]*[ \\t]*\\n)?([\\s\\S]*?)(?:```|$)|(<pre\\b[^>]*>[\\s\\S]*?(?:</pre>|$))';
+const CODE_SOURCE = BLOCK_CODE_SOURCE + '|(<code\\b[^>]*>[\\s\\S]*?</code>)|`([^`\\n]+)`';
+const EMBED_SOURCE = '!\\[([^\\[\\]\\n]{0,500})\\]\\(<?([^)>\\n]{1,1000}?)>?\\)';
 const TAG_RE = /<(\/?)(b|strong|i|em|u|ins|s|strike|del|blockquote|a)((?:\s+(?:href="[^"<>]*"|expandable))?)\s*>/gi;
 
 export interface TelegramEmbed {
@@ -37,8 +38,8 @@ export function telegramHtmlToPlain(html: string): string {
 }
 
 /** Run `fn` on everything outside code. */
-function outsideCode(source: string, fn: (text: string) => string): string {
-  const re = new RegExp(CODE_SOURCE, 'g');
+function outsideCode(source: string, fn: (text: string) => string, code = CODE_SOURCE): string {
+  const re = new RegExp(code, 'g');
   let out = '';
   let last = 0;
   for (const match of source.matchAll(re)) {
@@ -59,7 +60,7 @@ function flattenTables(text: string): string {
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const divider = lines[i + 1] || '';
-    if (!lines[i].includes('|') || !divider.includes('|') || !/^\s*\|?(?:\s*:?-+:?\s*\|?)+\s*$/.test(divider)) {
+    if (!lines[i].includes('|') || !divider.includes('|') || !tableCells(divider).every((cell) => /^:?-+:?$/.test(cell))) {
       out.push(lines[i]);
       continue;
     }
@@ -81,7 +82,14 @@ function prepareSource(raw: string): string {
   const source = String(raw || '')
     .replace(/\r\n/g, '\n')
     .replace(/^```followups[^\n]*\n[\s\S]*?(?:^```[ \t]*$|(?![\s\S]))/gm, '');
-  return outsideCode(source, (text) => flattenTables(text.replace(/^[ \t]*\{\{card:[^}\n]*\}\}[ \t]*\n?/gm, ''))).trim();
+  return outsideCode(source, (text) => {
+    // Hide inline code so a table row stays one row, even with a | inside the code.
+    const code: string[] = [];
+    const hidden = text
+      .replace(/<code\b[^>\n]*>[^\n]*?<\/code>|`[^`\n]+`/g, (match) => `\uE002${code.push(match) - 1}\uE003`)
+      .replace(/^[ \t]*\{\{card:[^}\n]*\}\}[ \t]*\n?/gm, '');
+    return flattenTables(hidden).replace(/\uE002(\d+)\uE003/g, (_m, index) => code[Number(index)] ?? '');
+  }, BLOCK_CODE_SOURCE).trim();
 }
 
 export function formatTelegramAiTextFromMarkdown(raw: string): string {
@@ -95,7 +103,7 @@ export function formatTelegramAiTextFromMarkdown(raw: string): string {
     if (pre) return keep(/<\/pre>$/i.test(pre) ? pre : `<pre>${escapeTelegramHtml(telegramHtmlToPlain(pre))}</pre>`);
     if (code) return keep(code);
     if (inline !== undefined) return keep(`<code>${escapeTelegramHtml(inline)}</code>`);
-    const body = String(fence || '').replace(/\s+$/, '');
+    const body = String(fence || '').replace(/^\n+/, '').trimEnd();
     return all && body.trim() ? keep(`<pre>${escapeTelegramHtml(body)}</pre>`) : '';
   });
 
@@ -107,7 +115,7 @@ export function formatTelegramAiTextFromMarkdown(raw: string): string {
     const label = alt.trim() || path.basename(target);
     return /^https?:/i.test(target) ? `${icon} [${label}](${target})` : `${icon} ${label}`;
   });
-  text = text.replace(/\[([^\]\n]+)\]\(<?([^()\s>]*(?:\([^()\s]*\)[^()\s>]*)*)>?(?:\s+"[^"\n]*")?\)/g, (_m, label, url) => (
+  text = text.replace(/\[([^[\]\n]{1,500})\]\(<?([^()\s>]*(?:\([^()\s]*\)[^()\s>]*)*)>?(?:\s+"[^"\n]*")?\)/g, (_m, label, url) => (
     /^(?:https?|tg|mailto):/i.test(url) ? `${keep(`<a href="${escapeTelegramHtml(url)}">`)}${label}${keep('</a>')}` : label
   ));
 
@@ -150,15 +158,20 @@ export function formatTelegramAiTextFromMarkdown(raw: string): string {
   return `${text}${closers}`.replace(/\uE000(\d+)\uE001/g, (_m, index) => kept[Number(index)] ?? '').trim();
 }
 
+/** What to put before text cut out of a reply after `before`, so an open code block stays code. */
+export function reopenCodeFence(before: string): string {
+  return (before.match(/```/g) || []).length % 2 ? '```\n' : '';
+}
+
 /** Split the Markdown source (never the HTML), then render each part on its own. */
 export function renderTelegramChunks(raw: string, split: (text: string) => string[]): string[] {
   const source = prepareSource(raw);
   if (!source) return [];
-  let inFence = false;
+  let before = '';
   return split(source).map((chunk) => {
-    const wasOpen = inFence;
-    if ((chunk.match(/```/g) || []).length % 2) inFence = !inFence;
-    return formatTelegramAiTextFromMarkdown(wasOpen ? `\`\`\`\n${chunk}` : chunk);
+    const html = formatTelegramAiTextFromMarkdown(reopenCodeFence(before) + chunk);
+    before += chunk;
+    return html;
   }).filter(Boolean);
 }
 

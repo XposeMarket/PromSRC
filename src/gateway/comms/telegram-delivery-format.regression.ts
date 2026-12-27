@@ -33,12 +33,16 @@ async function main(): Promise<void> {
       ['> one\n> **two**\nafter', '<blockquote>one\n<b>two</b></blockquote>\nafter'],
       ['- [x] done\n- [ ] next', '☑ done\n☐ next'],
       ['| Team | Pts |\n|---|---|\n| Reds | 4 |', '• <b>Reds</b> · Pts: 4'],
+      ['| Item | Cost | Note |\n|:--|--:|:-:|\n| `a|b` | 5 | `x` |\n| c | `6` | |', '• <b><code>a|b</code></b> · Cost: 5 · Note: <code>x</code>\n• <b>c</b> · Cost: <code>6</code>'],
       ['Hi\n{{card:abc}}\n```followups\n["a"]\n```', 'Hi'],
       ['Could not run: a &amp; b', 'Could not run: a &amp; b'],
       ['<b>open **x**', '<b>open <b>x</b></b>'],
       ['![Clip](gone.mp4)', '🎬 Clip'],
     ];
     for (const [input, expected] of cases) assert.equal(format(input), expected, input);
+    const started = Date.now();
+    for (const text of ['a|b\n|' + '-'.repeat(4000) + 'x', '['.repeat(4000), '!['.repeat(2000), '<b>'.repeat(1300), '`'.repeat(4001), '**'.repeat(2000)]) format(text);
+    assert.ok(Date.now() - started < 1500, 'malformed input stays fast');
     assert.equal(format(format('**a** & `b<c`')), format('**a** & `b<c`'), 'formatting twice changes nothing');
 
     // A code block cut by the message limit stays code in both messages.
@@ -72,17 +76,18 @@ async function main(): Promise<void> {
     assert.equal(planTelegramVideo(4 * 3600, 49_000_000), null);
 
     // The whole route, with only the network replaced.
-    const uploads: Array<{ method: string; form: FormData }> = [];
+    const uploads: Array<{ url: string; method: string; form: FormData }> = [];
     let reject: (method: string, form: FormData) => string = () => '';
     globalThis.fetch = (async (url: any, init: any) => {
       const method = String(url).split('/').pop()!;
-      uploads.push({ method, form: init.body });
+      uploads.push({ url: String(url), method, form: init.body });
       const description = reject(method, init.body);
       return { json: async () => (description ? { ok: false, description } : { ok: true, result: {} }) };
     }) as any;
     const bot = Object.create(TelegramChannel.prototype);
     bot.config = { enabled: true, botToken: 'fixture', allowedUserIds: [10] };
     bot.workspaceRoot = root;
+    bot.filePresented = new Set();
     const messages: any[] = [];
     bot.apiCall = async (_method: string, body: any) => { messages.push(body); };
 
@@ -107,6 +112,12 @@ async function main(): Promise<void> {
     assert.equal(messages.splice(0).length, 1);
     assert.equal(uploads.splice(0)[0].form.get('caption'), null);
 
+    bot.apiCall = async () => { throw new Error('refused'); };
+    const lostCaption = await send({ attachmentPath: clip, text: 'word '.repeat(400) });
+    assert.match(lostCaption.errors.join(), /only 0\/1 parts of its text/);
+    assert.equal(uploads.splice(0).length, 1, 'the file is still sent once');
+    bot.apiCall = async (_method: string, body: any) => { messages.push(body); };
+
     // Rejections: bad HTML retries plain, a refused video retries as a file, a real failure is reported.
     reject = (_method, form) => (form.get('parse_mode') ? "Bad Request: can't parse entities" : '');
     assert.equal((await send({ attachmentPath: clip })).ok, true);
@@ -118,7 +129,7 @@ async function main(): Promise<void> {
     assert.match((await send({ attachmentPath: clip })).errors.join(), /refused/);
     const failedEmbed = await send({ text: 'Text\n\n![Clip](clip.mp4)' });
     assert.match(failedEmbed.errors.join(), /partial delivery \(1\/2 parts confirmed: clip\.mp4: .*refused/);
-    assert.match(messages.at(-1).text, /could not be sent here/);
+    assert.match(messages.at(-1).text, /not fully delivered here/);
     messages.length = 0;
     uploads.length = 0;
     reject = () => '';
@@ -127,6 +138,34 @@ async function main(): Promise<void> {
     await bot.sendMessage(10, '![Clip](clip.mp4)');
     assert.equal(messages.splice(0)[0].text, '🎬 Clip');
     assert.equal(uploads.length, 0);
+
+    // Team events are previews of work in progress, so they never upload either.
+    const { broadcastTeamEvent, setTelegramChannelForBroadcaster } = require('./broadcaster') as typeof import('./broadcaster');
+    setTelegramChannelForBroadcaster(bot);
+    broadcastTeamEvent({ type: 'team_dispatch', teamId: 't', agentId: 'a', task: '![Clip](clip.mp4)' });
+    broadcastTeamEvent({ type: 'team_main_agent_message', teamId: 't', messageType: 'status', message: '![Clip](clip.mp4)' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    setTelegramChannelForBroadcaster(null);
+    assert.equal(messages.splice(0).length, 2);
+    assert.equal(uploads.length, 0);
+
+    // A file the reply embeds is not presented a second time in the same turn.
+    bot.filePresented.clear();
+    await bot.sendRichMessage(10, '![Shot](shot%20one.png)');
+    await bot.sendFilePresentation(10, 'shot one.png', 'created');
+    assert.deepEqual(uploads.splice(0).map((u) => u.method), ['sendPhoto']);
+
+    // Persona bots upload through their own token and topic.
+    const { TelegramPersonaBotManager } = await import('./telegram-persona-bots');
+    const persona = Object.create(TelegramPersonaBotManager.prototype);
+    const personaTexts: string[] = [];
+    persona.apiCall = async (_token: string, _method: string, body: any) => { personaTexts.push(body.text); };
+    const { getConfig } = await import('../../config/config');
+    const personaClip = path.join(getConfig().getWorkspacePath(), 'clip.mp4');
+    if (!fs.existsSync(personaClip)) fs.copyFileSync(clip, personaClip);
+    await persona.sendReply({ token: 'persona' }, 5, '**Done**\n\n![Episode](clip.mp4)', 7);
+    assert.deepEqual(personaTexts, ['<b>Done</b>']);
+    assert.deepEqual(uploads.splice(0).map((u) => [u.url.includes('/botpersona/'), u.method, u.form.get('message_thread_id')]), [[true, 'sendVideo', '7']]);
 
     // A long streamed reply arrives whole, in both transports.
     const long = Array.from({ length: 400 }, (_, i) => `- **Item ${i}:** value <${i}>`).join('\n');
@@ -156,6 +195,41 @@ async function main(): Promise<void> {
       await stream.end();
       assert.equal([...bubbles.values()].join('\n').replace(/\n+/g, '\n'), format(long));
       assert.equal(drafts > 0, useDraftStreaming);
+    }
+    // A code block cut between streamed messages stays code, and the text after it stays text.
+    // A failed final send is reported as undelivered, never hidden by a draft or an earlier message.
+    const code = '```\n' + Array.from({ length: 300 }, (_, i) => `**literal ${i}**`).join('\n') + '\n```\n**done**';
+    for (const useDraftStreaming of [false, true]) {
+      for (const failFrom of [99, 1, 2]) {
+        const sent: string[] = [];
+        let attempts = 0;
+        const stream = createTelegramStreamingMessage({
+          chatId: 1,
+          useDraftStreaming,
+          draftId: 1,
+          renderText: (text) => ({ text: format(text), parseMode: 'HTML' }),
+          splitText: (text) => bot.splitMessage(text, 4000)[0],
+          apiCall: async (method, body: any) => {
+            if (method === 'sendMessageDraft') return true;
+            attempts++;
+            if (sent.length + 1 >= failFrom) throw new Error('network down');
+            sent.push(body.text);
+            return { message_id: sent.length };
+          },
+        });
+        if (useDraftStreaming) {
+          stream.update(code.slice(0, 500));
+          await stream.flush();
+        }
+        stream.update(code);
+        await stream.end();
+        assert.equal(stream.hasCommitted(), sent.length > 0);
+        assert.ok(attempts < 8, 'retries are bounded');
+        const all = [...sent, ...renderTelegramChunks(stream.undeliveredText(), (s) => bot.splitMessage(s, 4000))];
+        assert.equal(stream.undeliveredText() === '', failFrom === 99);
+        assert.ok(all.every((text) => text.startsWith('<pre>')) && all.at(-1)!.endsWith('</pre>\n<b>done</b>'));
+        assert.equal(all.map(telegramHtmlToPlain).join('\n'), code.replace(/```\n?/g, '').replace('**done**', 'done'));
+      }
     }
     console.log('telegram delivery format regression passed');
   } finally {
