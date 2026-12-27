@@ -207,7 +207,9 @@ async function openAIKeyCheckCases(): Promise<void> {
     'bulk Save normalizes pasted keys before the vault migration',
   );
   // The setup-token route body lives in anthropic-key-route.ts.
-  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/setup-token', async \(req, res\) => \{\r?\n  const reply = await pasteAnthropicKey\(req\.body, \{/, 'setup-token route delegates to pasteAnthropicKey');
+  assert.match(router, /const persistAnthropicCredential = \(body: unknown\) => pasteAnthropicKey\(body, \{/, 'shared persistence delegates to pasteAnthropicKey');
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/setup-token', async \(req, res\) => \{\r?\n  const reply = await persistAnthropicCredential\(req\.body\)/, 'manual paste uses shared account persistence');
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/cli\/start'[^]*?await persistAnthropicCredential\(\{ token, accountId \}\)[^]*?startAnthropicCliConnect\(CONFIG_DIR_PATH, accountId \|\| undefined, save\)/, 'CLI handoff saves to the same requested account');
   assert.match(router, /storeSetupToken: anthropicStoreSetupToken,/, 'route passes the lazily required anthropic-oauth helpers');
   const keyRoute = fs.readFileSync(path.join(root, 'src/gateway/routes/anthropic-key-route.ts'), 'utf8');
   assert.match(keyRoute, /pickFreeAccountId\(deps\.slugAccountId\('anthropic'/, 'new Anthropic account id avoids live and removed ids');

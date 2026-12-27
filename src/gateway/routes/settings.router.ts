@@ -2851,20 +2851,18 @@ router.get('/api/auth/anthropic/status', (_req, res) => {
   });
 });
 
+// Both sign-in paths must write the same account slots, including legacy default.
+const refreshAnthropicProvider = () => { resetProvider(); invalidateProviderStatusCache(); };
+const persistAnthropicCredential = (body: unknown) => pasteAnthropicKey(body, {
+  configDir: CONFIG_DIR_PATH, config: getConfig(),
+  loadTokens: anthropicLoadTokens, saveTokens: anthropicSaveTokens, clearTokens: anthropicClearTokens,
+  storeSetupToken: anthropicStoreSetupToken, normalizeAccountBlock: normalizeProviderAccountBlock,
+  slugAccountId, onAccountsChanged: refreshAnthropicProvider,
+});
+
 // POST /api/auth/anthropic/setup-token  — paste a setup-token or API key
-// Body: { token, accountId?, addAccount?, label? }; see anthropic-key-route.ts.
 router.post('/api/auth/anthropic/setup-token', async (req, res) => {
-  const reply = await pasteAnthropicKey(req.body, {
-    configDir: CONFIG_DIR_PATH,
-    config: getConfig(),
-    loadTokens: anthropicLoadTokens,
-    saveTokens: anthropicSaveTokens,
-    clearTokens: anthropicClearTokens,
-    storeSetupToken: anthropicStoreSetupToken,
-    normalizeAccountBlock: normalizeProviderAccountBlock,
-    slugAccountId,
-    onAccountsChanged: () => { resetProvider(); invalidateProviderStatusCache(); },
-  });
+  const reply = await persistAnthropicCredential(req.body);
   res.status(reply.status).json(reply.body);
 });
 
@@ -2879,18 +2877,10 @@ const anthropicCli = () => require('../../auth/anthropic-cli-connect');
 router.post('/api/auth/anthropic/cli/start', (req, res) => {
   try {
     const accountId = String(req.body?.accountId || '').trim();
-    // Use the same account resolver and transactional vault writes as a manual
-    // paste. A legacy Settings "default" must also reach the unscoped reader.
-    const save = async (value: string): Promise<boolean> => {
-      const reply = await pasteAnthropicKey({ token: value, accountId }, {
-        configDir: CONFIG_DIR_PATH, config: getConfig(), loadTokens: anthropicLoadTokens,
-        saveTokens: anthropicSaveTokens, clearTokens: anthropicClearTokens,
-        storeSetupToken: anthropicStoreSetupToken, normalizeAccountBlock: normalizeProviderAccountBlock,
-        slugAccountId, onAccountsChanged: () => {},
-      });
+    const save = async (token: string) => {
+      const reply = await persistAnthropicCredential({ token, accountId });
       if (!reply.body?.success) return false;
-      resetProvider();
-      invalidateProviderStatusCache();
+      refreshAnthropicProvider();
       return true;
     };
     res.json({ success: true, ...anthropicCli().startAnthropicCliConnect(CONFIG_DIR_PATH, accountId || undefined, save) });
