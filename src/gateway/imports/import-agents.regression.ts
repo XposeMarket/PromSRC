@@ -210,6 +210,30 @@ async function main(): Promise<void> {
   assert.equal(after.toImport, 5);
   assert.throws(() => service.requestCancelImportJob(committed.id, ownerId), /running import/);
 
+  // --- 7. A native rollout cannot consume the fallback for another file. ---
+  for (const order of ['native-first', 'legacy-first']) {
+    const dir = `mixed/${order}`;
+    const native = write(`${dir}/rollout-native.jsonl`, codex(`${order}-native`, alpha, 'Native turn', 'Native reply'));
+    const legacy = write(`${dir}/${order === 'native-first' ? 'rollout-z' : 'a'}.jsonl`,
+      JSON.stringify({ sessionId: `${order}-legacy`, role: 'user', content: 'Legacy turn' }) + '\n');
+    const invalid = write(`${dir}/rollout-unreadable.jsonl`, 'bad json\n');
+    const sourceFiles = order === 'native-first' ? [native, legacy, invalid] : [legacy, native, invalid];
+    const input = { ownerId, workspacePath: workspace, kind: 'conversation' as const, sourcePath: path.dirname(native),
+      requestedAdapter: 'codex-local' as const, sourceFiles, sourceLabel: 'Codex', overwrite: false };
+    const { job } = await service.createImportJob(input);
+    const selected = job.preview?.conversationSummaries?.map((item) => item.id) || [];
+    assert.equal(new Set(selected).size, 2, `${order}: both formats in preview`);
+    assert.ok(job.preview?.warnings.some((w) => w.includes('rollout-unreadable.jsonl')));
+    const saved = await service.confirmImportJob(job.id, ownerId, selected);
+    assert.equal(saved.status, 'completed');
+    assert.equal(new Set(saved.result?.sessionIds).size, 2);
+    assert.equal(saved.result?.skipped, 0, 'no duplicate conversations');
+    assert.equal((await service.createImportJob(input)).idempotent, true);
+    const duplicate = await service.createImportJob({ ...input, sourceFiles: [legacy] });
+    const replay = await service.confirmImportJob(duplicate.job.id, ownerId, duplicate.job.preview!.conversationSummaries!.map((item) => item.id));
+    assert.equal(replay.result?.skipped, 1, 'legacy identity survives rebatching');
+  }
+
   // --- 8. Cancel mid-import: a 30-chat batch stops between chats. ----------
   const bigOpts = { homeDir: path.join(root, 'big-home'), localAppData: path.join(root, 'big-local'), appData: path.join(root, 'big-roaming') };
   const bigCwd = process.platform === 'win32' ? 'C:\\work\\big' : '/work/big';
