@@ -24,7 +24,14 @@ app.get('/small', (_req, res) => { res.json(small); });
 app.get('/text', (req, res) => { sendJsonText(req, res, JSON.stringify(big)); });
 app.get('/text-small', (req, res) => { sendJsonText(req, res, JSON.stringify(small)); });
 
-function get(path: string, acceptEncoding?: string, extra: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+// A phone behind a tunnel: arrives over loopback carrying proxy headers.
+const REMOTE = { 'x-forwarded-for': '203.0.113.9' };
+
+function get(path: string, acceptEncoding?: string, extra: Record<string, string> = {}, method = 'GET') {
+  return request(path, acceptEncoding, { ...REMOTE, ...extra }, method);
+}
+
+function request(path: string, acceptEncoding?: string, extra: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const headers = { ...(acceptEncoding ? { 'accept-encoding': acceptEncoding } : {}), ...extra };
     const req = http.request({ host: '127.0.0.1', port: (server.address() as any).port, path, method, headers }, (res) => {
@@ -95,6 +102,16 @@ const server = app.listen(0, '127.0.0.1', async () => {
     assert.ok(textSmall.headers.etag, 'small sendJsonText replies keep Express ETags');
     assert.equal((await get('/text-small', 'br', { 'if-none-match': String(textSmall.headers.etag) })).status, 304);
     assert.deepEqual(JSON.parse(textSmall.body.toString('utf8')), small);
+
+    // The desktop app talks to its own machine: same body and validator, no compression work.
+    for (const route of ['/big-ok', '/text']) {
+      const local = await request(route, 'gzip, deflate, br');
+      assert.equal(local.status, 200);
+      assert.equal(local.headers['content-encoding'], undefined, `${route} is not compressed for this machine`);
+      assert.deepEqual(JSON.parse(local.body.toString('utf8')), big);
+      assert.equal(local.headers.etag, ok.headers.etag, 'local and remote share one validator');
+      assert.equal((await request(route, 'br', { 'if-none-match': String(ok.headers.etag) })).status, 304);
+    }
 
     console.log('json-compression regression: ok');
     server.close();

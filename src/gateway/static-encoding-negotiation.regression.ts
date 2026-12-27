@@ -15,12 +15,19 @@
  *    dependency; a renamed export then fails the real `import` and the app does not
  *    start. Bumping RELEASE_VERSION does not help because the skew happens within a
  *    single cache generation.
+ *
+ * 3. LAUNCH COST (src/gateway/core/server.ts)
+ *    Every app launch revalidates the whole module graph. Files were compressed
+ *    before the 304 check, and compressed even for the desktop app on the same
+ *    machine, which blocked a starting gateway for about a second.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import type http from 'node:http';
-import { pickCompressionEncoding } from './core/server';
+import http from 'node:http';
+import os from 'node:os';
+import zlib from 'node:zlib';
+import { pickCompressionEncoding, sendRawFile } from './core/server';
 
 function pick(acceptEncoding?: string): 'br' | 'gzip' | null {
   return pickCompressionEncoding({
@@ -104,10 +111,69 @@ function assertServiceWorkerModulePolicy(): void {
   );
 }
 
-function main(): void {
+async function assertLaunchDoesNotCompress(): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'static-launch-'));
+  const file = path.join(dir, 'module.js');
+  const source = 'export const value = 1; // repeated source text\n'.repeat(400);
+  fs.writeFileSync(file, source);
+  let compressions = 0;
+  const original = zlib.brotliCompressSync;
+  zlib.brotliCompressSync = ((...args: Parameters<typeof original>) => { compressions += 1; return original(...args); }) as typeof original;
+  const server = http.createServer((req, res) => { if (!sendRawFile(req, res, file)) { res.statusCode = 404; res.end(); } });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const get = (headers: Record<string, string>) => new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: (server.address() as { port: number }).port, path: '/src/module.js', headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject);
+  });
+  const phone = { 'accept-encoding': 'gzip, br', 'x-forwarded-for': '203.0.113.9' };
+  const desktop = { 'accept-encoding': 'gzip, br' };
+  try {
+    const local = await get(desktop);
+    assert.equal(local.headers['content-encoding'], undefined, 'the desktop app gets the file as it is on disk');
+    assert.equal(local.body.toString('utf8'), source);
+    assert.equal(Number(local.headers['content-length']), local.body.length);
+
+    // Validators a browser may hold from either kind of response, on a cold gateway.
+    const plainTag = String(local.headers.etag);
+    const brTag = plainTag.replace(/"$/, '-br"');
+    for (const headers of [desktop, phone]) {
+      for (const tag of [plainTag, brTag]) {
+        const reply = await get({ ...headers, 'if-none-match': tag });
+        assert.equal(reply.status, 304);
+        assert.equal(reply.headers.etag, tag, 'a 304 confirms the version the browser holds');
+        assert.equal(reply.headers['content-encoding'], undefined);
+        assert.equal(reply.body.length, 0);
+      }
+    }
+    assert.equal(compressions, 0, 'REGRESSION: a page load on this machine, or a revalidation, compressed files');
+
+    const remote = await get(phone);
+    assert.equal(remote.headers['content-encoding'], 'br', 'phones and tunnels still get compressed files');
+    assert.equal(remote.headers.etag, brTag);
+    assert.match(String(remote.headers.vary), /Accept-Encoding/);
+    assert.equal(zlib.brotliDecompressSync(remote.body).toString('utf8'), source);
+    await get(phone);
+    assert.equal(compressions, 1, 'and each version is compressed once');
+
+    // A forbidden encoding never matches its validator, and an edit always reloads.
+    assert.equal((await get({ 'accept-encoding': 'br;q=0', 'if-none-match': brTag })).status, 200);
+    fs.writeFileSync(file, `${source}// edited`);
+    assert.equal((await get({ ...desktop, 'if-none-match': plainTag })).status, 200);
+  } finally {
+    zlib.brotliCompressSync = original;
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function main(): Promise<void> {
   assertEncodingNegotiation();
   assertServiceWorkerModulePolicy();
+  await assertLaunchDoesNotCompress();
   console.log('static-encoding-negotiation regression: OK');
 }
 
-main();
+main().catch((error) => { console.error(error); process.exit(1); });
