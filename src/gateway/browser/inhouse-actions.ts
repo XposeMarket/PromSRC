@@ -20,7 +20,7 @@ import { inHouseOpenProfileOptions, resolveInHouseProfileId, upsertInHouseSessio
 import { resolveBrowserObserveMode, shouldReturnSnapshot, attachShortcutsContext } from './observation.js';
 import { boundedBrowserSnapshot, renderInAppSnapshotRows } from './snapshot-format.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './diagnostics.js';
-import { setLastBrowserScreenshot } from './state.js';
+import { beginBrowserScreenshot, invalidateBrowserScreenshot, isCurrentBrowserScreenshot, setLastBrowserScreenshot, type BrowserVisionScreenshot } from './state.js';
 import { isPasteChord, pasteKeyRefusal, PASTE_REFUSAL } from './key-chords.js';
 import { buildInAppDispatchExpectation, rememberInAppSnapshotElements } from './sessions.js';
 import { callInAppInput, describeInAppDownloadFailure, describeInAppInputFailure, inAppRefRowRefusal, inAppTargetRefusal, noteInAppObservation, beginInAppObservation } from './inapp-final-action.js';
@@ -580,22 +580,34 @@ export async function browserRunJsInHouse(sessionId: string, code: string): Prom
   }
 }
 
-export async function browserVisionScreenshotInHouse(sessionId: string): Promise<{
-  base64: string;
-  width: number;
-  height: number;
-  mimeType?: 'image/png' | 'image/jpeg';
-  viewportWidth?: number;
-  viewportHeight?: number;
-  coordinateScale?: { x: number; y: number };
-  normalized?: boolean;
-} | null> {
+// Electron can change tabs before the gateway receives the renderer update.
+// Check the session-specific target, never the globally presented view.
+export async function matchesInHouseScreenshotTarget(sessionId: string, captureId: number): Promise<boolean> {
+  if (!isCurrentBrowserScreenshot(sessionId, captureId)) return false;
+  const live = await callInHouseBrowser('state', { sessionId }).catch(() => null);
+  if (!isCurrentBrowserScreenshot(sessionId, captureId)) return false;
+  const current = getInHouseSession(sessionId);
+  if (current && live?.attached && live.sessionId === sessionId && live.activeTabId === current.activeTabId
+    && live.url === current.url && (!live.profile || live.profile === current.profileId)) return true;
+  invalidateBrowserScreenshot(sessionId);
+  return false;
+}
+
+export async function browserVisionScreenshotInHouse(sessionId: string): Promise<BrowserVisionScreenshot | null> {
   const resolved = resolveSessionId(sessionId);
-  const recovery = await recoverInHouseSessionMapping(resolved);
-  if (recovery?.error || !getInHouseSession(resolved)) return null;
+  if (!getInHouseSession(resolved)) {
+    invalidateBrowserScreenshot(resolved);
+    const recovery = await recoverInHouseSessionMapping(resolved);
+    if (recovery?.error) return null;
+  }
+  const origin = getInHouseSession(resolved);
+  if (!origin) return null;
+  const captureId = beginBrowserScreenshot(resolved);
+  const stale = new Error('Browser screenshot target changed or capture superseded. Request a fresh screenshot.');
   let shot: any = null;
   let lastError: any = null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (!isCurrentBrowserScreenshot(resolved, captureId)) throw stale;
     try {
       shot = await callInHouseBrowser('screenshot', { sessionId: resolved });
       break;
@@ -618,13 +630,13 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
     base64: String(shot?.base64 || ''),
     width: imgW,
     height: imgH,
-    mimeType: 'image/png' as const,
+    mimeType: shot.mimeType === 'image/jpeg' ? 'image/jpeg' as const : 'image/png' as const,
     viewportWidth: cssW,
     viewportHeight: cssH,
     coordinateScale: { x: scaleX, y: scaleY },
     normalized,
   };
-  if (!out.base64 || imgW <= 0 || imgH <= 0) {
+  if (!out.base64.trim() || ![imgW, imgH, cssW, cssH].every(n => Number.isFinite(n) && n > 0)) {
     // A live session that returns an empty/0x0 image means Electron capturePage had
     // nothing to paint (view detached, canvas closed, or tab hidden). Do not collapse
     // this into `null`, which the executor reports as "No browser session".
@@ -632,8 +644,14 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
       `Browser screenshot returned an empty image (${imgW}x${imgH}). The in-house browser view is likely hidden or detached; open the browser panel / select the tab and retry, or use browser_observe(action:"snapshot") for DOM state.`,
     );
   }
-  setLastBrowserScreenshot(resolved, out);
-  return out;
+  // Electron reports cueDoc=null if the document changed during capture.
+  if (shot.cueDoc === null
+    || (shot.tabId && shot.tabId !== origin.activeTabId) || (shot.sessionId && shot.sessionId !== resolved)
+    || (shot.profile && shot.profile !== origin.profileId) || (shot.url && shot.url !== origin.url)) throw stale;
+  if (!await matchesInHouseScreenshotTarget(resolved, captureId)) throw stale;
+  const frame = setLastBrowserScreenshot(resolved, out, captureId);
+  if (!frame) throw stale;
+  return frame;
 }
 
 /** Login view mode for the phone viewer (phone-sized layout on/off). */

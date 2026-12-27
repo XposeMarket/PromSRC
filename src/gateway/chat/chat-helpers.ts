@@ -120,8 +120,6 @@ import {
   browserVisionClick,
   browserVisionType,
   browserPreviewScreenshot,
-  getLastBrowserScreenshot,
-  clearLastBrowserScreenshot,
 } from '../browser-tools';
 import {
   desktopScreenshot,
@@ -1223,7 +1221,7 @@ export function buildDesktopScreenshotContent(
  */
 export function buildVisionScreenshotMessage(
   sessionId: string,
-  source: 'desktop' | 'browser' | {
+  source: 'desktop' | {
     base64: string;
     width: number;
     height: number;
@@ -1250,17 +1248,6 @@ export function buildVisionScreenshotMessage(
     if (packet?.normalizedScreenshot && packet.coordinateScale) {
       coordinateNote = ` This screenshot was normalized from ${packet.normalizedScreenshot.originalWidth}x${packet.normalizedScreenshot.originalHeight}; desktop_input(action:"click") with coordinate_space="capture" and screenshot_id="${packet.screenshotId}" automatically maps displayed-image coordinates back to real desktop coordinates.`;
     }
-  } else if (source === 'browser') {
-    const cached = getLastBrowserScreenshot(sessionId);
-    if (!cached) return null;
-    base64 = cached.base64;
-    mimeType = cached.mimeType || 'image/png';
-    label = `Browser screenshot (${cached.width}x${cached.height})`;
-    if (cached.normalized && cached.viewportWidth && cached.viewportHeight && cached.coordinateScale) {
-      coordinateNote = ` Coordinates selected from this displayed image are automatically scaled back to the live viewport (${cached.viewportWidth}x${cached.viewportHeight}) by browser_act(action:"vision_click"/"vision_type").`;
-    }
-    // Consume the cached screenshot so it's not re-injected on subsequent tool calls
-    clearLastBrowserScreenshot(sessionId);
   } else {
     base64 = source.base64;
     mimeType = source.mimeType || 'image/png';
