@@ -10,6 +10,9 @@
  * changed. Type errors are left to `npm run build:backend` and CI; release builds
  * never use this step.
  *
+ * One file at a time, it cannot see that a name re-exported from another module
+ * is only a type, so that name stays as an export whose value is undefined.
+ *
  * No .d.ts files (nothing loads them), and no tests (they run from src/).
  * dist/.tsbuildinfo goes away, so the next tsc build writes every file instead of
  * trusting output it did not write.
