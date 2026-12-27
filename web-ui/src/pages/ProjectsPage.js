@@ -31,23 +31,7 @@ let _pendingProjectName = '';
 let _pendingProjectWorkspacePath = '';
 
 function projectPinned(project) {
-  return Number(project?.pinnedAt || 0) > 0 || localProjectPins().includes(String(project?.id || ''));
-}
-
-function localProjectPins() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem('prometheus_pinned_projects') || '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch { return []; }
-}
-
-function setLocalProjectPin(projectId, pinned) {
-  const ids = localProjectPins();
-  const id = String(projectId || '');
-  const index = ids.indexOf(id);
-  if (pinned && index < 0) ids.unshift(id);
-  if (!pinned && index >= 0) ids.splice(index, 1);
-  localStorage.setItem('prometheus_pinned_projects', JSON.stringify(ids));
+  return Number(project?.pinnedAt || 0) > 0;
 }
 
 function renderProjectStarIcon(filled) {
@@ -201,10 +185,9 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
 
 window.renderProjectChatRows = function({ pinned = false, query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  const pins = new Set(localProjectPins());
   const groups = _projects.filter(project => !q || projectMatchesFilter(project, q)).map(project => {
     const id = String(project.id);
-    const isPinned = Number(project.pinnedAt || 0) > 0 || pins.has(id);
+    const isPinned = projectPinned(project);
     const projectTimestamp = projectLastActivity(project);
     return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp };
   }).filter(group => !pinned || group.pinned).sort((a, b) => Number(b.pinned) - Number(a.pinned));
@@ -507,23 +490,19 @@ window.toggleProjectPin = async function(projectId, event) {
   event?.stopPropagation?.();
   const project = _projects.find((item) => String(item?.id || '') === String(projectId || ''));
   if (!project) return;
-  const wasPinned = projectPinned(project);
-  const nextPinned = !wasPinned;
-  setLocalProjectPin(project.id, nextPinned);
+  const previous = project.pinnedAt;
+  const nextPinned = !projectPinned(project);
   project.pinnedAt = nextPinned ? Date.now() : undefined;
   window.renderSessionsList?.();
   try {
-    const updated = await api(`/api/projects/${encodeURIComponent(project.id)}`, {
+    await api(`/api/projects/${encodeURIComponent(project.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinned: nextPinned }),
     });
-    project.pinnedAt = Number(updated?.pinnedAt || 0) || undefined;
-    setLocalProjectPin(project.id, !!project.pinnedAt);
-    window.renderSessionsList?.();
+    await loadProjects();
   } catch (error) {
-    project.pinnedAt = wasPinned ? Date.now() : undefined;
-    setLocalProjectPin(project.id, wasPinned);
+    project.pinnedAt = previous;
     window.renderSessionsList?.();
     showToast(error?.message || 'Could not update project pin', 'error');
   }

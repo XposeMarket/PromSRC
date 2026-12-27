@@ -63,6 +63,9 @@ assert.deepEqual(remote.sessions.map(s => s.id), ['gw_b::p1','gw_b::p2','gw_b::a
 assert.ok(!remote.sessions.some(s => s.activeRun), 'runs do not leak between computers');
 assert.equal(view([project], {sessions:[]}, '')[0].sessions[0].id, 'p1', 'legacy single computer uses plain IDs');
 const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_drawerRowMeta')}; ${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
+const pinnedProject = new Function('_getPinnedProjectIds', `${extractFunction(shell, '_isProjectPinned')}; return _isProjectPinned;`)(() => ['stale']);
+assert.equal(pinnedProject({id:'stale'}), false, 'a remote unpin wins over a legacy local pin');
+assert.equal(pinnedProject({id:'current', pinnedAt:42}), true);
 for (const ids of [['a','p1'],['p1'],[]]) {
   page.projectRuns.set('gw_a', new Set(ids));
   const [p] = view([project], page, 'gw_a');

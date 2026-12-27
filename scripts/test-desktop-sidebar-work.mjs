@@ -13,9 +13,10 @@ const catalogue = Array.from({length: 40}, (_, i) => ({id: `p${i}`, name: `Group
 const expanded = new Set();
 const requests = [], rows = [];
 const w = {chatSessions: [{id:'s3_24', title:'live'}], renderChatSessionCard(s) { rows.push(s.title); return s.title; }, ensureSidebarBranchMetadata(list) { requests.push(list.map(s=>s.id)); }};
-const ctx = vm.createContext({window:w, _projects:catalogue, _expandedProjectIds:expanded, escHtmlLocal:String, timeAgo:String, localStorage:{getItem:()=>null}});
-vm.runInContext(section(projects, 'function projectPinned(', 'function setLocalProjectPin(') + section(projects, 'function renderProjectStarIcon(', '// ─── Init') + section(projects, 'function projectImportedLogo(', '// The bell/priority rail') + section(projects, 'function projectLastActivity(', 'function renderProjectCard('), ctx);
+const ctx = vm.createContext({window:w, _projects:catalogue, _expandedProjectIds:expanded, escHtmlLocal:String, timeAgo:String, localStorage:{getItem:()=> '["p3"]'}});
+vm.runInContext(section(projects, 'function projectPinned(', '// ─── Init') + section(projects, 'function projectImportedLogo(', '// The bell/priority rail') + section(projects, 'function projectLastActivity(', 'function renderProjectCard('), ctx);
 assert.equal((w.renderProjectChatRows().match(/data-project-chat-group/g)||[]).length,40);
+assert.doesNotMatch(w.renderProjectChatRows(), /pinned-project/, 'old device pins cannot override a remote unpin');
 assert.equal(rows.length,0,'collapsed projects must not build hidden chat rows');
 assert.equal(requests.length,0,'collapsed projects must not request Git state');
 // The gateway returns sidebar order, not raw activity order. Keep even an older

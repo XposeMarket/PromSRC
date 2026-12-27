@@ -43,7 +43,6 @@ initMobileStatusBarTheme();
 // clients that pinned chats before server-backed pinning was wired up.
 const PM_PINNED_SESSIONS_KEY = 'pm_mobile_pinned_sessions';
 const PM_PINNED_SESSIONS_MIGRATED_KEY = 'pm_mobile_pinned_sessions_server_migrated_v1';
-const PM_PINNED_PROJECTS_KEY = 'pm_mobile_pinned_projects';
 let _pinnedSessionMigrationPromise = null;
 let _drawerPinnedSessions = null;
 let _drawerProjects = [];
@@ -80,50 +79,18 @@ function _savePinnedSessionIds(ids) {
   try { localStorage.setItem(PM_PINNED_SESSIONS_KEY, JSON.stringify(ids)); } catch {}
 }
 
-function _getPinnedProjectIds() {
-  try {
-    const raw = localStorage.getItem(PM_PINNED_PROJECTS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-  } catch { return []; }
-}
-
 function _isProjectPinned(project) {
-  const id = String(project?.id || project || '');
-  return !!id && (Number(project?.pinnedAt || 0) > 0 || _getPinnedProjectIds().includes(id));
-}
-
-function _setLocalProjectPinned(projectId, pinned) {
-  const id = String(projectId || '');
-  if (!id) return;
-  const ids = _getPinnedProjectIds();
-  const index = ids.indexOf(id);
-  if (pinned && index < 0) ids.unshift(id);
-  if (!pinned && index >= 0) ids.splice(index, 1);
-  try { localStorage.setItem(PM_PINNED_PROJECTS_KEY, JSON.stringify(ids)); } catch {}
+  return Number(project?.pinnedAt || 0) > 0;
 }
 
 async function _toggleProjectPin(project) {
-  const id = String(project?.id || '');
-  if (!id) return false;
-  const wasPinned = _isProjectPinned(project);
-  const nextPinned = !wasPinned;
-  _setLocalProjectPinned(id, nextPinned);
-  project.pinnedAt = nextPinned ? Date.now() : null;
-  try {
-    const result = await _projectRequest(id, {
-      method: 'PATCH',
-      body: JSON.stringify({ pinned: nextPinned }),
-    });
-    const updated = result?.project || result;
-    project.pinnedAt = Number(updated?.pinnedAt || 0) || null;
-    _setLocalProjectPinned(id, !!project.pinnedAt);
-    return !!project.pinnedAt;
-  } catch (err) {
-    project.pinnedAt = wasPinned ? Date.now() : null;
-    _setLocalProjectPinned(id, wasPinned);
-    throw err;
-  }
+  if (!project?.id) return false;
+  const result = await _projectRequest(project.id, {
+    method: 'PATCH',
+    body: JSON.stringify({ pinned: !_isProjectPinned(project) }),
+  });
+  project.pinnedAt = Number((result?.project || result)?.pinnedAt || 0) || null;
+  return _isProjectPinned(project);
 }
 
 async function _loadDrawerProjects(request = mobileGatewayFetch) {
@@ -3404,7 +3371,6 @@ function _openSessionDeleteConfirmSheet(sessionId, sessionTitle, callbacks, item
       }
       pmHaptic(14);
       if (isProjectDelete) {
-        _setLocalProjectPinned(sessionId, false);
         _drawerExpandedProjectIds.delete(sessionId);
       } else {
         _setLocalPinned(sessionId, false);
