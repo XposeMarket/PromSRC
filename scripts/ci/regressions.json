@@ -972,6 +972,11 @@
       "seconds": 3
     },
     {
+      "name": "Compiled modules load without comments or two-byte source and behave the same",
+      "run": "node scripts/test-compact-dist.mjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify post-listen warmups wait for the UI's first request burst",
       "run": "npx tsx src/gateway/runtime/startup-quiet-window.regression.ts",
       "seconds": 2

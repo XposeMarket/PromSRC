@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * `npm run build:backend`: prune stale dist/ output, compile with tsc, copy runtime
- * assets, then mark dist/ as a completed build of the current source tree.
+ * assets, compact and pack the modules, then mark dist/ as a completed build of the
+ * current source tree.
  *
  * The whole pipeline runs under the dist/ build lock (electron/compiled-build-freshness.js):
  * a concurrent build of the same checkout is refused instead of interleaving its output,
@@ -24,6 +25,8 @@ export const BACKEND_BUILD_STEPS = [
   ['scripts/copy-creative-renderers.js'],
   ['scripts/copy-runtime-prompt-assets.js'],
   ['scripts/copy-extension-descriptors.js'],
+  // Comments and two-byte strings cost heap in every process; before the pack, which stores final bytes.
+  ['scripts/compact-dist.mjs'],
   // Last: packs the final dist/ modules for fast gateway startup (src/boot/module-pack.ts).
   ['scripts/build-module-pack.js'],
 ];

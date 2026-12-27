@@ -25,6 +25,7 @@ files:
   # Machine-local V8 code cache and verified file ctimes (src/boot/module-pack.ts); each install builds its own.
   - "!dist/boot/module-pack.v8cache"
   - "!dist/boot/module-pack.local.json"
+  - "!dist/.compact-state.json"
   - "!teams/**/*"
   - "!.claude/**/*"
   - "!.cursor/**/*"
