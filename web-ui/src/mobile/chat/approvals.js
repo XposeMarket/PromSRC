@@ -91,6 +91,7 @@ function _pmApprovalParametersHtml(approval, human, technicalText, {
     { code: true, multiline: true },
   ));
   if (human?.facts?.length) rows.push(_pmApprovalParameterHtml('What to know', human.facts.join('\n'), { multiline: true }));
+  if (human?.files?.length) rows.push(_pmApprovalParameterHtml('Files sent', human.files.join('\n'), { code: true, multiline: true }));
   if (boundaryScope && boundaryScope !== 'workspace') {
     rows.push(_pmApprovalParameterHtml('Boundary', `${boundaryScope.replace(/_/g, ' ')}${approval?.commandBoundary?.reason ? ` — ${approval.commandBoundary.reason}` : ''}`));
   }

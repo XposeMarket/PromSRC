@@ -135,6 +135,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const added = await ops({ action: 'add', computer: 'Test Mac' });
   assert.equal(added.error, false, added.result);
   const line = /^curl .*$/m.exec(added.result)![0];
+  assert.ok(!/curl -\w*L/.test(line + '\n' + joinScript({ endpoint: 'https://home.example', homeKey: 'a', joinId: 'B', bundleHash: 'c' })), 'the download follows redirects');
   const joinId = /join\/([A-Z0-9]+)/.exec(line)![1];
   const script = await (await fetch(`${endpoint}/api/computers/join/${joinId.toLowerCase().replace(/(.{4})/g, '$1-')}`)).text();
   assert.match(script, /^#!\/bin\/sh/, 'a hand-typed code did not work');

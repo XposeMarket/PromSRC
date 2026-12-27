@@ -16,6 +16,7 @@ import {
   CONNECT_PATH, PROTOCOL, canonicalJson, checkCode, deniedCommand, deviceIdFor, generateKeys, jobDigest, nonce, normalizeEndpoint, sha256, sign, verify,
   type JobGrant, type JobSpec, type Transcript,
 } from './protocol';
+import { pickJobProcesses, stopTree } from './processes';
 import { captureSnapshot, collectChanges, pathProblem, validateFiles, writeFiles } from './snapshot';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-computers-'));
@@ -187,6 +188,24 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual(changed.changes.map((file) => [file.path, file.kind]), [['keep.txt', 'added']]);
   }],
 
+  ['only the job\'s own processes are stopped, and doubt is never called stopped', async () => {
+    const row = (pid: number, ppid: number, pgid: number, startedAt: number) => ({ pid, ppid, pgid, startedAt });
+    const pick = (rows: ReturnType<typeof row>[], root: { pid: number; startedAt: number; endedAt?: number }): number[] => pickJobProcesses(rows, root, 1).sort((a, b) => a - b);
+    const t = 1_000_000;
+    // A child in the group whose own child moved to another group, and that one's child.
+    assert.deepEqual(pick([row(50, 9, 50, t), row(51, 50, 50, t), row(52, 51, 52, t + 5), row(53, 52, 53, t + 9), row(99, 9, 99, t)], { pid: 50, startedAt: t }), [50, 51, 52, 53]);
+    // The shell ended; what it left in the background keeps starting things.
+    assert.deepEqual(pick([row(51, 1, 50, t), row(54, 51, 50, t + 90_000)], { pid: 50, startedAt: t, endedAt: t + 1_000 }), [51, 54]);
+    // Its number now belongs to someone else's program, which has children of its own.
+    const other = [row(50, 9, 50, t + 60_000), row(60, 50, 50, t + 61_000)];
+    assert.deepEqual(pick(other, { pid: 50, startedAt: t }), []);
+    assert.deepEqual(pick(other, { pid: 50, startedAt: t, endedAt: t + 1_000 }), []);
+    // Windows keeps a dead parent's number: older processes and later strangers are not ours, a real orphan is.
+    assert.deepEqual(pick([row(70, 50, 0, t - 90_000), row(71, 50, 0, t + 90_000), row(72, 50, 0, t + 500)], { pid: 50, startedAt: t, endedAt: t + 1_000 }), [72]);
+    assert.equal(await stopTree({ pid: 999_999, startedAt: t }, async () => null), false, 'no process list was taken as proof');
+    assert.equal(await stopTree({ pid: 999_999, startedAt: t }, async () => []), true);
+  }],
+
   ['joining needs the owner, and both screens show one code', async () => {
     const bench = await new Bench().start();
     let shown = '';
@@ -214,6 +233,9 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual(await attempt(declined.id), ['denied']);
     bench.answer = () => true;
     assert.deepEqual(await attempt(declined.id), ['denied'], 'a declined code worked again');
+    const late = bench.home.createJoin({ chatId: 'chat', endpoint: bench.endpoint });
+    bench.answer = async () => { late.expiresAt = Date.now() - 1; return true; };
+    assert.deepEqual(await attempt(late.id), ['denied'], 'a yes after the code expired still joined it');
     assert.equal(bench.home.list().length, 1);
     await bench.stop();
   }],
@@ -240,13 +262,29 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.ok(fs.existsSync(path.join(source, 'gone.txt')));
     const card = bench.cards.at(-1)!;
     assert.deepEqual([card.type, card.detail, card.summary], ['job', `${node} job.js`, 'Check it']);
-    assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*${job.digest.slice(0, 16)}`));
+    assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}.*${job.digest.slice(0, 16)}`));
+    assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);
+    const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, 30_000);
+    assert.equal(twin.inputDigest, job.inputDigest, 'the same files have different fingerprints');
+    assert.notEqual(twin.digest, job.digest);
+    bench.home.list()[0].descriptor.tools.node = '0.0.0';
+    assert.notEqual(job.ranOn.tools.node, '0.0.0', 'an old result changed with the computer');
     await until('the job folder to be removed', () => !fs.existsSync(path.join(dir, 'jobs', job.id)));
 
     const failed = await bench.home.wait((await bench.run(`${node} -e "process.exit(3)"`)).id, 30_000);
     assert.deepEqual([failed.receipt!.state, failed.receipt!.exitCode], ['failed', 3]);
     const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02 })).id, 30_000);
     assert.equal(slow.receipt!.state, 'timed_out');
+    assert.ok(bench.cards.at(-1)!.facts.includes('Stops after 1.2 seconds.'), bench.cards.at(-1)!.facts.join(' '));
+
+    // The other computer cannot write its record: refused, nothing run, and free again afterwards.
+    const ledger = path.join(dir, 'ledger');
+    fs.renameSync(ledger, `${ledger}.away`);
+    fs.writeFileSync(ledger, 'not a folder');
+    assert.match((await bench.home.wait((await bench.run('echo no')).id, 30_000)).notRun!, /refused/);
+    fs.rmSync(ledger);
+    fs.renameSync(`${ledger}.away`, ledger);
+    assert.equal((await bench.home.wait((await bench.run('echo ok')).id, 30_000)).receipt!.state, 'succeeded', 'it stayed busy');
     await bench.stop();
   }],
 
@@ -379,6 +417,27 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
   }],
 
+  ['a record the other computer cannot read is unknown, not "never ran"', async () => {
+    const bench = await new Bench().start();
+    const { executor, dir } = await bench.add('Mac', { leaseMs: 1_500 });
+    const file = path.join(root, 'ticks-unreadable');
+    const job = await bench.run(`${node} parent.js`, { folder: folder(ticker(file)) });
+    await until('the grandchild', () => size(file) > 2);
+    bench.offline(true);
+    await until('unknown', () => job.state === 'unknown');
+    await executor.close();
+    fs.writeFileSync(path.join(dir, 'ledger', `${job.id}.json`), '{ cut o');
+    bench.offline(false);
+    const again = new Executor({ dir, log: () => {}, renewMs: 300, watchdog: { command: process.execPath, args: [...process.execArgv, cli, '__watchdog'] } });
+    bench.executors.push(again);
+    await again.start();
+    await until('online', () => bench.online);
+    await pause(500);
+    assert.deepEqual([job.state, job.notRun], ['unknown', undefined]);
+    await assert.rejects(bench.run('echo no'), code('outcome_pending'));
+    await bench.stop();
+  }],
+
   ['restarting Home keeps the truth and never keeps an approval', async () => {
     const bench = await new Bench({ graceMs: 20_000 }).start();
     await bench.add();
@@ -403,6 +462,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.home = new ComputerHome(bench.options);
     await bench.home.load();
     assert.match(bench.home.job(waiting.id)!.notRun!, /restarted before/);
+
+    // An unknown ending survives any number of restarts and any amount of newer history.
+    const done = bench.home.job(finishing.id)!;
+    const many = Array.from({ length: 230 }, (_, i) => ({ ...done, id: crypto.randomUUID(), createdAt: 2_000 + i }));
+    const states = [{ ...done, id: 'w', state: 'awaiting_approval', receipt: undefined, createdAt: 9_000 }, ...many, { ...done, id: 'u', state: 'unknown', receipt: undefined, createdAt: 1 }, { ...done, id: 'r', state: 'running', receipt: undefined, createdAt: 2 }];
+    await bench.home.close();
+    fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: states }));
+    for (let i = 0; i < 2; i += 1) {
+      const next = new ComputerHome(bench.options);
+      await next.load();
+      await next.close();
+      const kept = JSON.parse(fs.readFileSync(bench.options.stateFile, 'utf8')).jobs;
+      assert.ok(kept.some((job: Job) => job.id === 'u' && job.state === 'unknown'), 'an unknown ending was forgotten');
+      assert.ok(kept.some((job: Job) => job.id === 'r'), 'an active job was forgotten');
+      assert.ok(kept.length <= 203, 'old history is never dropped');
+    }
 
     fs.writeFileSync(bench.options.stateFile, '{ broken');
     await assert.rejects(new ComputerHome(bench.options).load(), 'an unreadable record looked like an empty one');

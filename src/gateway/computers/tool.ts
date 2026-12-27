@@ -6,14 +6,13 @@ import { inferApprovalOrigin, resolveTaskForSession } from '../agents-runtime/se
 import { resolveAllowedProjectDirectory } from '../projects/project-store';
 import type { ToolResult } from '../tool-builder';
 import { evaluateHardToolDeny } from '../tool-deny-policy';
-import { megabytes, type ComputerHome, type Device, type Job } from './home';
-import { ComputerError, JOIN_TTL_MS } from './protocol';
+import { megabytes, type ComputerHome, type Job } from './home';
+import { ComputerError, JOIN_TTL_MS, type Descriptor } from './protocol';
 import { executorAvailable, getComputerHome, homeEndpoint } from './runtime';
 import { computersEnabled } from './tool-def';
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
-const describe = (device: Device): string => {
-  const { osVersion, arch, shell, cpus, memoryGb, tools } = device.descriptor;
+const describe = ({ osVersion, arch, shell, cpus, memoryGb, tools }: Descriptor): string => {
   return `${osVersion} ${arch}, ${cpus} cores, ${memoryGb} GB, shell ${path.posix.basename(shell)}; ${Object.entries(tools).map(([name, version]) => `${name} ${version}`).join(', ') || 'no developer tools found'}`;
 };
 
@@ -35,10 +34,8 @@ function clipMiddle(text: string, limit: number): string {
 }
 
 async function report(home: ComputerHome, job: Job, workspacePath: string): Promise<string> {
-  const lines = [`Job ${job.id} on ${job.deviceName}: ${ending(job)}`];
-  const device = home.list().find((item) => item.id === job.deviceId);
-  if (device) lines.push(`Computer: ${describe(device)}`);
-  lines.push(job.fileCount ? `Input: ${plural(job.fileCount, 'saved file')} (${megabytes(job.totalBytes)})${job.source ? ` from ${job.source}` : ''}, job fingerprint ${job.digest.slice(0, 16)}` : 'Input: no files');
+  const lines = [`Job ${job.id} on ${job.deviceName}: ${ending(job)}`, `Computer: ${describe(job.ranOn)}`];
+  lines.push(job.fileCount ? `Input: ${plural(job.fileCount, 'saved file')} (${megabytes(job.totalBytes)})${job.source ? ` from ${job.source}` : ''}, files fingerprint ${job.inputDigest.slice(0, 16)}` : 'Input: no files');
   const left = job.omitted.filter((item) => item.reason !== 'deleted');
   if (left.length) lines.push(`Not sent: ${left.slice(0, 12).map((item) => `${item.path} (${item.reason})`).join(', ')}${left.length > 12 ? ` and ${left.length - 12} more` : ''}`);
   const receipt = job.receipt;
@@ -62,7 +59,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'list') {
     const computers = home.list();
     if (!computers.length) return 'No other computer has joined yet. Use action "add" to get a command for its Terminal.';
-    return computers.map((device) => `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.running ? `, running job ${device.running.id}` : ''}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}\n  ${describe(device)}`).join('\n');
+    return computers.map((device) => `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.running ? `, running job ${device.running.id}` : ''}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}\n  ${describe(device.descriptor)}`).join('\n');
   }
   // The owner approves each of these, or it shows results from a chat of theirs.
   if (inferApprovalOrigin(ctx.sessionId, resolveTaskForSession(ctx.sessionId), args).originType !== 'main_chat') {
@@ -85,7 +82,8 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     const join = home.createJoin({ chatId: ctx.sessionId, name: args.computer, endpoint: homeEndpoint() });
     return [
       'Ask the owner to open Terminal on the Mac or Linux computer they want to add, and run:', '',
-      `curl -fsSL ${join.endpoint}/api/computers/join/${join.id} | sh`, '',
+      // No -L: a redirect could lead anywhere, including off HTTPS.
+      `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '',
       `It works once, for ${JOIN_TTL_MS / 60_000} minutes. That computer then shows a check code, and an approval card with the same code appears in this chat. They should approve only if the codes match.`,
       'It stays connected while that Terminal window is open. Windows computers cannot be added this way yet.',
     ].join('\n');

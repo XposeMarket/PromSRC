@@ -16,12 +16,12 @@ import {
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
-import { detectTools, jobEnv, jobShell, osVersion, stopTree } from './processes';
+import { detectTools, jobEnv, jobShell, osVersion, startOf, stopTree, type Root } from './processes';
 
 type Identity = { v: 1; keys: KeyPair; endpoint: string; homeKey: string; name: string; enrolled: boolean };
 type LedgerEntry = { jobId: string; digest: string; state: 'accepted' | 'running' | 'done'; receipt?: Receipt; acked?: boolean; at: number };
 type ActiveJob = {
-  spec: JobSpec; digest: string; blobs: BlobReceiver; child: ChildProcess | null; pid: number; startedAt: number; startedMono: number;
+  spec: JobSpec; digest: string; blobs: BlobReceiver; child: ChildProcess | null; root: Root | null; startedMono: number;
   stop: { state: ReceiptState; detail: string } | null; log: LogBuffer; phase: 'admitting' | 'receiving' | 'starting' | 'finishing';
   watchdog: ChildProcess | null; wake: () => void;
 };
@@ -52,8 +52,11 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
   }
 }
 
+/** Null only when the file is not there. One that cannot be read is an error, never "nothing happened". */
 async function readJson<T>(file: string): Promise<T | null> {
-  try { return JSON.parse(await fs.promises.readFile(file, 'utf8')) as T; } catch { return null; }
+  let text: string;
+  try { text = await fs.promises.readFile(file, 'utf8'); } catch (error: any) { if (error?.code === 'ENOENT') return null; throw error; }
+  return JSON.parse(text) as T;
 }
 
 /** Keeps the start and the end of long output; the middle is what gets dropped. */
@@ -215,7 +218,8 @@ export class Executor {
       this.identity!.enrolled = true;
       await writeJson(this.file('identity.json'), this.identity);
     }
-    const known = (await this.ledger()).slice(-500).map((entry) => entry.jobId);
+    // By file name, so a record that cannot be read still counts as a job that got here.
+    const known = await this.ledgerIds().catch(() => null);
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     this.epoch = epoch;
     this.connectionId = transcript.connectionId;
@@ -224,7 +228,7 @@ export class Executor {
     this.heard = mono();
     this.renewals.clear();
     // Always the first message, so Home settles older jobs before sending a new one.
-    this.send({ t: 'status', running: this.job ? { jobId: this.job.spec.jobId, digest: this.job.digest } : null, known });
+    this.send({ t: 'status', running: this.job ? { jobId: this.job.spec.jobId, digest: this.job.digest } : null, known: known?.slice(0, 5_000) ?? [], complete: known !== null && known.length <= 5_000 });
     this.renew();
     this.log(`Connected to ${homeName}. It can run jobs you approve while this window stays open. Press Ctrl+C to stop.`);
     for (const entry of await this.ledger()) if (entry.state === 'done' && !entry.acked) await this.sendReceipt(entry);
@@ -295,13 +299,20 @@ export class Executor {
     const finished = new Promise<void>((resolve) => { wake = resolve; });
     // Claimed before the first await, so a second job cannot slip in.
     const job: ActiveJob = {
-      spec, digest: grant.digest, blobs: new BlobReceiver(spec.files), child: null, pid: 0, startedAt: 0, startedMono: mono(),
+      spec, digest: grant.digest, blobs: new BlobReceiver(spec.files), child: null, root: null, startedMono: mono(),
       stop: null, log: new LogBuffer(LIMITS.logBytes), phase: 'admitting', watchdog: null, wake,
     };
     this.job = job;
     this.jobDone = finished;
-    if (await readJson(this.file('ledger', `${spec.jobId}.json`))) { this.job = null; wake(); throw new ComputerError('replay', 'This job was already run.'); }
-    await this.record({ jobId: spec.jobId, digest: grant.digest, state: 'accepted', at: Date.now() });
+    try {
+      if ((await this.ledgerIds()).includes(spec.jobId)) throw new ComputerError('replay', 'This job was already run.');
+      await this.record({ jobId: spec.jobId, digest: grant.digest, state: 'accepted', at: Date.now() });
+    } catch (error) {
+      // Refused before anything ran, so this computer is free again.
+      this.job = null;
+      wake();
+      throw error;
+    }
     this.log(`\nJob ${spec.jobId.slice(0, 8)}: ${spec.command}`);
     job.phase = 'receiving';
     if (job.stop) { await this.finish(job, null, null, true); return; }
@@ -322,7 +333,7 @@ export class Executor {
     job.phase = 'starting';
     void this.execute(job).catch(async (error) => {
       job.stop ||= { state: 'refused', detail: error instanceof Error ? error.message : String(error) };
-      await this.finish(job, null, null, !job.pid || await stopTree(job.pid, job.startedAt));
+      await this.finish(job, null, null, !job.root || await stopTree(job.root));
     });
   }
 
@@ -336,12 +347,16 @@ export class Executor {
     if (job.stop) { await this.finish(job, null, null, true); return; }
 
     const { shell, args } = jobShell();
-    job.startedAt = Date.now();
+    const startedAt = Date.now();
     job.startedMono = mono();
     const child = spawn(shell, args(job.spec.command), { cwd: work, env: jobEnv(), detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     job.child = child;
-    job.pid = child.pid || 0;
-    if (job.pid) job.watchdog = this.startWatchdog(job);
+    if (child.pid) {
+      const root: Root = { pid: child.pid, startedAt };
+      job.root = root;
+      job.watchdog = this.startWatchdog(job, root);
+      void startOf(child.pid).then((at) => { if (at !== null && child.exitCode === null && child.signalCode === null) root.startedAt = at; });
+    }
     let live = 0;
     for (const stream of [child.stdout!, child.stderr!]) {
       const decoder = new StringDecoder('utf8');
@@ -361,7 +376,8 @@ export class Executor {
     clearTimeout(limit);
     if (ended.error) throw new ComputerError('no_shell', `Could not start the shell: ${ended.error.message}`);
     // Anything the command left in the background ends with the job.
-    const confirmed = await stopTree(job.pid, job.startedAt);
+    job.root!.endedAt = Date.now();
+    const confirmed = await stopTree(job.root!);
     await Promise.race([
       Promise.all([child.stdout!, child.stderr!].map((stream) => stream.closed || stream.destroyed ? null : new Promise((resolve) => stream.once('close', resolve)))),
       new Promise((resolve) => setTimeout(resolve, 2_000)),
@@ -370,8 +386,8 @@ export class Executor {
   }
 
   /** If this process dies, its end of the pipe closes and the watchdog stops the job. */
-  private startWatchdog(job: ActiveJob): ChildProcess {
-    const watchdog = spawn(this.options.watchdog.command, [...this.options.watchdog.args, String(job.pid), String(job.startedAt)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env: jobEnv() });
+  private startWatchdog(job: ActiveJob, root: Root): ChildProcess {
+    const watchdog = spawn(this.options.watchdog.command, [...this.options.watchdog.args, String(root.pid), String(root.startedAt)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env: jobEnv() });
     watchdog.on('error', () => this.stopJob('refused', 'Could not start the safety watchdog, so the job was stopped.'));
     watchdog.stdin?.on('error', () => { /* it already finished */ });
     watchdog.unref();
@@ -383,9 +399,15 @@ export class Executor {
     if (!job || job.stop) return;
     job.stop = { state, detail };
     this.log(detail);
-    if (job.pid) {
-      // Normally the exit handler finishes the job. If it will not die, say so instead of waiting forever.
-      void stopTree(job.pid, job.startedAt).then((stopped) => { if (!stopped) void this.finish(job, null, null, false); });
+    if (job.root) {
+      // Normally the exit handler finishes the job. If that cannot be confirmed, end the shell itself,
+      // which needs no process list, and report the doubt instead of waiting forever.
+      void stopTree(job.root).catch(() => false).then(async (stopped) => {
+        if (stopped) return;
+        job.child?.kill('SIGKILL');
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        await this.finish(job, null, null, false);
+      });
     } else if (job.phase === 'receiving') void this.finish(job, null, null, true);
     // While admitting or starting, that step sees the stop and finishes the job itself.
   }
@@ -395,7 +417,7 @@ export class Executor {
     job.phase = 'finishing';
     job.watchdog?.stdin?.end('done');
     const dir = this.jobDir(job.spec.jobId);
-    const ran = job.pid > 0;
+    const ran = job.root !== null;
     const log = job.log.bytes();
     const receipt: Receipt = {
       v: 1, jobId: job.spec.jobId, digest: job.digest,
@@ -430,9 +452,14 @@ export class Executor {
 
   private record(entry: LedgerEntry): Promise<void> { return writeJson(this.file('ledger', `${entry.jobId}.json`), entry); }
 
+  private async ledgerIds(): Promise<string[]> {
+    const names = await fs.promises.readdir(this.file('ledger')).catch((error) => { if (error?.code === 'ENOENT') return [] as string[]; throw error; });
+    return names.filter((name) => /^[a-f0-9-]{36}\.json$/.test(name)).map((name) => name.slice(0, -5));
+  }
+
+  /** Readable records only. Home learns of the others by id and keeps their outcome unknown. */
   private async ledger(): Promise<LedgerEntry[]> {
-    const names = await fs.promises.readdir(this.file('ledger')).catch(() => [] as string[]);
-    const entries = await Promise.all(names.filter((name) => /^[a-f0-9-]{36}\.json$/.test(name)).map((name) => readJson<LedgerEntry>(this.file('ledger', name))));
+    const entries = await Promise.all((await this.ledgerIds()).map((id) => readJson<LedgerEntry>(this.file('ledger', `${id}.json`)).catch(() => { this.log(`The record of job ${id.slice(0, 8)} cannot be read.`); return null; })));
     return entries.filter((entry): entry is LedgerEntry => Boolean(entry?.jobId)).sort((a, b) => a.at - b.at);
   }
 
