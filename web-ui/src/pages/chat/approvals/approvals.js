@@ -172,7 +172,15 @@ function humanizeApprovalReason(reason = '') {
   return text;
 }
 
+/** Everything the owner is agreeing to, the same on every desktop card. */
+function renderRemoteComputerDetails(remote) {
+  return `<div class="chat-approval-scope"><span>${escHtml(remote.label)}</span></div><pre class="chat-approval-command">${escHtml(remote.detail)}</pre>
+    <ul class="chat-approval-plan">${remote.facts.map((fact) => `<li>${escHtml(fact)}</li>`).join('')}</ul>
+    ${remote.files.length ? `<details class="chat-approval-technical"><summary>Files sent</summary><pre class="chat-approval-command">${escHtml(remote.files.join('\n'))}</pre></details>` : ''}`;
+}
+
 function renderSessionApprovalCard(item) {
+  const remote = remoteComputerCard(item);
   const risk = getApprovalRiskLevel(item.riskScore ?? 0);
   const palette = SESSION_APPROVAL_RISK_COLORS[risk] || SESSION_APPROVAL_RISK_COLORS.medium;
   const systems = Array.isArray(item.affectedSystems) ? item.affectedSystems : [];
@@ -195,9 +203,10 @@ function renderSessionApprovalCard(item) {
         <span style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;background:${palette.badge};color:${palette.text};text-transform:uppercase;letter-spacing:0.05em">risk ${item.riskScore ?? '?'}</span>
       </div>
     </div>
-    ${item.summary ? `<div style="font-size:11px;color:${palette.text};margin-bottom:6px;line-height:1.4;opacity:0.9">${escHtml(String(item.summary).slice(0, 180))}</div>` : ''}
+    ${item.summary ? `<div style="font-size:11px;color:${palette.text};margin-bottom:6px;line-height:1.4;opacity:0.9">${escHtml(remote ? remote.summary : String(item.summary).slice(0, 180))}</div>` : ''}
     ${pathAccessPaths.length ? `<div style="font-size:10px;color:${palette.text};margin:-2px 0 7px;line-height:1.35"><strong>Path access:</strong><br>${pathAccessPaths.slice(0, 8).map((value) => escHtml(value)).join('<br>')}</div>` : ''}
-    ${item.command ? `<pre style="margin:0 0 8px;background:rgba(255,255,255,0.82);border:1px solid ${palette.border};border-radius:8px;padding:8px;font-size:10px;color:${palette.strongText || palette.text};white-space:pre-wrap;word-break:break-word;font-family:'IBM Plex Mono',monospace">${escHtml(item.approvalKind === 'remote_computer' ? item.command : String(item.command).slice(0, 300))}</pre>` : ''}
+    ${remote ? renderRemoteComputerDetails(remote) : ''}
+    ${item.command ? `<pre style="margin:0 0 8px;background:rgba(255,255,255,0.82);border:1px solid ${palette.border};border-radius:8px;padding:8px;font-size:10px;color:${palette.strongText || palette.text};white-space:pre-wrap;word-break:break-word;font-family:'IBM Plex Mono',monospace">${escHtml(String(item.command).slice(0, 300))}</pre>` : ''}
     ${item.scopedTarget ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.3">Scope: ${escHtml(String(item.scopedTarget).slice(0, 140))}</div>` : ''}
     ${Array.isArray(item.devSourceEdit?.allowedFiles) && item.devSourceEdit.allowedFiles.length ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.35">Files: ${item.devSourceEdit.allowedFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
     ${systems.length ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:7px">${systems.map((s) => `<span style="font-size:9px;background:rgba(255,255,255,0.74);color:${palette.strongText || palette.text};border:1px solid ${palette.border};border-radius:4px;padding:1px 5px;font-family:monospace">${escHtml(s)}</span>`).join('')}</div>` : ''}
@@ -363,8 +372,7 @@ export function renderInlineApprovalRequest(item) {
     ${renderContentReview(approval)}
     ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
     ${approval.humanDetail ? `<div class="chat-approval-subdetail">${escHtml(approval.humanDetail)}</div>` : ''}
-    ${remote ? `<div class="chat-approval-scope"><span>${escHtml(remote.label)}</span></div><pre class="chat-approval-command">${escHtml(remote.detail)}</pre>
-    <ul class="chat-approval-plan">${remote.facts.map((fact) => `<li>${escHtml(fact)}</li>`).join('')}</ul>` : ''}
+    ${remote ? renderRemoteComputerDetails(remote) : ''}
     ${pending && devPlan?.reasoning ? `<div class="chat-approval-scope"><span>Reasoning</span>${escHtml(String(devPlan.reasoning))}</div>` : ''}
     ${pending && (devPlan?.currentState || devPlan?.fix) ? `<div class="chat-approval-scope"><span>Fix</span>${[
       devPlan.currentState ? `Current: ${String(devPlan.currentState)}` : '',
@@ -672,7 +680,7 @@ async function _loadSessionApprovalsNow() {
         summary: a.reason || a.summary || '',
         riskScore: a.riskScore ?? 0,
         affectedSystems: a.affectedSystems || [],
-        command: a.remoteComputer?.detail || a.command || a.scopedAction || '',
+        command: a.command || a.scopedAction || '',
         remoteComputer: a.remoteComputer || null,
         scopedTarget: a.scopedTarget || '',
         commandBoundary: a.commandBoundary || null,

@@ -55,7 +55,7 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   const queue = getApprovalQueue();
   const record = queue.create({
     sessionId: card.chatId, originType: 'main_chat', originLabel: 'Main Chat', toolName: 'computer_ops', toolArgs: {}, approvalKind: 'remote_computer',
-    remoteComputer: { type: card.type, title: card.title, summary: card.summary, detail: card.detail, facts: card.facts },
+    remoteComputer: { type: card.type, title: card.title, summary: card.summary, detail: card.detail, facts: card.facts, files: card.files },
     action: card.title, reason: card.summary, policyTier: 'commit', riskScore: 7, affectedSystems: [],
   });
   broadcast({ type: 'approval_created', sessionId: card.chatId, approvalId: record.id, summary: card.title, toolName: 'computer_ops', approval: serializeApprovalForClient(record) });

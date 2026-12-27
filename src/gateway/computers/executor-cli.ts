@@ -11,7 +11,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { Executor, forgetHome } from './executor';
-import { stopTree } from './processes';
+import { startOf, stopTree } from './processes';
 
 const dir = path.resolve(process.env.PROMETHEUS_COMPUTER_DIR || path.join(os.homedir(), '.prometheus-computer'));
 const flag = (name: string): string => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? String(process.argv[at + 1] || '') : ''; };
@@ -41,9 +41,10 @@ async function lockOrExit(): Promise<void> {
 async function watchdog(pid: number, startedAt: number): Promise<void> {
   if (!Number.isSafeInteger(pid) || pid <= 1) return;
   let done = false;
+  const known = startOf(pid);
   process.stdin.on('data', (chunk) => { if (String(chunk).includes('done')) done = true; });
   await new Promise((resolve) => { process.stdin.once('end', resolve); process.stdin.once('error', resolve); process.stdin.once('close', resolve); });
-  if (!done) await stopTree(pid, startedAt);
+  if (!done) await stopTree({ pid, startedAt: (await known) ?? startedAt });
 }
 
 async function main(): Promise<void> {

@@ -28,5 +28,6 @@ export function remoteComputerCard(approval) {
     detail: String(card.detail || ''),
     label: card.type === 'join' ? 'Check code' : 'Command',
     facts: (Array.isArray(card.facts) ? card.facts : []).map(String),
+    files: (Array.isArray(card.files) ? card.files : []).map(String),
   };
 }

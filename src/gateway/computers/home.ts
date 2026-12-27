@@ -12,7 +12,7 @@ import path from 'path';
 import WebSocket from 'ws';
 import {
   BlobReceiver, ComputerError, HANDSHAKE_MS, JOIN_TTL_MS, LEASE_MS, LIMITS, PROTOCOL,
-  blobFrames, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, sign, verify,
+  blobFrames, canonicalJson, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, sha256, sign, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type Receipt, type Transcript,
 } from './protocol';
 import { captureSnapshot, pathProblem, validateFiles, writeFiles, type Snapshot } from './snapshot';
@@ -22,6 +22,10 @@ export type Device = { id: string; key: string; name: string; endpoint: string; 
 export type JobState = 'awaiting_approval' | 'sending' | 'running' | 'stopping' | 'disconnected' | 'unknown' | 'finished';
 export type Job = {
   id: string; deviceId: string; deviceName: string; instanceId: string; chatId: string; command: string; purpose: string; source: string; digest: string;
+  /** Fingerprint of the sent files alone, so two jobs can be compared by input. */
+  inputDigest: string;
+  /** The computer as it was when this job was approved, not as it is now. */
+  ranOn: Descriptor;
   fileCount: number; totalBytes: number; omitted: Snapshot['omitted']; maxRuntimeMs: number; state: JobState; createdAt: number; approvedAt?: number; finishedAt?: number;
   stopRequested?: boolean;
   /** Set when the job never ran: declined, expired, or refused by the other computer. */
@@ -32,7 +36,7 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 
-export type ApprovalCard = { type: 'join' | 'job' | 'clear'; chatId: string; title: string; summary: string; detail: string; facts: string[] };
+export type ApprovalCard = { type: 'join' | 'job' | 'clear'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
 export type HomeOptions = {
   stateFile: string;
   resultsDir: string;
@@ -53,6 +57,8 @@ export type JobRequest = {
 
 const MAX_WAITING_CONNECTIONS = 20;
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max);
+const SHOWN_FILES = 500;
+const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
 export const megabytes = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
 /** The other computer describes itself, so this is display text only and is never trusted for a decision. */
@@ -101,8 +107,9 @@ export class ComputerHome {
     // An unreadable file must not look like "no computers and no unknown jobs".
     const saved = JSON.parse(raw) as { devices: Device[]; jobs: Job[] };
     this.devices = new Map(saved.devices.map((device) => [device.id, device]));
+    // All of them first: settling one saves the whole list.
+    for (const job of saved.jobs) this.jobs.set(job.id, job);
     for (const job of saved.jobs) {
-      this.jobs.set(job.id, job);
       // A restart never carries an approval over.
       if (job.state === 'awaiting_approval') this.settle(job, { state: 'finished', notRun: 'Prometheus restarted before this was approved.' });
       else if (['sending', 'running', 'stopping', 'disconnected'].includes(job.state)) this.lost(job);
@@ -110,14 +117,13 @@ export class ComputerHome {
   }
 
   private save(): Promise<void> {
-    const recent = [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt);
-    const jobs = recent.filter((job, index) => index < 200 || this.unresolved(job));
-    for (const job of recent) {
-      if (jobs.includes(job)) continue;
+    // Only jobs whose ending is settled are ever dropped.
+    const settled = [...this.jobs.values()].filter((job) => job.state === 'finished' || job.clearedAt).sort((a, b) => b.createdAt - a.createdAt);
+    for (const job of settled.slice(200)) {
       this.jobs.delete(job.id);
       void fs.promises.rm(path.join(this.options.resultsDir, job.id), { recursive: true, force: true }).catch(() => { /* left on disk */ });
     }
-    const body = JSON.parse(JSON.stringify({ v: 1, devices: [...this.devices.values()], jobs }));
+    const body = JSON.parse(JSON.stringify({ v: 1, devices: [...this.devices.values()], jobs: [...this.jobs.values()] }));
     const next = this.saving.catch(() => { /* reported to its own caller */ }).then(() => writeJson(this.options.stateFile, body));
     this.saving = next;
     next.catch(() => { /* callers that depend on it await it */ });
@@ -262,6 +268,8 @@ export class ComputerHome {
     for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base} ${n}`;
     const code = checkCode(transcript);
     reply({ t: 'waiting' });
+    // The card closes when the code expires, so a late yes cannot use it.
+    const expired = AbortSignal.timeout(Math.max(1, join.expiresAt - Date.now()));
     const approved = await this.options.requestApproval({
       type: 'join', chatId: join.chatId, title: `Let ${name} run jobs?`,
       summary: `Approve only if ${name} shows the same check code: ${code}`,
@@ -271,8 +279,8 @@ export class ComputerHome {
         'Each job still needs its own approval.',
         'Jobs run as the person signed in on that computer, with their access. They are not sandboxed.',
       ],
-    }, gone);
-    if (!approved || gone.aborted) {
+    }, AbortSignal.any([gone, expired]));
+    if (!approved || gone.aborted || join.expiresAt <= Date.now() || this.joins.get(join.id) !== join || join.claimedBy !== id) {
       // Declined codes are spent. A dropped connection may try again until the code expires.
       if (!gone.aborted) this.joins.delete(join.id);
       return null;
@@ -366,7 +374,7 @@ export class ComputerHome {
 
   /** After a reconnect, compares what each side believes about unfinished jobs. */
   private reconcile(connection: Connection, message: any): void {
-    const known = new Set(Array.isArray(message.known) ? message.known.slice(0, 500).map(String) : []);
+    const known = new Set(Array.isArray(message.known) ? message.known.slice(0, 5_000).map(String) : []);
     const runningId = String(message.running?.jobId || '');
     for (const job of this.jobs.values()) {
       if (job.deviceId !== connection.device.id || !['sending', 'running', 'stopping', 'disconnected', 'unknown'].includes(job.state) || job.receipt) continue;
@@ -376,8 +384,8 @@ export class ComputerHome {
         this.changed(job.id);
         void this.save();
         if (job.stopRequested) this.send(connection, { t: 'cancel', jobId: job.id });
-      } else if (!known.has(job.id)) this.settle(job, { state: 'finished', notRun: `The connection dropped before ${connection.device.name} accepted it.` });
-      // Otherwise its receipt is on the way.
+      } else if (message.complete === true && !known.has(job.id)) this.settle(job, { state: 'finished', notRun: `The connection dropped before ${connection.device.name} accepted it.` });
+      // Otherwise its receipt is on the way, or that computer cannot say and it stays unknown.
     }
     if (runningId && !['running', 'stopping'].includes(this.jobs.get(runningId)?.state || '')) this.send(connection, { t: 'cancel', jobId: runningId });
   }
@@ -388,7 +396,7 @@ export class ComputerHome {
     if (!job || !verify(connection.device.key, 'receipt', message.receipt, message.sig) || message.receipt.v !== 1 || message.receipt.digest !== job.digest) throw new ComputerError('protocol', 'bad receipt');
     if (this.finishing.has(job.id)) return;
     const receipt = cleanReceipt(message.receipt);
-    if (job.receipt || (job.state === 'finished' && job.notRun)) { this.send(connection, { t: 'receipt_ack', jobId: job.id }); return; }
+    if (job.receipt || !job.approvedAt) { this.send(connection, { t: 'receipt_ack', jobId: job.id }); return; }
     if (receipt.log && (!Number.isSafeInteger(receipt.log.size) || receipt.log.size < 0 || receipt.log.size > LIMITS.logBytes + 1_024 || !/^[a-f0-9]{64}$/.test(receipt.log.sha256))) throw new ComputerError('protocol', 'bad log');
     try { validateFiles(receipt.changes, { files: LIMITS.returnedFiles, bytes: LIMITS.returnedBytes }); } catch (error) {
       // The result still counts; only the files are not trusted.
@@ -415,13 +423,13 @@ export class ComputerHome {
         await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
         if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
         await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
-        await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: connection.device.descriptor, command: job.command, inputDigest: job.digest, receipt }, null, 2));
+        await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
       } catch (error) {
         console.warn('[computers] could not save a job result:', error instanceof Error ? error.message : error);
         throw error;
       } finally { this.finishing.delete(job.id); }
       const uncertain = receipt.state === 'unknown' || receipt.stopConfirmed === false;
-      this.settle(job, { state: uncertain ? 'unknown' : 'finished', receipt, resultDir: dir });
+      this.settle(job, { state: uncertain ? 'unknown' : 'finished', receipt, resultDir: dir, notRun: undefined });
       await this.saving;
     }
     this.send(connection, { t: 'receipt_ack', jobId: job.id });
@@ -480,16 +488,18 @@ export class ComputerHome {
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > LIMITS.maxMinutes) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${LIMITS.maxMinutes}.`);
     this.ready(device);
     const snapshot: Snapshot = request.folder ? await captureSnapshot(request.folder, { paths: request.paths, executable: request.executable }) : { files: [], omitted: [], data: new Map() };
-    const instanceId = this.ready(device).device.descriptor.instanceId;
+    const ranOn = structuredClone(this.ready(device).device.descriptor);
+    const { instanceId } = ranOn;
     const spec: JobSpec = {
       v: 1, jobId: crypto.randomUUID(), deviceId: device.id, instanceId, sessionId: request.chatId, command, purpose: clip(request.purpose, 300),
       maxRuntimeMs: Math.max(1_000, Math.round(minutes * 60_000)), capabilities: ['files', 'terminal'], source: clip(request.sourceLabel || '', 300),
       files: snapshot.files, omitted: snapshot.omitted.slice(0, 500),
     };
     const digest = jobDigest(spec);
+    const inputDigest = sha256(canonicalJson(spec.files));
     const totalBytes = snapshot.files.reduce((sum, file) => sum + file.size, 0);
     const job: Job = {
-      id: spec.jobId, deviceId: device.id, deviceName: device.name, instanceId, chatId: request.chatId, command, purpose: spec.purpose, source: spec.source, digest,
+      id: spec.jobId, deviceId: device.id, deviceName: device.name, instanceId, chatId: request.chatId, command, purpose: spec.purpose, source: spec.source, digest, inputDigest, ranOn,
       fileCount: spec.files.length, totalBytes, omitted: spec.omitted, maxRuntimeMs: spec.maxRuntimeMs, state: 'awaiting_approval', createdAt: Date.now(),
     };
     this.jobs.set(job.id, job);
@@ -510,10 +520,12 @@ export class ComputerHome {
         detail: command,
         facts: [
           job.fileCount ? `Sends ${job.fileCount} file${job.fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${spec.source ? ` from ${spec.source}` : ''}${secrets ? `; ${secrets} left out because they may hold secrets` : ''}.` : 'Sends no files.',
-          `Stops after ${Math.round(minutes * 10) / 10} min.`,
+          `Stops after ${duration(spec.maxRuntimeMs)}.`,
           `Runs as the signed-in user on ${device.name}, in its own folder, with that user's access.`,
-          `Job fingerprint ${digest.slice(0, 16)}`,
+          `${ranOn.osVersion} ${ranOn.arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`,
+          `Files fingerprint ${inputDigest.slice(0, 16)}, job fingerprint ${digest.slice(0, 16)}`,
         ],
+        files: spec.files.length > SHOWN_FILES ? [...spec.files.slice(0, SHOWN_FILES).map((file) => file.path), `and ${spec.files.length - SHOWN_FILES} more`] : spec.files.map((file) => file.path),
       }, abort.signal);
     } finally {
       this.aborts.delete(job.id);

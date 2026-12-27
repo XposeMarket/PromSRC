@@ -687,7 +687,7 @@ function normalizeTaskApproval(input = {}) {
     toolName,
     approvalKind,
     title,
-    command: remote ? [remote.detail, ...remote.facts].join('\n\n') : String(approval.command || toolArgs.command || '').trim(),
+    command: remote ? [remote.detail, ...remote.facts, ...(remote.files.length ? [`Files sent:\n${remote.files.join('\n')}`] : [])].join('\n\n') : String(approval.command || toolArgs.command || '').trim(),
     summary: String(approval.reason || approval.summary || approval.action || '').trim(),
     oneShot: approval.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isDevApply || isFinalAction,
   };
