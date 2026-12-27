@@ -79,6 +79,7 @@ export function createApp(): express.Application {
   const keepRawBody = (req: any, _res: any, buf: Buffer) => { req.rawBody = Buffer.from(buf); };
   app.use(['/api/secure-access', '/api/connection-secure-input', '/api/connections/credentials', '/api/auth/x-api/credentials', '/api/protected-plugins', '/api/connections-v2', '/api/connections/disconnect', '/api/auth/x-api/disconnect', '/api/connection-attempts/:id/connect', '/api/connector-accounts'], express.json({ limit: '32kb', verify: keepRawBody }));
   app.use(['/api/pairing/approve', '/api/pairing/devices', '/api/owner-consent'], express.json({ limit: '64kb', verify: keepRawBody }));
+  app.use('/api/approvals', express.json({ limit: '1mb', verify: keepRawBody }));
   app.use(express.json({ limit: '50mb' }));
   // Before chat admission/audit/history/model work. Never reflect rejected input.
   app.use((req, res, next) => {

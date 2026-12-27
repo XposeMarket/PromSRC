@@ -1,0 +1,524 @@
+/**
+ * The side that runs jobs. It dials out to one pinned Home, never listens, and
+ * runs a job only when Home's key signed exactly that job for this process and
+ * this connection. It has no model access and never sees Home's settings.
+ */
+import { spawn, type ChildProcess } from 'child_process';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { StringDecoder } from 'string_decoder';
+import WebSocket from 'ws';
+import {
+  BlobReceiver, CONNECT_PATH, ComputerError, HANDSHAKE_MS, LEASE_MS, LIMITS, MAX_FRAME_BYTES, PROTOCOL, RENEW_MS,
+  blobFrames, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, sha256, sign, verify,
+  type Descriptor, type JobGrant, type JobSpec, type KeyPair, type Receipt, type ReceiptState, type Transcript,
+} from './protocol';
+import { collectChanges, validateFiles, writeFiles } from './snapshot';
+import { detectTools, jobEnv, jobShell, osVersion, stopTree } from './processes';
+
+type Identity = { v: 1; keys: KeyPair; endpoint: string; homeKey: string; name: string; enrolled: boolean };
+type LedgerEntry = { jobId: string; digest: string; state: 'accepted' | 'running' | 'done'; receipt?: Receipt; acked?: boolean; at: number };
+type ActiveJob = {
+  spec: JobSpec; digest: string; blobs: BlobReceiver; child: ChildProcess | null; pid: number; startedAt: number; startedMono: number;
+  stop: { state: ReceiptState; detail: string } | null; log: LogBuffer; phase: 'admitting' | 'receiving' | 'starting' | 'finishing';
+  watchdog: ChildProcess | null; wake: () => void;
+};
+
+export type ExecutorOptions = {
+  dir: string;
+  /** Command that starts the watchdog: called with the job's process id and start time. */
+  watchdog: { command: string; args: string[] };
+  log?: (line: string) => void;
+  onEnd?: (reason: 'revoked' | 'denied' | 'refused') => void;
+  /** Tests shorten this. It can only be made stricter than the protocol's limit. */
+  leaseMs?: number;
+  renewMs?: number;
+};
+
+const mono = (): number => Number(process.hrtime.bigint() / 1_000_000n);
+
+export async function writeJson(file: string, value: unknown): Promise<void> {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  await fs.promises.writeFile(temp, JSON.stringify(value), { mode: 0o600 });
+  for (let attempt = 0; ; attempt += 1) {
+    try { await fs.promises.rename(temp, file); return; } catch (error: any) {
+      // Windows refuses a rename while another program briefly has the file open.
+      if (attempt >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) { await fs.promises.rm(temp, { force: true }); throw error; }
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}
+
+async function readJson<T>(file: string): Promise<T | null> {
+  try { return JSON.parse(await fs.promises.readFile(file, 'utf8')) as T; } catch { return null; }
+}
+
+/** Keeps the start and the end of long output; the middle is what gets dropped. */
+class LogBuffer {
+  private head: Buffer[] = [];
+  private tail: Buffer[] = [];
+  private headSize = 0;
+  private tailSize = 0;
+  dropped = 0;
+  constructor(private readonly limit: number) {}
+  append(chunk: Buffer): void {
+    const room = Math.floor(this.limit / 4) - this.headSize;
+    if (room > 0) { this.head.push(chunk.subarray(0, room)); this.headSize += Math.min(room, chunk.length); chunk = chunk.subarray(room); }
+    if (!chunk.length) return;
+    this.tail.push(chunk);
+    this.tailSize += chunk.length;
+    const most = this.limit - Math.floor(this.limit / 4) - 100;
+    while (this.tailSize > most) {
+      const extra = Math.min(this.tailSize - most, this.tail[0].length);
+      this.tail[0] = this.tail[0].subarray(extra);
+      if (!this.tail[0].length) this.tail.shift();
+      this.tailSize -= extra;
+      this.dropped += extra;
+    }
+  }
+  bytes(): Buffer {
+    return Buffer.concat([...this.head, ...(this.dropped ? [Buffer.from(`\n[... ${this.dropped} bytes left out ...]\n`)] : []), ...this.tail]);
+  }
+}
+
+export class Executor {
+  private identity: Identity | null = null;
+  private descriptor: Descriptor | null = null;
+  private readonly instanceId = crypto.randomUUID();
+  private ws: WebSocket | null = null;
+  private ready = false;
+  private ended = false;
+  private epoch = 0;
+  private connectionId = '';
+  private job: ActiveJob | null = null;
+  private jobDone: Promise<void> = Promise.resolve();
+  /** One result at a time on the wire. */
+  private sending: Promise<void> = Promise.resolve();
+  private readonly timers = new Set<NodeJS.Timeout>();
+  private retry = 0;
+  private renewals = new Map<number, { mono: number; wall: number }>();
+  private renewalSeq = 0;
+  private lease = { mono: 0, wall: 0 };
+  private heard = 0;
+  private readonly leaseMs: number;
+
+  constructor(private readonly options: ExecutorOptions) {
+    this.leaseMs = Math.min(options.leaseMs ?? LEASE_MS, LEASE_MS);
+  }
+
+  /** Commands and messages are shown in a terminal, so control characters are removed. */
+  private log(line: string): void { (this.options.log || console.log)(line.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')); }
+  private file(...parts: string[]): string { return path.join(this.options.dir, ...parts); }
+  private jobDir(jobId: string): string { return this.file('jobs', jobId); }
+  get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
+  get connected(): boolean { return this.ready; }
+
+  async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string }): Promise<void> {
+    const saved = await readJson<Identity>(this.file('identity.json'));
+    if (join) {
+      if (saved?.enrolled) throw new ComputerError('already_joined', `This computer already belongs to ${saved.endpoint}. Run "leave" first.`);
+      this.identity = {
+        v: 1, keys: generateKeys(), endpoint: normalizeEndpoint(join.endpoint), homeKey: join.homeKey, enrolled: false,
+        name: String(join.name || os.hostname().replace(/\.local$/i, '')).slice(0, 60),
+      };
+    } else {
+      if (!saved?.enrolled) throw new ComputerError('not_joined', 'This computer has not joined a Prometheus Home yet.');
+      this.identity = saved;
+    }
+    this.descriptor = {
+      name: this.identity.name, platform: process.platform, osVersion: await osVersion(), arch: process.arch, shell: jobShell().shell,
+      cpus: os.cpus().length, memoryGb: Math.round(os.totalmem() / 1073741824), tools: await detectTools(), instanceId: this.instanceId,
+    };
+    await this.reconcileLedger();
+    this.every(1_000, () => this.checkLease());
+    this.every(this.options.renewMs ?? RENEW_MS, () => this.renew());
+    this.connect(join?.joinId || '');
+  }
+
+  private every(ms: number, task: () => void): void { this.timers.add(setInterval(task, ms)); }
+
+  // ---- connection ----------------------------------------------------------
+
+  private connect(joinId: string): void {
+    if (this.ended || !this.identity) return;
+    const identity = this.identity;
+    const deviceNonce = nonce();
+    let transcript: Transcript | null = null;
+    let proven = false;
+    const ws = new WebSocket(`${identity.endpoint.replace(/^http/, 'ws')}${CONNECT_PATH}`, { maxPayload: MAX_FRAME_BYTES, handshakeTimeout: HANDSHAKE_MS, perMessageDeflate: false });
+    this.ws = ws;
+    const giveUp = setTimeout(() => { if (!proven) ws.terminate(); }, HANDSHAKE_MS * 2);
+    ws.on('open', () => ws.send(JSON.stringify({
+      t: 'hello', protocols: [PROTOCOL], deviceKey: identity.keys.publicKey, deviceNonce, endpoint: identity.endpoint, joinId, descriptor: this.descriptor,
+    })));
+    ws.on('message', (raw, binary) => {
+      if (this.ws !== ws) return;
+      this.heard = mono();
+      try {
+        if (binary) { if (this.ready) this.receiveBlob(raw as Buffer); return; }
+        const message = JSON.parse(String(raw));
+        if (message.t === 'challenge' && !transcript) {
+          if (message.protocol !== PROTOCOL || message.homeKey !== identity.homeKey || !isNonce(message.homeNonce) || typeof message.connectionId !== 'string') {
+            throw new ComputerError('wrong_home', 'The computer that answered is not the Home this one joined. Nothing was sent to it.');
+          }
+          const claimed: Transcript = {
+            protocol: PROTOCOL, connectionId: message.connectionId, endpoint: identity.endpoint, homeKey: identity.homeKey,
+            deviceKey: identity.keys.publicKey, deviceNonce, homeNonce: message.homeNonce, joinId,
+          };
+          if (!verify(identity.homeKey, 'home-hello', claimed, message.sig)) throw new ComputerError('wrong_home', 'Home could not prove its identity.');
+          transcript = claimed;
+          proven = true;
+          ws.send(JSON.stringify({ t: 'proof', sig: sign(identity.keys.privateKey, 'device-hello', claimed) }));
+          return;
+        }
+        if (!transcript) return;
+        if (message.t === 'waiting') {
+          this.log(`\nCheck code: ${checkCode(transcript)}\nApprove this computer in Prometheus only if it shows the same code. Waiting...`);
+        } else if (message.t === 'ready' && Number.isSafeInteger(message.epoch)) {
+          void this.becomeReady(transcript, message.epoch, String(message.homeName || 'Home')).catch((error) => this.fail(error));
+        } else if (message.t === 'denied') {
+          this.log(String(message.message || 'Home declined this computer.').slice(0, 300));
+          if (message.final === true) void this.end('denied');
+        } else if (message.t === 'revoked') {
+          this.log('Home removed this computer. Stopping any work and forgetting that Home.');
+          void this.forget('revoked');
+        } else if (this.ready) this.handle(message);
+      } catch (error) { this.fail(error); }
+    });
+    ws.on('error', (error) => { if (this.ws === ws && this.retry === 0) this.log(`Connection problem: ${error.message}`); });
+    ws.on('close', () => {
+      clearTimeout(giveUp);
+      if (this.ws !== ws) return;
+      if (this.ready) this.log('Disconnected from Home. Trying again...');
+      this.ready = false;
+      // Files only ever arrive on the connection that carried the job.
+      if (this.job?.phase === 'admitting' || this.job?.phase === 'receiving') this.stopJob('refused', 'The connection dropped before the files arrived.');
+      if (this.ended) return;
+      const wait = Math.min(1_000 * 2 ** this.retry, 15_000);
+      this.retry += 1;
+      const timer = setTimeout(() => { this.timers.delete(timer); this.connect(identity.enrolled ? '' : joinId); }, wait);
+      this.timers.add(timer);
+    });
+  }
+
+  private fail(error: unknown): void {
+    this.log(`Stopped talking to Home: ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof ComputerError && error.code === 'wrong_home' && !this.identity?.enrolled) { void this.end('refused'); return; }
+    this.ws?.terminate();
+  }
+
+  private async becomeReady(transcript: Transcript, epoch: number, homeName: string): Promise<void> {
+    if (!this.identity!.enrolled) {
+      this.identity!.enrolled = true;
+      await writeJson(this.file('identity.json'), this.identity);
+    }
+    const known = (await this.ledger()).slice(-500).map((entry) => entry.jobId);
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.epoch = epoch;
+    this.connectionId = transcript.connectionId;
+    this.ready = true;
+    this.retry = 0;
+    this.heard = mono();
+    this.renewals.clear();
+    // Always the first message, so Home settles older jobs before sending a new one.
+    this.send({ t: 'status', running: this.job ? { jobId: this.job.spec.jobId, digest: this.job.digest } : null, known });
+    this.renew();
+    this.log(`Connected to ${homeName}. It can run jobs you approve while this window stays open. Press Ctrl+C to stop.`);
+    for (const entry of await this.ledger()) if (entry.state === 'done' && !entry.acked) await this.sendReceipt(entry);
+  }
+
+  private send(message: object): boolean {
+    if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(message));
+    return true;
+  }
+
+  // ---- lease ---------------------------------------------------------------
+
+  private renew(): void {
+    if (!this.ready) return;
+    this.renewalSeq += 1;
+    this.renewals.set(this.renewalSeq, { mono: mono(), wall: Date.now() });
+    if (this.renewals.size > 20) this.renewals.delete(this.renewals.keys().next().value!);
+    this.send({ t: 'renew', seq: this.renewalSeq, epoch: this.epoch });
+  }
+
+  /** Counts from when the renewal was sent. The wall clock catches sleep on systems whose monotonic clock pauses. */
+  private leaseExpired(): boolean {
+    return Math.max(mono() - this.lease.mono, Date.now() - this.lease.wall) > this.leaseMs;
+  }
+
+  private checkLease(): void {
+    // A connection that went silent is dropped so a fresh one can be made.
+    if (this.ready && mono() - this.heard > this.leaseMs) this.ws?.terminate();
+    if (!this.job || !this.leaseExpired()) return;
+    this.stopJob('interrupted', 'Home was out of reach for too long, so this computer stopped the job.');
+  }
+
+  // ---- messages ------------------------------------------------------------
+
+  private handle(message: any): void {
+    if (message.t === 'lease') {
+      const sent = this.renewals.get(message.seq);
+      if (sent && message.epoch === this.epoch) { this.lease = sent; this.renewals.delete(message.seq); }
+    } else if (message.t === 'job') void this.admit(message.spec, message.grant, message.sig).catch((error) => this.refuse(message?.spec?.jobId, error));
+    else if (message.t === 'cancel' && this.job?.spec.jobId === message.jobId) this.stopJob('cancelled', 'Stopped from Home.');
+    else if (message.t === 'receipt_ack' && typeof message.jobId === 'string') void this.acknowledged(message.jobId);
+  }
+
+  private refuse(jobId: unknown, error: unknown): void {
+    const reason = error instanceof ComputerError ? error : new ComputerError('failed', error instanceof Error ? error.message : String(error));
+    this.log(`Refused a job: ${reason.message}`);
+    this.send({ t: 'refused', jobId: String(jobId || ''), code: reason.code, message: reason.message.slice(0, 500) });
+  }
+
+  private async admit(spec: JobSpec, grant: JobGrant, signature: unknown): Promise<void> {
+    if (!verify(this.identity!.homeKey, 'job', grant, signature)) throw new ComputerError('bad_signature', 'The job was not signed by Home.');
+    if (grant.v !== 1 || spec?.v !== 1 || grant.jobId !== spec.jobId || grant.digest !== jobDigest(spec)) throw new ComputerError('altered', 'The job does not match what was approved.');
+    if (grant.deviceId !== this.deviceId || spec.deviceId !== this.deviceId || grant.instanceId !== this.instanceId || spec.instanceId !== this.instanceId) {
+      throw new ComputerError('wrong_target', 'The job was approved for a different computer or an earlier session of this one.');
+    }
+    if (grant.epoch !== this.epoch || grant.connectionId !== this.connectionId) throw new ComputerError('stale', 'The job belongs to an earlier connection.');
+    if (!/^[a-f0-9-]{36}$/.test(spec.jobId)) throw new ComputerError('altered', 'The job id is invalid.');
+    if (this.job) throw new ComputerError('busy', 'Another job is running.');
+    if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection yet.');
+    if (JSON.stringify(spec.capabilities) !== '["files","terminal"]') throw new ComputerError('unsupported', 'This computer only runs file and terminal jobs.');
+    if (!Number.isSafeInteger(spec.maxRuntimeMs) || spec.maxRuntimeMs < 1_000 || spec.maxRuntimeMs > LIMITS.maxMinutes * 60_000) throw new ComputerError('altered', 'The time limit is invalid.');
+    const denied = deniedCommand(spec.command);
+    if (denied) throw new ComputerError('not_allowed', denied);
+    validateFiles(spec.files, LIMITS);
+
+    let wake = (): void => {};
+    const finished = new Promise<void>((resolve) => { wake = resolve; });
+    // Claimed before the first await, so a second job cannot slip in.
+    const job: ActiveJob = {
+      spec, digest: grant.digest, blobs: new BlobReceiver(spec.files), child: null, pid: 0, startedAt: 0, startedMono: mono(),
+      stop: null, log: new LogBuffer(LIMITS.logBytes), phase: 'admitting', watchdog: null, wake,
+    };
+    this.job = job;
+    this.jobDone = finished;
+    if (await readJson(this.file('ledger', `${spec.jobId}.json`))) { this.job = null; wake(); throw new ComputerError('replay', 'This job was already run.'); }
+    await this.record({ jobId: spec.jobId, digest: grant.digest, state: 'accepted', at: Date.now() });
+    this.log(`\nJob ${spec.jobId.slice(0, 8)}: ${spec.command}`);
+    job.phase = 'receiving';
+    if (job.stop) { await this.finish(job, null, null, true); return; }
+    this.send({ t: 'accepted', jobId: spec.jobId });
+    this.runWhenComplete(job);
+  }
+
+  private receiveBlob(frame: Buffer): void {
+    const job = this.job;
+    // Files already on their way when a job is stopped are dropped.
+    if (!job || job.phase !== 'receiving') return;
+    try { job.blobs.push(frame); } catch (error) { this.stopJob('refused', error instanceof Error ? error.message : String(error)); return; }
+    this.runWhenComplete(job);
+  }
+
+  private runWhenComplete(job: ActiveJob): void {
+    if (this.job !== job || job.phase !== 'receiving' || job.stop || !job.blobs.complete) return;
+    job.phase = 'starting';
+    void this.execute(job).catch(async (error) => {
+      job.stop ||= { state: 'refused', detail: error instanceof Error ? error.message : String(error) };
+      await this.finish(job, null, null, !job.pid || await stopTree(job.pid, job.startedAt));
+    });
+  }
+
+  // ---- running -------------------------------------------------------------
+
+  private async execute(job: ActiveJob): Promise<void> {
+    const work = path.join(this.jobDir(job.spec.jobId), 'work');
+    await fs.promises.mkdir(work, { recursive: true, mode: 0o700 });
+    await writeFiles(work, job.spec.files, job.blobs.done);
+    await this.record({ jobId: job.spec.jobId, digest: job.digest, state: 'running', at: Date.now() });
+    if (job.stop) { await this.finish(job, null, null, true); return; }
+
+    const { shell, args } = jobShell();
+    job.startedAt = Date.now();
+    job.startedMono = mono();
+    const child = spawn(shell, args(job.spec.command), { cwd: work, env: jobEnv(), detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    job.child = child;
+    job.pid = child.pid || 0;
+    if (job.pid) job.watchdog = this.startWatchdog(job);
+    let live = 0;
+    for (const stream of [child.stdout!, child.stderr!]) {
+      const decoder = new StringDecoder('utf8');
+      stream.on('data', (chunk: Buffer) => {
+        job.log.append(chunk);
+        const text = decoder.write(chunk);
+        live += chunk.length;
+        if (text && live <= LIMITS.logBytes) this.send({ t: 'output', jobId: job.spec.jobId, text });
+      });
+      stream.on('error', () => { /* the pipe closes with the process */ });
+    }
+    const limit = setTimeout(() => this.stopJob('timed_out', `Reached the approved limit of ${Math.round(job.spec.maxRuntimeMs / 60_000 * 10) / 10} min.`), job.spec.maxRuntimeMs);
+    const ended = await new Promise<{ code: number | null; signal: string | null; error?: Error }>((resolve) => {
+      child.once('error', (error) => resolve({ code: null, signal: null, error }));
+      child.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    clearTimeout(limit);
+    if (ended.error) throw new ComputerError('no_shell', `Could not start the shell: ${ended.error.message}`);
+    // Anything the command left in the background ends with the job.
+    const confirmed = await stopTree(job.pid, job.startedAt);
+    await Promise.race([
+      Promise.all([child.stdout!, child.stderr!].map((stream) => stream.closed || stream.destroyed ? null : new Promise((resolve) => stream.once('close', resolve)))),
+      new Promise((resolve) => setTimeout(resolve, 2_000)),
+    ]);
+    await this.finish(job, ended.code, ended.signal, confirmed);
+  }
+
+  /** If this process dies, its end of the pipe closes and the watchdog stops the job. */
+  private startWatchdog(job: ActiveJob): ChildProcess {
+    const watchdog = spawn(this.options.watchdog.command, [...this.options.watchdog.args, String(job.pid), String(job.startedAt)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env: jobEnv() });
+    watchdog.on('error', () => this.stopJob('refused', 'Could not start the safety watchdog, so the job was stopped.'));
+    watchdog.stdin?.on('error', () => { /* it already finished */ });
+    watchdog.unref();
+    return watchdog;
+  }
+
+  private stopJob(state: ReceiptState, detail: string): void {
+    const job = this.job;
+    if (!job || job.stop) return;
+    job.stop = { state, detail };
+    this.log(detail);
+    if (job.pid) {
+      // Normally the exit handler finishes the job. If it will not die, say so instead of waiting forever.
+      void stopTree(job.pid, job.startedAt).then((stopped) => { if (!stopped) void this.finish(job, null, null, false); });
+    } else if (job.phase === 'receiving') void this.finish(job, null, null, true);
+    // While admitting or starting, that step sees the stop and finishes the job itself.
+  }
+
+  private async finish(job: ActiveJob, exitCode: number | null, signal: string | null, stopConfirmed: boolean): Promise<void> {
+    if (this.job !== job || job.phase === 'finishing') return;
+    job.phase = 'finishing';
+    job.watchdog?.stdin?.end('done');
+    const dir = this.jobDir(job.spec.jobId);
+    const ran = job.pid > 0;
+    const log = job.log.bytes();
+    const receipt: Receipt = {
+      v: 1, jobId: job.spec.jobId, digest: job.digest,
+      state: job.stop?.state ?? (exitCode === 0 ? 'succeeded' : 'failed'),
+      detail: job.stop?.detail ?? (exitCode === 0 ? '' : signal ? `Ended by ${signal}.` : `Exited with code ${exitCode}.`),
+      exitCode, signal, durationMs: ran ? mono() - job.startedMono : 0, stopConfirmed,
+      log: log.length ? { sha256: sha256(log), size: log.length, truncated: job.log.dropped > 0 } : null,
+      changes: [], deleted: [], notReturned: [],
+    };
+    try {
+      const out = path.join(dir, 'out');
+      await fs.promises.mkdir(out, { recursive: true, mode: 0o700 });
+      if (receipt.log) await fs.promises.writeFile(path.join(out, receipt.log.sha256), log);
+      if (ran) {
+        const found = await collectChanges(path.join(dir, 'work'), job.spec.files);
+        for (const [hash, bytes] of found.data) await fs.promises.writeFile(path.join(out, hash), bytes);
+        Object.assign(receipt, { changes: found.changes, deleted: found.deleted, notReturned: found.notReturned });
+      }
+    } catch (error) {
+      receipt.notReturned = [{ path: '*', reason: `could not read the results: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200) }];
+      receipt.changes = [];
+    }
+    const entry: LedgerEntry = { jobId: job.spec.jobId, digest: job.digest, state: 'done', receipt, at: Date.now() };
+    await this.record(entry).catch((error) => this.log(`Could not save the job record: ${error.message}`));
+    this.log(`Job ${job.spec.jobId.slice(0, 8)} ${receipt.state}${receipt.detail ? `: ${receipt.detail}` : ''}`);
+    this.job = null;
+    await this.sendReceipt(entry);
+    job.wake();
+  }
+
+  // ---- records -------------------------------------------------------------
+
+  private record(entry: LedgerEntry): Promise<void> { return writeJson(this.file('ledger', `${entry.jobId}.json`), entry); }
+
+  private async ledger(): Promise<LedgerEntry[]> {
+    const names = await fs.promises.readdir(this.file('ledger')).catch(() => [] as string[]);
+    const entries = await Promise.all(names.filter((name) => /^[a-f0-9-]{36}\.json$/.test(name)).map((name) => readJson<LedgerEntry>(this.file('ledger', name))));
+    return entries.filter((entry): entry is LedgerEntry => Boolean(entry?.jobId)).sort((a, b) => a.at - b.at);
+  }
+
+  /** A job without a result means an earlier run of this program ended abruptly. Its outcome is unknown, never guessed. */
+  private async reconcileLedger(): Promise<void> {
+    const entries = await this.ledger();
+    for (const entry of entries) {
+      if (entry.state === 'done') {
+        if (entry.acked && Date.now() - entry.at > 30 * 86_400_000) await fs.promises.rm(this.file('ledger', `${entry.jobId}.json`), { force: true });
+        continue;
+      }
+      const started = entry.state === 'running';
+      await this.record({
+        ...entry, state: 'done', receipt: {
+          v: 1, jobId: entry.jobId, digest: entry.digest, state: started ? 'unknown' : 'refused',
+          detail: started ? 'The program on this computer closed before the job finished. It may have done part of its work.' : 'The program on this computer closed before the job started.',
+          exitCode: null, signal: null, durationMs: 0, stopConfirmed: !started, log: null, changes: [], deleted: [], notReturned: [],
+        },
+      });
+    }
+  }
+
+  private sendReceipt(entry: LedgerEntry): Promise<void> {
+    this.sending = this.sending.then(() => this.sendReceiptNow(entry)).catch(() => { /* sent again after reconnecting */ });
+    return this.sending;
+  }
+
+  private async sendReceiptNow(entry: LedgerEntry): Promise<void> {
+    if (!entry.receipt || !this.send({ t: 'receipt', receipt: entry.receipt, sig: sign(this.identity!.keys.privateKey, 'receipt', entry.receipt) })) return;
+    const hashes = new Set([entry.receipt.log, ...entry.receipt.changes].filter((item) => item && item.size > 0).map((item) => item!.sha256));
+    for (const hash of hashes) {
+      const bytes = await fs.promises.readFile(path.join(this.jobDir(entry.jobId), 'out', hash));
+      for (const frame of blobFrames(bytes, hash)) {
+        while ((this.ws?.bufferedAmount || 0) > 4 * 1024 * 1024) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return;
+        this.ws.send(frame);
+      }
+    }
+  }
+
+  private async acknowledged(jobId: string): Promise<void> {
+    if (!/^[a-f0-9-]{36}$/.test(jobId)) return;
+    const entry = await readJson<LedgerEntry>(this.file('ledger', `${jobId}.json`));
+    if (!entry || entry.state !== 'done') return;
+    await this.record({ ...entry, acked: true });
+    await fs.promises.rm(this.jobDir(jobId), { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* cleaned on leave */ });
+  }
+
+  // ---- ending --------------------------------------------------------------
+
+  /** Orderly stop: ends the running job, records what happened, then disconnects. */
+  async close(detail = 'Prometheus was stopped on that computer.'): Promise<void> {
+    if (this.ended) return;
+    this.stopJob('cancelled', detail);
+    await Promise.race([this.jobDone, new Promise((resolve) => setTimeout(resolve, 15_000))]);
+    this.ended = true;
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers.clear();
+    this.ready = false;
+    const ws = this.ws;
+    ws?.close();
+    setTimeout(() => ws?.terminate(), 500).unref();
+  }
+
+  private async end(reason: 'revoked' | 'denied' | 'refused'): Promise<void> {
+    if (this.ended) return;
+    await this.close('Home removed this computer.');
+    this.options.onEnd?.(reason);
+  }
+
+  private async forget(reason: 'revoked'): Promise<void> {
+    await this.end(reason);
+    await forgetHome(this.options.dir);
+  }
+
+  /** Tells Home this computer is leaving, then forgets it. */
+  async leave(): Promise<boolean> {
+    const told = this.send({ t: 'leave' });
+    await new Promise((resolve) => setTimeout(resolve, told ? 500 : 0));
+    await this.close();
+    await forgetHome(this.options.dir);
+    return told;
+  }
+}
+
+/** Removes only what this program created. */
+export async function forgetHome(dir: string): Promise<void> {
+  for (const name of ['identity.json', 'jobs', 'ledger']) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 });
+}

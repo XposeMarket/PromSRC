@@ -496,6 +496,12 @@ export const PrometheusConfigSchema = z.object({
       autoReview: z.boolean().optional(),
     }).optional(),
   }).passthrough().optional(),
+  /** Lets other computers the owner joins run jobs the owner approves. Off by default. */
+  computers: z.object({
+    enabled: z.boolean().optional(),
+    /** HTTPS address other computers use to reach this one. Defaults to the remote access address. */
+    endpoint: z.string().max(300).optional(),
+  }).optional(),
   problem_reports: z.object({
     mode: z.enum(['off', 'on_request', 'auto']).optional(),
   }).optional(),

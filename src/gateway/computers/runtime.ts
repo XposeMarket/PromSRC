@@ -1,0 +1,178 @@
+/**
+ * Connects ComputerHome to the running gateway: config, key storage, approval
+ * cards, the connection endpoint and the join download. Off unless
+ * `computers.enabled` is true; while off there is no endpoint and no tool.
+ */
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import type { Server as HttpServer } from 'http';
+import { Router } from 'express';
+import { WebSocketServer } from 'ws';
+import { getConfig } from '../../config/config';
+import { getVault } from '../../security/vault';
+import { appendAuditEntry } from '../audit-log';
+import { takeOwnerVerification } from '../approval-actions';
+import { ownerSurfaceState } from '../routes/secure-access.router';
+import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
+import { ComputerHome, type ApprovalCard } from './home';
+import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
+import { computersEnabled } from './tool-def';
+
+// Reserved vault namespace: config, MCP and model tools cannot read or write it.
+const HOME_KEY = 'secure.access.computers.home-key';
+const CALLER = 'secure-access';
+const APPROVAL_TTL_MS = 30 * 60_000;
+
+
+/** Where other computers reach this one. Set by the owner, never by a model. */
+export function homeEndpoint(): string {
+  const config = getConfig().getConfig() as any;
+  const remote = config?.gateway?.remoteAccess;
+  const endpoint = String(config?.computers?.endpoint || (remote?.enabled ? remote.publicUrl : '') || '').trim();
+  if (!endpoint) throw new ComputerError('no_endpoint', 'Other computers have no address to reach this one yet. Turn on remote access in Settings, or set computers.endpoint to an HTTPS address.');
+  return normalizeEndpoint(endpoint);
+}
+
+function homeKeys(): KeyPair {
+  const vault = getVault(getConfig().getConfigDir());
+  const saved = vault.get(HOME_KEY, CALLER)?.expose();
+  if (saved) return JSON.parse(saved);
+  const keys = generateKeys();
+  vault.set(HOME_KEY, JSON.stringify(keys), CALLER);
+  return keys;
+}
+
+const broadcast = (event: object): void => { try { require('../comms/broadcaster').broadcastWS(event); } catch { /* no client is connected */ } };
+
+function audit(event: string, details: Record<string, unknown>): void {
+  try { appendAuditEntry({ actionType: 'tool_call', toolName: 'computer_ops', toolArgs: { event, ...details }, resultSummary: event } as any); } catch { /* best effort */ }
+}
+
+/** Shows the card and resolves true only for an approval that carried owner proof. */
+export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  const queue = getApprovalQueue();
+  const record = queue.create({
+    sessionId: card.chatId, originType: 'main_chat', originLabel: 'Main Chat', toolName: 'computer_ops', toolArgs: {}, approvalKind: 'remote_computer',
+    remoteComputer: { type: card.type, title: card.title, summary: card.summary, detail: card.detail, facts: card.facts },
+    action: card.title, reason: card.summary, policyTier: 'commit', riskScore: 7, affectedSystems: [],
+  });
+  broadcast({ type: 'approval_created', sessionId: card.chatId, approvalId: record.id, summary: card.title, toolName: 'computer_ops', approval: serializeApprovalForClient(record) });
+  const cancel = (): void => { queue.resolve(record.id, false, 'policy:turn_aborted'); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(() => queue.resolve(record.id, false, 'policy:timeout'), APPROVAL_TTL_MS);
+  timer.unref();
+  try {
+    const answer = await new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
+    broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+let starting: Promise<ComputerHome> | null = null;
+export function getComputerHome(): Promise<ComputerHome> {
+  if (!computersEnabled()) return Promise.reject(new ComputerError('disabled', 'Using other computers is turned off.'));
+  starting ||= (async () => {
+    const config = getConfig();
+    const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
+    const home = new ComputerHome({
+      stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
+      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit,
+    });
+    await home.load();
+    return home;
+  })().catch((error) => { starting = null; throw error; });
+  return starting;
+}
+
+let bundle: { text: string; hash: string } | null = null;
+function executorBundle(): { text: string; hash: string } | null {
+  if (bundle) return bundle;
+  for (const file of [path.join(__dirname, 'executor-bundle.cjs'), path.join(__dirname, '..', '..', '..', 'dist', 'gateway', 'computers', 'executor-bundle.cjs')]) {
+    try { const text = fs.readFileSync(file, 'utf8'); bundle = { text, hash: sha256(text) }; return bundle; } catch { /* try the next place */ }
+  }
+  return null;
+}
+
+/** macOS and Linux. Wrapped in a function so a cut-off download runs nothing. */
+export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string }): string {
+  for (const value of [input.homeKey, input.joinId, input.bundleHash]) if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new ComputerError('failed', 'Invalid join details.');
+  const endpoint = normalizeEndpoint(input.endpoint);
+  if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(endpoint)) throw new ComputerError('failed', 'Invalid join details.');
+  return `#!/bin/sh
+# Lets a Prometheus Home run jobs you approve on this computer.
+# To undo: ~/.prometheus-computer/start leave
+set -eu
+umask 077
+main() {
+  home='${endpoint}'
+  dir="\${PROMETHEUS_COMPUTER_DIR:-$HOME/.prometheus-computer}"
+  node=''
+  for c in "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /Applications/Prometheus.app/Contents/Resources/node/node "$HOME/Applications/Prometheus.app/Contents/Resources/node/node"; do
+    if [ -n "$c" ] && [ -x "$c" ] && "$c" -e 'process.exit(Number(process.versions.node.split(".")[0])>=20?0:1)' >/dev/null 2>&1; then node="$c"; break; fi
+  done
+  if [ -z "$node" ]; then echo 'This needs the Prometheus app, or Node.js 20 or newer, on this computer.' >&2; exit 1; fi
+  mkdir -p "$dir"
+  curl -fsS "$home/api/computers/executor.cjs" -o "$dir/executor.new"
+  if ! "$node" -e 'const c=require("crypto"),f=require("fs");process.exit(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex")===process.argv[2]?0:1)' "$dir/executor.new" '${input.bundleHash}'; then
+    rm -f "$dir/executor.new"; echo 'The download was incomplete or altered. Nothing was installed.' >&2; exit 1
+  fi
+  mv "$dir/executor.new" "$dir/executor.cjs"
+  printf '#!/bin/sh\\nexec "%s" "%s/executor.cjs" "\${1:-run}"\\n' "$node" "$dir" > "$dir/start"
+  chmod 700 "$dir/start"
+  echo "To connect again later, run: $dir/start"
+  exec "$node" "$dir/executor.cjs" join --home "$home" --key '${input.homeKey}' --code '${input.joinId}'
+}
+main
+`;
+}
+
+/**
+ * Mounted before gateway sign-in, because the joining computer has no account
+ * here. Serves only public program text, and only while a join code is open.
+ */
+export const computersRouter = Router();
+computersRouter.get(['/api/computers/join/:id', '/api/computers/executor.cjs'], async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('text/plain');
+  try {
+    const home = await getComputerHome();
+    const id = String(req.params.id || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const program = executorBundle();
+    if (!program || !home.hasOpenJoin(req.params.id === undefined ? undefined : id)) { res.status(404).send("echo 'This join code is not valid or has expired. Ask Prometheus for a new one.' >&2; exit 1\n"); return; }
+    res.send(req.params.id === undefined ? program.text : joinScript({ endpoint: home.joinEndpoint(id), homeKey: home.homeKey, joinId: id, bundleHash: program.hash }));
+  } catch { res.status(404).send("echo 'Prometheus is not accepting other computers right now.' >&2; exit 1\n"); }
+});
+/** What the desktop's native approval window shows. It reads the card from here, not from the page. Needs owner proof. */
+computersRouter.get('/api/approvals/:id/owner-view', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!ownerSurfaceState(req).canApprove) { res.status(403).json({ success: false, error: 'OWNER_SURFACE_REQUIRED' }); return; }
+  const record = getApprovalQueue().get(req.params.id);
+  if (record?.status !== 'pending' || !record.remoteComputer) { res.status(404).json({ success: false, error: 'Approval not found' }); return; }
+  res.json(record.remoteComputer);
+});
+export const executorAvailable = (): boolean => executorBundle() !== null;
+
+export function attachComputers(server: HttpServer): { close: () => void } {
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
+  server.on('upgrade', (req, socket, head) => {
+    if (String(req.url || '').split('?', 1)[0] !== CONNECT_PATH) return;
+    // Browsers always send Origin; the executor never does.
+    if (!computersEnabled() || req.headers.origin) { socket.destroy(); return; }
+    getComputerHome().then(
+      (home) => sockets.handleUpgrade(req, socket, head, (ws) => home.accept(ws)),
+      (error) => { console.warn('[computers] not available:', error?.message || error); socket.destroy(); },
+    );
+  });
+  return { close: () => { for (const client of sockets.clients) client.terminate(); sockets.close(); } };
+}
+
+/** Records settle and connections close before the gateway goes down. */
+export async function stopComputers(): Promise<void> {
+  const home = await starting?.catch(() => null);
+  await home?.close();
+}

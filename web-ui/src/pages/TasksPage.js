@@ -26,6 +26,7 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  */
 
 import { api, ENDPOINTS } from '../api.js';
+import { remoteComputerCard, sendApproval } from '../features/approvals/owner-approval.js';
 import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
@@ -672,7 +673,8 @@ function normalizeTaskApproval(input = {}) {
   const isDevApply = approvalKind === 'dev_apply_live' || toolName === 'prom_apply_dev_changes';
   const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
   const isCommand = approvalKind === 'command' || approvalKind === 'elevated_command' || toolName === 'run_command';
-  const title = approvalKind === 'elevated_command' ? 'Administrator command'
+  const remote = remoteComputerCard(approval);
+  const title = remote ? remote.title : approvalKind === 'elevated_command' ? 'Administrator command'
     : isDevSource ? 'Dev source edit approval'
       : isDevApply ? 'Apply verified dev changes live'
       : isFinalAction ? 'Final action approval'
@@ -685,7 +687,7 @@ function normalizeTaskApproval(input = {}) {
     toolName,
     approvalKind,
     title,
-    command: String(approval.command || toolArgs.command || '').trim(),
+    command: remote ? [remote.detail, ...remote.facts].join('\n\n') : String(approval.command || toolArgs.command || '').trim(),
     summary: String(approval.reason || approval.summary || approval.action || '').trim(),
     oneShot: approval.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isDevApply || isFinalAction,
   };
@@ -725,7 +727,7 @@ function renderTaskApprovalCard(input = {}) {
     ${sourceDirs.length ? `<div class="chat-approval-scope"><span>Workspace docs</span>${sourceDirs.map((dir) => escHtml(String(dir))).join('<br>')}</div>` : ''}
     ${applyEdits.length ? `<div class="chat-approval-scope"><span>Verified edits</span>${escHtml(`${applyEdits.length} edit${applyEdits.length === 1 ? '' : 's'} · one shared restart`)}</div>` : ''}
     ${applyFiles.length ? `<div class="chat-approval-scope"><span>Changed files</span>${applyFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${technicalText ? `<details class="chat-approval-technical"><summary>Technical details</summary><pre class="chat-approval-command">${escHtml(String(technicalText))}</pre></details>` : ''}
+    ${technicalText ? `<details class="chat-approval-technical"${approval.approvalKind === 'remote_computer' ? ' open' : ''}><summary>Technical details</summary><pre class="chat-approval-command">${escHtml(String(technicalText))}</pre></details>` : ''}
     <div class="chat-approval-actions">
       <button class="chat-approval-btn chat-approval-deny" type="button" onclick="bgtResolveApproval('${approvalId}', 'deny')">${approval.approvalKind === 'dev_apply_live' ? 'Keep verified, don’t restart' : 'Reject'}</button>
       <button class="chat-approval-btn chat-approval-approve" type="button" onclick="bgtResolveApproval('${approvalId}', 'approve')">${approval.approvalKind === 'dev_apply_live' ? 'Apply live' : (isOneShot ? 'Approve' : 'Allow once')}</button>
@@ -1394,7 +1396,7 @@ async function bgtResolveApproval(approvalId, action, grantScope = '') {
     ? `/api/approvals/${approvalId}/approve`
     : `/api/approvals/${approvalId}/deny`;
   try {
-    const result = await api(endpoint, { method: 'POST', body: JSON.stringify(grantScope ? { grantScope } : {}) });
+    const result = await sendApproval(endpoint, JSON.stringify(grantScope ? { grantScope } : {}));
     if (!result?.success) {
       showToast(result?.error || 'Could not resolve approval');
       return;

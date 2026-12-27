@@ -39,6 +39,7 @@ const CONSENT_PATHS = [
   [/^\/api\/secure-access\/credentials\/[^/]+\/delete$/, 'Delete this saved access permanently'],
   [/^\/api\/secure-access\/credentials\/[^/]+\/login\/submit$/, 'Approve sign-in with saved access'],
   [/^\/api\/pairing\/devices\/[^/]+\/owner-approval$/, 'Let this paired phone approve protected access'],
+  [/^\/api\/approvals\/[A-Za-z0-9-]+\/approve$/, 'Approve work on another computer'],
 ];
 
 // Brain decisions: the window text is derived from the signed body and, for case
@@ -113,6 +114,15 @@ function brainConsentView(b, preview) {
   if (b.action === 'assess') parts.push(`Result: ${clip(b.result, 40)}`);
   if (b.action === 'label') parts.push(`Label: ${clip(b.label, 40)}`);
   return { action: BRAIN_OTHER[b.action], lanes, detail: parts.join('\n') };
+}
+
+// Another computer: the window shows the gateway's own copy of the card, which cannot
+// change after it is created. Page-supplied text is never shown for this route.
+const APPROVAL_PATH = /^\/api\/approvals\/([A-Za-z0-9-]+)\/approve$/;
+function approvalConsentView(view) {
+  if (!view || typeof view.title !== 'string' || typeof view.summary !== 'string' || typeof view.detail !== 'string' || !Array.isArray(view.facts))
+    throw new Error('This request was already answered or is no longer needed.');
+  return { action: view.title, detail: [view.summary, view.detail, ...view.facts.map(String)].join('\n\n') };
 }
 
 function consentAction(method, routePath) {
@@ -199,11 +209,14 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
     return { ok: true };
   });
 
-  async function brainPreview(b) {
+  function brainPreview(b) {
     const q = Object.hasOwn(BRAIN_CASE, b.action) && typeof b.id === 'string' && typeof b.version === 'string'
       ? `?id=${encodeURIComponent(b.id)}&version=${encodeURIComponent(b.version)}` : '';
+    return ownerGet(`${BRAIN_PATH}/preview${q}`);
+  }
+  async function ownerGet(route) {
     try {
-      const res = await fetch(`${getGatewayUrl()}${BRAIN_PATH}/preview${q}`, {
+      const res = await fetch(`${getGatewayUrl()}${route}`, {
         redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
         headers: { Cookie: `prom_sa_owner=${ownerToken}` },
       });
@@ -224,12 +237,18 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
       action = view.action;
       shown = view.detail;
     }
+    const approval = APPROVAL_PATH.exec(String(routePath));
+    if (approval) {
+      const view = approvalConsentView(await ownerGet(`/api/approvals/${approval[1]}/owner-view`));
+      action = view.action;
+      shown = view.detail;
+    }
     // Lock desktop automation BEFORE the window exists. If the gateway did not accept the lock, fail closed.
     if (!(await postLock(true))) throw new Error('Owner approval could not lock desktop automation.');
     const code = randomCode();
     const parent = getParent && getParent();
     const window = new BrowserWindow({
-      width: 420, height: routePath === BRAIN_PATH ? 560 : 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      width: 420, height: routePath === BRAIN_PATH || approval ? 560 : 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       title: WINDOW_TITLE, alwaysOnTop: true, show: false, autoHideMenuBar: true, backgroundColor: '#111111',
       parent: parent && !parent.isDestroyed() ? parent : undefined, modal: !!(parent && !parent.isDestroyed()),
       webPreferences: { preload: path.join(__dirname, 'owner-consent-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false },
@@ -257,4 +276,4 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
   return { supported, request: args => exclusive(() => request(args)), withPluginLock, isOpen: () => reserved, windowTitle: WINDOW_TITLE };
 }
 
-module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, brainConsentView, parseBrainBody, WINDOW_TITLE, CONSENT_PATHS, BRAIN_PREVIEW_MAX };
+module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, brainConsentView, approvalConsentView, parseBrainBody, WINDOW_TITLE, CONSENT_PATHS, BRAIN_PREVIEW_MAX };

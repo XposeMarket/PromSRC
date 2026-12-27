@@ -86,10 +86,11 @@ function _pmApprovalParametersHtml(approval, human, technicalText, {
   if (directory) rows.push(_pmApprovalParameterHtml('Directory', directory, { code: true }));
   if (path && path !== detail) rows.push(_pmApprovalParameterHtml('Path', path, { code: true, multiline: true }));
   if (detail && detail !== command && detail !== path) rows.push(_pmApprovalParameterHtml(
-    approval?.approvalKind === 'path_access' ? 'Path' : command && detail === command ? 'Command' : 'Target',
+    human?.label || (approval?.approvalKind === 'path_access' ? 'Path' : command && detail === command ? 'Command' : 'Target'),
     detail,
     { code: true, multiline: true },
   ));
+  if (human?.facts?.length) rows.push(_pmApprovalParameterHtml('What to know', human.facts.join('\n'), { multiline: true }));
   if (boundaryScope && boundaryScope !== 'workspace') {
     rows.push(_pmApprovalParameterHtml('Boundary', `${boundaryScope.replace(/_/g, ' ')}${approval?.commandBoundary?.reason ? ` — ${approval.commandBoundary.reason}` : ''}`));
   }

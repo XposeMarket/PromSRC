@@ -41,6 +41,7 @@ export function buildTaskDecisions(approvals: any[], questions: any[], now = Dat
       : r.resolvedBy === 'policy:turn_aborted' ? 'Cancelled'
       : ['policy:timeout', 'policy:stale-expired'].includes(r.resolvedBy) ? 'Expired' : 'Denied';
     const kind = r.approvalKind === 'final_action' ? 'Final action' : r.approvalKind === 'elevated_command' ? 'Admin approval' : 'Approval';
+    if (r.remoteComputer) { add(r, text(r.remoteComputer.title, 'Another computer'), label); continue; }
     add(r, `${kind} · ${text(r.toolName, 'Tool').replace(/_/g, ' ')}`, label);
   }
   for (const r of questions) {

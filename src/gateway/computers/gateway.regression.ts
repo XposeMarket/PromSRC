@@ -1,0 +1,189 @@
+/**
+ * The gateway side of remote jobs: who may approve, what is reachable while the
+ * feature is off, and the real join command followed by a real job through
+ * computer_ops. On macOS and Linux it runs the exact line the owner pastes.
+ * Run: npx tsx src/gateway/computers/gateway.regression.ts
+ */
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-computers-gw-'));
+const workspace = path.join(root, 'workspace');
+fs.mkdirSync(workspace, { recursive: true });
+process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = workspace;
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000): Promise<NonNullable<T>> {
+  for (const end = Date.now() + ms; ;) {
+    const value = await check();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() > end) throw new Error(`Timed out waiting for: ${what}`);
+    await pause(50);
+  }
+}
+
+(async () => {
+  const { getConfig } = await import('../../config/config');
+  const { getApprovalQueue, serializeApprovalForClient } = await import('../verification-flow');
+  const { resolveApprovalDecision, takeOwnerVerification } = await import('../approval-actions');
+  const { attachComputers, computersRouter, joinScript, requestOwnerApproval, stopComputers } = await import('./runtime');
+  const { computerCapabilityExecutor } = await import('./tool');
+  const { buildTools } = await import('../tool-builder');
+  const { ownerApprovedRequest } = await import('../routes/secure-access.router');
+  const { resolveToolCapabilityMetadata } = await import('../tool-capabilities');
+  const express = (await import('express')).default;
+  const cm = getConfig();
+  const set = (computers: object): void => { cm.updateConfig({ ...(cm.getConfig() as any), workspace: { ...(cm.getConfig() as any).workspace, path: workspace }, computers } as any); };
+  const offered = (): boolean => (buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).some((tool: any) => tool.function?.name === 'computer_ops');
+  const ops = (args: object, sessionId = 'chat_main'): Promise<any> => computerCapabilityExecutor.execute({ name: 'computer_ops', args, sessionId, workspacePath: workspace, deps: {} as any });
+  const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
+
+  // ---- only the owner can approve ----
+  const card = { type: 'job' as const, chatId: 'chat_main', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
+  const ask = async (): Promise<{ id: string; answer: Promise<boolean>; abort: AbortController }> => {
+    const abort = new AbortController();
+    const answer = requestOwnerApproval(card, abort.signal);
+    return { id: pending().id, answer, abort };
+  };
+  {
+    const { id, answer } = await ask();
+    for (const resolvedBy of ['web', 'telegram', 'voice']) {
+      const refused = resolveApprovalDecision({ approvalId: id, decision: 'approved', resolvedBy });
+      assert.deepEqual([refused.statusCode, refused.code], [403, 'OWNER_APPROVAL_REQUIRED'], resolvedBy);
+    }
+    assert.equal(resolveApprovalDecision({ approvalId: id, decision: 'approved', grantScope: 'always', ownerVerified: true }).statusCode, 400, 'it could be approved for good');
+    assert.equal(getApprovalQueue().update(id, { action: 'something harmless', reason: 'harmless' }), null, 'the card could be rewritten before approval');
+    assert.equal(serializeApprovalForClient(getApprovalQueue().get(id)!).remoteComputer.detail, card.detail, 'the owner would see a shortened command');
+    assert.equal(resolveApprovalDecision({ approvalId: id, decision: 'approved', ownerVerified: true }).success, true);
+    assert.equal(await answer, true);
+    assert.equal(takeOwnerVerification(id), false, 'one approval could be used twice');
+  }
+  {
+    // Anything that resolves the queue directly (policies, timeouts, hosts) is not the owner.
+    const { id, answer } = await ask();
+    getApprovalQueue().resolve(id, true, 'policy:auto');
+    assert.equal(await answer, false);
+    const cancelled = await ask();
+    cancelled.abort.abort();
+    assert.equal(await cancelled.answer, false);
+    assert.equal(pending(), undefined, 'a cancelled request left its card behind');
+    const denied = await ask();
+    assert.equal(resolveApprovalDecision({ approvalId: denied.id, decision: 'rejected' }).success, true, 'saying no needs no proof');
+    assert.equal(await denied.answer, false);
+  }
+  {
+    const proof = { ownerToken: () => 'a'.repeat(64), deviceTrusted: () => true, verifyDevice: (token: string) => token === 'owner-phone', verifyConsent: (req: any) => req.headers['x-prom-owner-consent'] === 'fresh' };
+    const request = (headers: object): any => ({ headers: { origin: 'https://home.example', host: 'home.example', ...headers }, socket: { remoteAddress: '127.0.0.1' }, is: () => 'application/json' });
+    const cookie = `prom_sa_owner=${'a'.repeat(64)}`;
+    assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'owner-phone' }), proof), true);
+    assert.equal(ownerApprovedRequest(request({ cookie, 'x-prom-owner-consent': 'fresh' }), proof), true);
+    assert.equal(ownerApprovedRequest(request({ cookie }), proof), false, 'the desktop window alone was enough');
+    assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'other-phone' }), proof), false);
+    assert.equal(ownerApprovedRequest(request({}), proof), false, 'a local request with no proof was enough');
+    assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'owner-phone', origin: 'https://evil.example' }), proof), false);
+  }
+  assert.equal((resolveToolCapabilityMetadata('computer_ops', undefined, { action: 'remove' }) as any).readOnly === true, false);
+
+  // ---- the desktop's native window shows the gateway's copy ----
+  const native = require('../../../electron/owner-consent.js');
+  assert.deepEqual(native.approvalConsentView(card), { action: card.title, detail: `s\n\n${card.detail}\n\nf` });
+  for (const bad of [null, {}, { ...card, detail: undefined }]) assert.throws(() => native.approvalConsentView(bad));
+  assert.ok(native.consentAction('POST', '/api/approvals/0f0e-1/approve'));
+  for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(native.consentAction('POST', other), '', other);
+
+  // ---- off means absent ----
+  const app = express();
+  app.use(computersRouter);
+  const server = http.createServer(app);
+  const sockets = attachComputers(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const status = async (route: string): Promise<number> => (await fetch(endpoint + route)).status;
+  const upgrades = (headers: Record<string, string> = {}): Promise<boolean> => new Promise((resolve) => {
+    const req = http.request(`${endpoint}/api/computers/connect`, { headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers } });
+    req.on('upgrade', (_res, socket) => { socket.destroy(); resolve(true); });
+    req.on('error', () => resolve(false));
+    req.on('response', () => resolve(false));
+    req.end();
+  });
+  set({ enabled: false, endpoint });
+  assert.equal(offered(), false);
+  assert.match((await ops({ action: 'list' })).result, /turned off/);
+  assert.deepEqual([await status('/api/computers/executor.cjs'), await status('/api/computers/join/ABCDEFGHJKMN'), await upgrades()], [404, 404, false]);
+
+  set({ enabled: true, endpoint });
+  assert.equal(offered(), true);
+  assert.equal(await status('/api/computers/executor.cjs'), 404, 'the program was served with no join code open');
+  assert.deepEqual([await upgrades(), await upgrades({ Origin: 'https://evil.example' })], [true, false], 'a web page could connect');
+  assert.match((await ops({ action: 'list' })).result, /No other computer has joined/);
+
+  // ---- the join script ----
+  for (const bad of [{ joinId: "x'; id #" }, { homeKey: '$(id)' }, { bundleHash: '`id`' }, { endpoint: 'http://home.example' }, { endpoint: "https://a.b/'" }]) {
+    assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', ...bad }), JSON.stringify(bad));
+  }
+
+  // ---- join and run, the way an owner does it ----
+  const { buildComputerExecutor } = await import(pathToFileURL(path.join(__dirname, '..', '..', '..', 'scripts', 'build-computer-executor.mjs')).href);
+  await buildComputerExecutor();
+  const added = await ops({ action: 'add', computer: 'Test Mac' });
+  assert.equal(added.error, false, added.result);
+  const line = /^curl .*$/m.exec(added.result)![0];
+  const joinId = /join\/([A-Z0-9]+)/.exec(line)![1];
+  const script = await (await fetch(`${endpoint}/api/computers/join/${joinId.toLowerCase().replace(/(.{4})/g, '$1-')}`)).text();
+  assert.match(script, /^#!\/bin\/sh/, 'a hand-typed code did not work');
+  const dir = path.join(root, 'other computer');
+  const env = { ...process.env, PROMETHEUS_COMPUTER_DIR: dir, PROM_TEST_API_KEY: 'must-not-travel' };
+  let screen = '';
+  let program: ChildProcess;
+  if (process.platform === 'win32') {
+    const bundle = path.join(root, 'executor.cjs');
+    fs.writeFileSync(bundle, await (await fetch(`${endpoint}/api/computers/executor.cjs`)).text());
+    program = spawn(process.execPath, [bundle, 'join', '--home', endpoint, '--key', /--key '([^']+)'/.exec(script)![1], '--code', joinId], { env });
+  } else program = spawn('sh', ['-c', line], { env, detached: true });
+  for (const stream of [program.stdout!, program.stderr!]) stream.on('data', (chunk) => { screen += chunk; });
+  const joinCard = await until('the join card', () => pending() || (program.exitCode !== null && (() => { throw new Error(screen); })()));
+  assert.ok(screen.includes(joinCard.remoteComputer.detail) || await until('the code on the other screen', () => screen.includes(joinCard.remoteComputer.detail)));
+  assert.equal(resolveApprovalDecision({ approvalId: joinCard.id, decision: 'approved', ownerVerified: true }).success, true);
+  await until('it to come online', async () => /Test Mac .*: online/.test((await ops({ action: 'list' })).result));
+  assert.equal(await status(`/api/computers/join/${joinId}`), 404, 'a used code still works');
+
+  const project = path.join(workspace, 'demo');
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, 'test.js'), "const fs=require('fs');console.log('ran on',process.platform,process.arch,'key',process.env.PROM_TEST_API_KEY||'none');fs.writeFileSync('report.json',JSON.stringify({passed:3}));");
+  fs.writeFileSync(path.join(project, '.env'), 'SECRET=1');
+  for (const blocked of ['cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, blocked)).result, /main_chat_only/, blocked);
+  assert.equal(pending(), undefined);
+  assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no', folder: root })).result, /outside the folders/);
+  const running = ops({ action: 'run', computer: 'test mac', command: 'node test.js', folder: 'demo', purpose: 'Run the demo test' });
+  const jobCard = await until('the job card', pending);
+  assert.deepEqual([jobCard.remoteComputer.type, jobCard.remoteComputer.detail, jobCard.sessionId], ['job', 'node test.js', 'chat_main']);
+  resolveApprovalDecision({ approvalId: jobCard.id, decision: 'approved', ownerVerified: true });
+  const result = await running;
+  assert.equal(result.error, false, result.result);
+  assert.match(result.result, new RegExp(`on Test Mac: succeeded \\(exit 0\\)[\\s\\S]*demo[\\s\\S]*\\.env \\(may hold secrets\\)[\\s\\S]*report\\.json \\(added[\\s\\S]*ran on ${process.platform} ${process.arch} key none`));
+  const jobId = /Job ([a-f0-9-]{36})/.exec(result.result)![1];
+  assert.equal(fs.readFileSync(path.join(workspace, 'computer-jobs', jobId, 'files', 'report.json'), 'utf8'), '{"passed":3}');
+  assert.equal(fs.existsSync(path.join(project, 'report.json')), false, 'the original folder changed');
+  console.log(`\n${result.result}\n`);
+
+  // Turning it off takes the tool away at once; removing ends the other side.
+  assert.match((await ops({ action: 'remove', computer: 'Test Mac' })).result, /was removed/);
+  await until('the other computer to forget Home', () => program.exitCode !== null && !fs.existsSync(path.join(dir, 'identity.json')));
+  assert.match(screen, /no longer connected/);
+  set({ enabled: false, endpoint });
+  assert.match((await ops({ action: 'list' })).result, /turned off/);
+
+  await stopComputers();
+  sockets.close();
+  server.close();
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  console.log('ok - gateway approvals, join command and computer_ops');
+  process.exit(0);
+})().catch((error) => { console.error(error); process.exit(1); });

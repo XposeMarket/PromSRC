@@ -34,7 +34,9 @@ export interface ApprovalRecord {
   /** The tool that is waiting for approval */
   toolName: string;
   toolArgs: Record<string, any>;
-  approvalKind?: 'command' | 'elevated_command' | 'tool' | 'dev_source_edit' | 'dev_apply_live' | 'final_action' | 'path_access';
+  approvalKind?: 'command' | 'elevated_command' | 'tool' | 'dev_source_edit' | 'dev_apply_live' | 'final_action' | 'path_access' | 'remote_computer';
+  /** What a remote_computer card shows. Fixed when created, and never shortened: the owner approves exactly this. */
+  remoteComputer?: { type: 'join' | 'job' | 'clear'; title: string; summary: string; detail: string; facts: string[] };
   /** Path approval fields — populated for direct path approvals and terminal
    * approvals that reference a path outside the configured workspace. */
   pathAccess?: { requestedPath: string; requestedPaths?: string[] };
@@ -136,7 +138,9 @@ export function serializeApprovalForClient(record: ApprovalRecord): Record<strin
     toolArgs: truncateApprovalValue(record.toolArgs || {}),
     approvalKind: record.approvalKind,
     pathAccess: record.pathAccess ? truncateApprovalValue(record.pathAccess) : undefined,
+    remoteComputer: record.remoteComputer,
     oneShot: record.approvalKind === 'elevated_command'
+      || record.approvalKind === 'remote_computer'
       || record.approvalKind === 'dev_source_edit'
       || record.approvalKind === 'dev_apply_live'
       || record.approvalKind === 'final_action',
@@ -445,7 +449,7 @@ class ApprovalQueue {
     toolArgs?: Partial<Record<string, any>>;
   }): ApprovalRecord | null {
     const record = this.records.get(id);
-    if (!record || record.status !== 'pending') return null;
+    if (!record || record.status !== 'pending' || record.approvalKind === 'remote_computer') return null;
     if (fields.contentReviewFeedback !== undefined) record.contentReviewFeedback = fields.contentReviewFeedback;
     if (fields.reason !== undefined) record.reason = fields.reason;
     if (fields.action !== undefined) record.action = fields.action;

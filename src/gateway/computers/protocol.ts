@@ -1,0 +1,229 @@
+/**
+ * Wire contract shared by Home (the gateway) and an executor (the computer that
+ * runs approved jobs). Kept free of gateway imports: it is bundled into the
+ * single file the other computer downloads.
+ *
+ * TLS gives confidentiality. The Ed25519 keys here prove who is talking, and are
+ * pinned at join time, so a rotated TLS certificate never changes who is trusted.
+ */
+import crypto from 'crypto';
+
+export const PROTOCOL = 'prometheus-computer/1';
+export const CONNECT_PATH = '/api/computers/connect';
+/** The executor stops work this long after its last renewal was sent. */
+export const LEASE_MS = 30_000;
+export const RENEW_MS = 10_000;
+export const HANDSHAKE_MS = 10_000;
+export const JOIN_TTL_MS = 15 * 60_000;
+export const CHUNK_BYTES = 256 * 1024;
+export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const LIMITS = {
+  files: 5_000,
+  bytes: 64 * 1024 * 1024,
+  returnedFiles: 200,
+  returnedBytes: 16 * 1024 * 1024,
+  logBytes: 2 * 1024 * 1024,
+  commandChars: 8_000,
+  maxMinutes: 60,
+} as const;
+
+export type FileEntry = {
+  path: string;
+  size: number;
+  sha256: string;
+  /** Owner-executable. `modeFrom` says how that is known; it is never guessed. */
+  exec: boolean;
+  modeFrom: 'posix' | 'git' | 'declared' | 'none';
+};
+
+export type JobSpec = {
+  v: 1;
+  jobId: string;
+  deviceId: string;
+  /** The executor process the owner approved. A restarted executor needs a new approval. */
+  instanceId: string;
+  sessionId: string;
+  command: string;
+  purpose: string;
+  maxRuntimeMs: number;
+  capabilities: ['files', 'terminal'];
+  source: string;
+  files: FileEntry[];
+  omitted: Array<{ path: string; reason: string }>;
+};
+
+export type JobGrant = { v: 1; jobId: string; deviceId: string; instanceId: string; epoch: number; connectionId: string; digest: string };
+
+export type ReceiptState = 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'timed_out' | 'refused' | 'unknown';
+export type Receipt = {
+  v: 1;
+  jobId: string;
+  digest: string;
+  state: ReceiptState;
+  detail: string;
+  exitCode: number | null;
+  signal: string | null;
+  durationMs: number;
+  /** False when something the job started may still be running. */
+  stopConfirmed: boolean;
+  log: { sha256: string; size: number; truncated: boolean } | null;
+  changes: Array<FileEntry & { kind: 'added' | 'modified' }>;
+  deleted: string[];
+  notReturned: Array<{ path: string; reason: string }>;
+};
+
+export type Descriptor = {
+  name: string;
+  platform: string;
+  osVersion: string;
+  arch: string;
+  shell: string;
+  cpus: number;
+  memoryGb: number;
+  tools: Record<string, string>;
+  instanceId: string;
+};
+
+export type KeyPair = { publicKey: string; privateKey: string };
+
+export class ComputerError extends Error {
+  constructor(public readonly code: string, message: string) { super(message); }
+}
+
+export function generateKeys(): KeyPair {
+  const pair = crypto.generateKeyPairSync('ed25519');
+  return {
+    publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
+    privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+  };
+}
+
+/** Key order never changes a digest or a signature. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined);
+    return `{${entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+export const sha256 = (data: string | Buffer): string => crypto.createHash('sha256').update(data).digest('hex');
+export const jobDigest = (spec: JobSpec): string => sha256(canonicalJson(spec));
+export const nonce = (): string => crypto.randomBytes(32).toString('base64url');
+export const isNonce = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+export const deviceIdFor = (publicKey: string): string => `pc_${sha256(publicKey).slice(0, 24)}`;
+
+type SignDomain = 'home-hello' | 'device-hello' | 'job' | 'receipt';
+const signedBytes = (domain: SignDomain, value: unknown): Buffer => Buffer.from(`${PROTOCOL}\0${domain}\0${canonicalJson(value)}`, 'utf8');
+
+export function sign(privateKey: string, domain: SignDomain, value: unknown): string {
+  const key = crypto.createPrivateKey({ key: Buffer.from(privateKey, 'base64url'), type: 'pkcs8', format: 'der' });
+  return crypto.sign(null, signedBytes(domain, value), key).toString('base64url');
+}
+
+export function verify(publicKey: string, domain: SignDomain, value: unknown, signature: unknown): boolean {
+  if (typeof signature !== 'string' || !signature) return false;
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(publicKey, 'base64url'), type: 'spki', format: 'der' });
+    return key.asymmetricKeyType === 'ed25519' && crypto.verify(null, signedBytes(domain, value), key, Buffer.from(signature, 'base64url'));
+  } catch { return false; }
+}
+
+/** What both sides sign. Fresh nonces from each side make a recorded handshake useless. */
+export type Transcript = {
+  protocol: string;
+  connectionId: string;
+  endpoint: string;
+  homeKey: string;
+  deviceKey: string;
+  deviceNonce: string;
+  homeNonce: string;
+  joinId: string;
+};
+
+const CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY3479';
+/**
+ * Short code shown on both computers. It covers both keys and both nonces, and
+ * Home picks its nonce after the device has committed to a key, so a matching
+ * code cannot be searched for offline.
+ */
+export function checkCode(transcript: Transcript): string {
+  const hash = crypto.createHash('sha256').update(`${PROTOCOL}\0check-code\0${canonicalJson(transcript)}`).digest();
+  let code = '';
+  for (let i = 0; i < 8; i += 1) code += CODE_ALPHABET[hash.readUInt16BE(i * 2) % CODE_ALPHABET.length];
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+/** TLS is required everywhere except this same computer (tests and local development). */
+export function normalizeEndpoint(raw: string): string {
+  let url: URL;
+  try { url = new URL(String(raw || '').trim()); } catch { throw new ComputerError('bad_endpoint', 'The Home address is not a valid URL.'); }
+  if (url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+    throw new ComputerError('bad_endpoint', 'The Home address must be only scheme, host and port.');
+  }
+  const loopback = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    throw new ComputerError('insecure_endpoint', 'Another computer can only join over HTTPS.');
+  }
+  return url.origin;
+}
+
+// Binary frames carry file bytes: 32-byte content hash, then a chunk of that content.
+export function* blobFrames(data: Buffer, hash: string): Generator<Buffer> {
+  const head = Buffer.from(hash, 'hex');
+  for (let at = 0; at < data.length; at += CHUNK_BYTES) yield Buffer.concat([head, data.subarray(at, at + CHUNK_BYTES)]);
+}
+
+/** Collects expected contents by hash. Anything unexpected, oversized or altered is an error. */
+export class BlobReceiver {
+  private readonly parts = new Map<string, { size: number; got: number; chunks: Buffer[] }>();
+  readonly done = new Map<string, Buffer>();
+
+  constructor(expected: Array<{ sha256: string; size: number }>) {
+    for (const item of expected) {
+      if (item.size === 0) this.done.set(item.sha256, Buffer.alloc(0));
+      else this.parts.set(item.sha256, { size: item.size, got: 0, chunks: [] });
+    }
+  }
+
+  get complete(): boolean { return this.parts.size === 0; }
+
+  push(frame: Buffer): void {
+    const hash = frame.subarray(0, 32).toString('hex');
+    const part = this.parts.get(hash);
+    if (!part || frame.length <= 32) throw new ComputerError('unexpected_data', 'Received file data that was not part of this job.');
+    const chunk = Buffer.from(frame.subarray(32));
+    part.got += chunk.length;
+    if (part.got > part.size) throw new ComputerError('unexpected_data', 'Received more file data than declared.');
+    part.chunks.push(chunk);
+    if (part.got < part.size) return;
+    const data = Buffer.concat(part.chunks);
+    if (sha256(data) !== hash) throw new ComputerError('hash_mismatch', 'A file arrived altered.');
+    this.parts.delete(hash);
+    this.done.set(hash, data);
+  }
+}
+
+/**
+ * Commands neither side will run remotely, checked at Home and again on the
+ * executor. The owner still sees and approves the exact command; this only
+ * removes elevation and whole-machine damage, which a job card cannot bound.
+ * It is not a sandbox: a job runs with the signed-in user's own access.
+ */
+export function deniedCommand(command: string): string {
+  const text = String(command || '').toLowerCase().replace(/\\\r?\n/g, ' ');
+  if (!text.trim()) return 'The command is empty.';
+  if (text.length > LIMITS.commandChars) return 'The command is too long.';
+  // The owner must be able to see exactly what they approve.
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(text)) return 'The command contains hidden characters.';
+  if (/(^|[\s;&|(`'"])(sudo|su|doas|runas|gsudo)(\s|$)/.test(text) || /with administrator privileges|-verb\s+runas/.test(text)) {
+    return 'Administrator access is not available to remote jobs.';
+  }
+  if (/\brm\s+(-[a-z-]+\s+)*(--\s+)?["']?(\/|~|\$home|\$\{home\})\/?\*?["']?(\s|$|[;&|])/.test(text)) return 'This would delete the whole disk or home folder.';
+  if (/\b(mkfs(\.\w+)?|diskutil\s+(erase|partition|apfs\s+delete)\w*|format-volume|clear-disk)\b/.test(text) || /\bdd\b[^;&|]*\bof=\/dev\//.test(text)) return 'This would erase a disk.';
+  if (/(^|[\s;&|(])(shutdown|reboot|halt|poweroff|restart-computer|stop-computer)(\s|$)/.test(text)) return 'This would restart or shut down the computer.';
+  if (/\b(csrutil|spctl\s+--master-disable|nvram)\b/.test(text)) return 'This would change system security settings.';
+  if (text.replace(/\s/g, '').includes(':(){:|:&};:')) return 'This would exhaust the computer.';
+  return '';
+}

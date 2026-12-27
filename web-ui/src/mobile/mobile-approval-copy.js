@@ -96,6 +96,10 @@ export function mobileApprovalCardCopy(approval = {}, { resolvedTitle = '' } = {
     title = pending ? (target || 'Confirm final action') : (resolvedTitle || 'Final action approval');
     toolLabel = `Final action${actionKind ? ` · ${actionKind}` : ''}`;
     subtitle = String(finalAction.surface || '').trim();
+  } else if (kind === 'remote_computer') {
+    title = String(approval?.remoteComputer?.title || 'Another computer');
+    toolLabel = 'Another computer';
+    subtitle = '';
   } else {
     title = pending ? 'Allow this tool to run?' : (resolvedTitle || 'Tool access');
     toolLabel = tool || 'tool';
