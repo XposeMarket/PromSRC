@@ -47,10 +47,76 @@ try {
     const p = document.getElementById('chat-messages');
     return p.textContent.includes('Message 399:') && p.scrollHeight - p.scrollTop - p.clientHeight < 4;
   });
-  const skipped = await pane.evaluate(p => Array.from(p.querySelectorAll('.msg-shell .msg-body'))
-    .filter(el => !el.checkVisibility({ contentVisibilityAuto: true })).length);
-  assert.ok(skipped > 10, `offscreen message contents should be skipped, saw ${skipped}`);
   const rows = pane.locator('.msg-shell');
+  const skippedBodies = () => pane.evaluate(p => Array.from(p.querySelectorAll('.msg-shell .msg-body'))
+    .filter(el => !el.checkVisibility({ contentVisibilityAuto: true })).length);
+
+  // content-visibility: auto makes Chromium run the page's style and paint for
+  // every frame of any animation, so the normal window must not use it. Count
+  // style passes over a second of a transform-only animation; quiet pages do a few.
+  assert.equal(await skippedBodies(), 0, 'the normal window renders its rows');
+  await page.evaluate(() => {
+    clearInterval(window.scrollTestTimer);
+    const dot = Object.assign(document.createElement('div'), { id: 'frame-probe' });
+    dot.style.cssText = 'position:fixed;left:50%;top:50%;width:8px;height:8px;background:red';
+    document.body.append(dot);
+    dot.animate([{ transform: 'scale(.8)' }, { transform: 'scale(1.2)' }], { duration: 600, iterations: Infinity });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const stylePasses = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'RecalcStyleCount').value;
+  const quietest = async () => {
+    let best = Infinity;
+    for (let i = 0; i < 5 && best > 3; i++) {
+      const before = await stylePasses();
+      await page.waitForTimeout(1000);
+      best = Math.min(best, await stylePasses() - before);
+    }
+    return best;
+  };
+  await page.waitForTimeout(1500);
+  const settled = await quietest();
+  assert.ok(settled <= 5, `an animation must not restyle the page every frame, saw ${settled} style passes in a second`);
+  await page.evaluate(() => document.getElementById('frame-probe').remove());
+
+  // Nothing changed: a second render keeps every row and rebuilds none of them.
+  const again = await page.evaluate(() => {
+    const pane = document.getElementById('chat-messages');
+    const before = Array.from(pane.children);
+    const seen = new MutationObserver(() => {});
+    seen.observe(pane, { childList: true, subtree: true, characterData: true, attributes: true });
+    window.renderChatMessages();
+    const changed = seen.takeRecords().filter(r => r.target !== pane || r.type === 'childList').length;
+    const last = window.__PROM_CHAT_TIMELINE_DIAGNOSTICS.last;
+    return { same: before.length === pane.children.length && before.every((n, i) => n === pane.children[i]),
+      changed, rows: pane.querySelectorAll(':scope > .msg-shell').length, shells: last.shells, updated: last.updated,
+      leaked: pane.querySelectorAll('[data-chat-row-mounted]').length };
+  });
+  assert.deepEqual({ ...again, rows: 0, shells: 0 }, { same: true, changed: 0, rows: 0, shells: 0, updated: 0, leaked: 0 });
+  assert.equal(again.shells, again.rows, 'every settled row is recognized as already on screen');
+
+  // The hidden legacy process log keeps its data but builds no page content.
+  const log = await page.evaluate(() => {
+    window.addProcessEntry('tool', 'probe', { toolName: 'probe' });
+    return new Promise(done => setTimeout(() => done({ nodes: document.getElementById('process-log').childElementCount,
+      kept: window.processLogEntries.some(e => e.content === 'probe') }), 600));
+  });
+  assert.deepEqual(log, { nodes: 0, kept: true });
+
+  // Expanding far past the normal window turns skipping back on.
+  for (let i = 0; i < 30 && await rows.count() <= 125; i++) await page.evaluate(() => window.showEarlierDesktopTimeline());
+  assert.ok(await rows.count() > 120, `expanded to ${await rows.count()} rows`);
+  await pane.evaluate(p => { p.scrollTop = p.scrollHeight; });
+  await page.waitForTimeout(400);
+  const skipped = await skippedBodies();
+  assert.ok(skipped > 10, `offscreen message contents should be skipped, saw ${skipped}`);
+  await page.evaluate(async () => {
+    const { wsEventBus } = await import('/src/ws.js');
+    window.scrollTestTimer = setInterval(() => {
+      for (let i = 1; i < 7; i++) wsEventBus._dispatch({ type: 'main_chat_stream_event',
+        sessionId: `scroll-${i}`, event: 'thinking_delta', data: { text: 'Working. ' } });
+    }, 65);
+  });
   assert.ok(await rows.first().evaluate(el => el.getBoundingClientRect().height > 30), 'offscreen placeholder must not collapse');
   await pane.hover();
   const bottom = await pane.evaluate(p => p.scrollTop);
@@ -74,5 +140,5 @@ try {
   assert.equal(await rows.first().evaluate(el => getComputedStyle(el).contentVisibility), 'visible');
   assert.match(fs.readFileSync(path.join(root, 'src/styles/desktop-entry.css'), 'utf8'), /@import ['"]\.\/desktop-chat-timeline\.css['"]/);
   assert.deepEqual(errors, []);
-  console.log(`Desktop long chat PASS: ${skipped} offscreen bodies skipped; six streams, stable reading position, return to latest and control/mobile exclusions.`);
+  console.log(`Desktop long chat PASS: ${settled} style passes in a second of animation; ${again.shells} settled rows kept without rebuilding; ${skipped} offscreen bodies skipped once expanded; six streams, stable reading position, return to latest and control/mobile exclusions.`);
 } finally { await browser.close(); }

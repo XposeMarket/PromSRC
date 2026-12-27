@@ -369,7 +369,7 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
     if (readerScroll(scroller)?.active()) return;
     restoreScroll(root, scroller, options.scrollState, options.followBottom === true);
   });
-  const stats = Object.freeze({ created, updated, removed, reused, adopted, total: ordered.length, durationMs: Number((now() - startedAt).toFixed(3)) });
+  const stats = Object.freeze({ created, updated, removed, reused, adopted, shells: nextChildren.filter(isShell).length, total: ordered.length, durationMs: Number((now() - startedAt).toFixed(3)) });
   const diagnostics = globalThis.__PROM_CHAT_TIMELINE_DIAGNOSTICS || (globalThis.__PROM_CHAT_TIMELINE_DIAGNOSTICS = { commits: 0, created: 0, updated: 0, removed: 0, reused: 0, last: null });
   diagnostics.commits += 1;
   diagnostics.created += created;

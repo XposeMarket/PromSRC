@@ -33,6 +33,9 @@ import { renderSessionThinkingHtml, renderVisibleChatHistoryHtml } from './histo
 import { collapseDuplicateAssistantMessageEntries } from '../session/history-merge.js';
 import { syncDesktopPlanSlot } from '../progress-panel.js';
 
+// The paint budget tops out near 96 rows; only "Show earlier messages" goes past this.
+const DEEP_HISTORY_ROWS = 120;
+
 let visualArtifactStateSyncTimer = null;
 
 function persistDesktopVisualArtifactState(visualId, state) {
@@ -434,6 +437,7 @@ export function renderChatMessages() {
     ...visualRowAdoption,
   });
   if (commitRows(renderMainHtml(mountedTimelineRows(container))).missing) commitRows(renderMainHtml());
+  container.classList.toggle('has-deep-history', container.childElementCount > DEEP_HISTORY_ROWS);
   restoreProcessPanelScroll(_panelScroll);
   syncDesktopQuestionComposerPopover(window.activeChatSessionId);
   restoreQuestionDraftState(_questionDraft);
