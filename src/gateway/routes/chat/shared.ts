@@ -31,7 +31,28 @@ export function truncateRuntimeProcessText(value: unknown, max = 4000): string {
   return text.length > max ? `${text.slice(0, max)}...` : text;
 }
 
-export function summarizeMobileRuntime(runtime: any): Record<string, any> {
+// Names one state of a run's checkpoint journal, so a poller can say which one it
+// already has. Entries are only appended (and the oldest dropped at the cap), and
+// only the newest one grows in place. The prefix keeps a replacement gateway from
+// matching a name this process gave out.
+const journalEpoch = Date.now().toString(36);
+const journalEntryIds = new WeakMap<object, number>();
+let journalEntrySeq = 0;
+function checkpointJournalRev(entries: any[]): string {
+  const last = entries[entries.length - 1];
+  if (!last || typeof last !== 'object') return `${journalEpoch}.0.${entries.length}`;
+  let id = journalEntryIds.get(last);
+  if (!id) journalEntryIds.set(last, id = ++journalEntrySeq);
+  return `${journalEpoch}.${id}.${entries.length}.${String(last.content || '').length}.${String(last.text || '').length}`;
+}
+
+/**
+ * `journal` is what the caller already has: '0' when it never reads
+ * checkpoint.processEntries, or the journalRev of the copy it holds. The journal
+ * covers the whole turn (700 KB on a long one), so a matching caller gets the
+ * summary without it. Omit it for the full journal.
+ */
+export function summarizeMobileRuntime(runtime: any, options: { journal?: string } = {}): Record<string, any> {
   const checkpoint = runtime?.checkpoint && typeof runtime.checkpoint === 'object'
     ? runtime.checkpoint
     : null;
@@ -48,8 +69,11 @@ export function summarizeMobileRuntime(runtime: any): Record<string, any> {
       }
     : null;
   const connectionMessage = activeTool ? foregroundConnectionMessage(activeTool, Date.now() - activeTool.lastUpdateAt) : '';
-  const checkpointProcessEntries = Array.isArray(checkpoint?.processEntries)
-    ? checkpoint.processEntries
+  const journal: any[] = Array.isArray(checkpoint?.processEntries) ? checkpoint.processEntries : [];
+  const journalRev = checkpointJournalRev(journal);
+  const journalOmitted = options.journal === '0' || options.journal === journalRev;
+  const checkpointProcessEntries = !journalOmitted
+    ? journal
       .slice(-500)
       .map((entry: any) => sanitizeProcessEntryForUi(entry, { textLimit: 4000, extraLimit: 4000 }))
     : [];
@@ -75,6 +99,8 @@ export function summarizeMobileRuntime(runtime: any): Record<string, any> {
       message: truncateRuntimeProcessText(checkpoint.message || '', 4000),
       activeTool,
       ...(connectionMessage ? { connectionMessage } : {}),
+      journalRev,
+      ...(journalOmitted ? { journalOmitted: true } : {}),
       processEntries: checkpointProcessEntries,
     } : null,
   };
