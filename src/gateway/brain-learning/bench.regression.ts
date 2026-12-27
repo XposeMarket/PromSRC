@@ -9,7 +9,7 @@ import { review } from './observe';
 import { draftMemory } from './memory-change';
 import { checkProfile, checkHandoff, designReview } from './prombench';
 import { SkillsManager } from '../skills-runtime/skills-manager';
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-'));
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'bench-'));
 try {
   const raw =
     '# Profile\n## preferences\n- The project name is Maple [2026-01-01] <!-- m:abcde -->\n- Preserve this except for calls [2026-01-02] <!-- m:abcdf -->\n';

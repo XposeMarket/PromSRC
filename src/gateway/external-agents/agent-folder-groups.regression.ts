@@ -7,7 +7,8 @@ import path from 'node:path';
 // (agent-folder-groups.ts). Never touches a real user's agent folders: HOME,
 // USERPROFILE, LOCALAPPDATA and APPDATA point at a temp root for the whole run.
 async function main(): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-agent-folders-'));
+  // The scanner rejects symlinked ancestors. macOS spells its temp root /var -> /private/var.
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'prometheus-agent-folders-'));
   const home = path.join(root, 'home');
   process.env.HOME = home;
   process.env.USERPROFILE = home;
