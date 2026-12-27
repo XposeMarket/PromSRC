@@ -80,6 +80,38 @@ async function main(): Promise<void> {
   assert.equal(store.withMainChatTimerMode({ mode: 'notify' }, 'run'), undefined);
   assert.equal(store.getMainChatTimerMode({ delivery: undefined }), 'run');
 
+  // A timer can change after the due scan (including while another chat is posting).
+  for (const route of ['notify', 'steer', 'turn']) {
+    const h = harness({ steerable: route === 'steer' });
+    const original = store.createMainChatTimer({ sessionId: 'chat_race', instruction: 'old text', dueAt: past(),
+      delivery: route === 'notify' ? { mode: 'notify' } : undefined });
+    const stale = store.getDueMainChatTimers().find(t => t.id === original.id)!;
+    const fire = async () => {
+      const runner = h.runner as any;
+      if (route === 'notify') await runner.fireReminder(stale);
+      else if (route === 'steer') runner.trySteerIntoActiveTurn(stale);
+      else await runner.fireTimer(stale);
+    };
+    store.updateMainChatTimer(original.id, { dueAt: new Date(Date.now() + 3600000).toISOString() });
+    await fire();
+    assert.equal(statusOf(original.id), 'pending');
+    store.updateMainChatTimer(original.id, { dueAt: past().toISOString(), delivery: route === 'notify' ? undefined : { mode: 'notify' } });
+    await fire();
+    assert.equal(statusOf(original.id), 'pending');
+    assert.equal(h.events.length, 0);
+    store.updateMainChatTimer(original.id, { instruction: 'new text', delivery: original.delivery });
+    await fire();
+    assert.match(h.reminders[0]?.message.content ?? h.steers[0]?.message ?? h.turns[0], /new text/);
+    assert.equal(store.updateMainChatTimer(original.id, { status: 'pending' }, { onlyIfEditable: true }), null);
+    if (route === 'steer') h.consume(['ev_1']);
+    assert.equal(statusOf(original.id), 'completed');
+    h.runner.dispose();
+  }
+  const cancelled = store.createMainChatTimer({ sessionId: 'chat_cancelled', instruction: 'not again', dueAt: past() });
+  store.cancelMainChatTimer(cancelled.id);
+  assert.equal(store.updateMainChatTimer(cancelled.id, { status: 'pending' }, { onlyIfEditable: true }), null);
+
+
   // 2. notify: posts + pushes, never calls the model, even while a turn is running.
   {
     const h = harness({ steerable: true });
