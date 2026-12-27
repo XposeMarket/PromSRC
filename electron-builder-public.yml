@@ -40,6 +40,7 @@ files:
   - "!dist/boot/module-pack.v8cache"
   - "!dist/boot/module-pack.local.json"
   - "!dist/.compact-state.json"
+  - "!dist/.transpile-state.json"
   - "!teams/**/*"
   - "!scripts/**/*"
   - "!bin/**/*"

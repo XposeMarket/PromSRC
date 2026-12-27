@@ -68,14 +68,16 @@ function listCompiledModules(root) {
   return out;
 }
 
-function readState(file, key) {
+/** Per-file build records written under the same key, or none. Shared with scripts/transpile-backend.mjs. */
+export function readBuildState(file, key) {
   try {
     const state = JSON.parse(fs.readFileSync(file, 'utf8'));
     return state?.key === key && state.files && typeof state.files === 'object' ? state.files : {};
   } catch { return {}; }
 }
 
-function writeAtomic(file, text) {
+/** One rename: a running gateway may load the module at any moment. */
+export function writeAtomic(file, text) {
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, text);
   fs.renameSync(temp, file);
@@ -141,7 +143,7 @@ export async function compactDist({ root = repoRoot } = {}) {
   const esbuild = require('esbuild');
   const statePath = path.join(root, 'dist', COMPACT_STATE_FILE);
   const key = `${COMPACT_VERSION}|${esbuild.version}`;
-  const previous = readState(statePath, key);
+  const previous = readBuildState(statePath, key);
   const files = {};
   const pending = [];
   for (const item of listCompiledModules(root)) {

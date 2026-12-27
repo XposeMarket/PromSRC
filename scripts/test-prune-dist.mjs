@@ -41,6 +41,7 @@ try {
     'dist/.build-complete.json',
     'dist/.build-in-progress.json',
     'dist/.compact-state.json',
+    'dist/.transpile-state.json',
     'dist/cli/index.js', 'dist/cli/index.js.map', 'dist/cli/index.d.ts', 'dist/cli/index.d.ts.map',
     'dist/gateway/chat/view.js',
     'dist/config/soul.md',

@@ -18,6 +18,7 @@
  *   - dist/config/build-identity.json (written by the build, no source twin)
  *   - dist/.build-complete.json, dist/.build-in-progress.json (scripts/build-backend.mjs)
  *   - dist/.compact-state.json (scripts/compact-dist.mjs)
+ *   - dist/.transpile-state.json (scripts/transpile-backend.mjs)
  *   - a compiled output (.js, .js.map, .d.ts, .d.ts.map) whose src/<path>.ts|.tsx|.mts|.cts exists
  *   - dist/extensions/prometheus-personal-chrome/<p> when extensions/prometheus-personal-chrome/<p> exists
  *   - any other dist/<p> when src/<p> exists (assets copied by the build: config prompts,
@@ -82,8 +83,8 @@ function isOwned(rel, root) {
   if (rel === 'config/build-identity.json') return true;
   // Build lock + completion stamp (scripts/build-backend.mjs); launchers read them to decide dist/ vs tsx.
   if (rel === '.build-complete.json' || rel === '.build-in-progress.json') return true;
-  // Which modules scripts/compact-dist.mjs already rewrote (size + mtime per file).
-  if (rel === '.compact-state.json') return true;
+  // What scripts/compact-dist.mjs and scripts/transpile-backend.mjs already did, per file.
+  if (rel === '.compact-state.json' || rel === '.transpile-state.json') return true;
   // Startup module pack (scripts/build-module-pack.js); self-validating per module.
   if (rel === 'boot/module-pack.bin' || rel === 'boot/module-pack.v8cache' || rel === 'boot/module-pack.local.json') return true;
   for (const [distDir, srcDir] of MIRRORS) {
