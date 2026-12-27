@@ -1407,7 +1407,7 @@ export function getAgentTeamScheduleTools(): any[] {
             min_review_interval_ms: { type: 'number', description: 'Minimum interval between model reviews. Default 15000ms.' },
             max_consecutive_no_progress: { type: 'number', description: 'Hard stop after this many no-progress reviews. Default 3.' },
             wait: { type: 'boolean', description: 'For send: wait for the full target reply. Default false (detached).' },
-            notify_origin: { type: 'boolean', description: 'Detached send: wake this chat with a "[thread reply]" message when the target finishes, so you can end your turn. Default true.' },
+            notify_origin: { type: 'boolean', description: 'Detached send: wake this chat on reply, failure or pause. Rejected or cancelled sends stay silent. Default true.' },
             requires_response: { type: 'boolean', description: 'For steer: whether the live worker should respond. Default true.' },
             history_limit: { type: 'number', description: 'For read: maximum recent messages, default 60, max 200.' },
             verbose: { type: 'boolean', description: 'read/status/list/find: include full per-message tool/process telemetry. Default false (role, time, content, files/media only).' },

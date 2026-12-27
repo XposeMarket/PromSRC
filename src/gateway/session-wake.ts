@@ -140,11 +140,12 @@ async function runWake(d: SessionWakeDeps, sessionId: string, message: string, m
 // ─── Peer-thread reply callbacks ──────────────────────────────────────────
 
 /** Only the accepted detached turn owns its callback. Never subscribe to a reusable target. */
-export function wakeThreadOrigin(origin: string, target: string, queuedAt: number, threadTitle: string, finalReply: string): boolean {
+export function wakeThreadOrigin(origin: string, target: string, queuedAt: number, threadTitle: string, finalReply: string, status: 'finished' | 'paused' | 'failed' = 'finished'): boolean {
   if (!origin.trim() || !target.trim() || origin.trim() === target.trim()) return false;
   const reply = finalReply.trim();
   const clipped = reply.length > 600 ? `${reply.slice(0, 600)}…` : (reply || '(no text reply)');
-  return wakeSession(origin, `[thread reply] ${threadTitle || 'Thread'} finished: ${clipped}`, {
+  const detail = status === 'finished' ? clipped : 'Check the target thread before retrying. Do not repeat completed actions.';
+  return wakeSession(origin, `[thread reply] ${threadTitle || 'Thread'} ${status}: ${detail}`, {
     source: 'thread_reply',
     key: `thread:${target}:${queuedAt}`,
   }).queued;

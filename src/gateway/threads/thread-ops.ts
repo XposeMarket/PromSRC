@@ -542,13 +542,14 @@ function runDetached(
         { runtimeId },
         origin,
       );
-      if (abortSignal.aborted || controller.signal.aborted) pending.cancelled = true;
       return result;
     } finally {
+      if (abortSignal.aborted || controller.signal.aborted) pending.cancelled = true;
       finishLiveRuntime(runtimeId);
     }
   };
   const settle = () => { startingDetachedSessions.delete(targetSessionId); };
+  let paused = false;
   void start().finally(settle).then((result: any) => {
     if (result?.cancelledBeforeStart) {
       deps.broadcastWS?.({
@@ -566,9 +567,15 @@ function runDetached(
     const targetTitle = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
     const failed = !result || result.terminalFailure || result.usageLimitPaused || result.noResultFailure
       || result.emptyResponseExhausted || /^\s*error:/i.test(summary);
-    if (notifyOrigin && !pending.cancelled && !failed) {
-      wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, targetTitle, summary);
+    if (pending.cancelled) {
+      deps.broadcastWS?.({ type: 'managed_thread_update', ownerSessionId, targetSessionId, supervisionId, status: 'cancelled' });
+      return;
     }
+    if (failed && !supervisionId) {
+      paused = !!result?.usageLimitPaused;
+      throw new Error(paused ? 'Thread paused at usage limit.' : 'Thread failed to complete.');
+    }
+    if (notifyOrigin) wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, targetTitle, summary);
     if (notifyOnComplete) {
       deps.broadcastWS?.({
         type: 'managed_thread_turn_complete',
@@ -597,6 +604,10 @@ function runDetached(
     }
   }).catch((err: any) => {
     const error = String(err?.message || err);
+    if (notifyOrigin && !pending.cancelled && err?.name !== 'AbortError') {
+      const title = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
+      wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, title, '', paused ? 'paused' : 'failed');
+    }
     if (supervisionId) {
       const failed = updateThreadSupervision(supervisionId, {
         status: 'failed',

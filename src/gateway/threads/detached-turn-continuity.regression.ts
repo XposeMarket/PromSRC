@@ -39,7 +39,10 @@ async function main(): Promise<void> {
       },
       runInteractiveTurn: async (prompt: string, id: string, _send: unknown, _pins: unknown, abort: any) => {
         launched.push(id);
-        if (prompt === 'reject') throw new Error('rejected');
+        if (prompt === 'throw') throw new Error('private exception');
+        if (prompt === 'paused') return { text: 'private details', usageLimitPaused: true };
+        if (prompt === 'exhausted') return { text: '', emptyResponseExhausted: true };
+        if (prompt === 'abort-throw') { abort.aborted = true; throw new Error('stopped'); }
         if (prompt === 'aborted') abort.aborted = true;
         if (prompt === 'failure') return { text: 'failed', terminalFailure: true };
         return { text: `Completed ${prompt}` };
@@ -66,24 +69,33 @@ async function main(): Promise<void> {
     const op = (owner: string, action: string, message: string, options = {}) =>
       peerOps.executePrometheusThreadOps(owner, { action, session_id: 'peer', message, ...options }, deps);
     await op('old', 'send', 'cancel me');
+    await assert.rejects(op('rejected', 'send', 'too late'), /already has a queued run/);
     assert.equal((await op('old', 'interrupt', 'stop')).stopped, true);
     await waitForSettled(3);
     assert.equal(settled.at(-1), 'cancelled_before_start');
     assert.equal(launched.length, 2);
-    for (const message of ['reject', 'failure', 'aborted']) {
+    for (const message of ['throw', 'failure', 'paused', 'exhausted', 'aborted', 'abort-throw']) {
       const count = settled.length;
-      await op('old', 'send', message);
+      assert.equal((await op(message, 'send', message)).queued, true);
       await waitForSettled(count + 1);
     }
-    assert.equal(settled[3], 'rejected');
-    await op('other', 'send', 'private', { notify_origin: false });
-    await waitForSettled(7);
+    assert.deepEqual(wakes.map(w => w.id), ['throw','failure','paused','exhausted']);
+    for (const {id, message} of wakes) {
+      assert.match(message, id === 'paused' ? /paused:/ : /failed:/);
+      assert.doesNotMatch(message, /private|finished:/);
+    }
+    wakes.length = 0;
+    for (const message of ['private', 'failure']) {
+      const count = settled.length;
+      await op('other', 'send', message, { notify_origin: false });
+      await waitForSettled(count + 1);
+    }
     assert.equal((await op('other', 'chat', 'inline', { wait: true })).completed, true);
-    assert.equal(wakes.length, 0, 'no callback leaks from a stopped or failed turn into a silent or inline send');
+    assert.equal(wakes.length, 0, 'no callback leaks into a silent or inline send');
     await op('new', 'send', 'eligible');
     await op('new', 'steer', 'apply correction');
     assert.equal(readDurableDetachedTurns()[0]?.notifyOrigin, true);
-    await waitForSettled(8);
+    await waitForSettled(12);
     assert.deepEqual(wakes.map(w => w.id), ['new']);
     assert.match(wakes[0].message, /eligible[\s\S]*apply correction/);
     assert.deepEqual(readDurableDetachedTurns(), []);
