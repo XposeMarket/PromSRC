@@ -1,5 +1,6 @@
 import { usagePauseHtml } from '../features/chat/usage-pause.js';
-import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
+import { automationTriggerLabel, scheduledTriggerClock } from '../features/chat/core/automation-trigger.js';
+import { formatMobileChatTime } from './mobile-format.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
@@ -73,13 +74,14 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       || typeof globalThis.window?.DOMPurify?.sanitize !== 'function';
     const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m)) + (pendingMd ? ':pending-md' : '');
     const trigger = automationTriggerLabel(m, __pmChat.activeSessionId);
-    if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div></div>`;
+    const time = (trigger && scheduledTriggerClock(m, formatMobileChatTime)) || m.time;
+    const revealTime = time ? `<span class="pm-reveal-time" aria-hidden="true">${escapeHtml(time)}</span>` : '';
+    if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div>${revealTime}</div>`;
     const workflowLabel = _mobileWorkflowTransitionLabel(m);
     const attachments = Array.isArray(m.body?.attachments) ? m.body.attachments : [];
     const attachmentHtml = attachments.length
       ? _renderChatAttachmentPreviews(attachments, false, m.role === 'user')
       : '';
-    const revealTime = m.time ? `<span class="pm-reveal-time" aria-hidden="true">${escapeHtml(m.time)}</span>` : '';
     if (m.role === 'user') {
       const isWorkerHandoff = _isMobileVoiceAgentWorkerHandoff(m);
       const isEditing = __pmChat.editingMessageIndex === msgIndex;

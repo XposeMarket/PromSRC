@@ -9,6 +9,7 @@ import { wsEventBus, wsSend } from '../../../ws.js';
 import { __pmChat, _activeMobileThread, _nowTime } from '../state.js';
 import { __pmRealtimeAgent, __pmVoice } from '../voice/state.js';
 import { _rememberMobileSessionGoal } from '../goals.js';
+import { _refreshMobileSourcesForSession } from '../sources.js';
 import { _isMobileChatSessionVisibleToUser } from '../session-drafts.js';
 import { _flushMobileThreadCacheSave } from '../thread-cache.js';
 import { _readMobileActiveRun } from '../active-run.js';
@@ -141,8 +142,9 @@ async function _applyMobileScheduledNotification(msg = {}) {
   const sid = String(msg.sessionId || '').trim();
   if (!sid || !/^auto_/i.test(sid)) return;
   invalidateMobileDrawerSessions('mobile');
-  const session = await loadMobileChatSession(sid).catch(() => null);
-  const history = Array.isArray(session?.history) ? session.history : [];
+  const session = await loadMobileChatSession(sid, { force: true }).catch(() => null);
+  if (!session) return;
+  const history = Array.isArray(session.history) ? session.history : [];
   const localThread = __pmChat.threads?.[sid] || [];
   __pmChat.threads[sid] = _mergeMobileSessionThreadWithLocal(sid, history, localThread, {
     preserveLocalHistory: _mobileHistoryPageIsPartial(session, history),
@@ -152,6 +154,7 @@ async function _applyMobileScheduledNotification(msg = {}) {
     const threadEl = document.getElementById('pm-chat-thread');
     const bodyEl = document.getElementById('pm-chat-body');
     if (threadEl) _flushThreadRender(threadEl, bodyEl, sid);
+    _refreshMobileSourcesForSession(sid);
     markMobileChatSessionRead(sid, Date.now()).catch(() => {});
   }
 }

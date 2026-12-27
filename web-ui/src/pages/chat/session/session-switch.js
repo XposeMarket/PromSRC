@@ -756,6 +756,8 @@ function upsertAutomatedSession(as, opts = {}) {
         role: m.role === 'ai' ? 'assistant' : (m.role === 'assistant' ? 'assistant' : 'user'),
         content: String(m.content || ''),
         timestamp: Number(m.timestamp) || Date.now(),
+        workStartedAt: m.workStartedAt,
+        fileChanges: m.fileChanges,
         channel: String(m.channel || ''),
         channelLabel: String(m.channelLabel || ''),
       }))
@@ -793,7 +795,10 @@ function upsertAutomatedSession(as, opts = {}) {
 	  else window.chatSessions[existingIdx] = { ...window.chatSessions[existingIdx], ...nextSession };
   saveChatSessions();
   if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-  if (window.activeChatSessionId === as.id) renderChatMessages();
+  if (window.activeChatSessionId === as.id) {
+    renderChatMessages();
+    if (chatResourcesState.sessionId === as.id) loadChatResources({ sessionId: as.id, background: true });
+  }
   return true;
 }
 

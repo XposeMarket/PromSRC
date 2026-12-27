@@ -16,3 +16,14 @@ export function automationTriggerLabel(row, sessionId) {
   }
   return '';
 }
+
+// Display only: keep delivery timestamps for ordering. Older jobs stored just
+// the local firing clock in the Run header; never infer an instant from it.
+export function scheduledTriggerClock(row, format) {
+  if (row.channelLabel === 'timer') return '';
+  if (row.workStartedAt) return format(row.workStartedAt);
+  const legacy = /^\[Automated Task: [^\r\n]*\]\r?\nRun: [^\r\n]*?\s(0?[1-9]|1[0-2]):([0-5]\d)\s(AM|PM)\r?\n/.exec(row.body?.text ?? row.content);
+  if (!legacy) return '';
+  const hour = Number(legacy[1]) % 12 + (legacy[3] === 'PM' ? 12 : 0);
+  return format(new Date(2000, 0, 1, hour, Number(legacy[2])).getTime());
+}

@@ -497,7 +497,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           session: () => ({ history: __pmChat.threads[requestedSession] || [], projectId: targetProjectId, projectName: targetProjectLabel, title: page.querySelector('.pm-header-title')?.textContent }),
           openRun: (id) => { if (!_mobileBackgroundAgentDetailRecord(id)) return false; openMobileBackgroundAgentDetail(id); return true; },
           navigate, report: pmToast,
-          openFile: (path, name, kind) => window.__pmCanvasSheet.open({ path, name, kind,
+          openFile: (path, name, kind) => window.__pmCanvasSheet.open({ path, name, kind: _mobileMediaKind({ path, name, kind }),
             src: _mobileMediaUrl({ path }, 'inline'), download: _mobileMediaUrl({ path }, 'download') }),
           onClose: () => page.querySelector('.pm-header [data-action="settings"]')?.focus({ preventScroll: true }),
         });

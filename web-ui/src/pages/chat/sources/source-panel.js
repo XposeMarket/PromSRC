@@ -3,7 +3,7 @@ import { createSourcePanelData } from '../../../components/source-panel-data.js'
 import { createSourceGitWorkspace } from '../../../components/source-git-workspace.js';
 import { createDesktopSourcesRenderers, resizeSources } from '../../../components/desktop-sources-renderers.js';
 import { api } from '../../../api.js';
-import { escHtml, showToast } from '../../../utils.js';
+import { escHtml, openInlineMediaLightbox, showToast, workspaceMediaUrl } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
 import { loadCodingDiffRenderer, loadSourcePanelEnvironment } from '../../../features/chat/optional/chat-detail-runtime.js';
 import {
@@ -200,7 +200,7 @@ function ensureMainChatSourcePanelContext(sessionId) {
   }
 }
 
-export const { chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems } = createSourcePanelData({ getChatSessionById, isAssistantLikeMessage, normalizeFileChangesPayload, sourcePanelState, sourceRecordsForThread: (...args) => sourceRecordsForThread(...args) });
+export const { withAutomatedReplySources, chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems } = createSourcePanelData({ getChatSessionById, isAssistantLikeMessage, normalizeFileChangesPayload, sourcePanelState, sourceRecordsForThread: (...args) => sourceRecordsForThread(...args) });
 
 function chatResourceMatchesQuery(resource, query) {
   const needle = String(query || '').trim().toLowerCase();
@@ -278,7 +278,7 @@ export async function loadChatResources(options = {}) {
     const endpoint = `/api/sessions/${encodeURIComponent(sessionId)}/resources?limit=100`;
     const data = await api(endpoint, { timeoutMs: 8000, dedupe: false });
     if (requestToken !== chatResourcesState.requestToken || sessionId !== chatResourcesState.sessionId) return;
-    chatResourcesState.resources = Array.isArray(data?.resources) ? data.resources : [];
+    chatResourcesState.resources = withAutomatedReplySources(sessionId, Array.isArray(data?.resources) ? data.resources : []);
     renderChatResourcesList();
     ensureSourcePanelContext(sessionId);
     syncSourcePanelData({ sessionId, announce: true });
@@ -362,6 +362,12 @@ function openChatResourceFile(resourceId) {
   const resource = chatResourcesState.resources.find((item) => String(item?.id || '') === String(resourceId || ''));
   const filePath = chatResourceFilePath(resource);
   const title = chatResourceTitle(resource);
+  // The Canvas text editor cannot decode recordings. Use the same stream as inline chat media.
+  if (/\.(mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac|flac)$/i.test(filePath)) {
+    const kind = /\.(mp4|webm|mov|m4v)$/i.test(filePath) ? 'video' : 'audio';
+    openInlineMediaLightbox({ src: workspaceMediaUrl(filePath), name: title, kind });
+    return;
+  }
   if (filePath && typeof canvasPresentFile === 'function') {
     Promise.resolve(canvasPresentFile(filePath, title)).catch((error) => showToast(`Could not open ${title} in Canvas`, error?.message || String(error), 'error'));
     return;
