@@ -854,7 +854,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         }
         let resolvedDir: { absPath: string; normalizedRel: string; displayPath: string };
         try {
-          resolvedDir = resolveAllowedWorkspacePath(String(directoryArg), { requireDirectory: true, allowEmpty: true, readOnlyDiagnostics: true });
+          // One file is a valid target too, as grep_source already allows.
+          resolvedDir = resolveAllowedWorkspacePath(String(directoryArg), { allowEmpty: true, readOnlyDiagnostics: true });
+          if (!fs.existsSync(resolvedDir.absPath)) throw new Error(`"${directoryArg}" not found`);
         } catch (err: any) {
           return { name, args, result: `ERROR: ${err?.message || String(err)}`, error: true };
         }

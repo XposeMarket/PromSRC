@@ -231,7 +231,11 @@ export async function runBoundedWorkspaceSearch(
     }
   };
 
-  {
+  // A search aimed at one file reads just that file instead of listing a directory.
+  const rootIsFile = await fs.promises.stat(options.searchDir).then((stat) => stat.isFile(), () => false);
+  if (rootIsFile) {
+    rootNode.files.push({ abs: options.searchDir, rel: options.displayRoot, name: path.basename(options.searchDir) });
+  } else {
     let frontier: DirNode[] = [rootNode];
     let enumeratedEntries = 0;
     while (frontier.length && !shouldStopEnumeration()) {
