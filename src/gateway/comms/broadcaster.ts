@@ -1182,7 +1182,7 @@ export function sendTeamNotificationToChannels(text: string, teamId?: string): v
     for (const t of targets) {
       const chatId = Number(String(t.peerId || '').trim());
       if (Number.isFinite(chatId) && chatId > 0) {
-        _telegramChannel?.sendMessage(chatId, content).catch(() => {});
+        _telegramChannel?.sendRichMessage(chatId, content).catch(() => {});
       }
     }
   } else {

@@ -261,7 +261,8 @@ async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Pr
   if (!telegram) throw new Error('channel unavailable');
   const sessionId = String(payload.sessionId || '').trim();
   const text = String(payload.text || payload.caption || '').trim();
-  const caption = String(payload.caption || payload.text || '').trim();
+  // A batch repeats its caption on every file; Telegram shows them together, so say it once.
+  const caption = Number(payload.batchIndex) > 0 ? '' : String(payload.caption || payload.text || '').trim();
   const chatId = sessionId ? resolveTelegramChatId(sessionId) : null;
   if (chatId && typeof telegram.sendMessage === 'function') {
     try {
@@ -275,7 +276,8 @@ async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Pr
       await telegram.sendPhotoToChat(chatId, buf, caption, payload.fileName || 'image.jpg', payload.mimeType || 'image/jpeg');
       return 'telegram chat';
     }
-    await telegram.sendPhotoToAllowed(buf, caption);
+    const receipt = await telegram.sendPhotoToAllowed(buf, caption);
+    if (receipt && (!receipt.total || receipt.sent !== receipt.total)) throw new Error(`image not delivered (${receipt.sent}/${receipt.total} recipients confirmed)`);
     return 'telegram allowed users';
   }
   if (payload.attachmentPath) {
@@ -283,18 +285,14 @@ async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Pr
       await telegram.sendFileToChat(chatId, payload.attachmentPath, caption);
       return 'telegram chat';
     }
-    if (typeof telegram.sendFileToAllowed === 'function') {
-      await telegram.sendFileToAllowed(payload.attachmentPath, caption);
-      return 'telegram allowed users';
-    }
-    await telegram.sendToAllowed(`${caption || 'File'}\n${payload.attachmentPath}`);
+    await telegram.sendFileToAllowed(payload.attachmentPath, caption);
     return 'telegram allowed users';
   }
   if (!text) throw new Error('empty message');
-  if (typeof telegram.sendTextWithReceipt === 'function') {
-    const { sent, total } = await telegram.sendTextWithReceipt(chatId, text);
+  if (typeof telegram.sendRichMessage === 'function') {
+    const { sent, total, errors } = await telegram.sendRichMessage(chatId, text);
     if (!total) throw new Error('no available recipients');
-    if (sent !== total) throw new Error(`${sent ? 'partial delivery' : 'delivery unconfirmed'} (${sent}/${total} text chunks confirmed)`);
+    if (sent !== total) throw new Error(`${sent ? 'partial delivery' : 'delivery unconfirmed'} (${sent}/${total} parts confirmed${errors.length ? `: ${errors.join('; ')}` : ''})`);
     return chatId ? 'telegram chat' : 'telegram allowed users';
   }
   if (chatId && typeof telegram.sendMessage === 'function') {

@@ -512,31 +512,3 @@ export function formatTelegramToolError(input: {
     `<code>${escapeHtml(String(input.errorText || '').slice(0, 320))}</code>`,
   ].join('\n');
 }
-
-export function formatTelegramAiTextFromMarkdown(raw: string): string {
-  const source = String(raw || '').replace(/\r\n/g, '\n').trim();
-  if (!source) return '';
-  // If caller already supplied HTML tags, preserve as-is.
-  if (/<\/?(b|i|u|code|pre|a|blockquote|strong|em)\b/i.test(source)) return source;
-
-  const codeBlocks: string[] = [];
-  let text = source.replace(/```(?:[a-zA-Z0-9_-]+)?\n?([\s\S]*?)```/g, (_m, body) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(`<pre>${escapeHtml(String(body || '').trim())}</pre>`);
-    return `@@CODE_BLOCK_${idx}@@`;
-  });
-
-  text = escapeHtml(text);
-  text = text.replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>');
-  text = text.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
-  text = text.replace(/`([^`\n]+?)`/g, '<code>$1</code>');
-  text = text.replace(/^[ \t]*[-*]\s+/gm, '• ');
-  text = text.replace(/\n{3,}/g, '\n\n');
-
-  text = text.replace(/@@CODE_BLOCK_(\d+)@@/g, (_m, idRaw) => {
-    const id = Number(idRaw);
-    return Number.isFinite(id) && codeBlocks[id] ? codeBlocks[id] : '';
-  });
-
-  return text;
-}

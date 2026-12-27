@@ -1,5 +1,6 @@
 import { getAgentById } from '../../config/config';
 import type { TelegramChannelConfig, TelegramPersonaConfig } from './broadcaster';
+import { renderTelegramChunks, telegramHtmlToPlain } from './telegram-format';
 import type { TelegramTeamRoomBridge } from './telegram-team-room-bridge';
 
 type TelegramUser = {
@@ -501,14 +502,14 @@ export class TelegramPersonaBotManager {
   }
 
   private async sendMessage(runtime: PersonaRuntime, chatId: number, text: string, messageThreadId?: number): Promise<void> {
-    const chunks = this.chunkText(String(text || '').trim() || ' ');
-    for (const chunk of chunks) {
-      await this.apiCall(runtime.token, 'sendMessage', {
-        chat_id: chatId,
-        text: chunk,
-        message_thread_id: messageThreadId || undefined,
-        disable_web_page_preview: true,
-      });
+    for (const chunk of renderTelegramChunks(text, (source) => this.chunkText(source))) {
+      const target = { chat_id: chatId, message_thread_id: messageThreadId || undefined, disable_web_page_preview: true };
+      try {
+        await this.apiCall(runtime.token, 'sendMessage', { ...target, text: chunk, parse_mode: 'HTML' });
+      } catch (error) {
+        if (!/parse entities/i.test(String(error))) throw error;
+        await this.apiCall(runtime.token, 'sendMessage', { ...target, text: telegramHtmlToPlain(chunk) });
+      }
     }
   }
 

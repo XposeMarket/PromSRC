@@ -45,12 +45,13 @@ import {
   type LiveRuntimeSnapshot,
 } from '../live-runtime-registry';
 import {
-	  formatTelegramAiTextFromMarkdown,
 			  formatTelegramProgressState,
 		  formatTelegramToolCall,
 		  formatTelegramToolError,
 	  formatTelegramToolResult,
 	} from './telegram-tool-log';
+import { extractTelegramEmbeds, formatTelegramAiTextFromMarkdown, renderTelegramChunks, telegramHtmlToPlain, type TelegramEmbed } from './telegram-format';
+import { prepareTelegramVideo, telegramUploadTooLarge, TELEGRAM_UPLOAD_LIMIT_BYTES } from './telegram-video';
 import { sanitizeFinalReply, stripInternalToolNotes } from './reply-processor';
 import { createMessageCoalescer, type MessageCoalescer } from './message-coalescer';
 import { createTelegramStreamingMessage } from './telegram-streaming-message';
@@ -62,6 +63,7 @@ import {
   waitForCanonicalUpdateStatus,
 } from '../../update/canonical-updater';
 
+const TELEGRAM_PARSE_ERROR_RE = /parse (?:entities|text)|unsupported (?:start|end) tag|entity end|can't find end/i;
 const CREATIVE_TELEGRAM_PROGRESS_INTERVAL = 10;
 const CREATIVE_TELEGRAM_PROGRESS_MIN_INTERVAL_MS = 1500;
 const CREATIVE_TELEGRAM_PROGRESS_MESSAGES = [
@@ -897,6 +899,41 @@ export class TelegramChannel {
     }
   }
 
+  /** Upload one file to one chat. Captions are Markdown or Telegram HTML; long ones go out as a message first. */
+  private async uploadToChat(
+    chatId: number,
+    kind: 'photo' | 'video' | 'document',
+    file: { data: Buffer; fileName: string; mimeType: string },
+    caption: string,
+    fields: Record<string, string> = {},
+  ): Promise<void> {
+    let html = formatTelegramAiTextFromMarkdown(caption);
+    if (telegramHtmlToPlain(html).length > 1024) {
+      await this.sendTextWithReceipt(chatId, caption, Number(fields.message_thread_id) || undefined);
+      html = '';
+    }
+    const post = async (as: typeof kind, text: string, parseMode?: 'HTML') => {
+      const form = new FormData();
+      form.append('chat_id', String(chatId));
+      for (const [key, value] of Object.entries(fields)) form.append(key, value);
+      if (text) form.append('caption', text);
+      if (text && parseMode) form.append('parse_mode', parseMode);
+      form.append(as, new Blob([file.data], { type: file.mimeType }), file.fileName);
+      const method = { photo: 'sendPhoto', video: 'sendVideo', document: 'sendDocument' }[as];
+      const resp = await fetch(`${this.apiBase}/${method}`, { method: 'POST', body: form });
+      const data: any = await resp.json();
+      return data.ok ? '' : String(data.description || `Telegram ${method} failed`);
+    };
+    // Only an explicit rejection is retried: a lost reply may already have delivered the file.
+    let error = await post(kind, html, 'HTML');
+    if (error && html && TELEGRAM_PARSE_ERROR_RE.test(error)) error = await post(kind, telegramHtmlToPlain(html));
+    if (error && kind !== 'document') {
+      console.warn(`[Telegram] ${kind} upload failed for ${file.fileName}; retrying as document: ${error}`);
+      error = await post('document', telegramHtmlToPlain(html));
+    }
+    if (error) throw new Error(error);
+  }
+
   private async sendPhotoToChat(
     chatId: number,
     imageData: Buffer | string,
@@ -905,32 +942,33 @@ export class TelegramChannel {
     mimeType: string = 'image/png',
   ): Promise<void> {
     if (!this.config.enabled || !this.config.botToken) return;
-    const buf = typeof imageData === 'string'
-      ? Buffer.from(imageData, 'base64')
-      : imageData;
-    const form = new FormData();
-    form.append('chat_id', String(chatId));
-    form.append('photo', new Blob([buf], { type: mimeType || 'image/png' }), fileName || 'image.png');
-    if (caption) {
-      form.append('caption', caption.slice(0, 1024));
-      form.append('parse_mode', 'HTML');
-    }
-    const resp = await fetch(`${this.apiBase}/sendPhoto`, { method: 'POST', body: form });
-    const data: any = await resp.json();
-    if (!data.ok) {
-      throw new Error(data.description || 'Telegram sendPhoto failed');
-    }
+    const data = typeof imageData === 'string' ? Buffer.from(imageData, 'base64') : imageData;
+    await this.uploadToChat(chatId, 'photo', { data, fileName: fileName || 'image.png', mimeType: mimeType || 'image/png' }, caption);
   }
 
   async sendFileToChat(chatId: number, filePath: string, caption: string = '', options: { forceDocument?: boolean } = {}): Promise<void> {
     if (!this.config.enabled || !this.config.botToken) return;
+    await this.sendFileToRecipients([chatId], filePath, caption, options);
+  }
+
+  /** Send a file to every allowed user. Throws unless all of them got it. */
+  async sendFileToAllowed(filePath: string, caption: string = ''): Promise<void> {
+    const recipients = this.getAllowedUserIds();
+    if (!this.config.enabled || !this.config.botToken || !recipients.length) throw new Error('no available recipients');
+    await this.sendFileToRecipients(recipients, filePath, caption);
+  }
+
+  private async sendFileToRecipients(
+    recipients: number[],
+    filePath: string,
+    caption: string,
+    options: { forceDocument?: boolean; messageThreadId?: number } = {},
+  ): Promise<void> {
     const resolved = path.resolve(String(filePath || ''));
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
       throw new Error(`File not found: ${filePath}`);
     }
     const ext = path.extname(resolved).toLowerCase();
-    const fileName = path.basename(resolved);
-    const fileBuffer = fs.readFileSync(resolved);
     const imageMime: Record<string, string> = {
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
@@ -944,38 +982,36 @@ export class TelegramChannel {
       '.m4v': 'video/x-m4v',
       '.webm': 'video/webm',
     };
-    if (imageMime[ext]) {
-      await this.sendPhotoToChat(chatId, fileBuffer, caption, fileName, imageMime[ext]);
-      return;
-    }
-    const form = new FormData();
-    form.append('chat_id', String(chatId));
-    if (caption) {
-      form.append('caption', caption.slice(0, 1024));
-      form.append('parse_mode', 'HTML');
-    }
-    if (videoMime[ext] && options.forceDocument !== true) {
-      form.append('video', new Blob([fileBuffer], { type: videoMime[ext] }), fileName);
-      const resp = await fetch(`${this.apiBase}/sendVideo`, { method: 'POST', body: form });
-      const data: any = await resp.json();
-      if (data.ok) return;
-      console.warn(`[Telegram] sendVideo failed for ${fileName}; retrying as document: ${data.description || 'unknown error'}`);
-      const docForm = new FormData();
-      docForm.append('chat_id', String(chatId));
-      if (caption) {
-        docForm.append('caption', caption.slice(0, 1024));
-        docForm.append('parse_mode', 'HTML');
+    const kind = imageMime[ext] ? 'photo' : videoMime[ext] && options.forceDocument !== true ? 'video' : 'document';
+    const video = kind === 'video' ? await prepareTelegramVideo(resolved) : null;
+    try {
+      const source = video?.filePath || resolved;
+      const { size } = fs.statSync(source);
+      if (size > TELEGRAM_UPLOAD_LIMIT_BYTES) throw telegramUploadTooLarge(path.basename(resolved), size);
+      const file = {
+        data: fs.readFileSync(source),
+        fileName: path.basename(source),
+        mimeType: source === resolved ? imageMime[ext] || videoMime[ext] || 'application/octet-stream' : 'video/mp4',
+      };
+      const fields: Record<string, string> = {};
+      if (options.messageThreadId) fields.message_thread_id = String(options.messageThreadId);
+      if (video) {
+        fields.supports_streaming = 'true';
+        if (video.width && video.height) Object.assign(fields, { width: String(video.width), height: String(video.height) });
+        if (video.duration) fields.duration = String(Math.round(video.duration));
       }
-      docForm.append('document', new Blob([fileBuffer], { type: videoMime[ext] }), fileName);
-      const docResp = await fetch(`${this.apiBase}/sendDocument`, { method: 'POST', body: docForm });
-      const docData: any = await docResp.json();
-      if (!docData.ok) throw new Error(docData.description || data.description || 'Telegram video upload failed');
-      return;
+      const errors: string[] = [];
+      for (const recipient of recipients) {
+        try {
+          await this.uploadToChat(recipient, kind, file, caption, fields);
+        } catch (err: any) {
+          errors.push(String(err?.message || err));
+        }
+      }
+      if (errors.length) throw new Error(errors.join('; '));
+    } finally {
+      video?.cleanup();
     }
-    form.append('document', new Blob([fileBuffer], { type: videoMime[ext] || 'application/octet-stream' }), fileName);
-    const resp = await fetch(`${this.apiBase}/sendDocument`, { method: 'POST', body: form });
-    const data: any = await resp.json();
-    if (!data.ok) throw new Error(data.description || 'Telegram sendDocument failed');
   }
 
   private async sendGeneratedImagesToChat(chatId: number, generatedImages: any[]): Promise<void> {
@@ -1560,12 +1596,14 @@ export class TelegramChannel {
       throttleMs: 150,
       useDraftStreaming: isPrivateChat === true,
       draftId: thisDraftId,
+      splitText: (raw) => this.splitMessage(raw, 4000)[0],
       renderText: (raw) => {
         const sanitized = sanitizeFinalReply(raw || '').trim();
         if (!sanitized) return { text: '' };
         try {
           const html = formatTelegramAiTextFromMarkdown(sanitized);
-          return html ? { text: html, parseMode: 'HTML' } : { text: sanitized };
+          // A wide table can grow past the limit once it is flattened; its source still fits.
+          return html && telegramHtmlToPlain(html).length <= 4096 ? { text: html, parseMode: 'HTML' } : { text: sanitized };
         } catch {
           return { text: sanitized };
         }
@@ -1653,7 +1691,13 @@ export class TelegramChannel {
 	      // no streaming tokens fired, or every send call errored), fall back to
 	      // a single sendMessage so the user still sees the reply.
 	      if (!stream.hasCommitted() && responseText) {
-	        await this.sendAiMessage(chatId, responseText);
+	        await this.sendMessage(chatId, responseText);
+	      }
+	      // The stream only carries text. Upload what the reply embeds, minus files sent just below.
+	      const generatedPaths = new Set([...generatedImages, ...generatedVideos]
+	        .map((file) => path.resolve(this.workspaceRoot, String(file?.path || file?.rel_path || '')).toLowerCase()));
+	      for (const embed of extractTelegramEmbeds(responseText, this.workspaceRoot).embeds) {
+	        if (!generatedPaths.has(embed.absPath.toLowerCase())) await this.sendEmbed([chatId], embed);
 	      }
 	      if (generatedImages.length) {
 	        try {
@@ -2635,7 +2679,7 @@ export class TelegramChannel {
     try {
       for (const userId of this.config.allowedUserIds) {
         try {
-          await this.sendMessage(userId, text);
+          await this.sendRichMessage(userId, text);
         } catch (err: any) {
           console.error(`[Telegram] Failed to send to ${userId}: ${err.message}`);
         }
@@ -2646,28 +2690,57 @@ export class TelegramChannel {
   }
 
   /** Send a photo (Buffer or base64 string) to all allowed users. */
-  async sendPhotoToAllowed(imageData: Buffer | string, caption: string = ''): Promise<void> {
-    if (!this.config.enabled || !this.config.botToken) return;
-    const buf = typeof imageData === 'string'
-      ? Buffer.from(imageData, 'base64')
-      : imageData;
+  async sendPhotoToAllowed(imageData: Buffer | string, caption: string = ''): Promise<{ sent: number; total: number }> {
+    if (!this.config.enabled || !this.config.botToken) return { sent: 0, total: 0 };
+    let sent = 0;
     for (const userId of this.config.allowedUserIds) {
       try {
-        const form = new FormData();
-        form.append('chat_id', String(userId));
-        form.append('photo', new Blob([buf], { type: 'image/png' }), 'screenshot.png');
-        if (caption) {
-          form.append('caption', caption.slice(0, 1024));
-          form.append('parse_mode', 'HTML');
-        }
-        const resp = await fetch(`${this.apiBase}/sendPhoto`, { method: 'POST', body: form });
-        const data: any = await resp.json();
-        if (!data.ok) {
-          console.error(`[Telegram] sendPhotoToAllowed failed for ${userId}: ${JSON.stringify(data)}`);
-        }
+        await this.sendPhotoToChat(userId, imageData, caption);
+        sent++;
       } catch (err: any) {
         console.error(`[Telegram] sendPhotoToAllowed error for ${userId}: ${err?.message}`);
       }
+    }
+    return { sent, total: this.config.allowedUserIds.length };
+  }
+
+  /**
+   * Deliver a finished reply: the text, then every workspace image or video it
+   * embeds. Progress and tool messages use sendMessage, which never uploads.
+   */
+  async sendRichMessage(
+    chatId: number | null,
+    text: string,
+    messageThreadId?: number,
+  ): Promise<{ sent: number; total: number; errors: string[] }> {
+    const outbound = stripInternalToolNotes(text) || String(text || '').trim();
+    const recipients = chatId === null ? this.getAllowedUserIds() : [chatId];
+    if (!outbound || !recipients.length || !this.config.enabled || !this.config.botToken) return { sent: 0, total: 0, errors: [] };
+    const { text: body, embeds } = extractTelegramEmbeds(outbound, this.workspaceRoot);
+    const receipt = { ...(await this.sendTextWithReceipt(chatId, body, messageThreadId)), errors: [] as string[] };
+    if (receipt.sent < receipt.total) console.error(`[Telegram] Only ${receipt.sent}/${receipt.total} text chunks confirmed`);
+    for (const embed of embeds) {
+      receipt.total++;
+      const error = await this.sendEmbed(recipients, embed, messageThreadId);
+      if (error) receipt.errors.push(error);
+      else receipt.sent++;
+    }
+    return receipt;
+  }
+
+  /** Upload one embedded file; on failure say so in the chat and return the reason. */
+  private async sendEmbed(recipients: number[], embed: TelegramEmbed, messageThreadId?: number): Promise<string> {
+    const name = path.basename(embed.absPath);
+    try {
+      await this.sendFileToRecipients(recipients, embed.absPath, embed.caption, { messageThreadId });
+      return '';
+    } catch (err: any) {
+      const reason = String(err?.message || err);
+      console.error(`[Telegram] Embedded file ${name} not delivered: ${reason}`);
+      for (const recipient of recipients) {
+        await this.sendTextWithReceipt(recipient, `⚠️ <b>${this.tgEscape(embed.caption || name)}</b> could not be sent here: ${this.tgEscape(reason)}. Open it in Prometheus.`, messageThreadId);
+      }
+      return `${name}: ${reason}`;
     }
   }
 
@@ -2682,7 +2755,7 @@ export class TelegramChannel {
     const recipients = chatId === null ? this.getAllowedUserIds() : [chatId];
     if (!outbound || !recipients.length || !this.config.enabled || !this.config.botToken) return { sent: 0, total: 0 };
     // Telegram messages max 4096 chars — split if needed
-    const chunks = this.splitMessage(outbound, 4000);
+    const chunks = renderTelegramChunks(outbound, (source) => this.splitMessage(source, 4000));
     let sent = 0;
     for (const recipient of recipients) {
       const target = { chat_id: recipient, message_thread_id: messageThreadId || undefined };
@@ -2693,19 +2766,10 @@ export class TelegramChannel {
           continue;
         } catch (error) {
           // A lost reply may already have delivered the message. Only retry explicit HTML rejections.
-          if (!/parse (?:entities|text)|unsupported (?:start|end) tag|entity end|can't find end/i.test(String(error))) continue;
+          if (!TELEGRAM_PARSE_ERROR_RE.test(String(error))) continue;
         }
-        const plain = chunk
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<\/p>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'");
         try {
-          await this.apiCall('sendMessage', { ...target, text: plain });
+          await this.apiCall('sendMessage', { ...target, text: telegramHtmlToPlain(chunk) });
           sent++;
         } catch { /* Unconfirmed: count it in total, not sent. */ }
       }
@@ -3161,8 +3225,7 @@ export class TelegramChannel {
   }
 
   private async sendAiMessage(chatId: number, text: string): Promise<void> {
-    const formatted = formatTelegramAiTextFromMarkdown(text);
-    await this.sendMessage(chatId, formatted || text);
+    await this.sendRichMessage(chatId, text);
   }
 
   /** Send a team change proposal with inline approve/reject actions */
