@@ -2350,7 +2350,7 @@ export async function handleChatUntraced(
       }
       const instrumentedResult = await envelopeOversizedToolResult(
         attachUniversalToolTelemetry(toolResult, toolName, effectiveToolArgs, startedAt),
-        { sessionId, toolName, maxChars: 3 * (activeGenerationRouteSnapshot?.contextBudget || activeContextBudget).toolContextBudgetTokens },
+        { sessionId, toolName, args: effectiveToolArgs, maxChars: 3 * (activeGenerationRouteSnapshot?.contextBudget || activeContextBudget).toolContextBudgetTokens },
       );
       toolPerformance.complete(performanceRecord, instrumentedResult.result, instrumentedResult.error);
       const performanceTelemetry = toolPerformance.snapshot(performanceRecord);
