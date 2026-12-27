@@ -6,11 +6,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pq-cross-'));
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+
+const child = process.send && process.argv[2] === 'park';
+const root = child ? process.argv[3] : fs.mkdtempSync(path.join(os.tmpdir(), 'pq-cross-'));
 process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
+delete process.env.PROMETHEUS_APP_DATA_DIR;
+delete process.env.PROMETHEUS_RUNTIME_DIR;
 
 async function main() {
   const { PrometheusQuestionQueue, createPrometheusQuestionPayload } = await import('./prometheus-questions');
+  const payload = () => createPrometheusQuestionPayload({ sessionId: 'recovery', questions: [{id: 'one', label: 'Resume?'}] });
+  if (child) {
+    const queue = new PrometheusQuestionQueue();
+    const card = queue.create(payload());
+    assert(queue.park(card.id, 'before-kill'));
+    assert(queue.submit(card.id, [{ id: 'one', text: 'once' }]));
+    process.send!(card.id);
+    setTimeout(() => process.exit(2), 30000);
+    await new Promise(() => {}); // parent kills this writer before any resumption
+  }
   const storePath = path.join(root, '.prometheus', 'questions.json');
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   const week = 8 * 24 * 60 * 60 * 1000;
@@ -91,6 +108,67 @@ async function main() {
   host.submit(answeredElsewhere.id, [{ id: 'q', text: 'yes' }], '', 'web');
   assert.equal(replacement.cancel(answeredElsewhere.id), null, 'stale local pending cannot overwrite an answer');
   assert.equal(replacement.get(answeredElsewhere.id)?.status, 'answered');
+  const rename = fs.renameSync;
+  const locked = () => Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+  let failures = 1;
+  fs.renameSync = (from, to) => {
+    if (to === storePath && failures > 0) { failures--; throw locked(); }
+    rename(from, to);
+  };
+  try {
+    const retry = host.create(payload());
+    assert.equal(failures, 0);
+    assert(host.park(retry.id, 'waiter'));
+    let delivered = 0;
+    host.onResolve(retry.id, () => { delivered++; });
+    failures = 1;
+    assert(replacement.submit(retry.id, [{id:'one', text:'saved'}]));
+    assert.equal(failures, 0);
+    failures = 50;
+    host.syncFromDisk(true);
+    assert.equal(delivered, 0);
+    assert(host.hasResolveCallback(retry.id), 'failed durable claim keeps waiter');
+    assert(!new PrometheusQuestionQueue().get(retry.id)?.resumeAdmitted);
+    failures = 0;
+    host.syncFromDisk(); host.syncFromDisk(true);
+    assert.equal(delivered, 1);
+    assert(new PrometheusQuestionQueue().get(retry.id)?.resumeAdmitted);
+    assert(!host.hasResolveCallback(retry.id));
+  } finally { fs.renameSync = rename; }
+
+  const before = fs.readFileSync(storePath);
+  const read = fs.readFileSync;
+  try {
+    fs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: []) => {
+      if (file === storePath) throw locked();
+      return read(file, ...args);
+    }) as typeof fs.readFileSync;
+    assert.throws(() => host.create(payload()), /sharing violation/);
+  } finally { fs.readFileSync = read; }
+  assert.deepEqual(fs.readFileSync(storePath), before);
+  assert(!fs.readdirSync(path.dirname(storePath)).some(name => name.includes('.corrupt-')));
+  fs.writeFileSync(storePath, '{torn');
+  const freshQueue = new PrometheusQuestionQueue();
+  const afterDamage = freshQueue.create(payload());
+  const backup = fs.readdirSync(path.dirname(storePath)).find(name => name.startsWith('questions.json.corrupt-'));
+  assert(backup);
+  assert.equal(fs.readFileSync(path.join(path.dirname(storePath), backup), 'utf8'), '{torn');
+  assert.equal(new PrometheusQuestionQueue().get(afterDamage.id)?.status, 'pending');
+
+  const writer = fork(__filename, ['park', root], { stdio: ['ignore','inherit','inherit','ipc'] });
+  const exited = once(writer, 'exit');
+  const id = await Promise.race([once(writer,'message').then(([value]) => value), exited.then(() => assert.fail('writer exited before saving'))]);
+  assert(writer.kill('SIGKILL'));
+  await exited;
+  const attempts: string[] = [];
+  for (const outcome of ['retry', 'admitted', 'admitted'] as const) {
+    await new PrometheusQuestionQueue().drainResumes(async (row, key) => {
+      assert.equal(row.id, id); assert.equal(row.answers?.[0].text, 'once');
+      attempts.push(key); return outcome;
+    });
+  }
+  assert.deepEqual(attempts, [`question-resume-${id}`, `question-resume-${id}`], 'one refused attempt, one accepted, no further delivery');
+  console.log('PASS writer killed after answer: one retry, one admission, no replay');
   console.log('prometheus questions cross-process regression passed');
 }
 

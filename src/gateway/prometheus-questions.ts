@@ -224,6 +224,16 @@ function normalizeAnswers(record: PrometheusQuestionRecord, answers: any): Prome
   });
 }
 
+// Antivirus and open readers on Windows can briefly block an atomic replacement.
+function replaceQuestionFile(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; } catch (err) {
+      if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(String((err as NodeJS.ErrnoException).code))) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 * 2 ** attempt);
+    }
+  }
+}
+
 export class PrometheusQuestionQueue {
   private records: Map<string, PrometheusQuestionRecord> = new Map();
   private callbacks: Map<string, (answers: { answers: PrometheusQuestionAnswer[]; generalOther?: string }) => void> = new Map();
@@ -264,14 +274,26 @@ export class PrometheusQuestionQueue {
     } as PrometheusQuestionRecord;
   }
 
-  private readDiskRecords(): PrometheusQuestionRecord[] {
-    const p = this.storePath();
-    if (!fs.existsSync(p)) return [];
-    this.diskMtimeMs = fs.statSync(p).mtimeMs;
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-    if (!Array.isArray(parsed?.questions)) throw new Error('Invalid questions store');
-    const raws = parsed.questions;
-    return raws.map((raw: any) => this.normalizeRawRecord(raw)).filter(Boolean) as PrometheusQuestionRecord[];
+  private readDiskRecords(recoverCorrupt = false): PrometheusQuestionRecord[] {
+    const file = this.storePath();
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    const text = fs.readFileSync(file, 'utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+      if (!Array.isArray(parsed?.questions)) throw new SyntaxError('Invalid questions store');
+    } catch (err) {
+      // Only a new card under the writer mutex may replace a malformed store.
+      // Never reset on a read error or resurrect answers from a stale cache.
+      if (!recoverCorrupt || !(err instanceof SyntaxError)) throw new Error('Invalid questions store');
+      replaceQuestionFile(file, `${file}.corrupt-${crypto.randomUUID()}`);
+      console.warn('[PrometheusQuestions] Preserved a malformed questions file before creating a new store.');
+      return [];
+    }
+    const records = parsed.questions.map((raw: unknown) => this.normalizeRawRecord(raw)).filter(Boolean);
+    this.diskMtimeMs = stat.mtimeMs;
+    return records;
   }
 
   /**
@@ -284,6 +306,12 @@ export class PrometheusQuestionQueue {
    */
   syncFromDisk(force = false): void {
     try {
+      // A waiter claim can fail even after an answer was saved. Retry without
+      // requiring another disk change; the normal waiter poll drives this path.
+      for (const id of this.callbacks.keys()) {
+        const record = this.records.get(id);
+        if (record?.status === 'answered') this.settleAnswer(record);
+      }
       const p = this.storePath();
       if (!fs.existsSync(p)) return;
       if (!force && fs.statSync(p).mtimeMs === this.diskMtimeMs) return;
@@ -310,22 +338,34 @@ export class PrometheusQuestionQueue {
       resolvedAt: record.resolvedAt,
       resolvedBy: record.resolvedBy,
     });
-    const resolveCb = this.callbacks.get(local.id);
+    if (record.status === 'answered') return this.settleAnswer(local);
     const cancelCb = this.cancelCallbacks.get(local.id);
     this.clearWaiters(local.id);
-    if (record.status !== 'answered') cancelCb?.();
-    else if (resolveCb && this.takeAnswer(local)) resolveCb({ answers: local.answers || [], generalOther: local.generalOther });
+    cancelCb?.();
+  }
+
+  private settleAnswer(record: PrometheusQuestionRecord): void {
+    const callback = this.callbacks.get(record.id);
+    let claimed = false;
+    if (callback) {
+      try { claimed = this.takeAnswer(record); } catch {
+        console.warn('[PrometheusQuestions] Waiter claim pending:', record.id);
+        return;
+      }
+    }
+    this.clearWaiters(record.id);
+    if (claimed) callback?.({ answers: record.answers || [], generalOther: record.generalOther });
   }
 
   // SQLite's immediate transaction is a process-scoped mutex released even on crash.
   // Keep questions.json as the only source of answers, including during warm handoff.
-  private change(id: string, update: (current?: PrometheusQuestionRecord) => PrometheusQuestionRecord | null): PrometheusQuestionRecord | null {
+  private change(id: string, update: (current?: PrometheusQuestionRecord) => PrometheusQuestionRecord | null, creating = false): PrometheusQuestionRecord | null {
     const Database = require('better-sqlite3') as typeof import('better-sqlite3');
     const file = this.storePath();
     const lock = new Database(`${file}.lock.sqlite`, { timeout: 1000 });
     try {
       const result = lock.transaction(() => {
-        const records = this.readDiskRecords().map(row => this.records.get(row.id)?.status === 'expired' && row.status === 'pending'
+        const records = this.readDiskRecords(creating).map(row => this.records.get(row.id)?.status === 'expired' && row.status === 'pending'
           ? this.records.get(row.id)! : row);
         const current = records.find(row => row.id === id);
         const next = update(current);
@@ -336,7 +376,7 @@ export class PrometheusQuestionQueue {
         const tmp = `${file}.${crypto.randomUUID()}.tmp`;
         try {
           fs.writeFileSync(tmp, JSON.stringify({ questions: [...keep, next] }, null, 2), { mode: 0o600, flush: true });
-          fs.renameSync(tmp, file);
+          replaceQuestionFile(tmp, file);
         } finally { fs.rmSync(tmp, { force: true }); }
         return { records, next };
       }).immediate();
@@ -421,7 +461,7 @@ export class PrometheusQuestionQueue {
       createdAt: new Date().toISOString(),
       status: 'pending',
     };
-    this.change(id, () => record);
+    this.change(id, () => record, true);
     console.log(`[PrometheusQuestions] Created question ${id} for session ${record.sessionId}`);
     return record;
   }
@@ -461,12 +501,9 @@ export class PrometheusQuestionQueue {
 
   onResolve(id: string, callback: (answers: { answers: PrometheusQuestionAnswer[]; generalOther?: string }) => void): void {
     const record = this.records.get(id);
-    if (record && record.status === 'answered') {
-      if (this.takeAnswer(record)) callback({ answers: record.answers || [], generalOther: record.generalOther });
-      return;
-    }
     this.callbacks.set(id, callback);
-    this.ensureWaiterPoll();
+    if (record?.status === 'answered') this.settleAnswer(record);
+    if (this.callbacks.has(id)) this.ensureWaiterPoll();
   }
 
   onCancel(id: string, callback: () => void): void {
