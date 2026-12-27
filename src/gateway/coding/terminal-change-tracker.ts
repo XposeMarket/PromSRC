@@ -136,7 +136,9 @@ function commandPathHints(command: string | undefined, cwd: string, workspacePat
       // ahead of the bounded workspace walk.
       const pathValue = process.platform === 'win32'
         ? value.replace(/\//g, '\\')
-        : value.split(path.sep).join('/');
+        : /^\.{1,2}\\/.test(value) && !fs.existsSync(path.resolve(cwd, value))
+          ? value.replace(/\\/g, '/')
+          : value;
       const absolute = path.isAbsolute(pathValue) ? path.resolve(pathValue) : path.resolve(cwd, pathValue);
       if (!isInside(workspacePath, absolute)) return;
       const relative = path.relative(workspacePath, absolute);
@@ -180,7 +182,22 @@ function findGitRoot(candidate: string): string | null {
   } catch {}
   try {
     const result = String(runGit(cwd, ['rev-parse', '--show-toplevel'], { maxBuffer: 64 * 1024 }) || '').trim();
-    return result ? path.resolve(result) : null;
+    if (!result) return null;
+    const root = path.resolve(result);
+    if (isInside(root, cwd)) return root;
+    // Git reports physical paths, but workspace snapshots and undo use the
+    // caller's spelling (e.g. /var vs /private/var on macOS). Only substitute
+    // an alias verified to point at this exact worktree, never a parent of a
+    // symlink into a subdirectory. Do not realpath individual tracked files.
+    try {
+      const physicalCwd = fs.realpathSync.native(cwd);
+      if (isInside(root, physicalCwd)) {
+        const suffix = path.relative(root, physicalCwd);
+        const alias = suffix ? path.resolve(cwd, ...suffix.split(path.sep).map(() => '..')) : cwd;
+        if (compareKey(fs.realpathSync.native(alias)) === compareKey(root)) return alias;
+      }
+    } catch { /* Keep Git's root if an alias disappeared mid-command. */ }
+    return root;
   } catch {
     return null;
   }
@@ -298,7 +315,12 @@ export function resolveTerminalTrackingScope(workspacePath: string, cwd?: string
   const cwdRepo = resolveTerminalGitRoot(cwdPath);
   if (!cwdRepo) return workspace;
   const workspaceRepo = resolveTerminalGitRoot(workspace);
-  if (workspaceRepo && compareKey(workspaceRepo) === compareKey(cwdRepo)) return workspace;
+  if (workspaceRepo) {
+    if (compareKey(workspaceRepo) === compareKey(cwdRepo)) return workspace;
+    try {
+      if (compareKey(fs.realpathSync.native(workspaceRepo)) === compareKey(fs.realpathSync.native(cwdRepo))) return workspace;
+    } catch { /* Non-identical or no longer present. */ }
+  }
   return cwdRepo;
 }
 

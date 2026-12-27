@@ -44,6 +44,7 @@
     { "name": "Verify background agent sheets show each assignment in full (UI status prompt, desktop + mobile)", "run": "node scripts/test-background-full-prompts.mjs", "seconds": 1 },
     { "name": "Verify a mobile chat opens with its gateway history and never doubles a settled reply", "run": "node scripts/test-mobile-chat-open-history.mjs", "seconds": 1 },
     { "name": "Verify mobile drawer pull-to-refresh works on a rebuilt drawer and ignores short, scrolled and horizontal drags", "run": "node scripts/test-mobile-drawer-pull-refresh.mjs", "seconds": 8 },
+    { "name": "Terminal workspace change tracking, path aliases and bounded scans", "run": "node --import tsx src/gateway/coding/terminal-change-tracker.regression.ts", "seconds": 10, "alone": true },
     { "name": "Project test script selection", "run": "npx tsx src/gateway/coding/test-commands.regression.ts", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 1 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
