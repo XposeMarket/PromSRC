@@ -30,6 +30,8 @@ import type {
 } from './types';
 
 const MAX_PREVIEW_CHARS = 4000;
+/** How long output must stay quiet after a foreground command exits before the run settles without `close`. */
+const EXIT_QUIET_MS = 2_000;
 const configuredCaptureChars = Number(process.env.PROMETHEUS_PROCESS_CAPTURE_MAX_CHARS);
 const MAX_CAPTURE_CHARS = Number.isFinite(configuredCaptureChars)
   ? Math.max(64 * 1024, Math.min(16 * 1024 * 1024, Math.floor(configuredCaptureChars)))
@@ -671,9 +673,15 @@ export class ProcessSupervisor {
       if (kind === 'stdout') input.onStdoutChunk?.(text);
     };
 
-    child.stdout.setEncoding('utf8').on('data', (text) => onChunk('stdout', text));
-    child.stderr.setEncoding('utf8').on('data', (text) => onChunk('stderr', windowsPS ? timing.filterStderr(text) : text));
-    child.once('exit', () => timing.exited());
+    let lastChunkAt = 0;
+    // After the run settles, a surviving child's output is read and dropped, so its pipe never breaks.
+    // Quiet time counts from when a chunk is handled, so a slow consumer is not mistaken for silence.
+    child.stdout.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stdout', text); lastChunkAt = Date.now(); });
+    child.stderr.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stderr', windowsPS ? timing.filterStderr(text) : text); lastChunkAt = Date.now(); });
+    child.once('exit', (code, signal) => {
+      timing.exited();
+      if (record.mode === 'foreground') settleAfterExit(code, signal);
+    });
     child.on('error', (err) => {
       stderrCapture.append(String(err?.message || err));
       forcedReason = 'spawn_error';
@@ -784,6 +792,24 @@ export class ProcessSupervisor {
         }
     };
     child.on('close', (code, signal) => { void finishRun(code, signal); });
+    // A foreground command is over when its process exits. A server it left running
+    // can hold the output pipes open, so `close` may never come: settle once output
+    // has been quiet for a moment instead of reporting a timeout. Supervised
+    // background runs keep following the pipes, because there the child is the point.
+    const settleAfterExit = (code: number | null, signal: NodeJS.Signals | null, waitMs = EXIT_QUIET_MS): void => {
+      const quiet = setTimeout(() => {
+        // Timers run before pending pipe reads: let a busy event loop drain first.
+        setImmediate(() => {
+          if (settled) return;
+          const remaining = lastChunkAt + EXIT_QUIET_MS - Date.now();
+          if (remaining > 0) return settleAfterExit(code, signal, remaining);
+          (child.stdout as any).unref?.();
+          (child.stderr as any).unref?.();
+          void finishRun(code, signal, true);
+        });
+      }, waitMs);
+      quiet.unref();
+    };
 
     const managed: ManagedProcessRun = {
       runId,
