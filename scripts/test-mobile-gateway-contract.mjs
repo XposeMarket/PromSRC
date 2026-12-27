@@ -42,7 +42,7 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage,\n  searchMobileGatewaySessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
@@ -352,6 +352,33 @@ async function run() {
   assert.equal(c.getGateway(desktop.gatewayId).status, 'online', 'recovery probe restores online state');
 
   const normalFetch = ctx.fetch;
+  const offsets = { mac: [], desktop: [] };
+  let failOnce = true;
+  ctx.fetch = async (url, options) => {
+    const u = new URL(url);
+    if (!['/api/mobile/gateway/catalog', '/api/sessions'].includes(u.pathname)) return normalFetch(url, options);
+    const key = u.hostname === 'mac.example' ? 'mac' : 'desktop';
+    const offset = Number(u.searchParams.get('offset'));
+    if (u.pathname === '/api/sessions') throw new Error('legacy endpoint also unavailable');
+    offsets[key].push(offset);
+    if (key === 'desktop' && offset === 2 && failOnce) { failOnce = false; throw new Error('transient error'); }
+    const total = key === 'mac' ? 3 : 5;
+    const sessions = Array.from({length: Math.min(2, total - offset)}, (_, i) => ({id: String(i + offset)}));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ sessions, total, offset }) };
+  };
+  const load = c.loadMobileGatewaySessionGroups.loadPage;
+  let page = await load({ limit: 2 });
+  const seen = [...page.sessions];
+  for (let i = 0; i < 3; i++) {
+    assert.equal(page.hasMore, true);
+    page = await load({ limit: 2, offset: seen.length, offsets: page.offsets });
+    seen.push(...page.sessions);
+  }
+  assert.equal(page.hasMore, false);
+  assert.deepEqual(offsets, { mac: [0,2], desktop: [0,2,2,4] }, 'retry only failed cursor; do not fetch exhausted computers');
+  assert.equal(new Set(seen.map(s => s.id)).size, 8);
+  assert.equal(seen.length, 8);
+  ctx.fetch = normalFetch;
   let transientProbeCalls = 0;
   ctx.fetch = async (url, options) => {
     if (new URL(url).pathname !== '/api/gateway/descriptor') return normalFetch(url, options);

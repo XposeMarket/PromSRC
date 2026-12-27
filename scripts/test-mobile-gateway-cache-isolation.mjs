@@ -25,4 +25,26 @@ assert.match(source, /Array\.from\(_sessionRequests\.keys\(\)\)\.forEach/, 'sess
 assert.match(source, /cacheGeneration === _sessionCacheGenerationFor\(sid, gatewayScope\)/, 'stale session responses must not refill an invalidated cache');
 assert.match(source, /const _mobileHistoryClients = new Map\(\)[\s\S]*loadMobileChatHistoryPage[\s\S]*const gatewayScope = _mobileGatewayCacheScope\(\)[\s\S]*_mobileHistoryClients\.get\(gatewayScope\)\.loadOlder/, 'cursor page request coalescing must not cross gateway identities');
 
-console.log('[test-mobile-gateway-cache-isolation] passed: mobile page/session caches and in-flight requests are gateway-scoped');
+// The same local session id can exist on both machines. A scoped drawer link
+// must switch not only the API but also the transcript, attachments and cache.
+const state = read('web-ui/src/mobile/chat/state.js');
+const ownerCode = state.slice(state.indexOf('const threadOwners ='), state.indexOf('export const mobileChatRuntimeAdapter'));
+const chat = { threads: { duplicate: ['desktop'] }, attachments: { duplicate: ['desktop file'] }, drawerRunSessionIds: new Set(['duplicate']) };
+const { select, key } = new Function('__pmChat', 'getMobileSessionTarget',
+  `${ownerCode.replaceAll('export function', 'function')}\nreturn { select: selectMobileThreadOwner, key: mobileThreadCacheKey };`
+)(chat, () => ({ gatewayId: 'desktop' }));
+select('duplicate', 'desktop');
+assert.equal(key('duplicate'), 'duplicate', 'existing cache stays with original binding');
+select('duplicate', 'mac');
+assert.equal(key('duplicate'), 'mac::duplicate');
+assert.equal(chat.threads.duplicate, undefined);
+assert.equal(chat.attachments.duplicate, undefined);
+assert.equal(chat.drawerRunSessionIds.size, 0);
+chat.threads.duplicate = ['mac'];
+select('duplicate', 'desktop');
+assert.deepEqual(chat.threads.duplicate, ['desktop']);
+assert.deepEqual(chat.attachments.duplicate, ['desktop file']);
+select('duplicate', 'mac');
+assert.deepEqual(chat.threads.duplicate, ['mac']);
+assert.equal(chat.attachments.duplicate, undefined);
+console.log('[test-mobile-gateway-cache-isolation] passed: mobile page/session caches, thread state and in-flight requests are gateway-scoped');
