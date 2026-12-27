@@ -11,6 +11,7 @@ import { ComputerError, JOIN_TTL_MS, type Descriptor } from './protocol';
 import { executorAvailable, getComputerHome, homeEndpoint } from './runtime';
 import { computersEnabled } from './tool-def';
 
+const minutes = (ms: number): string => { const total = Math.floor(ms / 60_000); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`; };
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
 const describe = ({ osVersion, arch, shell, cpus, memoryGb, tools }: Descriptor): string => {
   return `${osVersion} ${arch}, ${cpus} cores, ${memoryGb} GB, shell ${path.posix.basename(shell)}; ${Object.entries(tools).map(([name, version]) => `${name} ${version}`).join(', ') || 'no developer tools found'}`;
@@ -59,17 +60,22 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'list') {
     const computers = home.list();
     if (!computers.length) return 'No other computer has joined yet. Use action "add" to get a command for its Terminal.';
-    return computers.map((device) => `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.running ? `, running job ${device.running.id}` : ''}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}\n  ${describe(device.descriptor)}`).join('\n');
+    const access = (id: string): string => { const left = home.accessLeft(ctx.sessionId, id); return left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
+    return computers.map((device) => `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.running ? `, running job ${device.running.id}` : ''}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}\n  ${describe(device.descriptor)}`).join('\n');
   }
-  // The owner approves each of these, or it shows results from a chat of theirs.
+  // The owner approves a computer for one main chat. Nothing else may borrow that.
   if (inferApprovalOrigin(ctx.sessionId, resolveTaskForSession(ctx.sessionId), args).originType !== 'main_chat') {
-    throw new ComputerError('main_chat_only', 'Only a main chat can do this for now, because the owner approves each job. Report what you need run and let the main chat do it.');
+    throw new ComputerError('main_chat_only', 'Only a main chat can do this for now, because the owner approves each chat. Report what you need run and let the main chat do it.');
   }
   if (action === 'status' || action === 'cancel') {
     const found = action === 'cancel' ? await home.cancel(args.job_id) : home.job(args.job_id);
     if (!found) throw new ComputerError('not_found', 'No such job.');
     const seconds = Math.min(900, Math.max(0, Number(args.wait_seconds ?? (action === 'cancel' ? 20 : 0)) || 0));
     return report(home, await home.wait(found.id, seconds * 1000), ctx.workspacePath);
+  }
+  if (action === 'end') {
+    const { device, had, stopping } = await home.endAccess(ctx.sessionId, args.computer);
+    return `${had ? `This chat can no longer use ${device.name}.` : `This chat was not allowed to use ${device.name}.`} The next command there needs a new approval.${stopping ? ` Job ${stopping.id}: ${ending(await home.wait(stopping.id, 20_000))}.` : ''}`;
   }
   if (action === 'remove') {
     const { device, stopping, reachable } = await home.remove(args.computer);
@@ -89,7 +95,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
   if (action === 'clear') return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.';
-  if (action !== 'run') throw new ComputerError('bad_action', 'action must be list, run, status, cancel, add, remove or clear.');
+  if (action !== 'run') throw new ComputerError('bad_action', 'action must be list, run, status, cancel, end, add, remove or clear.');
 
   const denied = evaluateHardToolDeny({ toolName: 'run_command', args: { command: String(args.command || '') } } as any);
   if (denied.denied) throw new ComputerError('not_allowed', (denied as any).reason || (denied as any).message || 'This command is not allowed.');

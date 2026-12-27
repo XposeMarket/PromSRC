@@ -231,9 +231,10 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   connection_ops: { read: ['discover', 'status', 'list', 'list_connections'], destructive: ['disconnect'] },
   mcp_server_manage: { read: ['list', 'status', 'list_tools', 'oauth_status'] },
   secure_access: { read: ['status', 'list'] },
-  // run, add and clear do nothing until the owner approves their own card, which no
-  // permission mode can skip. cancel only stops work.
-  computer_ops: { read: ['list', 'status', 'run', 'add', 'clear', 'cancel'], write: ['remove'] },
+  // run, add and clear have their own owner approval, which no permission mode can skip
+  // or give, so they get no second card here. run asks once per chat, for up to 8 hours.
+  // cancel and end only stop work.
+  computer_ops: { read: ['list', 'status', 'run', 'add', 'clear', 'cancel', 'end'], write: ['remove'] },
   webhook_manage: { read: ['get'] },
 });
 

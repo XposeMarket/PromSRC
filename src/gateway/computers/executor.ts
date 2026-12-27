@@ -37,7 +37,7 @@ export type ExecutorOptions = {
   renewMs?: number;
 };
 
-const mono = (): number => Number(process.hrtime.bigint() / 1_000_000n);
+export const mono = (): number => Number(process.hrtime.bigint() / 1_000_000n);
 
 export async function writeJson(file: string, value: unknown): Promise<void> {
   await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -230,7 +230,7 @@ export class Executor {
     // Always the first message, so Home settles older jobs before sending a new one.
     this.send({ t: 'status', running: this.job ? { jobId: this.job.spec.jobId, digest: this.job.digest } : null, known: known?.slice(0, 5_000) ?? [], complete: known !== null && known.length <= 5_000 });
     this.renew();
-    this.log(`Connected to ${homeName}. It can run jobs you approve while this window stays open. Press Ctrl+C to stop.`);
+    this.log(`Connected to ${homeName}. Chats you approve can run commands here while this window stays open. Press Ctrl+C to stop.`);
     for (const entry of await this.ledger()) if (entry.state === 'done' && !entry.acked) await this.sendReceipt(entry);
   }
 

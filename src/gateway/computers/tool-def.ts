@@ -14,15 +14,15 @@ export const COMPUTER_OPS_TOOL = {
     description:
       'Run one command on another computer the owner has joined (for example a Mac, to test there), and get back its output and changed files. '
       + 'Start with action "list" to see which computers are online, their system, shell and tools; write the command for that computer\'s shell, not this one\'s. '
-      + 'Every run shows the owner an approval card and waits. Each job gets a new empty folder holding only the files you send, so include setup such as "npm ci" in the command. '
+      + 'The first run in a chat shows the owner an approval card and waits. After a yes, this chat can keep using that computer for up to 8 hours without asking. Use action "end" as soon as the owner says to stop using it. Each job gets a new empty folder holding only the files you send, so include setup such as "npm ci" in the command. '
       + 'Changed files come back into the workspace under computer-jobs/<job>/files; your originals are never touched. '
       + 'If a job ends as unknown, do not repeat it: tell the owner what may have happened.',
     parameters: {
       type: 'object',
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['list', 'run', 'status', 'cancel', 'add', 'remove', 'clear'], description: 'list computers; run a command; status or cancel of a job; add a computer (returns a command for its Terminal); remove a computer; clear a job whose ending is unknown after the owner checked it.' },
-        computer: { type: 'string', description: 'For run and remove: computer name or id from list. For add: optional name to give it.' },
+        action: { type: 'string', enum: ['list', 'run', 'status', 'cancel', 'end', 'add', 'remove', 'clear'], description: 'list computers; run a command; status or cancel of a job; end this chat\'s use of a computer and stop what it is running there; add a computer (returns a command for its Terminal); remove a computer; clear a job whose ending is unknown after the owner checked it.' },
+        computer: { type: 'string', description: 'For run, end and remove: computer name or id from list. For add: optional name to give it.' },
         command: { type: 'string', description: 'For run: the exact command, in that computer\'s shell.' },
         purpose: { type: 'string', description: 'For run: one short sentence for the owner saying what this does and why.' },
         folder: { type: 'string', description: 'For run: folder on this computer whose saved files are sent. The command starts in a copy of it. Leave out to send no files.' },
