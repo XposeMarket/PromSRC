@@ -145,6 +145,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify public macOS release layout, architecture and runtime probes",
+      "run": "node --test scripts/test-verify-macos-release.mjs",
+      "seconds": 1
+    },
+    {
       "name": "Verify Anthropic history image normalization",
       "run": "npm run test:anthropic-continuation",
       "seconds": 17
