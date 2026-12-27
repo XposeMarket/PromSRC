@@ -356,7 +356,11 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     access.mono -= ACCESS_MS - 300_000;
     await ok('a', 0, 'Mac', { maxMinutes: 4 });
     await ok('a', 1, 'Mac', { maxMinutes: 10 });
-    (bench.home as any).access.get(JSON.stringify(['a', id])).wall -= ACCESS_MS;
+    const over = (bench.home as any).access.get(JSON.stringify(['a', id]));
+    over.wall -= ACCESS_MS;
+    assert.equal(bench.home.accessLeft('a', id), 0);
+    over.wall += ACCESS_MS;
+    assert.equal(bench.home.accessLeft('a', id), 0, 'a changed clock brought it back');
     await ok('a', 1);
 
     // Ending it stops what that chat is running there, and leaves other chats alone.
@@ -367,6 +371,44 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([ended.had, ended.stopping?.id], [true, long.id]);
     assert.equal((await bench.home.wait(long.id, SLOW)).receipt!.state, 'cancelled');
     await ok('a', 1);
+
+    // Ending it also wins against jobs still being prepared, being saved or waiting for a yes.
+    const preparing = bench.run('echo no', { chatId: 'late', folder: folder({ 'x.txt': 'x' }) });
+    const refused = assert.rejects(preparing, code('ended'));
+    await bench.home.endAccess('late', 'Mac');
+    await refused;
+    const home = bench.home as any;
+    const save = home.save;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    home.save = () => { home.save = save; return gate.then(() => save.call(home)); };
+    const saving = bench.run('echo no', { chatId: 'late' });
+    await bench.home.endAccess('late', 'Mac');
+    release();
+    const asked = cards();
+    assert.match((await saving).notRun!, /Cancelled/);
+    assert.equal(cards(), asked, 'it still asked');
+    const answers: Array<(yes: boolean) => void> = [];
+    bench.answer = () => new Promise((resolve) => { answers.push(resolve); });
+    const waiting = [bench.run('echo no', { chatId: 'late' }), bench.run('echo no', { chatId: 'late' })];
+    await until('both cards', () => answers.length === 2);
+    const ending = bench.home.endAccess('late', 'Mac');
+    for (const answer of answers) answer(true);
+    for (const job of await Promise.all(waiting)) assert.match(job.notRun!, /Cancelled/);
+    await ending;
+    assert.equal(bench.home.accessLeft('late', id), 0);
+    bench.answer = () => true;
+    await ok('late', 1);
+
+    // The same program reconnecting after a short drop is still the computer that was approved.
+    bench.answer = async () => {
+      bench.cut();
+      await until('the drop', () => !bench.home.list().find((device) => device.id === id)!.online);
+      await until('the reconnect', () => bench.home.list().find((device) => device.id === id)!.online);
+      return true;
+    };
+    await ok('dropped', 1);
+    bench.answer = () => true;
 
     // Closing the program there ends it, and so does restarting Home. Nothing on disk can bring it back.
     await executor.close();
@@ -383,6 +425,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.home.remove('Mac');
     assert.equal(bench.home.accessLeft('a', id), 0);
     await bench.stop();
+
+    // When the time is up, a job that is still running is stopped.
+    const brief = await new Bench({ accessMs: 4_000 }).start();
+    await brief.add();
+    const overrun = await brief.home.wait((await brief.run(`${node} -e "setInterval(()=>{},1000)"`)).id, SLOW);
+    assert.deepEqual([overrun.state, overrun.receipt!.state], ['finished', 'cancelled']);
+    assert.equal(brief.home.accessLeft('chat', overrun.deviceId), 0);
+    await brief.stop();
   }],
 
   ['stopping a job ends everything it started', async () => {
