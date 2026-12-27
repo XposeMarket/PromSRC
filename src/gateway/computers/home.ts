@@ -519,7 +519,7 @@ export class ComputerHome {
         summary: spec.purpose || `Run one command on ${device.name}.`,
         detail: command,
         facts: [
-          job.fileCount ? `Sends ${job.fileCount} file${job.fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${spec.source ? ` from ${spec.source}` : ''}${secrets ? `; ${secrets} left out because they may hold secrets` : ''}.` : 'Sends no files.',
+          job.fileCount ? `Sends ${job.fileCount} file${job.fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${spec.source ? ` from ${spec.source}` : ''}${secrets ? `; ${secrets} left out because ${secrets === 1 ? 'it' : 'they'} may hold secrets` : ''}.` : 'Sends no files.',
           `Stops after ${duration(spec.maxRuntimeMs)}.`,
           `Runs as the signed-in user on ${device.name}, in its own folder, with that user's access.`,
           `${ranOn.osVersion} ${ranOn.arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`,

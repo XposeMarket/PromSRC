@@ -81,9 +81,9 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     if (!executorAvailable()) throw new ComputerError('not_built', 'This build does not include the program other computers run. Rebuild Prometheus first.');
     const join = home.createJoin({ chatId: ctx.sessionId, name: args.computer, endpoint: homeEndpoint() });
     return [
-      'Ask the owner to open Terminal on the Mac or Linux computer they want to add, and run:', '',
+      'Ask the owner to open Terminal on the Mac or Linux computer they want to add, and run this (show it in a code block, unchanged):', '', '```sh',
       // No -L: a redirect could lead anywhere, including off HTTPS.
-      `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '',
+      `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '```', '',
       `It works once, for ${JOIN_TTL_MS / 60_000} minutes. That computer then shows a check code, and an approval card with the same code appears in this chat. They should approve only if the codes match.`,
       'It stays connected while that Terminal window is open. Windows computers cannot be added this way yet.',
     ].join('\n');
