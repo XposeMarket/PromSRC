@@ -68,6 +68,7 @@ export async function connectClaudeOneClick(opts = {}) {
     data = await call('/api/auth/anthropic/cli/start', 'POST', { accountId: opts.accountId || '' });
   }
 
+  const flowId = data.id;
   const deadline = Date.now() + 10 * 60 * 1000;
   let lastState = null;
   for (;;) {
@@ -76,7 +77,10 @@ export async function connectClaudeOneClick(opts = {}) {
       onState('cancelled', data);
       return { ok: false, state: 'cancelled' };
     }
-    if (data.authUrl && data.authUrl !== openedUrl) {
+    if (data.state === 'idle' || (flowId && data.id !== flowId)) {
+      return { ok: false, state: 'failed', error: 'This Claude sign-in ended or was replaced. Please retry.' };
+    }
+    if (['awaiting_browser', 'awaiting_code'].includes(data.state) && data.authUrl && data.authUrl !== openedUrl) {
       openedUrl = data.authUrl;
       openExternal(data.authUrl);
     }
