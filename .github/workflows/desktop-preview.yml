@@ -1,0 +1,112 @@
+name: Desktop previews
+
+# This workflow never signs a public release, writes a tag or publishes a feed.
+# PRs exercise the shell on native runners. Only a manual dispatch can package.
+on:
+  pull_request:
+    paths:
+      - 'electron/**'
+      - 'electron-builder*.yml'
+      - 'native/desktop-helper-*/**'
+      - 'scripts/*desktop-preview*'
+      - 'scripts/verify-macos-release.js'
+      - 'web-ui/src/pages/settings/desktop-updates.js'
+      - '.github/workflows/desktop-preview.yml'
+  workflow_dispatch:
+    inputs:
+      edition:
+        type: choice
+        description: Isolated preview edition
+        required: true
+        options: [dev, beta]
+        default: dev
+      target:
+        type: choice
+        description: Native runner (one by default)
+        options: [mac-intel, mac-arm64, windows-x64, all]
+        required: true
+        default: mac-intel
+      package:
+        type: boolean
+        description: Create internal test archives (not signed for distribution)
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-preview-${{ github.event.pull_request.number || github.ref }}-${{ inputs.edition || 'smoke' }}-${{ inputs.target || 'pr' }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          PREVIEW_TARGET: ${{ inputs.target || 'all' }}
+        run: node scripts/desktop-preview-matrix.cjs >> "$GITHUB_OUTPUT"
+  native:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.target }} / ${{ inputs.edition || 'contracts' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    env:
+      PREVIEW_EDITION: ${{ inputs.edition || 'dev' }}
+      PREVIEW_ARCH: ${{ matrix.arch }}
+      PREVIEW_PLATFORM: ${{ matrix.platform }}
+      PLAYWRIGHT_BROWSERS_PATH: '0'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Require native architecture
+        run: node -e "if(process.arch!==process.env.PREVIEW_ARCH || process.platform!==process.env.PREVIEW_PLATFORM) throw Error('Unexpected runner architecture')"
+      - if: ${{ !inputs.package }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - if: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
+        run: npm ci --no-audit --no-fund
+      - name: Desktop contracts
+        run: node --test electron/desktop-edition.test.cjs electron/update-channel.test.js electron/login-startup.test.cjs electron/native-input-1088.test.cjs
+      - name: Prepare distribution and native helper
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --no-install playwright install chromium
+          npm run prepare:public:desktop
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            npm run build:desktop-helper:win
+            npx --no-install electron-builder --win --x64 --dir --config scripts/desktop-preview.cjs --publish=never
+          else
+            npm run build:desktop-helper:mac
+            npx --no-install electron-builder --mac "--$PREVIEW_ARCH" --dir --config scripts/desktop-preview.cjs --publish=never
+          fi
+      - name: Check the unpacked app and archive with provenance
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
+        run: node scripts/verify-desktop-preview.cjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
+        with:
+          name: prometheus-${{ inputs.edition }}-${{ matrix.target }}-${{ github.sha }}
+          path: release-preview/artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

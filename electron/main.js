@@ -99,6 +99,10 @@ const {
   shouldLogNativeBrowserResource,
 } = require('./native-browser-resource-policy');
 // ─── Config ────────────────────────────────────────────────────────────────
+const { desktopEdition, isolatePreviewEnvironment } = require('./desktop-edition.cjs');
+const PACKAGE_JSON = require('../package.json');
+const EDITION = desktopEdition({ packaged: app.isPackaged, metadata: PACKAGE_JSON, env: process.env, appData: app.getPath('appData') });
+isolatePreviewEnvironment(EDITION, process.env);
 function parseGatewayPort(value) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
@@ -111,7 +115,7 @@ const requestedGatewayPort = parseGatewayPort(
 // own profile rather than depending on the historic 18789 default.
 let gatewayPort = requestedGatewayPort;
 let GATEWAY_URL = `http://127.0.0.1:${gatewayPort || 0}`;
-const APP_ID       = 'com.prometheus.desktop';
+const APP_ID       = EDITION.id;
 const APP_ROOT     = path.join(__dirname, '..');
 const ICON_PATH    = path.join(
   APP_ROOT,
@@ -132,8 +136,7 @@ const DEFAULT_TITLEBAR_COLOR = '#1f1f1f';
 const DEFAULT_TITLEBAR_SYMBOL_COLOR = '#d8c9a8';
 const GATEWAY_HEALTH_TIMEOUT_MS = 5_000;
 const GATEWAY_QUIT_GRACE_MS = 12_000;
-const PACKAGE_JSON = require(path.join(APP_ROOT, 'package.json'));
-const IS_PUBLIC_BUILD = String(process.env.PROMETHEUS_PUBLIC_BUILD || PACKAGE_JSON.prometheusBuild || '').trim().toLowerCase() === 'public';
+const IS_PUBLIC_BUILD = (app.isPackaged && EDITION.isolated) || String(process.env.PROMETHEUS_PUBLIC_BUILD || PACKAGE_JSON.prometheusBuild || '').trim().toLowerCase() === 'public';
 const IS_PACKAGED_RUNTIME = app.isPackaged;
 // `--source-dev` is how the sign-in entry (login-startup.js) says the same thing.
 const IS_SOURCE_ELECTRON_DEV = !IS_PACKAGED_RUNTIME
@@ -222,13 +225,7 @@ function resolveSourceGatewayNode() {
 }
 
 // ─── User Data Dir ─────────────────────────────────────────────────────────
-const defaultUserDataDir = path.join(app.getPath('appData'), 'Prometheus');
-const configuredUserDataDir = String(
-  process.env.PROMETHEUS_ELECTRON_DATA_DIR || process.env.PROMETHEUS_INSTANCE_DATA_DIR || '',
-).trim();
-const USER_DATA_DIR = configuredUserDataDir
-  ? path.resolve(configuredUserDataDir)
-  : defaultUserDataDir;
+const USER_DATA_DIR = EDITION.root;
 // Keep the Electron profile aligned with the canonical Prometheus data root in
 // source development too.  The vault master key is sealed through Electron's
 // safeStorage, whose backing key is profile-scoped on Windows.  Using a
@@ -239,14 +236,12 @@ const USER_DATA_DIR = configuredUserDataDir
 // shared so installed and source runs use the same vault encryption context.
 const ELECTRON_PROFILE_DIR = USER_DATA_DIR;
 app.setAppUserModelId(APP_ID);
-app.setName('Prometheus');
-app.setPath('userData', ELECTRON_PROFILE_DIR);
+app.setName(EDITION.name);
 if (!fs.existsSync(USER_DATA_DIR)) {
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
 }
-if (!fs.existsSync(ELECTRON_PROFILE_DIR)) {
-  fs.mkdirSync(ELECTRON_PROFILE_DIR, { recursive: true });
-}
+app.setPath('userData', ELECTRON_PROFILE_DIR);
+if (EDITION.isolated) app.setPath('sessionData', ELECTRON_PROFILE_DIR);
 
 // ─── First-Run Stamp ───────────────────────────────────────────────────────
 // Stores the last version that completed dependency setup.
@@ -395,7 +390,7 @@ function persistUpdaterSettings() {
 }
 
 const initialUpdaterSettings = readUpdaterSettings();
-let autoUpdateEnabled = initialUpdaterSettings.autoUpdateEnabled;
+let autoUpdateEnabled = !EDITION.isolated && initialUpdaterSettings.autoUpdateEnabled;
 let updateChannel = initialUpdaterSettings.updateChannel;
 
 function needsDependencySetup() {
@@ -432,7 +427,7 @@ function getMissingPackages() {
 // ─── Auto-Updater ──────────────────────────────────────────────────────────
 // Only active in packaged public builds — skip entirely in dev mode.
 let autoUpdater = null;
-if (IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD) {
+if (IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD && !EDITION.isolated) {
   try {
     autoUpdater = require('electron-updater').autoUpdater;
     // Checks are allowed according to the preference, but downloads and
@@ -577,6 +572,7 @@ function getUpdaterState(extra = {}) {
     supported: !!autoUpdater && !!canonicalUpdaterApi && IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD,
     autoUpdateEnabled,
     updateChannel,
+    desktopEdition: EDITION.channel,
     currentVersion: CURRENT_VERSION,
     status: updaterStatus,
     message: updaterStatus === 'error' && canonicalUpdaterApi?.sanitizeUpdateError
@@ -864,6 +860,7 @@ async function downloadPrometheusUpdate(source = 'manual', lockHeld = false) {
 }
 
 async function setUpdateChannel(channel) {
+  if (EDITION.isolated) throw new Error('Preview editions cannot switch public update feeds.');
   const requested = String(channel || '').trim().toLowerCase();
   if (!UPDATE_CHANNELS.has(requested)) {
     throw new Error('Update channel must be Stable or Beta.');
@@ -885,6 +882,7 @@ async function setUpdateChannel(channel) {
 }
 
 async function setAutoUpdateEnabled(enabled) {
+  if (EDITION.isolated) throw new Error('Preview editions are updated manually.');
   autoUpdateEnabled = enabled === true;
   persistUpdaterSettings();
   applyUpdaterPreferences();
@@ -1381,6 +1379,8 @@ function getTailscaleCliPath() {
 let lastTailscaleFunnelTarget = '';
 let tailscaleFunnelTargetInFlight = '';
 function synchronizeTailscaleFunnelTarget() {
+  // A preview must never repoint the machine-wide public URL at itself.
+  if (EDITION.isolated) return;
   const funnel = getConfiguredTailscaleFunnel();
   if (!funnel) return;
   // The stable relay port does not change across gateway restarts. Re-running
@@ -5000,7 +5000,7 @@ const protectedAccess = require('./protected-access').createProtectedAccess({ Br
 });
 
 const loginStartup = require('./login-startup').createLoginStartup({
-  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: !!configuredUserDataDir,
+  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: EDITION.customProfile,
 });
 
 async function startNativeBrowserRpcServer() {
@@ -5773,7 +5773,7 @@ function createWindow(options = {}) {
       : undefined,
     thickFrame:      true,
     icon:            ICON_IMAGE.isEmpty() ? ICON_PATH : ICON_IMAGE,
-    title:           'Prometheus',
+    title:           EDITION.name,
     backgroundColor: '#0a0a0a',
     show:            false,
     webPreferences: {

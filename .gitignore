@@ -124,6 +124,7 @@ desktop.ini
 # --- ELECTRON BUILD OUTPUT ---
 /release/
 /release-public/
+/release-preview/
 /output/
 /tmp/
 
