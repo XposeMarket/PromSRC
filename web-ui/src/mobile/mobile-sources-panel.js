@@ -88,7 +88,7 @@ export function openMobileSourcesPanel(dialog, { sid, request, session, openRun,
       catch (e) { if (valid()) { failures.push(label); onFailure?.(e); } }
     };
     await Promise.all([
-      load('Sources', `/api/sessions/${encodeURIComponent(sid)}/resources?limit=100`, d => { resources = (d.resources || []).filter(r => r && sourcePanelResourceBelongsToContext(r, { surface: state.surface, sessionId: sid })); }),
+      load('Sources', `/api/sessions/${encodeURIComponent(sid)}/resources?limit=100`, d => { resources = data.withAutomatedReplySources(sid, (d.resources || []).filter(r => r && sourcePanelResourceBelongsToContext(r, { surface: state.surface, sessionId: sid }))); }),
       load('Child runs', `/api/background?${base}`, d => { records = new Map((d.statuses || []).filter(r => r?.id && r.spawnerSessionId === sid).map(r => [r.id, { ...r, status: r.state, task: r.promptPreview, updatedAt: r.completedAt || r.startedAt, reasoningEffort: r.reasoningEffort || r.executor_reasoning_effort }])); runState = 'ready'; }, () => { runState = 'unavailable'; }),
       load('Processes', `/api/processes?limit=100&${base}`, d => { state.processRuns = d.runs || []; }),
       load('Session workspace', `/api/coding/session?${base}`, d => { sessionRoot = d.session?.root || ''; }),

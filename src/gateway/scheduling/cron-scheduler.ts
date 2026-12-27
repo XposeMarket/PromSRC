@@ -27,7 +27,8 @@ import { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningOptions
 import { archiveCompletedScheduledJob, deleteArchivedScheduledJob } from './schedule-archive';
 import { readAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { appendSubagentChatMessage, getSubagentChatHistory, sanitizeSubagentChatId } from '../agents-runtime/subagent-chat-store';
-import { compactFileChangesCard } from '../agents-runtime/agent-chat-task-file-changes';
+import { compactFileChangesCard, taskFileChangesFromHistory } from '../agents-runtime/agent-chat-task-file-changes';
+import { getResourceStore } from '../resources/resource-store';
 import {
   createTask,
   loadTask,
@@ -152,7 +153,7 @@ export interface AutomatedSession {
   title: string;
   jobName: string;
   jobId: string;
-  history: Array<{ role: string; content: string }>;
+  history: Array<{ role: string; content: string; timestamp?: number; workStartedAt?: number; channelLabel?: string; fileChanges?: Record<string, unknown> }>;
   automated: true;
   createdAt: number;
 }
@@ -813,7 +814,7 @@ interface SchedulerDeps {
     toolFilter?: string[],
     attachments?: undefined,
     reasoningOptions?: { enabled?: boolean; level?: string },
-  ) => Promise<{ type: string; text: string; thinking?: string }>;
+  ) => Promise<{ type: string; text: string; thinking?: string; fileChanges?: unknown }>;
   broadcast: (data: object) => void; // WebSocket broadcast to all clients
   deliverTelegram?: (text: string) => Promise<void>; // optional telegram delivery
   getMainSessionId?: () => string;
@@ -2080,7 +2081,7 @@ export class CronScheduler {
               // This exact turn's recorded edits + checkpoint (none when aborted), as a
               // compact card (no diff bodies, capped files). Never blocks delivery.
               try {
-                scheduledFileChanges = abortSignal.aborted ? undefined : (compactFileChangesCard((ownerResult as any)?.fileChanges) || undefined);
+                scheduledFileChanges = abortSignal.aborted ? undefined : (compactFileChangesCard(ownerResult?.fileChanges) || undefined);
               } catch {
                 scheduledFileChanges = undefined;
               }
@@ -2282,6 +2283,7 @@ export class CronScheduler {
           undefined,
           reasoningOptions,
         );
+        if (!abortSignal.aborted) scheduledFileChanges = compactFileChangesCard(result.fileChanges) || undefined;
         resultText = abortSignal.aborted
           ? 'ERROR: Run aborted by operator.'
           : (result.text || '');
@@ -2312,6 +2314,12 @@ export class CronScheduler {
               undefined,
               reasoningOptions,
             );
+            if (!abortSignal.aborted && synthResult.fileChanges) {
+              scheduledFileChanges = taskFileChangesFromHistory([
+                { role: 'assistant', fileChanges: result.fileChanges },
+                { role: 'assistant', fileChanges: synthResult.fileChanges },
+              ]) || scheduledFileChanges;
+            }
             const synthText = String(synthResult.text || '').trim();
             if (synthText.length > resultText.trim().length + 50) {
               resultText = synthText;
@@ -2493,7 +2501,7 @@ export class CronScheduler {
     }
 
     let automatedSession: AutomatedSession | null = null;
-    const createAutomatedOutputSession = (): AutomatedSession => {
+    const createAutomatedOutputSession = async (): Promise<AutomatedSession> => {
       // Stable, deterministic session id per job: every run for the same job
       // appends to one continuous thread instead of spawning a fresh session.
       const sessionId = `auto_${job.id}`;
@@ -2501,9 +2509,10 @@ export class CronScheduler {
       // Label with the run's start time (when it fired), not completion time.
       const runLabel = new Date(start).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       const userContent = `[Automated Task: ${job.name}]\nRun: ${runLabel}\n\n${job.prompt}`;
-      let fullHistory: Array<{ role: string; content: string }> = [
-        { role: 'user', content: userContent },
-        { role: 'ai', content: resultText },
+      const deliveredAt = Date.now();
+      let fullHistory: AutomatedSession['history'] = [
+        { role: 'user', content: userContent, timestamp: deliveredAt - 1, workStartedAt: start },
+        { role: 'ai', content: resultText, timestamp: deliveredAt, fileChanges: scheduledFileChanges },
       ];
       try {
         setWorkspace(sessionId, getConfig().getWorkspacePath());
@@ -2511,7 +2520,8 @@ export class CronScheduler {
         addMessage(sessionId, {
           role: 'user',
           content: userContent,
-          timestamp: Date.now() - 1,
+          timestamp: deliveredAt - 1,
+          workStartedAt: start,
           channel: 'system',
         }, {
           disableCompactionCheck: true,
@@ -2520,7 +2530,8 @@ export class CronScheduler {
         addMessage(sessionId, {
           role: 'assistant',
           content: resultText,
-          timestamp: Date.now(),
+          timestamp: deliveredAt,
+          fileChanges: scheduledFileChanges,
           channel: 'system',
         }, {
           disableCompactionCheck: true,
@@ -2532,10 +2543,26 @@ export class CronScheduler {
         liveSession.autoTitleLocked = true;
         flushSession(sessionId);
         // Broadcast the full accumulated thread so the UI shows the whole history.
-        fullHistory = (liveSession.history || []).map((m: any) => ({
-          role: m.role === 'assistant' ? 'ai' : String(m.role || 'user'),
-          content: String(m.content || ''),
+        fullHistory = liveSession.history.map(m => ({
+          role: m.role === 'assistant' ? 'ai' : m.role,
+          content: m.content, timestamp: m.timestamp, workStartedAt: m.workStartedAt, channelLabel: m.channelLabel,
+          fileChanges: m.fileChanges ? compactFileChangesCard(m.fileChanges) || undefined : undefined,
         }));
+        // The reply is durable. Let handleChat's queued output registration finish
+        // before notifying clients, so the first panel refresh sees the run's sources.
+        if (isolatedRunSession && activeCronTaskId && !scheduledSubagentTaskId) {
+          try {
+            const store = getResourceStore();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            const resourceIds = store.listThreadResources(targetSessionId, { limit: 100 })
+              .filter(r => ['assistant_artifact', 'web_fetch', 'browser_visit', 'browser_save'].includes(r.origin)
+                || (r.origin === 'tool_observation' && r.kind === 'link' && r.metadata?.sourceItem === true))
+              .map(r => r.id);
+            if (resourceIds.length) store.copyThreadResources(targetSessionId, sessionId, { resourceIds, actor: 'scheduler' });
+          } catch {
+            console.warn(`[CronScheduler] Could not link run sources to ${sessionId}`);
+          }
+        }
       } catch (persistErr: any) {
         console.warn(`[CronScheduler] Failed to persist automated session ${sessionId}:`, persistErr?.message || persistErr);
       }
@@ -2626,14 +2653,14 @@ export class CronScheduler {
       }
     } else if (!isOk && resultText.trim() && job.payloadKind !== 'systemEvent' && shouldRouteToStandaloneSubagent) {
       if (shouldAlsoDeliverStandaloneToMain) {
-        automatedSession = createAutomatedOutputSession();
+        automatedSession = await createAutomatedOutputSession();
         console.log(`[CronScheduler] Job "${job.name}" also delivered main-channel output for owner subagent ${teamSubagentId}`);
       } else {
         job.lastOutputSessionId = null;
       }
       console.log(`[CronScheduler] Job "${job.name}" produced output -> routed to subagent ${teamSubagentId} task ${scheduledSubagentTaskId || 'unknown'}`);
     } else if (!isOk && resultText.trim() && job.payloadKind !== 'systemEvent') {
-      automatedSession = createAutomatedOutputSession();
+      automatedSession = await createAutomatedOutputSession();
     } else {
       console.log(`[CronScheduler] Job "${job.name}" → HEARTBEAT_OK (suppressed)`);
     }

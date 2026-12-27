@@ -1,6 +1,7 @@
 import { escHtml as E } from '../utils.js';
 import { formatModelDisplayName } from '../model-display.js';
 import { I } from './desktop-sources-icons.js';
+import { automationTriggerLabel, scheduledTriggerClock } from '../features/chat/core/automation-trigger.js';
 
 // Measure only user-driven changes. Streaming refreshes must not replay the transition.
 export function resizeSources(body, update) {
@@ -25,6 +26,7 @@ const origins = new Map(
     browser_visit: ['Visited in browser', 'Browser', 'browser'],
     browser_save: ['Saved from browser', 'Browser', 'browser'],
     assistant_artifact: ['Produced by Prom', 'Prom', 'file'],
+    assistant_reference: ['Linked in reply', 'Prom', 'link'],
     tool_observation: ['Tool observation', 'Prom', 'term'],
     external_import: ['Imported', 'Prom', 'file'],
   }),
@@ -113,14 +115,16 @@ export function createDesktopSourcesRenderers({
     const disk = d.workspaceFiles.filter((i) => !isThreadFile(i));
     const turns = (Array.isArray(session?.history) ? session.history : [])
       .filter((m) => m.role === 'user')
-      .map((m, i) => ({
-        n: i + 1,
-        at: stamp(m.timestamp),
-        ask: String(m.text || m.content || m.message || '')
-          .split(/\n\[UPLOADED FILES\]/)[0]
-          .trim()
-          .slice(0, 180),
-      }));
+      .map((m, i) => {
+        const trigger = automationTriggerLabel(m, sid);
+        return {
+          n: i + 1,
+          at: stamp(m.timestamp),
+          fired: trigger && scheduledTriggerClock(m, clock),
+          ask: trigger || String(m.text || m.body?.text || m.content || m.message || '')
+            .split(/\n\[UPLOADED FILES\]/)[0].trim().slice(0, 180),
+        };
+      });
     const events = [];
     for (const i of [...sources, ...d.outputs]) {
       const r = i.resource,
@@ -374,7 +378,7 @@ export function createDesktopSourcesRenderers({
         .sort(([a], [b]) => b - a)
         .map(([k, items]) => {
           const t = d.turns[k - 1];
-          return `<div class="turn"><b>${t ? `Turn ${k}` : 'Thread activity'}</b>${t ? `<span>${clock(t.at)}</span><q class="trunc">${E(t.ask)}</q>` : ''}</div><div class="trail">${items
+          return `<div class="turn"><b>${t ? `Turn ${k}` : 'Thread activity'}</b>${t ? `<span>${t.fired || clock(t.at)}</span><q class="trunc">${E(t.ask)}</q>` : ''}</div><div class="trail">${items
             .sort((a, b) => b.at - a.at)
             .map(eventRow)
             .join('')}</div>`;

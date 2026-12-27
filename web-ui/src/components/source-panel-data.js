@@ -1,4 +1,6 @@
 // Shared by the desktop dock and the mobile Sources dialog. Hosts own state and navigation.
+import { workspaceFilePathFromHref } from '../workspace-file-links.js';
+
 export function createSourcePanelData({
   getChatSessionById, isAssistantLikeMessage, normalizeFileChangesPayload, sourcePanelState, sourceRecordsForThread
 }) {
@@ -105,6 +107,45 @@ export function createSourcePanelData({
       bucket: sourcePanelResourceBucket(resource),
       updatedAt: sourcePanelTimestamp(resource?.updatedAt || resource?.createdAt || resource?.lastVisitedAt),
     };
+  }
+
+  // Scheduled results often have no registry entry (especially older jobs). Show
+  // references from the delivered reply, without attaching them to future turns.
+  function withAutomatedReplySources(sessionId, resources) {
+    const md = globalThis.marked;
+    if (!sessionId.startsWith('auto_') || !md?.walkTokens || !md.lexer) return resources;
+    const history = getChatSessionById(sessionId)?.history;
+    if (!Array.isArray(history)) return resources;
+    const seen = new Set(resources.map(chatResourceLocatorLabel));
+    const extra = [];
+    for (const m of history.slice(-100).reverse()) {
+      if (!isAssistantLikeMessage(m) || m.streaming) continue;
+      const text = String(m.body?.text ?? m.content ?? '').slice(0, 32000);
+      try {
+        md.walkTokens(md.lexer(text), token => {
+          if (extra.length >= 100 || !['link', 'image'].includes(token.type)) return;
+          let href = String(token.href || '').trim();
+          const link = /^https?:\/\//i.test(href);
+          if (link) {
+            try {
+              const url = new URL(href);
+              if (url.username || url.password) return;
+            } catch { return; }
+          } else {
+            if (/^file:/i.test(href)) return;
+            href = workspaceFilePathFromHref(href);
+            if (!href || /^[\/\\]|[:\\%]|(?:^|\/)\.\.(?:\/|$)/.test(href)) return;
+          }
+          if (seen.has(href)) return;
+          seen.add(href);
+          extra.push({ id: `reply:${href}`, threadId: sessionId, origin: 'assistant_reference',
+            title: link ? token.text || href : href.split('/').pop(), kind: link ? 'link' : 'artifact',
+            locator: link ? { url: href } : { path: href }, createdAt: m.timestamp, updatedAt: m.timestamp });
+        });
+      } catch { /* Malformed Markdown must not hide registered sources. */ }
+      if (extra.length >= 100) break;
+    }
+    return resources.concat(extra);
   }
 
   function sourcePanelEditItems(sessionId = window.activeChatSessionId) {
@@ -340,5 +381,5 @@ export function createSourcePanelData({
       .filter((item) => item.key !== 'process:')
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
-  return { chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems };
+  return { withAutomatedReplySources, chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems };
 }
