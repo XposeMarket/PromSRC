@@ -171,6 +171,24 @@ async function main() {
     assert.equal(fs.existsSync(out), true);
   });
 
+  await check('exportBundle: stale overlay lists every resource, relative path lands in the workspace', async () => {
+    const dir = path.join(skillsDir, 'export-stale');
+    fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "Export Stale"\ndescription: "d"\n---\n\nBody.\n');
+    fs.writeFileSync(path.join(dir, 'references', 'old.md'), 'old');
+    fs.writeFileSync(path.join(dir, 'references', 'new.md'), 'new');
+    fs.mkdirSync(path.join(skillsDir, '.manifests'), { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, '.manifests', 'export-stale.skill.json'), JSON.stringify({
+      id: 'export-stale', resources: [{ path: 'references/old.md', type: 'doc', description: 'Old notes' }],
+    }));
+    const res = await newManager().exportBundle('export-stale', 'out/export-stale.zip');
+    assert.equal(fs.realpathSync(res.path), fs.realpathSync(path.join(base, 'out', 'export-stale.zip')));
+    const zip = await require('jszip').loadAsync(fs.readFileSync(res.path));
+    const manifest = JSON.parse(await zip.file('export-stale/skill.json').async('string'));
+    assert.deepEqual(manifest.resources.map((r: any) => r.path).sort(), ['references/new.md', 'references/old.md']);
+    assert.equal(manifest.resources.find((r: any) => r.path === 'references/old.md').description, 'Old notes');
+  });
+
   await check('discovery: exact bare short name finds the available skill (skill_list path)', () => {
     const m = newManager();
     m.createBundle({ id: 'figma', name: 'figma', description: 'Design file helper.', instructions: 'Body.' });
