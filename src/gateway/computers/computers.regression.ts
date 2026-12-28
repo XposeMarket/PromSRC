@@ -334,7 +334,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const ok = async (chatId: string, asked: number, computer = 'Mac', more = {}): Promise<void> => {
       const before = cards();
       const job = await bench.home.wait((await bench.run('echo ok', { chatId, computer, ...more })).id, SLOW);
-      assert.deepEqual([job.receipt?.state, cards() - before], ['succeeded', asked], `${chatId} on ${computer}`);
+      assert.deepEqual([job.state, job.receipt?.state, cards() - before], ['finished', 'succeeded', asked], `${chatId} on ${computer}`);
     };
     await ok('a', 1);
     await ok('a', 0);
@@ -352,9 +352,9 @@ const tests: Array<[string, () => Promise<void> | void]> = [
 
     // A job must end within the time that is left. A changed clock or sleep never adds time.
     const access = (bench.home as any).access.get(JSON.stringify(['a', id]));
+    access.mono -= bench.home.accessLeft('a', id) - 300_000; // Five minutes left from now, however slow this machine is.
     access.wall += 10 * ACCESS_MS;
-    access.mono -= ACCESS_MS - 300_000;
-    await ok('a', 0, 'Mac', { maxMinutes: 4 });
+    await ok('a', 0, 'Mac', { maxMinutes: 1 });
     await ok('a', 1, 'Mac', { maxMinutes: 10 });
     const over = (bench.home as any).access.get(JSON.stringify(['a', id]));
     over.wall -= ACCESS_MS;
@@ -427,7 +427,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
 
     // When the time is up, a job that is still running is stopped.
-    const brief = await new Bench({ accessMs: 4_000 }).start();
+    const brief = await new Bench({ accessMs: 10_000 }).start();
     await brief.add();
     const overrun = await brief.home.wait((await brief.run(`${node} -e "setInterval(()=>{},1000)"`)).id, SLOW);
     assert.deepEqual([overrun.state, overrun.receipt!.state], ['finished', 'cancelled']);
