@@ -504,6 +504,7 @@
       "name": "Verify desktop multi-chat and composer contracts (2 of 4)",
       "run": [
         "node scripts/test-desktop-rhythm.mjs",
+        "node scripts/test-working-indicators.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",

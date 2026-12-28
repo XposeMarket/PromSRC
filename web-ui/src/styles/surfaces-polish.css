@@ -349,6 +349,16 @@ body:not(.pm-mobile-active) .background-spawn-chevron { display: none; }
 }
 body.chat-document-hidden:not(.pm-mobile-active) .thinking-dot,
 body:not(.pm-mobile-active) .chat-paint-paused .thinking-dot { animation-play-state: paused !important; }
+/* So do the current tool label and running icons. The dots are gone once a tool
+   starts, and these are then all that shows the turn is still working. */
+@media (min-width: 769px) and (prefers-reduced-motion: no-preference) {
+  body:not(.pm-mobile-active):not(.chat-document-hidden) #chat-messages.is-streaming .msg-shell:not(.chat-paint-paused) [data-live-stream-body]
+  .tool-activity-status-icon:is([data-status="running"], [data-status="preparing"]),
+  body:not(.pm-mobile-active):not(.chat-document-hidden) #chat-messages.is-streaming .msg-shell:not(.chat-paint-paused) [data-live-stream-body]
+  :is(.live-turn-tool-group[data-live-trace-current="1"] .t-think-text, .live-turn-compaction[data-status="compacting"] strong)::before {
+    animation-play-state: running !important;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   body:not(.pm-mobile-active) .thinking-dot { animation-play-state: paused !important; }
 }
