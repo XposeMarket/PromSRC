@@ -7,7 +7,9 @@ import { pathToFileURL } from 'node:url';
 const root = path.resolve('.');
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-process-health-'));
 const port = 18877;
-fs.writeFileSync(path.join(fixture, 'server.js'), `require('http').createServer((req,res)=>{res.writeHead(200,{'content-type':'text/plain'});res.end('healthy')}).listen(${port},'127.0.0.1')`);
+fs.writeFileSync(path.join(fixture, 'server.js'), `require('http').createServer((req,res)=>{res.writeHead(200,{'content-type':'text/plain'});res.end('healthy')}).listen(${port},'127.0.0.1');
+require('http').createServer((req,res)=>{res.writeHead(426);res.end()}).listen(${port + 1},'127.0.0.1');
+require('http').createServer((req,res)=>{res.writeHead(503);res.end()}).listen(${port + 2},'127.0.0.1')`);
 
 const supervisorModule = await import(pathToFileURL(path.join(root, 'dist/gateway/process/supervisor.js')).href);
 const executor = await import(pathToFileURL(path.join(root, 'dist/gateway/agents-runtime/subagent-executor.js')).href);
@@ -27,6 +29,11 @@ try {
   assert.equal(payload.listening_socket.LocalPort, port);
   assert.equal(payload.process.command, 'node server.js');
   assert.ok('stderr' in payload.recent_output);
+  const verdict = async (args) => JSON.parse((await executor.executeTool('process_status', { runId: run.runId, ...args }, root, {}, 'workspace_health_test')).result).verdict;
+  assert.equal(await verdict({ port: port + 1 }), 'running_and_listening', 'a WebSocket-only port answers 426');
+  assert.equal(await verdict({ port: port + 1, health_url: `http://127.0.0.1:${port + 1}/` }), 'running_but_unhealthy', 'an explicit health URL is still judged');
+  assert.equal(await verdict({ port: port + 2 }), 'running_but_unhealthy', 'a server error is not healthy');
+  assert.equal(await verdict({ port: port + 3 }), 'running_but_unhealthy', 'nothing listening');
   const waitStarted = Date.now();
   const boundedWait = await executor.executeTool('process_wait', { runId: run.runId, timeoutMs: 1000 }, root, {}, 'workspace_health_test');
   assert.equal(boundedWait.error, false);
