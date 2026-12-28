@@ -84,9 +84,8 @@ try {
     for (const system of ['reduce', 'no-preference']) {
       await page.emulateMedia({ reducedMotion: system });
       await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
-      // Reduced motion still runs a 0.01 ms transition: read the settled colours.
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      await page.waitForFunction(() => !document.getAnimations().some((x) => x instanceof CSSTransition));
+      // The new colours arrive through transitions, over more frames on a slow machine: read them once settled.
+      await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect.getComputedTiming().iterations !== Infinity));
       moving = await running(page);
       for (const id of expected) {
         assert.ok(moving[id], `${surface.name}: ${id} must still show life with reduced motion (system ${system})`);
