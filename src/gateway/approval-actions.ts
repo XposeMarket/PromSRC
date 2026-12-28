@@ -11,6 +11,7 @@ import { addPersistentAllowedPaths, addSessionAllowedPaths } from './path-permis
 import { getApprovalQueue, registerApprovalResolutionListener, type ApprovalRecord } from './verification-flow';
 import { markCoordinatedDevApplyBatch } from './dev-edit-coordinator';
 import { getDevSourceEditContinuation, upsertDevSourceEditContinuation } from './dev-source-approvals';
+import { processSingleton } from './runtime/process-singleton';
 import { appendJournal, loadTask, updateResumeContext, updateTaskStatus } from './tasks/task-store';
 
 export interface ResolveApprovalDecisionInput {
@@ -34,7 +35,7 @@ export interface ResolveApprovalDecisionResult {
   requiresChatResume?: boolean;
 }
 
-const ownerVerifiedApprovals = new Set<string>();
+const ownerVerifiedApprovals = processSingleton('owner-verified-approvals', () => new Set<string>());
 /** True once, for an approval that was granted with owner proof. Other ways of resolving a card never count. */
 export function takeOwnerVerification(approvalId: string): boolean {
   return ownerVerifiedApprovals.delete(approvalId);
