@@ -17,11 +17,13 @@ assert.match(settings, /if \(t === 'diagnostics'\) pendingLoads\.push\(loadProbl
 assert.match(settings, /diagnostics: \{ wire: wireProblemReports/);
 assert.match(settings, /Copy as issue/);
 assert.match(settings, /data-problem-dismiss/);
+assert.match(settings, /data-problem-close-form/);
+assert.match(settings, /data-problem-reopen/);
 assert.match(settings, /settings-problem-reports-clear/);
 assert.match(mobileNav, /settings-tabstrip/);
 assert.match(mobileNav, /querySelectorAll/);
 assert.match(styles, /settings-problem-report-group/);
 assert.match(routes, /router\.get\('\/api\/problem-reports'/);
 assert.match(routes, /router\.patch\('\/api\/problem-reports'/);
-assert.match(routes, /Provide exactly one of: mode, dismiss, or clear/);
+assert.match(routes, /Provide exactly one of: mode, close, reopen, dismiss, or clear/);
 console.log('problem reports UI contract: PASS');

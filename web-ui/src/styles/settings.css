@@ -430,6 +430,23 @@
   margin-top: 12px;
 }
 
+#settings-modal .settings-problem-report-actions[hidden] {
+  display: none;
+}
+
+#settings-modal .settings-problem-report-actions input {
+  flex: 0 1 180px;
+  min-width: 0;
+}
+
+#settings-modal .settings-problem-reports-closed > summary {
+  cursor: pointer;
+}
+
+#settings-modal .settings-problem-reports-closed:not([open]) > summary {
+  border-bottom: 0;
+}
+
 #settings-modal .settings-appearance-panel {
   padding: 14px 16px 16px;
 }

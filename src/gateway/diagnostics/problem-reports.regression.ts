@@ -6,11 +6,15 @@ import path from 'node:path';
 import {
   addProblemReport,
   clearProblemReports,
+  closedReportLabel,
+  closeProblemReport,
   dismissProblemReport,
   groupProblemReports,
   normalizeProblemReportMode,
   problemReportsPath,
   readProblemReports,
+  reopenProblemReport,
+  splitProblemReports,
 } from './problem-reports';
 import { getProblemReportToolDefinitions } from '../tool-builder';
 import { buildProblemReportInstruction } from '../prompt-context';
@@ -74,6 +78,25 @@ try {
   assert.equal(dismissProblemReport(workspace, general.report.id), false);
   assert.equal(clearProblemReports(workspace), 2);
 
+  const fixed = addProblemReport(workspace, base, { sessionId: 's6', turnId: 't6' }, validTool, new Date('2026-12-22T10:00:00Z')).report;
+  assert.throws(() => closeProblemReport(workspace, fixed.id, { pr: 'soon' }), /pull request number/);
+  assert.throws(() => closeProblemReport(workspace, fixed.id, { pr: 0 }), /pull request number/);
+  assert.equal(readProblemReports(workspace)[0].closedAt, undefined, 'a rejected PR number leaves the report open');
+  assert.equal(closeProblemReport(workspace, 'missing', { pr: 1475 }), null);
+  const closedReport = closeProblemReport(workspace, fixed.id, { pr: '#1475', note: 'Port check fixed.' })!;
+  assert.equal(closedReport.closedPr, 1475);
+  assert.equal(closedReportLabel(closedReport), 'Closed with PR #1475');
+  const repeat = addProblemReport(workspace, base, { sessionId: 's7', turnId: 't7' }, validTool, new Date('2026-12-22T11:00:00Z'));
+  assert.equal(repeat.deduplicated, false, 'a repeat of a closed problem opens a new report');
+  const split = splitProblemReports(readProblemReports(workspace));
+  assert.deepEqual([split.open.map((item) => item.id), split.closed.map((item) => item.id)], [[repeat.report.id], [fixed.id]]);
+  assert.equal(split.closed[0].count, 1, 'the closed report does not change');
+  const reopened = reopenProblemReport(workspace, fixed.id)!;
+  assert.deepEqual([reopened.closedAt, reopened.closedPr, reopened.closedNote], [undefined, undefined, undefined]);
+  assert.equal(splitProblemReports(readProblemReports(workspace)).open.length, 2);
+  assert.equal(closedReportLabel(closeProblemReport(workspace, fixed.id)!), 'Closed', 'a PR is optional');
+  assert.equal(clearProblemReports(workspace), 2, 'clear removes open and closed reports');
+
   const store = problemReportsPath(workspace);
   fs.writeFileSync(store, `${JSON.stringify({ id: 'kept' })}\nnot-json\n`, 'utf8');
   const corruptBefore = fs.readFileSync(store, 'utf8');
@@ -98,11 +121,20 @@ try {
   assert.equal(capped.length, 500);
   assert.equal(capped[0].happened, 'Failure 1', 'the oldest report is trimmed first');
 
+  closeProblemReport(workspace, capped[400].id);
+  addProblemReport(workspace, { ...base, happened: 'One more failure' }, { sessionId: 's', turnId: 't501' }, validTool);
+  const recapped = readProblemReports(workspace);
+  assert.equal(recapped.length, 500);
+  assert.equal(recapped[0].id, capped[0].id, 'a closed report is trimmed before an older open one');
+  assert.equal(recapped.some((item) => item.id === capped[400].id), false);
+
   assert.equal(classifyToolFromManifest('problem_reports'), 'runtime_admin');
   assert.equal(classifyToolFromManifest('report_tool_problem'), null);
   assert.equal(resolveToolCapabilityMetadata('report_tool_problem', undefined, {}).localWrite, true);
   assert.equal(resolveToolCapabilityMetadata('problem_reports', undefined, { action: 'list' }).readOnly, true);
   assert.equal(resolveToolCapabilityMetadata('problem_reports', undefined, { action: 'dismiss' }).localWrite, true);
+  assert.equal(resolveToolCapabilityMetadata('problem_reports', undefined, { action: 'close' }).localWrite, true);
+  assert.equal(resolveToolCapabilityMetadata('problem_reports', undefined, { action: 'reopen' }).localWrite, true);
   assert.equal(resolveToolCapabilityMetadata('problem_reports', undefined, { action: 'clear' }).destructive, true);
 
   console.log('problem reports regression: PASS');

@@ -20,6 +20,10 @@ export interface ProblemReportRecord {
   firstSeen: string;
   lastSeen: string;
   happenedHash: string;
+  /** Set once the report is closed. Absent on open reports. */
+  closedAt?: string;
+  closedPr?: number;
+  closedNote?: string;
 }
 
 const MAX_TEXT = 300;
@@ -110,6 +114,13 @@ function writeProblemReports(workspacePath: string, reports: ProblemReportRecord
   }
 }
 
+/** Closed reports are history, so they make room for open ones first. */
+function capReports(reports: ProblemReportRecord[]): ProblemReportRecord[] {
+  const excess = Math.max(0, reports.length - MAX_REPORTS);
+  const drop = new Set(reports.filter((item) => item.closedAt).slice(0, excess));
+  return reports.filter((item) => !drop.has(item)).slice(-MAX_REPORTS);
+}
+
 function requiredText(value: unknown, field: string): string {
   const text = String(value ?? '').trim();
   if (!text) throw new Error(`${field} is required`);
@@ -145,7 +156,8 @@ export function addProblemReport(
     const nowIso = now.toISOString();
     const duplicate = reports.find((item) => {
       const age = now.getTime() - Date.parse(item.lastSeen);
-      return item.subject === subject
+      return !item.closedAt
+        && item.subject === subject
         && item.kind === kind
         && item.happenedHash === happenedHash
         && age >= 0
@@ -156,7 +168,7 @@ export function addProblemReport(
       duplicate.lastSeen = nowIso;
       duplicate.sessionId = metadata.sessionId;
       duplicate.turnId = metadata.turnId;
-      writeProblemReports(workspacePath, reports.slice(-MAX_REPORTS));
+      writeProblemReports(workspacePath, capReports(reports));
       return { report: duplicate, deduplicated: true };
     }
     const report: ProblemReportRecord = {
@@ -170,7 +182,7 @@ export function addProblemReport(
       happenedHash,
     };
     reports.push(report);
-    writeProblemReports(workspacePath, reports.slice(-MAX_REPORTS));
+    writeProblemReports(workspacePath, capReports(reports));
     return { report, deduplicated: false };
   });
 }
@@ -183,6 +195,60 @@ export function dismissProblemReport(workspacePath: string, id: string): boolean
     writeProblemReports(workspacePath, next);
     return true;
   });
+}
+
+function parsePrNumber(value: unknown): number | undefined {
+  const text = String(value ?? '').trim();
+  if (!text) return undefined;
+  const match = /^(?:pr\s*)?#?(\d{1,9})$/i.exec(text);
+  const pr = match ? Number(match[1]) : 0;
+  if (!pr) throw new Error('Enter a pull request number, for example 1475.');
+  return pr;
+}
+
+/** Keeps the report as history. Closing it again replaces the PR and note. */
+export function closeProblemReport(
+  workspacePath: string,
+  id: string,
+  resolution: { pr?: unknown; note?: unknown } = {},
+  now = new Date(),
+): ProblemReportRecord | null {
+  const closedPr = parsePrNumber(resolution.pr);
+  const closedNote = String(resolution.note ?? '').trim() || undefined;
+  if (closedNote && closedNote.length > MAX_TEXT) throw new Error('note must be 300 characters or fewer');
+  return updateReport(workspacePath, id, (report) => Object.assign(report, { closedAt: now.toISOString(), closedPr, closedNote }));
+}
+
+export function reopenProblemReport(workspacePath: string, id: string): ProblemReportRecord | null {
+  return updateReport(workspacePath, id, (report) => {
+    delete report.closedAt;
+    delete report.closedPr;
+    delete report.closedNote;
+  });
+}
+
+function updateReport(workspacePath: string, id: string, change: (report: ProblemReportRecord) => void): ProblemReportRecord | null {
+  return withProblemReportLock(workspacePath, () => {
+    const reports = readProblemReportsFile(workspacePath, true);
+    const report = reports.find((item) => item.id === id);
+    if (!report) return null;
+    change(report);
+    writeProblemReports(workspacePath, reports);
+    return report;
+  });
+}
+
+export function closedReportLabel(report: ProblemReportRecord): string {
+  return report.closedPr ? `Closed with PR #${report.closedPr}` : 'Closed';
+}
+
+export function splitProblemReports(reports: ProblemReportRecord[]) {
+  return {
+    open: reports.filter((item) => !item.closedAt),
+    closed: reports
+      .filter((item) => item.closedAt)
+      .sort((a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!)),
+  };
 }
 
 export function clearProblemReports(workspacePath: string): number {
