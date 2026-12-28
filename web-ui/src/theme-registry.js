@@ -588,14 +588,25 @@
     syncMotion();
     return {raw,values};
   }
-  // Status fades (refined-markdown.css) all change on one beat, so a turn redraws the
-  // window once per step and not once per indicator.
-  document.addEventListener?.('animationstart', event => {
-    if (!event.animationName?.startsWith('prom-status-')) return;
-    for (const animation of event.target.getAnimations?.({subtree:true}) || []) {
-      if (animation.animationName === event.animationName) animation.startTime = 0;
+  // Working indicators change in steps: twelve a second, or the slow status fades of
+  // refined-markdown.css. Every change redraws the window, so all of them share one clock
+  // and a turn costs one redraw per step, not one per indicator. Keep each step a whole
+  // number of twelfths of a second. Paused ones stay out: a start time would resume them.
+  let aligning = 0;
+  function alignSteps() {
+    aligning = 0;
+    for (const animation of document.getAnimations()) {
+      if (animation.playState !== 'running' || animation.startTime === 0) continue;
+      if (animation.effect?.getTiming().iterations !== Infinity) continue;
+      if (animation.effect.getKeyframes()[0]?.easing.startsWith('steps')) animation.startTime = 0;
     }
-  });
+  }
+  function scheduleAlign() {
+    if (!aligning && !document.hidden && document.getAnimations) aligning = requestAnimationFrame(alignSteps);
+  }
+  document.addEventListener?.('animationstart', scheduleAlign);
+  // An animation paused while the window was hidden resumes off the beat.
+  document.addEventListener?.('visibilitychange', scheduleAlign);
   const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   if (media?.addEventListener) media.addEventListener('change',syncMotion);
   else media?.addListener?.(syncMotion);
