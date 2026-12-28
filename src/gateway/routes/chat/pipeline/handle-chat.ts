@@ -5749,6 +5749,9 @@ Do not produce prose. Use the canonical thread tool now.` });
             });
             continue;
           }
+          // The message below names tool_loop_continue, so offer it. The loop detector only
+          // does that for repeats within its last 20 calls; this count covers the whole turn.
+          if (toolName !== 'declare_plan') loopGateToolActive = true;
           console.log(`[v2] SKIP: duplicate tool call ${toolName}(${JSON.stringify(toolArgs).slice(0, 80)}) [x${callCount}]`);
           messages.push({
             role: 'tool',
