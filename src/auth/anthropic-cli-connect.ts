@@ -397,8 +397,12 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string, 
   return snapshot();
 }
 
-export function submitAnthropicCliCode(code: string): AnthropicCliConnectStatus {
+/** A window still showing an older sign-in must not act on the one that replaced it. */
+const isReplaced = (id?: string): boolean => !!id && flow?.id !== id;
+
+export function submitAnthropicCliCode(code: string, id?: string): AnthropicCliConnectStatus {
   const trimmed = String(code || '').trim();
+  if (isReplaced(id)) return { ...snapshot(), error: 'This Claude sign-in ended or was replaced. Start again.' };
   if (!flow || !flow.term || !['awaiting_browser', 'awaiting_code'].includes(flow.state)) {
     return { ...snapshot(), error: 'No Claude connection is waiting for a code. Start again.' };
   }
@@ -418,8 +422,8 @@ export function submitAnthropicCliCode(code: string): AnthropicCliConnectStatus 
   return snapshot();
 }
 
-export function cancelAnthropicCliConnect(): AnthropicCliConnectStatus {
-  if (flow && !flow.saving && !['connected', 'failed', 'cancelled'].includes(flow.state)) {
+export function cancelAnthropicCliConnect(id?: string): AnthropicCliConnectStatus {
+  if (flow && !isReplaced(id) && !flow.saving && !['connected', 'failed', 'cancelled'].includes(flow.state)) {
     const f = flow;
     f.state = 'cancelled';
     f.finishedAt = Date.now();

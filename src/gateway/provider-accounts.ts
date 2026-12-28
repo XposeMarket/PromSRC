@@ -235,6 +235,12 @@ export function resolveAnthropicReadAccount(rawAnthropic: unknown, requestedId?:
   return String(requestedId || '').trim() || resolveAnthropicKeyTarget(rawAnthropic).targetId || undefined;
 }
 
+/** Removed for good: a sign-in that finishes later must not fill its vault slot again. */
+export function isRemovedAccount(providerCfg: unknown, accountId: string): boolean {
+  const cfg = isPlainObject(providerCfg) ? providerCfg : {};
+  return idList(cfg.removed_account_ids).includes(accountId) && !(isPlainObject(cfg.accounts) && Object.hasOwn(cfg.accounts, accountId));
+}
+
 /**
  * A new account id that is neither a current account nor a removed one
  * (removed_account_ids tombstones), so it never reuses another account's vault slot.

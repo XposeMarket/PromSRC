@@ -12,7 +12,7 @@ import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
 import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicReadAccount } from '../provider-accounts';
-import { pasteAnthropicKey } from './anthropic-key-route';
+import { anthropicSignIn, disconnectAnthropic, pasteAnthropicKey } from './anthropic-key-route';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
 import { getMCPManager } from '../mcp-manager';
@@ -2855,18 +2855,17 @@ router.get('/api/auth/anthropic/status', (_req, res) => {
   });
 });
 
-// Both sign-in paths must write the same account slots, including legacy default.
-const refreshAnthropicProvider = () => { resetProvider(); invalidateProviderStatusCache(); };
-const persistAnthropicCredential = (body: unknown) => pasteAnthropicKey(body, {
+// Sign-in, paste and disconnect must agree on the account slots, including legacy default.
+const anthropicKeyDeps = () => ({
   configDir: CONFIG_DIR_PATH, config: getConfig(),
   loadTokens: anthropicLoadTokens, saveTokens: anthropicSaveTokens, clearTokens: anthropicClearTokens,
   storeSetupToken: anthropicStoreSetupToken, normalizeAccountBlock: normalizeProviderAccountBlock,
-  slugAccountId, onAccountsChanged: refreshAnthropicProvider,
+  slugAccountId, onAccountsChanged: () => { resetProvider(); invalidateProviderStatusCache(); },
 });
 
 // POST /api/auth/anthropic/setup-token  — paste a setup-token or API key
 router.post('/api/auth/anthropic/setup-token', async (req, res) => {
-  const reply = await persistAnthropicCredential(req.body);
+  const reply = await pasteAnthropicKey(req.body, anthropicKeyDeps());
   res.status(reply.status).json(reply.body);
 });
 
@@ -2880,14 +2879,8 @@ const anthropicCli = () => require('../../auth/anthropic-cli-connect');
 
 router.post('/api/auth/anthropic/cli/start', (req, res) => {
   try {
-    const accountId = String(req.body?.accountId || '').trim();
-    const save = async (token: string) => {
-      const reply = await persistAnthropicCredential({ token, accountId });
-      if (!reply.body?.success) return false;
-      refreshAnthropicProvider();
-      return true;
-    };
-    res.json({ success: true, ...anthropicCli().startAnthropicCliConnect(CONFIG_DIR_PATH, accountId || undefined, save) });
+    const { accountId, save } = anthropicSignIn(String(req.body?.accountId || '').trim(), anthropicKeyDeps());
+    res.json({ success: true, ...anthropicCli().startAnthropicCliConnect(CONFIG_DIR_PATH, accountId, save) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
@@ -2903,15 +2896,15 @@ router.get('/api/auth/anthropic/cli/status', (_req, res) => {
 
 router.post('/api/auth/anthropic/cli/code', (req, res) => {
   try {
-    res.json({ success: true, ...anthropicCli().submitAnthropicCliCode(String(req.body?.code || '')) });
+    res.json({ success: true, ...anthropicCli().submitAnthropicCliCode(String(req.body?.code || ''), String(req.body?.id || '')) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
 });
 
-router.post('/api/auth/anthropic/cli/cancel', (_req, res) => {
+router.post('/api/auth/anthropic/cli/cancel', (req, res) => {
   try {
-    res.json({ success: true, ...anthropicCli().cancelAnthropicCliConnect() });
+    res.json({ success: true, ...anthropicCli().cancelAnthropicCliConnect(String(req.body?.id || '')) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
@@ -2927,9 +2920,7 @@ router.post('/api/auth/anthropic/cli/install', (_req, res) => {
 
 // POST /api/auth/anthropic/disconnect  — clear stored tokens
 router.post('/api/auth/anthropic/disconnect', (req, res) => {
-  const configDir = CONFIG_DIR_PATH;
-  const accountId = String(req.body?.accountId || '').trim();
-  anthropicClearTokens(configDir, accountId || undefined);
+  disconnectAnthropic(String(req.body?.accountId || '').trim(), anthropicKeyDeps());
   res.json({ success: true });
 });
 

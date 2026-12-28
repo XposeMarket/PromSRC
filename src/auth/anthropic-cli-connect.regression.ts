@@ -54,7 +54,11 @@ async function run() {
     emit('20\r\n');
     await wait(360);
     assert.equal(status().state, 'awaiting_browser');
-    cli.submitAnthropicCliCode('sample#state');
+    // A window left on an older sign-in cannot feed or stop this one.
+    assert.match(String(cli.submitAnthropicCliCode(value, 'claude_older').error), /replaced/);
+    assert.equal(cli.cancelAnthropicCliConnect('claude_older').state, 'awaiting_browser');
+    assert.deepEqual([saved, writes], [[], []]);
+    cli.submitAnthropicCliCode('sample#state', String(status().id));
     assert.deepEqual(writes, ['sample#state']);
     await wait(180);
     assert.deepEqual(writes, ['sample#state', '\r']);
@@ -67,7 +71,7 @@ async function run() {
     assert(!JSON.stringify(status()).includes(value));
     start();
     const oldEmit = emit, oldExit = exit;
-    cli.cancelAnthropicCliConnect();
+    cli.cancelAnthropicCliConnect(String(status().id));
     oldEmit(paint); oldExit({ exitCode: 0 });
     assert.equal(status().state, 'cancelled');
     start();
