@@ -106,7 +106,8 @@ try {
   // Expanding far past the normal window turns skipping back on.
   for (let i = 0; i < 30 && await rows.count() <= 125; i++) await page.evaluate(() => window.showEarlierDesktopTimeline());
   assert.ok(await rows.count() > 120, `expanded to ${await rows.count()} rows`);
-  await pane.evaluate(p => { p.scrollTop = p.scrollHeight; });
+  // Stay above the end: arriving there returns to the normal window.
+  await pane.evaluate(p => { p.scrollTop = p.scrollHeight - p.clientHeight - 200; });
   await page.waitForTimeout(400);
   const skipped = await skippedBodies();
   assert.ok(skipped > 10, `offscreen message contents should be skipped, saw ${skipped}`);
