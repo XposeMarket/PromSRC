@@ -349,10 +349,11 @@ export function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.Ser
   };
 
   if ((pathname === '/' || pathname === '/index.html') && mobileDocumentRequested) {
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname === '/' || pathname === '/index.html') {
-    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root)) return true;
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'index.html')) return true;
     push(webUiRoot, 'index.html');
   } else if (pathname === '/mobile-v2' || pathname.startsWith('/mobile-v2/')) {
     // Mobile V2 was retired; /mobile is the only mobile client. Send old
@@ -365,6 +366,7 @@ export function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.Ser
   } else if (pathname === '/mobile' || pathname.startsWith('/mobile/')) {
     // Mobile has a dedicated document so it never parses the desktop shell or
     // desktop styles. Keep index.html as a source/distribution rollback path.
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname.startsWith('/src/')) {

@@ -1,4 +1,4 @@
-// A source checkout serves its own desktop UI bundled while the bundle matches
+// A source checkout serves its own desktop and phone UI bundled while the bundle matches
 // the sources, and the plain sources after any edit. Fixture roots only; the
 // checkout's own generated/ folder is not touched.
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium, devices } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-web-ui-')));
@@ -53,10 +53,11 @@ try {
     app = path.join(home, 'small');
     const source = path.join(app, 'web-ui/src/desktop-entry.js');
     write(path.join(app, 'web-ui/index.html'), 'plain');
+    write(path.join(app, 'web-ui/mobile.html'), 'plain phone');
     write(source, 'one');
     const local = getLocalWebUiRoot(app);
     const record = () => write(path.join(local, 'local-build.json'), JSON.stringify({
-      inputs: ['web-ui/index.html', 'web-ui/src/desktop-entry.js'].map((file) => {
+      inputs: ['web-ui/index.html', 'web-ui/mobile.html', 'web-ui/src/desktop-entry.js'].map((file) => {
         const stat = fs.statSync(path.join(app, file));
         return [file, stat.size, stat.mtimeMs];
       }),
@@ -74,12 +75,17 @@ try {
     assert.deepEqual(bundled, { status: 200, body: 'bundled', cache: 'no-store', etag: null }, 'never stored, so it cannot outlive an edit');
     assert.match((await get('/build/chunks/part-ABC.js')).cache, /immutable/);
     assert.equal((await get('/src/desktop-entry.js')).body, 'one', 'sources stay reachable');
-    assert.equal((await get('/mobile')).body, 'plain', 'phones are not affected');
+    assert.equal((await get('/mobile/chat')).body, 'plain phone', 'a bundle from before phones were included');
+    write(path.join(local, 'mobile.html'), 'bundled phone');
+    for (const url of ['/mobile', '/mobile/chat?session=a', '/?pair=1', '/?source=pwa']) {
+      assert.deepEqual(await get(url), { status: 200, body: 'bundled phone', cache: 'no-store', etag: null }, url);
+    }
     assert.equal((await get('/build/../local-build.json')).status, 404);
 
     fs.writeFileSync(source, 'two');
     fs.utimesSync(source, new Date(1000), new Date(1000));
     assert.equal((await get('/')).body, 'plain', 'an edit shows on the next load, also with an old file date');
+    assert.equal((await get('/mobile/chat')).body, 'plain phone', 'and on the phone');
     assert.equal((await get('/build/chunks/part-ABC.js')).body, 'part', 'a window that is already open can still load its parts');
     record();
     assert.equal((await get('/')).body, 'bundled');
@@ -87,6 +93,7 @@ try {
     assert.equal((await get('/')).body, 'plain', 'a removed source');
     fs.renameSync(`${source}.moved`, source);
     assert.equal(currentLocalWebUiDocument(app), path.join(local, 'index.html'));
+    assert.equal(currentLocalWebUiDocument(app, 'mobile.html'), path.join(local, 'mobile.html'));
     for (const broken of ['', '{}', '{"inputs":[]}', '{"inputs":[1]}']) {
       write(path.join(local, 'local-build.json'), broken);
       assert.equal(currentLocalWebUiDocument(app), null, `unreadable record ${broken}`);
@@ -97,6 +104,7 @@ try {
     write(path.join(app, 'generated/public-web-ui/index.html'), 'public');
     process.env.PROMETHEUS_PUBLIC_BUILD = '1';
     assert.equal((await get('/')).body, 'public');
+    assert.equal((await get('/mobile')).body, 'public');
     assert.equal((await get('/build/chunks/part-ABC.js')).status, 404);
     delete process.env.PROMETHEUS_PUBLIC_BUILD;
   }
@@ -129,7 +137,39 @@ try {
     await context.close();
     return { globals, errors, publicBuild, missing: missing.filter((name) => name !== '/ws'), styles, files: new Set(requests.filter((name) => /\.(js|css)$/.test(name))) };
   };
+  // The phone UI: the same, opened as the installed app on a paired phone.
+  const openPhone = async () => {
+    requests.length = 0;
+    missing.length = 0;
+    const context = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'standalone', { value: true });
+      localStorage.setItem('pm_device_token', 'fixture');
+      // The start page picks a quote at random.
+      let seed = 1;
+      Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(String(error?.message || error)));
+    await page.goto(`${base}/mobile/chat`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#mobile-root .pm-composer-input', { state: 'attached', timeout: 15_000 });
+    await page.waitForLoadState('networkidle');
+    await page.waitForTimeout(500);
+    const result = await page.evaluate(() => ({
+      globals: Object.keys(window).filter((key) => typeof window[key] === 'function').sort(),
+      styles: [...document.querySelectorAll('body, body *')].filter((node) => node.getClientRects().length && !node.closest('svg')).map((node) => {
+        const style = getComputedStyle(node);
+        return [node.tagName, node.id || node.getAttribute('class'), style.display, style.position, style.color, style.backgroundColor, style.padding, style.margin,
+          style.borderRadius, style.fontFamily, style.fontSize, style.fontWeight, style.zIndex, node.offsetWidth, node.offsetHeight].join(' ');
+      }),
+    }));
+    await context.close();
+    return { ...result, errors, missing: missing.filter((name) => name !== '/ws'), files: new Set(requests.filter((name) => /\.(js|css)$/.test(name))) };
+  };
   const plain = await open();
+  const plainPhone = await openPhone();
+  assert.ok(plainPhone.files.has('/src/mobile/mobile-entry.js') || [...plainPhone.files].some((name) => name.endsWith('/mobile/mobile-entry.js')));
   assert.ok([...plain.files].some((name) => name === '/src/desktop-entry.js'));
   execFileSync(process.execPath, [path.join(root, 'scripts/build-web-ui-production.mjs'), '--local', '--out-root', getLocalWebUiRoot(app)], { stdio: 'inherit' });
   const bundled = await open();
@@ -142,7 +182,15 @@ try {
   assert.ok(plain.styles.length >= 4);
   assert.deepEqual(bundled.styles, plain.styles, 'both look the same');
   assert.equal(bundled.publicBuild, false, 'a source checkout keeps its developer features');
-  console.log(`local web UI: ${plain.files.size} files plain, ${bundled.files.size} bundled, ${plain.globals.length} equal globals; edits, removals, open windows, phones and packaged apps passed`);
+  const phone = await openPhone();
+  assert.ok([...phone.files].some((name) => name.startsWith('/build/entries/mobile-')));
+  assert.ok(phone.files.size < plainPhone.files.size / 2, `phone: ${plainPhone.files.size} files plain, ${phone.files.size} bundled`);
+  assert.deepEqual([without(plainPhone.globals, phone.globals), without(phone.globals, plainPhone.globals)], [[], []], 'phone: both publish the same functions');
+  assert.deepEqual([phone.errors, phone.missing], [plainPhone.errors, plainPhone.missing]);
+  assert.ok(plainPhone.styles.length >= 40, `${plainPhone.styles.length} visible phone elements`);
+  assert.deepEqual(phone.styles, plainPhone.styles, 'phone: both look the same');
+  console.log(`phone UI: ${plainPhone.files.size} files plain, ${phone.files.size} bundled, ${phone.styles.length} visible elements look the same`);
+  console.log(`local web UI: ${plain.files.size} files plain, ${bundled.files.size} bundled, ${plain.globals.length} equal globals; edits, removals, open windows and packaged apps passed`);
 } finally {
   await browser?.close();
   server?.close();

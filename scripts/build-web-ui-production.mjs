@@ -25,7 +25,7 @@ const TEXT_EXTENSIONS = new Set([
   '.webmanifest',
 ]);
 const args = new Set(process.argv.slice(2));
-// --local: the desktop UI for this source checkout itself, see buildLocal().
+// --local: the desktop and phone UI for this source checkout itself, see buildLocal().
 const LOCAL = args.has('--local');
 const outRootIndex = process.argv.indexOf('--out-root');
 const OUT_ROOT = outRootIndex >= 0
@@ -552,28 +552,44 @@ async function buildProduction() {
   return manifest;
 }
 
-// A source checkout can serve its own desktop UI bundled instead of as ~320
-// files, which about halves the time to a usable window. The gateway uses this
-// copy only while every file listed in local-build.json is unchanged
-// (src/gateway/core/local-web-ui.ts). Names stay readable for debugging. Mobile
-// and packaged apps are not affected.
+// A source checkout can serve its own UI bundled instead of as ~320 files for
+// the desktop and ~230 for a phone, which about halves the time until either is
+// usable. The gateway uses this copy only while every file listed in
+// local-build.json is unchanged (src/gateway/core/local-web-ui.ts). Names stay
+// readable for debugging. Packaged apps are not affected.
+// mobile-entry.css puts the phone styles in cascade layers; mobile.html links the
+// same files without them, so some rules win differently. The local copy follows
+// mobile.html: bundling must not change how a checkout looks.
+const phoneDocumentStyles = {
+  name: 'phone-document-styles',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]mobile-entry\.css$/ }, (args) => {
+      const html = fs.readFileSync(path.join(WEB_UI_ROOT, 'mobile.html'), 'utf8');
+      const files = [...html.matchAll(/<link rel="stylesheet" href="\/src\/styles\/([^"?]+)[^"]*">/g)].map((match) => match[1]);
+      if (!files.length) throw new Error('[web-local] mobile.html links no styles.');
+      return { contents: files.map((file) => `@import './${file}';`).join('\n'), loader: 'css', resolveDir: path.dirname(args.path) };
+    });
+  },
+};
+
 async function buildLocal() {
   const startedAt = Date.now();
   fs.mkdirSync(BUILD_ROOT, { recursive: true });
-  const jsSource = path.join(WEB_UI_ROOT, 'src', 'desktop-entry.js');
-  const cssSource = path.join(WEB_UI_ROOT, 'src', 'styles', 'desktop-entry.css');
-  const settingsSource = path.join(WEB_UI_ROOT, 'src', 'pages', 'SettingsPage.js');
+  const source = (...parts) => path.join(WEB_UI_ROOT, 'src', ...parts);
+  const jsEntries = { desktop: source('desktop-entry.js'), mobile: source('mobile', 'mobile-entry.js'), settings: source('pages', 'SettingsPage.js') };
+  const cssEntries = { desktop: source('styles', 'desktop-entry.css'), mobile: source('styles', 'mobile-entry.css') };
   const local = { ...common, logLevel: 'error', minify: false };
   const [js, css] = await Promise.all([
-    esbuild.build({ ...local, ...JS_OUTPUT, entryPoints: { desktop: jsSource, settings: settingsSource } }),
-    esbuild.build({ ...local, ...CSS_OUTPUT, entryPoints: { desktop: cssSource } }),
+    esbuild.build({ ...local, ...JS_OUTPUT, entryPoints: jsEntries }),
+    esbuild.build({ ...local, ...CSS_OUTPUT, entryPoints: cssEntries, plugins: [phoneDocumentStyles] }),
   ]);
-  const entry = await buildDocument({
-    sourceName: 'index.html', jsSource, cssSource, jsMetafile: js.metafile, cssMetafile: css.metafile,
-    moduleOutputs: entryPointOutputMap(js.metafile),
+  const moduleOutputs = entryPointOutputMap(js.metafile);
+  const document = (name, sourceName) => buildDocument({
+    sourceName, jsSource: jsEntries[name], cssSource: cssEntries[name], jsMetafile: js.metafile, cssMetafile: css.metafile, moduleOutputs,
   });
+  const entries = { desktop: await document('desktop', 'index.html'), mobile: await document('mobile', 'mobile.html') };
   const metafile = mergedMetafile(js.metafile, css.metafile);
-  const inputs = [...new Set(['web-ui/index.html', 'web-ui/src/theme-registry.js', ...Object.keys(metafile.inputs)])].sort(compareText)
+  const inputs = [...new Set(['web-ui/index.html', 'web-ui/mobile.html', 'web-ui/src/theme-registry.js', ...Object.keys(metafile.inputs)])].sort(compareText)
     .map((file) => {
       const stat = fs.statSync(path.join(ROOT, file));
       if (stat.mtimeMs >= startedAt) throw new Error(`[web-local] ${file} changed during the build. Run it again.`);
@@ -585,7 +601,7 @@ async function buildLocal() {
     if (!kept.has(file) && startedAt - fs.statSync(file).mtimeMs > 7 * 86_400_000) fs.rmSync(file);
   }
   // Written last: until then the gateway keeps comparing against the old list.
-  fs.writeFileSync(path.join(OUT_ROOT, 'local-build.json'), JSON.stringify({ entry, inputs }));
+  fs.writeFileSync(path.join(OUT_ROOT, 'local-build.json'), JSON.stringify({ entries, inputs }));
   console.log(`[web-local] ${inputs.length} files -> ${Object.keys(js.metafile.outputs).length} modules in ${Date.now() - startedAt} ms`);
 }
 
