@@ -19,6 +19,7 @@ assert.match(settings, /Copy as issue/);
 assert.match(settings, /data-problem-dismiss/);
 assert.match(settings, /data-problem-close-form/);
 assert.match(settings, /data-problem-reopen/);
+assert.match(settings, /note: form\.elements\.note\.value/);
 assert.match(settings, /settings-problem-reports-clear/);
 assert.match(mobileNav, /settings-tabstrip/);
 assert.match(mobileNav, /querySelectorAll/);

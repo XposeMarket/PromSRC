@@ -20,7 +20,7 @@ function problemReportHtml(report, { closed = false } = {}) {
       <div class="settings-problem-report-meta"><span>${escHtml(meta)}</span><time>${escHtml(atLabel)}</time></div>
       <p><strong>Expected</strong>${escHtml(String(report?.expected || ''))}</p><p><strong>Happened</strong>${escHtml(String(report?.happened || ''))}</p><p><strong>Workaround</strong>${escHtml(String(report?.workaround || ''))}</p>${note}
       <div class="settings-problem-report-actions">${actions}</div>${closed ? '' : `
-      <form class="settings-problem-report-actions" data-problem-close-form="${id}" hidden><input class="settings-input" name="pr" inputmode="numeric" autocomplete="off" placeholder="PR number (optional)" aria-label="Pull request that fixed this (optional)"><button class="sk-btn" type="submit">Close report</button></form>`}
+      <form class="settings-problem-report-actions" data-problem-close-form="${id}" hidden><input class="settings-input" name="note" maxlength="300" autocomplete="off" placeholder="Note (optional)" aria-label="Note (optional)"><input class="settings-input" name="pr" inputmode="numeric" autocomplete="off" placeholder="PR number (optional)" aria-label="Pull request that fixed this (optional)"><button class="sk-btn" type="submit">Close report</button></form>`}
     </article>`;
 }
 
@@ -144,7 +144,7 @@ export function wireProblemReports() {
     event.preventDefault();
     const button = form.querySelector('button');
     button.disabled = true;
-    try { await patchProblemReports({ close: { id: form.dataset.problemCloseForm, pr: form.elements.pr.value } }); }
+    try { await patchProblemReports({ close: { id: form.dataset.problemCloseForm, pr: form.elements.pr.value, note: form.elements.note.value } }); }
     catch (err) { button.disabled = false; showToast?.(err.message || 'Close failed', '', 'error'); }
   });
   panel.addEventListener('click', async (event) => {

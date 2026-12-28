@@ -198,7 +198,8 @@ export function dismissProblemReport(workspacePath: string, id: string): boolean
 }
 
 function parsePrNumber(value: unknown): number | undefined {
-  const text = String(value ?? '').trim();
+  if (value === undefined || value === null || value === '') return undefined;
+  const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : 'invalid';
   if (!text) return undefined;
   const match = /^(?:pr\s*)?#?(\d{1,9})$/i.exec(text);
   const pr = match ? Number(match[1]) : 0;
@@ -214,7 +215,8 @@ export function closeProblemReport(
   now = new Date(),
 ): ProblemReportRecord | null {
   const closedPr = parsePrNumber(resolution.pr);
-  const closedNote = String(resolution.note ?? '').trim() || undefined;
+  if (resolution.note != null && typeof resolution.note !== 'string') throw new Error('note must be text');
+  const closedNote = resolution.note?.trim() || undefined;
   if (closedNote && closedNote.length > MAX_TEXT) throw new Error('note must be 300 characters or fewer');
   return updateReport(workspacePath, id, (report) => Object.assign(report, { closedAt: now.toISOString(), closedPr, closedNote }));
 }

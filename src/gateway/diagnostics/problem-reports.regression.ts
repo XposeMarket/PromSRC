@@ -79,9 +79,12 @@ try {
   assert.equal(clearProblemReports(workspace), 2);
 
   const fixed = addProblemReport(workspace, base, { sessionId: 's6', turnId: 't6' }, validTool, new Date('2026-12-22T10:00:00Z')).report;
-  assert.throws(() => closeProblemReport(workspace, fixed.id, { pr: 'soon' }), /pull request number/);
-  assert.throws(() => closeProblemReport(workspace, fixed.id, { pr: 0 }), /pull request number/);
-  assert.equal(readProblemReports(workspace)[0].closedAt, undefined, 'a rejected PR number leaves the report open');
+  const beforeClose = fs.readFileSync(problemReportsPath(workspace), 'utf8');
+  for (const pr of ['soon', 0, -5, 1.5, [1475], [], {}, true]) {
+    assert.throws(() => closeProblemReport(workspace, fixed.id, { pr }), /pull request number/);
+  }
+  assert.throws(() => closeProblemReport(workspace, fixed.id, { note: ['x'] }), /note must be text/);
+  assert.equal(fs.readFileSync(problemReportsPath(workspace), 'utf8'), beforeClose, 'a rejected close writes nothing');
   assert.equal(closeProblemReport(workspace, 'missing', { pr: 1475 }), null);
   const closedReport = closeProblemReport(workspace, fixed.id, { pr: '#1475', note: 'Port check fixed.' })!;
   assert.equal(closedReport.closedPr, 1475);
