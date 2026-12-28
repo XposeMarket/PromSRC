@@ -80,7 +80,9 @@ try {
     for (const url of ['/mobile', '/mobile/chat?session=a', '/?pair=1', '/?source=pwa']) {
       assert.deepEqual(await get(url), { status: 200, body: 'bundled phone', cache: 'no-store', etag: null }, url);
     }
-    assert.equal((await get('/build/../local-build.json')).status, 404);
+    for (const url of ['/build/../local-build.json', '/build/..%2flocal-build.json', '/build/..%5clocal-build.json']) {
+      assert.equal((await get(url)).status, 404, `${url}: only files below build/ are served`);
+    }
 
     fs.writeFileSync(source, 'two');
     fs.utimesSync(source, new Date(1000), new Date(1000));
@@ -112,7 +114,8 @@ try {
   // The real UI, bundled and plain, publishes the same globals.
   app = path.join(home, 'real');
   fs.mkdirSync(app);
-  for (const name of ['web-ui', 'assets', 'node_modules']) fs.symlinkSync(path.join(root, name), path.join(app, name));
+  // A junction: Windows allows other folder links only to administrators.
+  for (const name of ['web-ui', 'assets', 'node_modules']) fs.symlinkSync(path.join(root, name), path.join(app, name), 'junction');
   browser = await chromium.launch({ headless: true });
   const open = async () => {
     requests.length = 0;

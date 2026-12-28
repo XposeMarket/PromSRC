@@ -374,7 +374,7 @@ export function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.Ser
   } else if (pathname.startsWith('/build/')) {
     push(webUiRoot, pathname);
     // Also after an edit: a page opened from the bundle still loads parts on demand.
-    if (webUiRoot !== publicRoot) push(getLocalWebUiRoot(root), pathname);
+    if (webUiRoot !== publicRoot) push(path.join(getLocalWebUiRoot(root), 'build'), pathname.slice('/build/'.length));
   } else if (pathname.startsWith('/static/')) {
     push(publicRoot, pathname);
     push(webUiRoot, pathname);
