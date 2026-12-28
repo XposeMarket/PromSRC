@@ -164,8 +164,16 @@ try {
           style.borderRadius, style.fontFamily, style.fontSize, style.fontWeight, style.zIndex, node.offsetWidth, node.offsetHeight].join(' ');
       }),
     }));
+    const files = new Set(requests.filter((name) => /\.(js|css)$/.test(name)));
+    // Settings hands over to the desktop document, whose inline scripts import
+    // the phone layout by address.
+    const warnings = [];
+    page.on('console', (message) => { if (/early mobile nav failed/.test(message.text())) warnings.push(message.text()); });
+    await page.evaluate(() => { location.hash = '#mobile/settings'; });
+    await page.waitForFunction(() => document.documentElement.classList.contains('settings-nav-ready') && document.querySelector('#settings-modal')?.offsetHeight, null, { timeout: 15_000 });
+    await page.waitForLoadState('networkidle');
     await context.close();
-    return { ...result, errors, missing: missing.filter((name) => name !== '/ws'), files: new Set(requests.filter((name) => /\.(js|css)$/.test(name))) };
+    return { ...result, errors, warnings, missing: missing.filter((name) => name !== '/ws'), files };
   };
   const plain = await open();
   const plainPhone = await openPhone();
@@ -186,7 +194,7 @@ try {
   assert.ok([...phone.files].some((name) => name.startsWith('/build/entries/mobile-')));
   assert.ok(phone.files.size < plainPhone.files.size / 2, `phone: ${plainPhone.files.size} files plain, ${phone.files.size} bundled`);
   assert.deepEqual([without(plainPhone.globals, phone.globals), without(phone.globals, plainPhone.globals)], [[], []], 'phone: both publish the same functions');
-  assert.deepEqual([phone.errors, phone.missing], [plainPhone.errors, plainPhone.missing]);
+  assert.deepEqual([phone.errors, phone.warnings, phone.missing], [plainPhone.errors, plainPhone.warnings, plainPhone.missing], 'phone: chat and Settings');
   assert.ok(plainPhone.styles.length >= 40, `${plainPhone.styles.length} visible phone elements`);
   assert.deepEqual(phone.styles, plainPhone.styles, 'phone: both look the same');
   console.log(`phone UI: ${plainPhone.files.size} files plain, ${phone.files.size} bundled, ${phone.styles.length} visible elements look the same`);

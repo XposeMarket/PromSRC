@@ -217,6 +217,9 @@ async function extractInlineScripts(html, documentName, moduleOutputs) {
 
     scriptIndex += 1;
     const rewritten = replaceModuleSpecifiers(match[2], moduleOutputs);
+    // Moved to /build/inline, a relative address would no longer resolve.
+    const unresolved = rewritten.match(/\bimport\(\s*['"]\.[^'"]*['"]/);
+    if (unresolved) throw new Error(`[web-production] ${documentName}.html: ${unresolved[0]}) is not a build entry. Add it to SHELL_IMPORTS.`);
     const transformed = await esbuild.transform(rewritten, {
       loader: 'js',
       format: scriptType === 'module' ? 'esm' : undefined,
@@ -458,6 +461,14 @@ const CSS_OUTPUT = {
   external: ['/assets/*'],
 };
 
+// index.html's classic scripts import these before app.js owns the page router.
+// Expose each as an addressable lazy entry, outside the desktop boot closure.
+const SHELL_IMPORTS = {
+  settings: path.join(WEB_UI_ROOT, 'src', 'pages', 'SettingsPage.js'),
+  'settings-mobile-nav': path.join(WEB_UI_ROOT, 'src', 'settings', 'settings-mobile-nav.js'),
+  'settings-return': path.join(WEB_UI_ROOT, 'src', 'settings-return.js'),
+};
+
 async function buildProduction() {
   fs.mkdirSync(OUT_ROOT, { recursive: true });
   fs.rmSync(BUILD_ROOT, { recursive: true, force: true });
@@ -466,10 +477,7 @@ async function buildProduction() {
   const jsEntries = {
     desktop: path.join(WEB_UI_ROOT, 'src', 'desktop-entry.js'),
     mobile: path.join(WEB_UI_ROOT, 'src', 'mobile', 'mobile-entry.js'),
-    // Settings is invoked by the synchronous desktop shell shim before app.js
-    // owns the page router, so expose it as an addressable lazy production
-    // entry without putting it in the desktop boot closure.
-    settings: path.join(WEB_UI_ROOT, 'src', 'pages', 'SettingsPage.js'),
+    ...SHELL_IMPORTS,
   };
   const cssEntries = {
     desktop: path.join(WEB_UI_ROOT, 'src', 'styles', 'desktop-entry.css'),
@@ -576,7 +584,7 @@ async function buildLocal() {
   const startedAt = Date.now();
   fs.mkdirSync(BUILD_ROOT, { recursive: true });
   const source = (...parts) => path.join(WEB_UI_ROOT, 'src', ...parts);
-  const jsEntries = { desktop: source('desktop-entry.js'), mobile: source('mobile', 'mobile-entry.js'), settings: source('pages', 'SettingsPage.js') };
+  const jsEntries = { desktop: source('desktop-entry.js'), mobile: source('mobile', 'mobile-entry.js'), ...SHELL_IMPORTS };
   const cssEntries = { desktop: source('styles', 'desktop-entry.css'), mobile: source('styles', 'mobile-entry.css') };
   const local = { ...common, logLevel: 'error', minify: false };
   const [js, css] = await Promise.all([
