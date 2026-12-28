@@ -504,7 +504,6 @@
       "name": "Verify desktop multi-chat and composer contracts (2 of 4)",
       "run": [
         "node scripts/test-desktop-rhythm.mjs",
-        "node scripts/test-streaming-redraw.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
@@ -522,6 +521,7 @@
         "node scripts/test-sidebar-unread-dot.mjs",
         "node scripts/test-mobile-drawer-rhythm.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
+        "node scripts/test-streaming-redraw.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs"
       ],
       "needs": ["web-ui"],
