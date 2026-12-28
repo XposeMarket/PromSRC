@@ -334,6 +334,27 @@ function compactFileChanges(value: any): Record<string, any> | undefined {
   };
 }
 
+/** Default read/status shape of a live run. Its checkpoint journal holds every tool call and result of the turn. */
+function compactRuntime(runtime: any): Record<string, any> | null {
+  if (!runtime) return null;
+  const { recoveryData: _recoveryData, checkpoint, detail, ...rest } = runtime;
+  const text = (value: unknown) => typeof value === 'string' && value ? value.slice(0, 240) : undefined;
+  return {
+    ...rest,
+    detail: text(detail),
+    ...(checkpoint ? {
+      checkpoint: {
+        event: checkpoint.event,
+        phase: checkpoint.phase,
+        toolName: checkpoint.toolName,
+        message: text(checkpoint.message),
+        pendingSteerCount: checkpoint.pendingSteerCount,
+        updatedAt: checkpoint.updatedAt,
+      },
+    } : {}),
+  };
+}
+
 function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit = 40, verbose = false): Record<string, any> {
   const session = getSession(sessionId);
   const runtime = activeRuntimeForSession(sessionId);
@@ -374,7 +395,7 @@ function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit
     settled: !!session.settledAt,
     chatModelRoute: sessionRouteState(sessionId),
     messageCount: session.history.length,
-    runtime,
+    runtime: verbose ? runtime : compactRuntime(runtime),
     mainChatGoal: session.mainChatGoal || null,
     ...(history ? { history } : {}),
   };
