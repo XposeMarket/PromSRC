@@ -10,6 +10,7 @@
  *  - Telegram stub: deliverTelegram() is a no-op with a clear TODO marker
  */
 
+import { asScheduledRun, scheduledRunGotInstructions } from './scheduled-run';
 import fs from 'fs';
 import path from 'path';
 import { Cron } from 'croner';
@@ -1461,7 +1462,11 @@ export class CronScheduler {
     if (id && !getAgentTeamId(id) && !hydrateManagedTeamFromWorkspaceInfo(id)) return getSubagentChatSessionId(id);
   }
 
-  private async executeJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null, pending?: WaitingRun): Promise<'waiting' | void> {
+  private executeJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null, pending?: WaitingRun): Promise<'waiting' | void> {
+    return asScheduledRun(job, () => this.executeOwnJob(job, slot, nextRun, pending));
+  }
+
+  private async executeOwnJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null, pending?: WaitingRun): Promise<'waiting' | void> {
     if (this.runningJobIds.has(job.id)) return;
     const owner = this.standaloneSession(job);
     let releaseOwner: (() => void) | null = null;
@@ -1680,6 +1685,7 @@ export class CronScheduler {
         const memText = formatScheduleMemoryForPrompt(scheduleMem);
         const lastRunCtx = buildLastRunContext(job, scheduleMem);
         const interRunCtx = buildInterRunContext(job);
+        if (/^User: /m.test(interRunCtx)) scheduledRunGotInstructions();
         const completionScope = buildScheduledRunCompletionScope(job);
         const attachmentsContext = buildScheduleAttachmentsContext(job);
         const promptParts = [];

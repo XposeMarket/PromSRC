@@ -1,4 +1,4 @@
-﻿// src/gateway/tool-builder.ts
+// src/gateway/tool-builder.ts
 // Tool definitions and execution utilities — extracted from server-v2.ts (Step 13.1, Phase 3).
 // Exports: BuildToolsDeps, buildTools(), ToolResult, TaskControlResponse, ScheduleJobAction,
 //          normalizeScheduleJobAction, summarizeCronJob, normalizeDeliveryChannel,
@@ -16,7 +16,7 @@ import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
 import { getCompositeDefs, getCompositeManagementTools, loadComposites } from './tools/composite-tools';
 import { getToolSearchDefinitions } from './tool-search';
-import { COMPUTER_OPS_TOOL, computersEnabled } from './computers/tool-def';
+import { computerOpsTool, computerPlacement, computersEnabled } from './computers/tool-def';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
 import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
@@ -1170,7 +1170,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       `devTools:${devToolsVisible ? '1' : '0'}`,
       `subagent:${subagentMode ? '1' : '0'}`,
       `agentBuilder:${agentBuilderEnabled ? '1' : '0'}`,
-      `computers:${otherComputers ? '1' : '0'}`,
+      `computers:${otherComputers ? computerPlacement() || '1' : '0'}`,
       `workspaceMode:${workspaceToolMode}`,
       `problemReports:${problemReportMode}`,
       `brainThought:${includeBrainThoughtTools ? '1' : '0'}`,
@@ -1456,7 +1456,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     registerAgentBuilderTools(toolDefs);
   }
 
-  if (otherComputers) toolDefs.push(COMPUTER_OPS_TOOL);
+  if (otherComputers) toolDefs.push(computerOpsTool());
 
   // ── connector_list: always-available connector discovery tool ─────────────
   toolDefs.push({

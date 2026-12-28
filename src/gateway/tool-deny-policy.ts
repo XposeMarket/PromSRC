@@ -93,7 +93,8 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
     /\bdd\s+if=/,
     /\bcipher\s+\/w\b/,
     /\\\\\.\\physicaldrive/i,
-    />\s*\/dev\//,
+    // Throwing output away or writing to the terminal touches no disk.
+    />\s*\/dev\/(?!(?:null|stdout|stderr|tty)(?![\w/]))/,
   ])) {
     return deny(
       'destructive_disk_or_device_operation',

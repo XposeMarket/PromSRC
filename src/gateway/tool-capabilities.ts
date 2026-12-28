@@ -235,11 +235,12 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   connection_ops: { read: ['discover', 'status', 'list', 'list_connections'], destructive: ['disconnect'] },
   mcp_server_manage: { read: ['list', 'status', 'list_tools', 'oauth_status'] },
   secure_access: { read: ['status', 'list'] },
-  // run, add and clear have their own owner approval, which no permission mode can skip
-  // or give, so they get no second card here. run asks once per chat, for up to 8 hours.
-  // cancel and end only stop work.
+  // run, copy, bring, forget, allow, add and clear have their own owner approval, which no
+  // permission mode can skip or give, so they get no second card here. run asks once per
+  // chat, for up to 8 hours. cancel, end and disallow only take away. Rules choose a
+  // place and allow nothing. Settings that lift a limit ask the owner.
   computer_ops: {
-    read: ['list', 'status', 'run', 'add', 'clear', 'cancel', 'end'], write: ['remove'],
+    read: ['list', 'status', 'place', 'run', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end'], write: ['remove', 'copy', 'bring', 'forget', 'set_rule', 'remove_rule', 'settings'],
     readReason: 'Works with another computer. Joining it, running commands there and clearing a job each need the owner\'s own approval.',
   },
   webhook_manage: { read: ['get'] },
