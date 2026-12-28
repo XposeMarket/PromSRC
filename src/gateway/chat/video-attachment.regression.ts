@@ -72,6 +72,10 @@ async function main(): Promise<void> {
   const [camera] = await openVideoAttachments([{ name: 'camera.webm', absPath: live }]);
   assert.match(camera.lines.join('\n'), /Length: 0:06[\s\S]*6 samples/, 'length is recovered when the file does not store it');
 
+  const longSound = make('long-sound.mp4', ['-f', 'lavfi', '-i', 'color=red:s=320x240:r=10:d=2', '-f', 'lavfi', '-i', 'sine=d=60', '-pix_fmt', 'yuv420p']);
+  const [outlasted] = await openVideoAttachments([{ name: 'long-sound.mp4', absPath: longSound }]);
+  assert.match(outlasted.lines.join('\n'), /Length: 1:00[\s\S]*4 samples on 1 image\(s\), at 0:00/, 'sound that outlasts the picture does not hide the picture');
+
   for (const file of [broken, playlist, concat]) {
     const [result] = await openVideoAttachments([{ name: path.basename(file), absPath: file }]);
     assert.equal(result.sheets.length, 0, `${path.basename(file)} is not opened`);

@@ -50,6 +50,12 @@ function run(ffmpeg: string, args: string[], signal: AbortSignal): Promise<{ fai
 
 const seconds = (match: RegExpMatchArray | null | undefined): number => (match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0);
 
+/** Length of the picture track, found by copying its packets nowhere, without decoding. */
+async function pictureLength(ffmpeg: string, filePath: string, signal: AbortSignal): Promise<number> {
+  const { stdout } = await run(ffmpeg, ['-v', 'error', '-nostats', '-progress', 'pipe:1', ...SAFE_INPUT, '-i', filePath, '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-'], signal);
+  return seconds([...stdout.toString('latin1').matchAll(/^out_time=(\d+):(\d+):([\d.]+)/gm)].pop());
+}
+
 /** Reads the header with ffmpeg itself: the bundled ffprobe can be installed without its execute permission on Mac and Linux. */
 async function probe(ffmpeg: string, filePath: string, signal: AbortSignal): Promise<Probe> {
   // With no output requested ffmpeg prints the input's details and exits with an error.
@@ -58,11 +64,8 @@ async function probe(ffmpeg: string, filePath: string, signal: AbortSignal): Pro
   const streams = stderr.split(/\r?\n/).filter((line) => /^\s*Stream #0:/.test(line));
   const video = streams.find((line) => / Video: /.test(line) && !/\(attached pic\)/.test(line));
   let duration = seconds(stderr.match(/^\s*Duration: (\d+):(\d+):([\d.]+)/m));
-  if (video && !duration) {
-    // In-app camera recordings carry no length. Copying the packets nowhere finds it without decoding.
-    const { stdout } = await run(ffmpeg, ['-v', 'error', '-nostats', '-progress', 'pipe:1', ...SAFE_INPUT, '-i', filePath, '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-'], signal);
-    duration = seconds([...stdout.toString('latin1').matchAll(/^out_time=(\d+):(\d+):([\d.]+)/gm)].pop());
-  }
+  // In-app camera recordings carry no length.
+  if (video && !duration) duration = await pictureLength(ffmpeg, filePath, signal);
   return {
     hasVideo: !!video,
     hasAudio: streams.some((line) => / Audio: /.test(line)),
@@ -139,8 +142,16 @@ async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImage
   if (!acceptsImages) {
     return { lines: [facts, 'Frames: not shown, because the current model cannot view images. You have not seen this video. Say so, and suggest a model that can view images if the answer depends on the picture.'], sheets: [] };
   }
-  const times = sampleTimes(info.duration, maxSheets * MAX_FRAMES_PER_SHEET);
+  let times = sampleTimes(info.duration, maxSheets * MAX_FRAMES_PER_SHEET);
   let frames = await readFrames(ffmpeg, video.absPath, times, sampling);
+  if (frames.length < times.length && !sampling.aborted) {
+    // The sound can outlast the picture. Sample again across the part that has one.
+    const picture = await pictureLength(ffmpeg, video.absPath, sampling);
+    if (picture && picture < info.duration * 0.9) {
+      times = sampleTimes(picture, maxSheets * MAX_FRAMES_PER_SHEET);
+      frames = await readFrames(ffmpeg, video.absPath, times, sampling);
+    }
+  }
   // The bundled build is from 2018. The newer one, where installed, reads formats it cannot.
   const newer = resolveMuxingFfmpeg();
   if (!frames.length && !sampling.aborted && newer !== ffmpeg) frames = await readFrames(newer, video.absPath, times, sampling);
