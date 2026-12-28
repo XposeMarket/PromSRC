@@ -98,11 +98,44 @@ function executorBundle(): { text: string; hash: string } | null {
   return null;
 }
 
-/** macOS and Linux. Wrapped in a function so a cut-off download runs nothing. */
-export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string }): string {
+/** Wrapped in a function on every system, so a cut-off download runs nothing. */
+export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string; windows?: boolean }): string {
   for (const value of [input.homeKey, input.joinId, input.bundleHash]) if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new ComputerError('failed', 'Invalid join details.');
   const endpoint = normalizeEndpoint(input.endpoint);
   if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(endpoint)) throw new ComputerError('failed', 'Invalid join details.');
+  // Runs through iex in the owner's own window: "exit" would close it, and Windows PowerShell drops double quotes inside arguments.
+  if (input.windows) return `# Lets a Prometheus Home run jobs you approve on this computer.
+# To undo: & "$env:USERPROFILE\\.prometheus-computer\\start.cmd" leave
+function Join-PrometheusHome {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  $base = '${endpoint}'
+  $dir = if ($env:PROMETHEUS_COMPUTER_DIR) { $env:PROMETHEUS_COMPUTER_DIR } else { Join-Path $env:USERPROFILE '.prometheus-computer' }
+  $node = $null
+  $found = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+  foreach ($c in @($found, "$env:ProgramFiles\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\Prometheus\\resources\\node\\node.exe", "$env:ProgramFiles\\Prometheus\\resources\\node\\node.exe")) {
+    if (-not $c -or -not (Test-Path -LiteralPath $c)) { continue }
+    try { & $c -e "process.exit(Number(process.versions.node.split('.')[0])>=20?0:1)"; if ($LASTEXITCODE -eq 0) { $node = $c; break } } catch { }
+  }
+  if (-not $node) { Write-Host 'This needs the Prometheus app, or Node.js 20 or newer, on this computer.' -ForegroundColor Red; return }
+  if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'This window is running as administrator, so jobs would be too. To avoid that, close it and use a normal PowerShell window.' -ForegroundColor Yellow
+  }
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $new = Join-Path $dir 'executor.new'
+  $program = Join-Path $dir 'executor.cjs'
+  Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri "$base/api/computers/executor.cjs" -OutFile $new
+  if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne '${input.bundleHash}') {
+    Remove-Item -LiteralPath $new -Force; Write-Host 'The download was incomplete or altered. Nothing was installed.' -ForegroundColor Red; return
+  }
+  Move-Item -LiteralPath $new -Destination $program -Force
+  $start = Join-Path $dir 'start.cmd'
+  Set-Content -LiteralPath $start -Encoding Oem -Value @('@echo off', ('"' + $node.Replace('%', '%%') + '" "%~dp0executor.cjs" %*'))
+  Write-Host "To connect again later, run: & '$start'"
+  & $node $program join --home $base --key '${input.homeKey}' --code '${input.joinId}'
+}
+Join-PrometheusHome
+`;
   return `#!/bin/sh
 # Lets a Prometheus Home run jobs you approve on this computer.
 # To undo: ~/.prometheus-computer/start leave
@@ -136,7 +169,7 @@ main
  * here. Serves only public program text, and only while a join code is open.
  */
 export const computersRouter = Router();
-computersRouter.get(['/api/computers/join/:id', '/api/computers/executor.cjs'], async (req, res) => {
+computersRouter.get(['/api/computers/join/:id', '/api/computers/join/:id/windows', '/api/computers/executor.cjs'], async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.type('text/plain');
   try {
@@ -144,7 +177,7 @@ computersRouter.get(['/api/computers/join/:id', '/api/computers/executor.cjs'], 
     const id = String(req.params.id || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const program = executorBundle();
     if (!program || !home.hasOpenJoin(req.params.id === undefined ? undefined : id)) { res.status(404).send("echo 'This join code is not valid or has expired. Ask Prometheus for a new one.' >&2; exit 1\n"); return; }
-    res.send(req.params.id === undefined ? program.text : joinScript({ endpoint: home.joinEndpoint(id), homeKey: home.homeKey, joinId: id, bundleHash: program.hash }));
+    res.send(req.params.id === undefined ? program.text : joinScript({ endpoint: home.joinEndpoint(id), homeKey: home.homeKey, joinId: id, bundleHash: program.hash, windows: req.path.endsWith('/windows') }));
   } catch { res.status(404).send("echo 'Prometheus is not accepting other computers right now.' >&2; exit 1\n"); }
 });
 /** What the desktop's native approval window shows. It reads the card from here, not from the page. Needs owner proof. */
