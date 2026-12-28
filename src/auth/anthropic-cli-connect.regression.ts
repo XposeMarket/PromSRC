@@ -114,7 +114,44 @@ async function run() {
     assert.deepEqual(saved, [value, value, value, value]);
     start(); emit(prior + redraw); cli.cancelAnthropicCliConnect(); exit({exitCode:0}); await wait(20);
     assert.equal(status().state, 'cancelled'); assert.equal(saved.length, 4);
-    console.log('PASS Claude CLI: terminal diff repaints, cursor gaps, wrapped fields, drain/exit race, erased frames, legacy, stale/cancelled PTY, exactly-once save');
+
+    // Two windows of the UI against the one sign-in the gateway can run.
+    const routes: Record<string, (body: any) => unknown> = {
+      start: (body) => cli.startAnthropicCliConnect(root, body.accountId, save),
+      status: () => status(),
+      cancel: (body) => cli.cancelAnthropicCliConnect(body.id),
+    };
+    Object.assign(globalThis, {
+      window: { open: () => {} },
+      fetch: async (url: string, init: any) => {
+        const reply = (httpStatus: number, body: unknown) => ({ ok: httpStatus < 400, status: httpStatus, json: async () => body });
+        try { return reply(200, routes[url.split('/').pop()!](init.body ? JSON.parse(init.body) : {})); }
+        catch (error: any) { return reply(500, { success: false, error: error.message }); }
+      },
+    });
+    const openWindow = (name: string) => import(`../../web-ui/src/onboarding/claude-connect.js?window=${name}`);
+    const [a, b] = [await openWindow('a'), await openWindow('b')];
+    assert.notEqual(a.cancelClaudeConnect, b.cancelClaudeConnect, 'separate windows');
+    const first = { cancelled: false };
+    const firstRun = a.connectClaudeOneClick({ accountId: 'one', signal: first });
+    await wait(20);
+    const firstId = status().id;
+    await assert.rejects(b.connectClaudeOneClick({ accountId: 'two' }), /Another Claude/);
+    assert.match((await b.submitClaudeCode(value)).error, /No Claude sign-in/);
+    await b.cancelClaudeConnect();
+    assert.deepEqual([status().id, status().finishedAt], [firstId, null], 'a refused window cannot end the sign-in of another');
+    // Cancel, then connect again before the first loop has noticed.
+    first.cancelled = true;
+    await a.cancelClaudeConnect();
+    const second = { cancelled: false };
+    const secondRun = a.connectClaudeOneClick({ accountId: 'one', signal: second });
+    assert.equal((await firstRun).state, 'cancelled');
+    assert.notEqual(status().id, firstId);
+    assert.equal(status().finishedAt, null, 'the retry survives the end of the cancelled attempt');
+    second.cancelled = true;
+    await a.cancelClaudeConnect();
+    assert.equal((await secondRun).state, 'cancelled');
+    console.log('PASS Claude CLI: terminal diff repaints, cursor gaps, wrapped fields, drain/exit race, erased frames, legacy, stale/cancelled PTY, exactly-once save, two windows');
   } finally {
     cli.cancelAnthropicCliConnect();
     pty.spawn = original;
