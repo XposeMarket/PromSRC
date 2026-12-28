@@ -94,6 +94,8 @@ export class Executor {
   private readonly projects: ProjectStore;
   private lastOp = 0;
   private working = 0;
+  /** Results being sent or waiting their turn. */
+  private results = 0;
   private update: BlobReceiver | null = null;
   private updating = false;
   private unwritten = 0;
@@ -119,8 +121,8 @@ export class Executor {
   private jobDir(jobId: string): string { return this.file('jobs', jobId); }
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
-  /** Something here would be cut off by stopping now: a job, a request from Home or files on their way. */
-  get busy(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving; }
+  /** Something here would be cut off by stopping now: a job, a request from Home, or files on their way in or out. */
+  get busy(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving || this.results > 0 || (this.ws?.bufferedAmount || 0) > 0; }
 
   async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string; keys?: KeyPair }): Promise<void> {
     const saved = await readJson<Identity>(this.file('identity.json'));
@@ -613,7 +615,8 @@ export class Executor {
   }
 
   private sendReceipt(entry: LedgerEntry): Promise<void> {
-    this.sending = this.sending.then(() => this.sendReceiptNow(entry)).catch(() => { /* sent again after reconnecting */ });
+    this.results += 1;
+    this.sending = this.sending.then(() => this.sendReceiptNow(entry)).catch(() => { /* sent again after reconnecting */ }).finally(() => { this.results -= 1; });
     return this.sending;
   }
 

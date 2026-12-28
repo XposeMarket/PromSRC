@@ -252,6 +252,8 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal((await call('paired_device', '/api/computers/self/start', {})).self.running, true);
 
   // ---- leaving from that computer's own side ----
+  process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART = 'unknown';
+  await assert.rejects((await import('./autostart')).turnOff(), /did not let this check whether it is still set to start/, 'not being able to look counted as gone');
   process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART = 'stuck';
   const left = await call('none', '/api/computers/self/leave', {});
   assert.match(left.self.warning, /no longer works for that Home\. It is still set to start when you sign in/, 'a login entry that stayed was not mentioned');

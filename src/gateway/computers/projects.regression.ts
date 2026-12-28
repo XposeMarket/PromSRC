@@ -615,6 +615,26 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
   }],
 
+  ['a program that is still sending results counts as busy', async () => {
+    const bench = await new Bench().start();
+    await bench.add();
+    const executor = bench.executors[0] as any;
+    const { ws } = executor;
+    let slow = false;
+    Object.defineProperty(ws, 'bufferedAmount', { configurable: true, get: () => (slow ? 2 * 1024 * 1024 : 0) });
+    const job = await bench.home.submit({ chatId: 'chat', computer: 'PC', command: `${node} -e "setTimeout(()=>require('fs').writeFileSync('big.bin',Buffer.alloc(3e6,7)),500)"` });
+    await until('it to run', () => job.state === 'running');
+    slow = true;
+    await until('the job to be over there', () => executor.jobs.size === 0);
+    Object.defineProperty(ws, 'bufferedAmount', { configurable: true, get: () => (slow ? 2 * 1024 * 1024 : 0) });
+    await pause(200);
+    assert.deepEqual([executor.results, executor.busy, job.receipt], [1, true, undefined]);
+    slow = false;
+    assert.equal((await bench.home.wait(job.id, 60_000)).receipt?.state, 'succeeded');
+    await until('it to be idle', () => !executor.busy);
+    await bench.stop();
+  }],
+
   ['a job whose safety watchdog cannot start is not called "never ran"', async () => {
     const bench = await new Bench().start();
     await bench.add('PC', { watchdog: { command: path.join(root, 'no-such-program'), args: [] } });

@@ -11,7 +11,8 @@ import { ComputerError } from './protocol';
 
 const NAME = 'PrometheusComputer';
 const LABEL = 'com.prometheus.computer';
-const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const RUN_PARENT = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion';
+const RUN_KEY = `${RUN_PARENT}\\Run`;
 
 const run = (command: string, args: string[]): Promise<{ ok: boolean; text: string }> => new Promise((resolve) => {
   execFile(command, args, { windowsHide: true, timeout: 20_000 }, (error, stdout, stderr) => resolve({ ok: !error, text: `${stdout}${stderr}` }));
@@ -20,16 +21,25 @@ const xml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g
 const plist = (): string => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const unit = (): string => path.join(os.homedir(), '.config', 'systemd', 'user', 'prometheus-computer.service');
 
-/** Tests must never change what starts when a real person signs in. '1': this system refuses it. 'stuck': it is on and cannot be removed. */
+/** Tests must never change what starts when a real person signs in. '1': this system refuses it. 'stuck': it is on and cannot be removed. 'unknown': it cannot even be looked at. */
 const testing = (): string => process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART || '';
 
 export type Program = { node: string; script: string; dir: string };
 
-export async function backgroundOn(): Promise<boolean> {
-  if (testing()) return testing() === 'stuck';
-  if (process.platform === 'win32') return (await run('reg.exe', ['query', RUN_KEY, '/v', NAME])).ok;
-  return fs.existsSync(process.platform === 'darwin' ? plist() : unit());
+/** Not being able to look is never the same as "it is not there". */
+async function entry(): Promise<'on' | 'off' | 'unknown'> {
+  if (testing()) return testing() === 'stuck' ? 'on' : testing() === 'unknown' ? 'unknown' : 'off';
+  if (process.platform === 'win32') {
+    // The whole list, because asking for one missing value fails just like not being allowed to ask.
+    const list = await run('reg.exe', ['query', RUN_KEY]);
+    if (list.ok) return new RegExp(`^\\s+${NAME}\\s+REG_`, 'm').test(list.text) ? 'on' : 'off';
+    const parent = await run('reg.exe', ['query', RUN_PARENT]);
+    return parent.ok && !/\\Run\s*$/m.test(parent.text) ? 'off' : 'unknown';
+  }
+  return fs.promises.lstat(process.platform === 'darwin' ? plist() : unit()).then(() => 'on' as const, (error) => (['ENOENT', 'ENOTDIR'].includes(error?.code) ? 'off' : 'unknown'));
 }
+
+export const backgroundOn = async (): Promise<boolean> => await entry() === 'on';
 
 /** Starts it at every sign-in, and also now unless `startNow` is false because it is running already. */
 export async function turnOn({ node, script, dir }: Program, startNow = true): Promise<void> {
@@ -79,12 +89,14 @@ export function startHidden(node: string, script: string, dir: string): void {
   fs.closeSync(log);
 }
 
-/** Removes the login entry, and throws when it is still there. A running program is stopped separately. */
+/** Removes the login entry, and throws unless it is certainly gone. A running program is stopped separately. */
 export async function turnOff(): Promise<void> {
   if (!testing()) await removeEntry().catch(() => { /* looked at below */ });
-  if (!await backgroundOn()) return;
+  const left = await entry();
+  if (left === 'off') return;
   const where = process.platform === 'win32' ? `"${NAME}" under Startup apps in Windows Settings` : process.platform === 'darwin' ? plist() : unit();
-  throw new ComputerError('failed', `It is still set to start when you sign in, and the system did not let that be removed. Turn off or delete ${where}.`);
+  throw new ComputerError('failed', left === 'on' ? `It is still set to start when you sign in, and the system did not let that be removed. Turn off or delete ${where}.`
+    : `The system did not let this check whether it is still set to start when you sign in. Look for ${where}, and turn it off or delete it.`);
 }
 
 async function removeEntry(): Promise<void> {
