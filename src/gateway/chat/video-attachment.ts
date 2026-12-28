@@ -41,34 +41,33 @@ export function isVideoAttachment(item: { kind?: string; mimeType?: string; name
   return VIDEO_EXTENSIONS.test(item.name) && !/\.ts$/i.test(item.name);
 }
 
-function run(binary: string, args: string[], signal: AbortSignal, timeout: number, maxBuffer = 8 * 1024 * 1024): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    execFile(binary, args, { encoding: 'buffer', windowsHide: true, signal, timeout, maxBuffer, killSignal: 'SIGKILL' },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)));
+function run(ffmpeg: string, args: string[], signal: AbortSignal): Promise<{ failed: boolean; stdout: Buffer; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(ffmpeg, ['-hide_banner', '-nostdin', ...args], { encoding: 'buffer', windowsHide: true, signal, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL' },
+      (error, stdout, stderr) => resolve({ failed: !!error, stdout, stderr: stderr.toString('utf8') }));
   });
 }
 
-async function probe(filePath: string, signal: AbortSignal): Promise<Probe> {
-  const ffprobe = resolveRuntimeBinary('ffprobe', { allowPathFallback: true });
-  const raw = await run(ffprobe, ['-v', 'error', ...SAFE_INPUT, '-show_entries',
-    'format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic', '-of', 'json', filePath], signal, 5_000);
-  const info = JSON.parse(raw.toString('utf8') || '{}');
-  const streams: any[] = Array.isArray(info.streams) ? info.streams : [];
-  const video = streams.find((stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
-  let duration = Number(video?.duration) || Number(info.format?.duration) || 0;
+const seconds = (match: RegExpMatchArray | null | undefined): number => (match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0);
+
+/** Reads the header with ffmpeg itself: the bundled ffprobe can be installed without its execute permission on Mac and Linux. */
+async function probe(ffmpeg: string, filePath: string, signal: AbortSignal): Promise<Probe> {
+  // With no output requested ffmpeg prints the input's details and exits with an error.
+  const { stderr } = await run(ffmpeg, [...SAFE_INPUT, '-i', filePath], signal);
+  if (!/^Input #0, /m.test(stderr)) throw new Error('unreadable video');
+  const streams = stderr.split(/\r?\n/).filter((line) => /^\s*Stream #0:/.test(line));
+  const video = streams.find((line) => / Video: /.test(line) && !/\(attached pic\)/.test(line));
+  let duration = seconds(stderr.match(/^\s*Duration: (\d+):(\d+):([\d.]+)/m));
   if (video && !duration) {
-    // In-app camera recordings carry no length. Reading packet times does not decode anything.
-    const times = await run(ffprobe, ['-v', 'error', ...SAFE_INPUT, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', filePath], signal, 3_000)
-      .catch(() => Buffer.alloc(0));
-    // Reordered frames can put the latest time a few packets before the end.
-    const tail = times.toString('latin1', Math.max(0, times.length - 600)).split(/\s+/).slice(1).map(parseFloat).filter(Number.isFinite);
-    duration = Math.max(0, ...tail);
+    // In-app camera recordings carry no length. Copying the packets nowhere finds it without decoding.
+    const { stdout } = await run(ffmpeg, ['-v', 'error', '-nostats', '-progress', 'pipe:1', ...SAFE_INPUT, '-i', filePath, '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-'], signal);
+    duration = seconds([...stdout.toString('latin1').matchAll(/^out_time=(\d+):(\d+):([\d.]+)/gm)].pop());
   }
   return {
     hasVideo: !!video,
-    hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+    hasAudio: streams.some((line) => / Audio: /.test(line)),
     duration,
-    size: video?.width && video?.height ? `${video.width}x${video.height}` : '',
+    size: video?.match(/, (\d{2,5}x\d{2,5})\b/)?.[1] || '',
   };
 }
 
@@ -84,10 +83,9 @@ async function readFrames(ffmpeg: string, filePath: string, times: number[], sig
   const queue = [0, 1, 2].flatMap((offset) => times.filter((_, index) => index % 3 === offset));
   const worker = async (): Promise<void> => {
     for (let at = queue.shift(); at !== undefined && !signal.aborted; at = queue.shift()) {
-      const jpeg = await run(ffmpeg, ['-v', 'error', '-nostdin', ...SAFE_INPUT, '-ss', at.toFixed(3), '-i', filePath, '-map', '0:V:0', '-frames:v', '1',
-        '-vf', 'scale=900:900:force_original_aspect_ratio=decrease', '-c:v', 'mjpeg', '-q:v', '3', '-f', 'image2pipe', 'pipe:1'], signal, PREPARE_BUDGET_MS)
-        .catch(() => null);
-      if (jpeg?.length) frames.push({ at, jpeg });
+      const { failed, stdout: jpeg } = await run(ffmpeg, ['-v', 'error', ...SAFE_INPUT, '-ss', at.toFixed(3), '-i', filePath, '-map', '0:V:0', '-frames:v', '1',
+        '-vf', 'scale=900:900:force_original_aspect_ratio=decrease', '-c:v', 'mjpeg', '-q:v', '3', '-f', 'image2pipe', 'pipe:1'], signal);
+      if (!failed && jpeg.length) frames.push({ at, jpeg });
     }
   };
   await Promise.all(Array.from({ length: PARALLEL_FRAMES }, worker));
@@ -130,7 +128,8 @@ async function composeSheet(frames: Frame[], title: string): Promise<Buffer> {
 
 /** `sampling` ends before `signal`, which leaves time to lay out the frames already read. */
 async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImages: boolean, sampling: AbortSignal, signal: AbortSignal): Promise<OpenedVideo> {
-  const info = await probe(video.absPath, signal);
+  const ffmpeg = resolveRuntimeBinary('ffmpeg', { allowPathFallback: true });
+  const info = await probe(ffmpeg, video.absPath, signal);
   const facts = [
     info.duration ? `Length: ${clock(info.duration)}` : 'Length: unknown',
     info.size,
@@ -141,7 +140,6 @@ async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImage
     return { lines: [facts, 'Frames: not shown, because the current model cannot view images. You have not seen this video. Say so, and suggest a model that can view images if the answer depends on the picture.'], sheets: [] };
   }
   const times = sampleTimes(info.duration, maxSheets * MAX_FRAMES_PER_SHEET);
-  const ffmpeg = resolveRuntimeBinary('ffmpeg', { allowPathFallback: true });
   let frames = await readFrames(ffmpeg, video.absPath, times, sampling);
   // The bundled build is from 2018. The newer one, where installed, reads formats it cannot.
   const newer = resolveMuxingFfmpeg();
