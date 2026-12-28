@@ -50,6 +50,7 @@
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 1 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
     { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 6 },
+    { "name": "Verify skill authoring lifecycle and complete bundle exports", "run": "npm run test:skill-authoring-lifecycle", "seconds": 2 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
     { "name": "Verify direct tool access and measure replay schema costs", "run": "npx tsx src/testing/replay/schema-cost.regression.ts", "seconds": 4 },
     { "name": "Verify fal schema imports, hydration and model pricing", "run": "npx tsx src/media-engine/fal-synced-models.regression.ts", "seconds": 1 },

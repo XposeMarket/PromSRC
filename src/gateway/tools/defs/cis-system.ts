@@ -1506,7 +1506,7 @@ export function getCisSystemTools(): any[] {
           required: ['id'],
           properties: {
             id: { type: 'string', description: 'Installed skill ID.' },
-            outputPath: { type: 'string', description: 'Optional output .zip path. Defaults to skills/exports/<id>.skill.zip.' },
+            outputPath: { type: 'string', description: 'Optional output .zip path, absolute or relative to the workspace. Defaults to skills/exports/<id>.skill.zip.' },
           },
         },
       },
