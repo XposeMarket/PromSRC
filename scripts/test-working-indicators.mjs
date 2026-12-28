@@ -86,6 +86,7 @@ try {
       await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
       // Reduced motion still runs a 0.01 ms transition: read the settled colours.
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.waitForFunction(() => !document.getAnimations().some((x) => x instanceof CSSTransition));
       moving = await running(page);
       for (const id of expected) {
         assert.ok(moving[id], `${surface.name}: ${id} must still show life with reduced motion (system ${system})`);
