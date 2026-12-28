@@ -127,7 +127,9 @@ function Join-PrometheusHome {
   $new = Join-Path $dir 'executor.new'
   $program = Join-Path $dir 'executor.cjs'
   Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri "$base/api/computers/executor.cjs" -OutFile $new
-  if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne '${input.bundleHash}') {
+  # Checked with Node: Windows PowerShell can lose Get-FileHash when PowerShell 7 is installed too.
+  & $node -e "const c=require('crypto'),f=require('fs');process.exit(c.createHash('sha256').update(f.readFileSync(process.argv[1])).digest('hex')===process.argv[2]?0:1)" $new '${input.bundleHash}'
+  if ($LASTEXITCODE -ne 0) {
     Remove-Item -LiteralPath $new -Force; Write-Host 'The download was incomplete or altered. Nothing was installed.' -ForegroundColor Red; return
   }
   Move-Item -LiteralPath $new -Destination $program -Force
