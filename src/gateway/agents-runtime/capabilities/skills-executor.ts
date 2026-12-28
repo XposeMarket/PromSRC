@@ -784,7 +784,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         const skillId = String(args.id || args.skill_id || '').trim();
         if (!skillId) return { name, args, result: 'skill_export_bundle: id is required', error: true };
         try {
-          const exported = await deps.skillsManager.exportBundle(skillId, args.outputPath ? String(args.outputPath) : undefined);
+          const exported = await deps.skillsManager.exportBundle(skillId, args.outputPath ? String(args.outputPath) : undefined, ctx.workspacePath);
           return {
             name, args,
             result: `Exported skill "${skillId}" to ${exported.path} (${exported.bytes} bytes).`,

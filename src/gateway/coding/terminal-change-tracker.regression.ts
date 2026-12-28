@@ -68,6 +68,29 @@ function runOutOfWorkspaceRepoCase(): void {
   }
 }
 
+function runAliasedWorkspaceCase(): void {
+  if (process.platform === 'win32') return; // Creating symbolic links requires special privileges on Windows.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-root-alias-'));
+  try {
+    const repo = path.join(base, 'repo');
+    const alias = path.join(base, 'alias');
+    write(repo, 'src/file.txt', 'before\n');
+    write(repo, 'outside.txt', 'unchanged\n');
+    git(repo, ['init', '-q']);
+    git(repo, ['add', '.']);
+    git(repo, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'base']);
+    fs.symlinkSync(repo, alias, 'dir');
+    const sub = path.join(alias, 'src');
+    assert.equal(resolveTerminalTrackingScope(sub, repo), sub, 'same physical worktree must not widen a nested workspace');
+    const tracker = createTerminalWorkspaceTracker({ workspacePath: sub, cwd: sub, command: 'node edit.js' });
+    write(repo, 'src/file.txt', 'after\n');
+    write(repo, 'outside.txt', 'not in scope\n');
+    const result = tracker!.finalize();
+    assert.deepEqual(result.workspaceChanges.map(row => row.displayPath), ['file.txt']);
+    assert.equal(changed(result, 'file.txt')?.status, 'modified');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+}
+
 function runGitWorkspaceCase(): void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-terminal-tracker-git-'));
   try {
@@ -547,6 +570,7 @@ async function main(): Promise<void> {
   runBatchRecordBoundaries();
   await runFifoWaiters();
   await runOverlappingTrackers();
+  runAliasedWorkspaceCase();
   runBurstCase();
   runGitWorkspaceCase();
   runOutOfWorkspaceRepoCase();

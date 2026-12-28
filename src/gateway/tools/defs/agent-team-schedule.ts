@@ -1329,13 +1329,16 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function',
       function: {
         name: 'problem_reports',
-        description: 'List, dismiss, or clear local agent reports about Prometheus tool problems. Reports contain bounded structured fields and session/turn ids, never transcript text.',
+        description: 'List, close, reopen, dismiss, or clear local agent reports about Prometheus tool problems. Close a report once its fix is merged, with pr set to the pull request that fixed it. Dismiss deletes a report. Reports contain bounded structured fields and session/turn ids, never transcript text.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['list', 'dismiss', 'clear'] },
-            id: { type: 'string', description: 'Required for dismiss.' },
+            action: { type: 'string', enum: ['list', 'close', 'reopen', 'dismiss', 'clear'] },
+            id: { type: 'string', description: 'Required for close, reopen, and dismiss.' },
+            pr: { type: 'number', description: 'For close: number of the pull request that fixed it.' },
+            note: { type: 'string', maxLength: 300, description: 'For close: optional reason, such as why no fix was needed.' },
+            status: { type: 'string', enum: ['open', 'closed', 'all'], description: 'For list. Default open.' },
             confirm: { type: 'boolean', description: 'Required true for clear.' },
           },
         },

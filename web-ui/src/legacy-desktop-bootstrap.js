@@ -4307,7 +4307,7 @@ async function reconcileStaleWorkingSessions() {
   if (!candidates.length || document.hidden) { _staleWorkingMisses.clear(); return; }
   let active;
   try {
-    const res = await fetch('/api/mobile/chat/runs', { cache: 'no-store' });
+    const res = await fetch('/api/mobile/chat/runs?view=ids', { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
     if (!Array.isArray(data?.activeSessionIds)) return;

@@ -8,7 +8,7 @@ import { review } from './observe';
 import { Coordinator } from './coordinator';
 import { loadWorkspaceBootstrap } from '../../config/soul-loader';
 import { ensureRecallIndexWarm, searchRecall } from '../memory-index/recall-index';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-'));
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'owner-'));
 const file = path.join(tmp, 'USER.md'),
   initial = '# Profile\n## preferences\n- The project name is Maple [2026-01-01] <!-- m:abcde -->\n';
 fs.writeFileSync(file, initial);

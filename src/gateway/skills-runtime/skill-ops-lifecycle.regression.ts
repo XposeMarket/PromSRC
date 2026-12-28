@@ -238,6 +238,9 @@ async function main(): Promise<void> {
     const exp = await ops('export_bundle', { id: ID, outputPath: zip });
     assert.equal(exp.error, false, exp.text);
     assert.ok(fs.statSync(zip).size > 0);
+    const relative = await ops('export_bundle', { id: ID, outputPath: 'relative-out/demo.zip' });
+    assert.equal(relative.error, false, relative.text);
+    assert.ok(fs.existsSync(path.join(ws, 'relative-out', 'demo.zip')), 'a relative path lands in the workspace');
     const imp = await ops('import_bundle', { source: zip, id: COPY });
     assert.equal(imp.error, false, imp.text);
     const src = await inspect(ID);

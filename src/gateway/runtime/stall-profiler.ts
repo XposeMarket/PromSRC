@@ -162,7 +162,7 @@ export function summarizeCpuProfileWindow(
 // ─── Rolling profiler ──────────────────────────────────────────────────────────
 
 export interface StallProfilerOptions {
-  /** V8 sampling interval in microseconds. 10ms keeps overhead negligible. */
+  /** V8 sampling interval in microseconds. Default STALL_PROFILER_SAMPLING_US. */
   samplingIntervalUs?: number;
   /** Discard and restart the rolling profile this often (bounds memory). */
   rotateMs?: number;
@@ -183,22 +183,32 @@ export interface StallProfilerOptions {
  * 101ms and above). An always-on profiler must stay above that line there.
  */
 export const WINDOWS_MIN_SLEEPING_SAMPLING_US = 125_000;
-/** Samples kept per rolling window; bounds memory at any sampling rate. */
-export const STALL_PROFILER_SAMPLE_BUDGET = 6_000;
+/**
+ * Only stalls of several seconds are captured, so 50ms still gives 100+ samples
+ * per capture for a fifth of the wakeups 10ms cost.
+ */
+export const STALL_PROFILER_SAMPLING_US = 50_000;
+/**
+ * Samples kept per rolling window; bounds memory at any sampling rate. A sample
+ * is a few dozen bytes, while starting a window freezes the main thread (see
+ * resolveStallRotateMs), so windows are long: 30 minutes at the default rate.
+ */
+export const STALL_PROFILER_SAMPLE_BUDGET = 36_000;
 
 export function resolveStallSamplingIntervalUs(
   requestedUs: number | undefined, platform: string = process.platform, allowWindowsBusyWait = false,
 ): number {
-  const requested = Number.isFinite(requestedUs) && Number(requestedUs) > 0 ? Number(requestedUs) : 10_000;
+  const requested = Number.isFinite(requestedUs) && Number(requestedUs) > 0 ? Number(requestedUs) : STALL_PROFILER_SAMPLING_US;
   const interval = Math.max(1000, Math.floor(requested));
   if (platform === 'win32' && !allowWindowsBusyWait) return Math.max(interval, WINDOWS_MIN_SLEEPING_SAMPLING_US);
   return interval;
 }
 
 /**
- * Each rotation stops and restarts the profiler, which blocks the main thread
- * (about 1s on a large gateway). Rotate only as often as the sample budget
- * needs, so a slower sampling rate also means fewer freezes.
+ * Each rotation stops and restarts the profiler. Starting makes V8 register
+ * every loaded function again, which blocks the main thread: 100-190ms on an
+ * Intel MacBook, about 1s on a large gateway. Once a minute, that was a visible
+ * hitch in streaming. Rotate only as often as the sample budget needs.
  */
 export function resolveStallRotateMs(requestedMs: number | undefined, samplingIntervalUs: number): number {
   if (Number.isFinite(requestedMs) && Number(requestedMs) > 0) return Math.max(5_000, Math.floor(Number(requestedMs)));

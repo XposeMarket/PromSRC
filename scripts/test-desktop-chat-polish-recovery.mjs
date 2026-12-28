@@ -61,7 +61,7 @@ for (const failure of [false, true]) {
 // A new window with only a saved cursor must request its missing visible prefix.
 for (const hydrated of [false, true]) {
   const urls=[];let renders=0;const frames=[];const state={liveTraceEntries:hydrated?[{text:'old'}]:[]};
-  const ctx={window:{activeChatSessionId:'s',_mainChatStreamActiveIdBySession:{s:'stream'},_sessionThinking:{}},Number,String,Math,
+  const ctx={window:{activeChatSessionId:'s',_mainChatStreamActiveIdBySession:{s:'stream'},_sessionThinking:{}},Number,String,Math,desktopSessionHasLocalSseTurn:()=>false,
     _isMainChatStreamCatchupSessionVisible:()=>true,_loadSessionFromServer:async()=>{},readDesktopActiveChatRun:()=>({streamId:'stream',lastSeq:50}),getMainChatStreamLastSeq:()=>0,
     getSessionStreamState:()=>state,resetMainChatStreamCursor:()=>{},fetchJsonWithTimeout:async u=>{urls.push(u);return {events:[{seq:4,type:'tool_call'},{seq:50,type:'tool_result'},{seq:51,type:'reasoning_summary_delta'}],stream:{streamId:'stream',lastSeq:51}};},
     latestStreamSteer, continuationFrames,

@@ -62,7 +62,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 | `automation_tasks` | Inspect/run/watch background task and automation executions. |
 | `automation_recovery` | Recover interrupted requests, approvals and failed automation runs. |
 | `automation_sessions` | Create/send/steer Prometheus sessions and threads. |
-| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/dismiss/clear, incident packets, controlled gateway restart. |
+| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/close/reopen/dismiss/clear, incident packets, controlled gateway restart. |
 | `external_apps` | Connector wrappers (`connector_<app>`, selected consolidated wrappers), connected extension-backed tools; only active category constructs live dynamic definitions. |
 | `integration_admin` | MCP server configuration, webhooks and integration setup/quick-start operations. |
 | `social_intelligence` | Social profile analysis and recommendations. |
@@ -80,7 +80,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 
 The manifest menu label is descriptive, not an exact full tool list. Category assignment is partly an explicit set in `tool-builder.ts`, partly prefixes and wrappers; when it drifts from actual definitions, update both mapping/classifier and regression tests.
 
-`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue.
+`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue. `close` keeps the report as history with an optional `pr` number and `note`; `dismiss` deletes it. A repeat of a closed problem opens a new report.
 
 ### Requesting a category and its lifetime
 `request_tool_category` requires a category ID; its optional scope defaults to `turn`:
@@ -200,3 +200,6 @@ Explicit file windows are honored before default limits. Return code and command
 - `restoreWorkspaceSnapshot` for directory snapshots no longer `rmSync`s the target. It prunes only paths the snapshot covers and copies the snapshot back, leaving `.prometheus`, `audit`, `node_modules`, `.git` and manifest `excludedRoots` alone (`src/workspace-history-root-restore.regression.ts`). Before this, undoing a turn that ran a terminal command on a small non-Git workspace (every fresh install) deleted the whole workspace, including the snapshot being restored.
 
 Interactive main chat seeds workspace tools before strong-intent loading. Native discovery loads a category, never executes its tools; provider filters still apply. Implicit load-on-call is limited to unrestricted interactive main chat. Dispatch requires the requested name on the rebuilt provider surface; if it is missing or the rebuild fails, restore the prior activation and refuse the call. Use workspace_read (tree, search, validate) for the consolidated file operations. Failed automatic batches preserve the prior warm/scoped state and direct discovery does not shorten a granted lifetime.
+
+### computer_ops (feat/computer-execution, off by default, NOT live until merged and deployed)
+Core tool, offered only while `computers.enabled` is true (the tool cache key includes the switch). Actions: list, add, run, status, cancel, end, remove, clear. Everything except list works in a main chat only. The first run in a chat waits for the owner; a yes covers that chat on that computer for up to 8 hours, or until `end`. Results and changed files are saved under `computer-jobs/<job>/`; the originals are never touched. Rules and limits: [21](21-security-approvals-permissions.md), "Jobs on another computer".
