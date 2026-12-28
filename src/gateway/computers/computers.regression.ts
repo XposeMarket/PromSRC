@@ -513,11 +513,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const file = path.join(root, 'ticks-crash');
     const job = await bench.run(`${node} parent.js`, { folder: folder(ticker(file)) });
     await until('the grandchild', () => size(file) > 2);
-    first.child.kill('SIGKILL');
+    // The program itself, not the supervisor that starts it again.
+    const answer = await new Promise<string>((resolve, reject) => {
+      let text = '';
+      const name = sha256(dir).slice(0, 16);
+      const socket: net.Socket = net.connect(process.platform === 'win32' ? `\\\\.\\pipe\\prometheus-computer-${name}` : `/tmp/prometheus-computer-${process.getuid!()}-${name}.sock`, () => socket.write('status\n'));
+      socket.on('data', (chunk: Buffer) => { text += chunk; }).on('close', () => resolve(text)).on('error', reject);
+    });
+    process.kill(JSON.parse(answer).pid, 'SIGKILL');
     await until('the watchdog to stop the job', async () => { const before = size(file); await pause(500); return size(file) === before; });
-    await until('unknown', () => job.state === 'unknown');
-    const again = start(['run']);
-    await until('the report', () => job.receipt);
+    await until('the report, after it started again by itself', () => job.receipt);
     assert.deepEqual([job.state, job.receipt!.state], ['unknown', 'unknown'], 'an unknown ending was reported as known');
     await until('online', () => bench.online);
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
@@ -527,7 +532,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => true;
     assert.equal(await bench.home.clear(job.id, 'chat'), true);
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
-    again.child.kill('SIGKILL');
+    first.child.kill();
     await bench.stop();
   }],
 
@@ -683,16 +688,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const op = (kind: string, params: object, grant: Partial<OpGrant> = {}, signer = keys.privateKey): any => {
       const text = JSON.stringify(params);
       const signed: OpGrant = { v: 1, seq: seq += 1, kind, deviceId, instanceId, epoch: 7, connectionId: 'conn-1', params: sha256(text), ...grant };
-      return { t: 'op', grant: signed, sig: sign(signer, 'op', signed), text };
+      return { t: 'op', seq: signed.seq, grant: signed, sig: sign(signer, 'op', signed), body: `t${text}` };
     };
-    const reply = async (message: any): Promise<string> => { heard.length = 0; peer.send(JSON.stringify(message)); const got = await until('a reply', () => heard.find((item) => item.t === 'op_result')); return got.ok ? 'ok' : JSON.parse(got.text).code; };
+    const reply = async (message: any): Promise<string> => { heard.length = 0; peer.send(JSON.stringify(message)); const got = await until('a reply', () => heard.find((item) => item.t === 'op_result')); return got.ok ? 'ok' : JSON.parse(got.body.slice(1)).code; };
     const listed = op('project.list', {});
     assert.equal(await reply(listed), 'ok');
     assert.equal(await reply(listed), 'stale', 'a request ran twice');
     assert.equal(await reply(op('project.list', {}, {}, generateKeys().privateKey)), 'bad_signature');
     assert.equal(await reply(op('project.list', {}, { connectionId: 'conn-0' })), 'stale');
     assert.equal(await reply(op('project.list', {}, { instanceId: 'x' })), 'stale');
-    assert.equal(await reply({ ...op('project.forget', { id: 'a' }), text: '{"id":"b"}' }), 'altered');
+    assert.equal(await reply({ ...op('project.forget', { id: 'a' }), body: 't{"id":"b"}' }), 'altered');
     assert.equal(await reply(op('shell', { command: 'id' })), 'unsupported');
     for (const id of ['../..', '', 'A/B', '.']) assert.equal(await reply(op('project.look', { id, names: [] })), 'bad_project', id);
     assert.equal(await reply(op('project.look', { id: 'demo', names: ['../../identity.json'] })), 'unsafe_path');

@@ -34,6 +34,13 @@ const UPDATED = 75;
 const FINISHED = 0;
 const GAVE_UP = 3;
 
+/** How long a version Home sent has to connect before the one before it comes back. */
+const PROBATION_MS = Number(process.env.PROMETHEUS_COMPUTER_PROBATION_MS) || 5 * 60_000;
+/** `trying` is a version that has not connected yet. It is on disk, so a restart in between changes nothing. */
+type Versions = { trying?: string; declined?: string[] };
+const versionsFile = path.join(dir, 'versions.json');
+const versions = async (): Promise<Versions> => (await readJson<Versions>(versionsFile).catch(() => null)) || {};
+
 type Settings = { projectsDir?: string };
 const settings = async (): Promise<Settings> => (await readJson<Settings>(path.join(dir, 'settings.json'))) || {};
 
@@ -90,7 +97,19 @@ async function install(program: Buffer): Promise<void> {
   const works = await new Promise<boolean>((resolve) => execFile(process.execPath, [next, '__check'], { windowsHide: true, timeout: 20_000 }, (error, stdout) => resolve(!error && String(stdout).trim() === `prometheus-computer ${sha256(program)}`)));
   if (!works) { await fs.promises.rm(next, { force: true }); throw new Error('it did not start on this computer'); }
   await fs.promises.copyFile(script, previous);
+  await writeJson(versionsFile, { ...(await versions()), trying: sha256(program) });
   await replaceFile(next, script);
+}
+
+/** Puts the version before back, and remembers not to take the failed one again. */
+async function goBack(): Promise<void> {
+  const { trying, declined = [] } = await versions();
+  if (!trying || !fs.existsSync(previous)) return;
+  console.log('The version Home sent did not work here. Going back to the one before.');
+  const copy = path.join(dir, 'executor.back.cjs');
+  await fs.promises.copyFile(previous, copy);
+  await replaceFile(copy, script);
+  await writeJson(versionsFile, { declined: [trying, ...declined.filter((item) => item !== trying)].slice(0, 20) });
 }
 
 /** Keeps one child running. Returns the exit code to end with. */
@@ -102,25 +121,30 @@ async function supervise(first: string[]): Promise<number> {
   const log = path.join(dir, 'program.log');
   const size = await fs.promises.stat(log).then((stat) => stat.size, () => 0);
   if (size > 5 * 1024 * 1024) await fs.promises.truncate(log).catch(() => { /* in use; it only grows a little more */ });
-  for (let failures = 0, unproven = false; ;) {
+  for (let failures = 0; ;) {
     let connected = false;
+    const unproven = Boolean((await versions()).trying);
     const startedAt = Date.now();
+    let tooLong: NodeJS.Timeout | undefined;
     const code = await new Promise<number>((resolve) => {
+      // Running but not able to connect is a failure too.
+      if (unproven) tooLong = setTimeout(() => { if (!connected && !stopping) { failures = 3; child?.kill('SIGKILL'); } }, PROBATION_MS);
       child = spawn(process.execPath, [...process.execArgv, script, ...args], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true, env: process.env });
-      child.on('message', (message) => { if (message === 'connected') connected = true; });
+      child.on('message', (message) => {
+        if (message !== 'connected') return;
+        connected = true;
+        clearTimeout(tooLong);
+        void versions().then(({ trying, ...rest }) => (trying ? writeJson(versionsFile, rest) : undefined)).catch(() => { /* tried again next time */ });
+      });
       child.once('error', () => resolve(1));
       child.once('exit', (exit) => resolve(exit ?? 1));
     });
-    if (code === UPDATED) { args = ['__run']; unproven = true; failures = 0; continue; }
+    clearTimeout(tooLong);
+    if (code === UPDATED) { args = ['__run']; failures = 0; continue; }
     if (code === FINISHED || code === GAVE_UP || stopping) return code === GAVE_UP ? 1 : 0;
-    if (connected) { unproven = false; args = ['__run']; }
-    failures = connected || Date.now() - startedAt > 10 * 60_000 ? 1 : failures + 1;
-    if (unproven && failures >= 3 && fs.existsSync(previous)) {
-      console.log('The newer version did not work here. Going back to the one before.');
-      await fs.promises.copyFile(previous, script);
-      unproven = false;
-      failures = 0;
-    }
+    if (connected) args = ['__run'];
+    failures = connected || (!unproven && Date.now() - startedAt > 10 * 60_000) ? 1 : failures + 1;
+    if (unproven && !connected && failures >= 3) { await goBack(); failures = 0; }
     // A join that failed is over: its code is used up.
     if (args[0] === '__join' && !connected) return 1;
     await new Promise((resolve) => setTimeout(resolve, Math.min(60_000, 2_000 * 2 ** Math.min(failures, 5))));
@@ -143,7 +167,7 @@ async function work(join: boolean): Promise<void> {
   });
   await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   executor = new Executor({
-    dir, projectsDir: (await settings()).projectsDir, program: sha256(await fs.promises.readFile(script)), install: installed ? install : undefined,
+    dir, projectsDir: (await settings()).projectsDir, program: sha256(await fs.promises.readFile(script)), declined: (await versions()).declined, install: installed ? install : undefined,
     watchdog: { command: process.execPath, args: [...process.execArgv, script, '__watchdog'] },
     onReady: () => { state = 'offline'; if (process.connected) process.send?.('connected'); },
     onEnd: (reason) => {

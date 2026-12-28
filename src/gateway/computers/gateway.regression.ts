@@ -210,7 +210,9 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const others = async (): Promise<void> => {
     for (const session of ['auto_job_1_x', 'cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) {
       const attempt = ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, session);
-      const asked = await until(`${session} to be asked`, pending);
+      let early: any;
+      void attempt.then((result) => { early = result; });
+      const asked = await until(`${session} to be asked`, () => pending() || (early && (() => { throw new Error(early.result); })()));
       assert.deepEqual([asked.remoteComputer.type, asked.sessionId], ['job', session]);
       assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
       resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });

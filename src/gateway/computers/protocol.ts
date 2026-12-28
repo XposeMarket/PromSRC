@@ -7,6 +7,7 @@
  * pinned at join time, so a rotated TLS certificate never changes who is trusted.
  */
 import crypto from 'crypto';
+import { promisify } from 'util';
 import zlib from 'zlib';
 
 export const PROTOCOL = 'prometheus-computer/1';
@@ -101,6 +102,8 @@ export type Descriptor = {
   features?: string[];
   /** Fingerprint of the program it runs. */
   program?: string;
+  /** Versions that did not work there. They are not offered again. */
+  declined?: string[];
 };
 
 /** Changes while a computer is on. `null` means it could not tell. */
@@ -231,14 +234,47 @@ export class BlobReceiver {
   }
 }
 
-/** Long lists travel compressed. The text itself is what gets signed. */
-export function packText(text: string): { text: string } | { z: string } {
-  return text.length < 64 * 1024 ? { text } : { z: zlib.gzipSync(text).toString('base64') };
+/** File data for one copy carries this instead of the bare hash, so it can never be taken for another copy's data. */
+export const blockTag = (transfer: string, hash: string): string => sha256(`${transfer}:${hash}`);
+
+const PART_CHARS = 4 * 1024 * 1024;
+const MOST_CHARS = 64 * 1024 * 1024;
+const gzip = promisify(zlib.gzip);
+const gunzip = promisify(zlib.gunzip) as (data: Buffer, options: zlib.ZlibOptions) => Promise<Buffer>;
+
+/**
+ * Long lists travel compressed, and in parts when they do not fit one message.
+ * The text itself is what gets signed. Packing happens before a request gets its
+ * number, so requests still leave in order.
+ */
+export async function packText(text: string): Promise<string[]> {
+  if (text.length < 64 * 1024) return [`t${text}`];
+  if (text.length > MOST_CHARS) throw new ComputerError('too_many_files', 'This list of files is too long to send. Leave folders out with "exclude".');
+  const packed = `z${(await gzip(text)).toString('base64')}`;
+  const parts: string[] = [];
+  for (let at = 0; at < packed.length; at += PART_CHARS) parts.push(packed.slice(at, at + PART_CHARS));
+  return parts;
 }
-export function unpackText(value: any): string {
-  if (typeof value?.text === 'string') return value.text;
-  if (typeof value?.z !== 'string') throw new ComputerError('protocol', 'A message was not readable.');
-  return zlib.gunzipSync(Buffer.from(value.z, 'base64'), { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
+
+/** Puts parts back together. Holds only a few unfinished ones, and never more than the limit. */
+export class TextParts {
+  private readonly held = new Map<number, string[]>();
+  /** Every message but the last carries `more`. Null until the last one arrived. */
+  add(message: { seq: number; body: unknown; more?: boolean }): string | null {
+    if (typeof message.body !== 'string' || !Number.isSafeInteger(message.seq)) throw new ComputerError('protocol', 'A message was not readable.');
+    const parts = this.held.get(message.seq) || [];
+    parts.push(message.body);
+    if (parts.reduce((sum, part) => sum + part.length, 0) > MOST_CHARS || this.held.size > 16) throw new ComputerError('protocol', 'A message was too long.');
+    if (message.more) { this.held.set(message.seq, parts); return null; }
+    this.held.delete(message.seq);
+    return parts.join('');
+  }
+  clear(): void { this.held.clear(); }
+}
+export async function unpackText(body: string): Promise<string> {
+  if (body[0] === 't') return body.slice(1);
+  if (body[0] !== 'z') throw new ComputerError('protocol', 'A message was not readable.');
+  return (await gunzip(Buffer.from(body.slice(1), 'base64'), { maxOutputLength: MOST_CHARS })).toString('utf8');
 }
 
 /**

@@ -57,7 +57,7 @@ async function report(home: ComputerHome, job: Job, workspacePath: string): Prom
   const shown = (file: string): string => path.relative(workspacePath, file).replace(/\\/g, '/');
   const lines = [`Job ${job.id} on ${job.deviceName}: ${ending(job)}`, `Computer: ${describe(job.ranOn)}`];
   if (job.project) {
-    lines.push(`Project: ${job.project.label}, files fingerprint ${job.inputDigest.slice(0, 16)}${job.copy ? `. ${copied(job.copy)}` : ''}`, ...(job.copy ? waiting(job.copy) : []));
+    lines.push(`Project: ${job.project.label}, files fingerprint ${(job.ranDigest || job.inputDigest).slice(0, 16)}${job.ranDigest && job.ranDigest !== job.inputDigest ? ' (NOT the same as the project here: some files were changed there and were used as they are)' : ''}${job.copy ? `. ${copied(job.copy)}` : ''}`, ...(job.copy ? waiting(job.copy) : []));
   } else lines.push(job.fileCount ? `Input: ${plural(job.fileCount, 'saved file')} (${megabytes(job.totalBytes)})${job.source ? ` from ${job.source}` : ''}, files fingerprint ${job.inputDigest.slice(0, 16)}` : 'Input: no files');
   const left = job.omitted.filter((item) => item.reason !== 'deleted' && !(job.project && item.reason === 'not copied'));
   if (left.length) lines.push(`Not sent: ${some(left.map((item) => `${item.path} (${item.reason})`), 12)}`);

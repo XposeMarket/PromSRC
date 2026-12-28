@@ -240,7 +240,7 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   // chat, for up to 8 hours. cancel, end and disallow only take away. Rules choose a
   // place and allow nothing. Settings that lift a limit ask the owner.
   computer_ops: {
-    read: ['list', 'status', 'place', 'run', 'copy', 'bring', 'forget', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end'], write: ['remove', 'set_rule', 'remove_rule', 'settings'],
+    read: ['list', 'status', 'place', 'run', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end'], write: ['remove', 'copy', 'bring', 'forget', 'set_rule', 'remove_rule', 'settings'],
     readReason: 'Works with another computer. Joining it, running commands there and clearing a job each need the owner\'s own approval.',
   },
   webhook_manage: { read: ['get'] },

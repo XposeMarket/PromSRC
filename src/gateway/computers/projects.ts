@@ -6,27 +6,31 @@
  *   <projects>/<id>/state   what was last agreed with Home, hashes, received blocks
  *   <projects>/<id>/trash   files a copy replaced or removed, by date
  *
- * Every change names the content it expects to replace. If a file is not what
- * Home believed, nothing is written.
+ * Every change names the content it expects to replace. A copy is put together and
+ * checked beside the project, written down, and only then moved in. If the
+ * program or the computer stops halfway, the next use finishes it first.
  */
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { readJson, replaceFile, writeJson } from './json-file';
-import {
-  BLOCK_BYTES, HashCache, blockSize, blocksOf, indexDigest, readEntry, readFull, readIndex, safeTarget, toTrash, writeIndex,
-  type Entry, type Index,
-} from './project-index';
-import { ComputerError, sha256 } from './protocol';
-import { SKIP_DIRS, pathProblem, secretName, walk } from './snapshot';
+import { HashCache, blockSize, blocksOf, indexDigest, readEntry, readIndex, writeIndex, type Entry, type Index } from './project-index';
+import { ComputerError, blockTag, sha256 } from './protocol';
+import { BLOCK_BYTES, installNew, protectedPath, readFull, safeTarget, takeAside } from './safe-files';
+import { SKIP_DIRS, pathProblem, walk } from './snapshot';
 
 const TRASH_DAYS = 14;
 const SPARE_BYTES = 2 * 1024 ** 3;
 const LISTED = 500;
 
 type Info = { v: 1; id: string; name: string; createdAt: number; usedAt: number };
-type Write = Entry & { path: string; expect: string | null };
-type Transfer = { id: string; writes: Write[]; deletes: Array<{ path: string; expect: string }>; forget: string[]; adopt: Index; need: Map<string, { size: number; got: number; parts: Buffer[] }>; local: Map<string, { path: string; at: number; size: number }>; queue: Promise<void> };
+/** `from` is the old spelling of a file that only changed upper and lower case. */
+type Write = Entry & { path: string; expect: string | null; from?: string };
+type Changes = { writes: Write[]; deletes: Array<{ path: string; expect: string }>; forget: string[]; adopt: Array<Entry & { path: string }> };
+type Journal = Changes & { v: 1; trash: string };
+type Transfer = Omit<Changes, 'adopt'> & { id: string; adopt: Index;
+  /** By the tag its data carries, so data for one copy can never land in another. */
+  need: Map<string, { hash: string; size: number; got: number; parts: Buffer[] }>; local: Map<string, { path: string; at: number; size: number }>; queue: Promise<void> };
 type Project = { id: string; dir: string; files: string; info: Info; base: Index; cache: HashCache; transfer: Transfer | null };
 export type Stamp = Map<string, string>;
 export type ProjectChanges = { changed: Array<{ path: string; size: number; kind: 'added' | 'modified' }>; deleted: string[]; more: number };
@@ -41,7 +45,7 @@ export class ProjectStore {
   private readonly open = new Map<string, Project>();
   private readonly turns = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly dir: string, private readonly inUse: (id: string) => boolean = () => false) {}
+  constructor(private readonly dir: string, private readonly inUse: (id: string, by?: 'any') => boolean = () => false) {}
 
   /** One change at a time per project. */
   private turn<T>(id: string, work: () => Promise<T>): Promise<T> {
@@ -52,9 +56,9 @@ export class ProjectStore {
 
   private async load(id: unknown, create?: string): Promise<Project> {
     if (!isProjectId(id)) throw new ComputerError('bad_project', 'The project id is invalid.');
-    const ready = this.open.get(id);
-    if (ready) return ready;
     const dir = path.join(this.dir, id);
+    const ready = this.open.get(id);
+    if (ready) { await this.genuine(dir, ready.files); return ready; }
     let info = await readJson<Info>(path.join(dir, 'state', 'project.json'));
     if (!info) {
       if (create === undefined) throw new ComputerError('no_project', 'This project has not been copied to that computer yet.');
@@ -64,18 +68,40 @@ export class ProjectStore {
       await writeJson(path.join(dir, 'state', 'project.json'), info);
     }
     const files = await fs.promises.realpath(path.join(dir, 'files'));
-    if (files !== path.join(await fs.promises.realpath(dir), 'files')) throw new ComputerError('link', 'The project folder on that computer was replaced by a link.');
+    await this.genuine(dir, files);
     const base = readIndex((await readJson<unknown[]>(path.join(dir, 'state', 'base.json'))) || []);
     const project: Project = { id, dir, files, info, base, cache: new HashCache(path.join(dir, 'state', 'hashes.json')), transfer: null };
+    const unfinished = await readJson<Journal>(this.journal(project));
+    if (unfinished) await this.apply(project, unfinished);
     this.open.set(id, project);
     return project;
+  }
+
+  private journal(project: Project): string { return path.join(project.dir, 'state', 'commit.json'); }
+
+  /** Still the folders this program made, and not links to somewhere else. */
+  private async genuine(dir: string, files: string): Promise<void> {
+    for (const at of [dir, path.join(dir, 'files'), path.join(dir, 'state')]) {
+      if (!(await fs.promises.lstat(at).catch(() => null))?.isDirectory()) throw new ComputerError('link', 'The project folder on that computer was moved or replaced by a link.');
+    }
+    if (files !== path.join(await fs.promises.realpath(dir), 'files')) throw new ComputerError('link', 'The project folder on that computer was moved or replaced by a link.');
+  }
+
+  /** The project's files as they really are now, whatever was last agreed. */
+  private async revision(project: Project): Promise<string> {
+    const now: Index = new Map();
+    for (const [name, agreed] of project.base) {
+      const entry = await project.cache.entry(project.files, name);
+      now.set(name, entry ? { ...entry, exec: process.platform === 'win32' ? agreed.exec : entry.exec } : { size: 0, sha256: 'missing', exec: false });
+    }
+    return indexDigest(now);
   }
 
   /** The folder a job runs in. Waits for a copy that is being put in place, then checks the job was made for this copy. */
   enter(id: string, revision: string): Promise<string> {
     return this.turn(id, async () => {
       const project = await this.load(id);
-      if (indexDigest(project.base) !== revision) throw new ComputerError('stale', 'The project there changed after this job was made. Try again.');
+      if (await this.revision(project) !== revision) throw new ComputerError('stale', 'The project there changed after this job was made. Try again.');
       project.info.usedAt = Date.now();
       await writeJson(path.join(project.dir, 'state', 'project.json'), project.info);
       return project.files;
@@ -102,7 +128,7 @@ export class ProjectStore {
         if (entry) current.set(name, entry);
       }
       await project.cache.save({ has: (name) => current.has(name) || project.base.has(name) });
-      return { base: writeIndex(project.base), current: writeIndex(current), revision: indexDigest(project.base), freeBytes: await this.free() };
+      return { base: writeIndex(project.base), current: writeIndex(current), revision: await this.revision(project), freeBytes: await this.free() };
     });
   }
 
@@ -124,10 +150,12 @@ export class ProjectStore {
       if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job is running in this project, so its files are not changed now.');
       const planned = readIndex(params.writes);
       const expects = params.expects && typeof params.expects === 'object' ? params.expects : {};
-      const writes: Write[] = [...planned].map(([name, entry]) => ({ path: name, ...entry, expect: typeof expects[name] === 'string' ? expects[name] : null }));
+      const renames = params.renames && typeof params.renames === 'object' ? params.renames : {};
+      const writes: Write[] = [...planned].map(([name, entry]) => ({ path: name, ...entry, expect: typeof expects[name] === 'string' ? expects[name] : null, ...(typeof renames[name] === 'string' ? { from: names([renames[name]])[0] } : {}) }));
       const deletes = names((params.deletes || []).map((row: any) => row?.path)).map((name, i) => ({ path: name, expect: String(params.deletes[i].expect) }));
       const adopt = readIndex(params.adopt || []);
-      for (const item of [...writes, ...deletes]) await this.expectNow(project, item.path, item.expect);
+      for (const item of writes) await this.expectNow(project, item.from ?? item.path, item.expect);
+      for (const item of deletes) await this.expectNow(project, item.path, item.expect);
       for (const [name, entry] of adopt) await this.expectNow(project, name, entry.sha256);
 
       const total = writes.reduce((sum, item) => sum + item.size, 0);
@@ -138,22 +166,25 @@ export class ProjectStore {
         const entry = await project.cache.entry(project.files, name);
         if (entry) blocksOf(entry).forEach((hash, at) => local.set(hash, { path: name, at, size: blockSize(entry, at) }));
       }
+      const id = crypto.randomUUID();
       const need: Transfer['need'] = new Map();
+      const wanted = new Set<string>();
       let sending = 0;
       for (const item of writes) {
         for (const [at, hash] of blocksOf(item).entries()) {
-          if (local.has(hash) || need.has(hash)) continue;
+          if (local.has(hash) || wanted.has(hash)) continue;
           const size = blockSize(item, at);
           // Left from a copy that was cut off.
           const held = await fs.promises.stat(this.block(project, hash)).catch(() => null);
           if (held?.size === size) continue;
-          need.set(hash, { size, got: 0, parts: [] });
+          wanted.add(hash);
+          need.set(blockTag(id, hash), { hash, size, got: 0, parts: [] });
           sending += size;
         }
       }
-      project.transfer = { id: crypto.randomUUID(), writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve() };
+      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve() };
       await fs.promises.mkdir(path.join(project.dir, 'state', 'blocks'), { recursive: true });
-      return { transfer: project.transfer.id, need: [...need.keys()], sending, total };
+      return { transfer: id, need: [...wanted], sending, total };
     });
   }
 
@@ -161,10 +192,10 @@ export class ProjectStore {
 
   /** True when a transfer was waiting for this data. */
   receive(frame: Buffer): boolean {
-    const hash = frame.subarray(0, 32).toString('hex');
+    const tag = frame.subarray(0, 32).toString('hex');
     for (const project of this.open.values()) {
       const transfer = project.transfer;
-      const want = transfer?.need.get(hash);
+      const want = transfer?.need.get(tag);
       if (!transfer || !want) continue;
       const chunk = Buffer.from(frame.subarray(32));
       want.got += chunk.length;
@@ -172,7 +203,8 @@ export class ProjectStore {
       want.parts.push(chunk);
       if (want.got < want.size) return true;
       const data = Buffer.concat(want.parts);
-      transfer.need.delete(hash);
+      const { hash } = want;
+      transfer.need.delete(tag);
       if (sha256(data) !== hash) { project.transfer = null; throw new ComputerError('hash_mismatch', 'File data arrived altered.'); }
       const file = this.block(project, hash);
       transfer.queue = transfer.queue.then(async () => {
@@ -184,6 +216,9 @@ export class ProjectStore {
     }
     return false;
   }
+
+  /** The connection that carried them is gone. Blocks that arrived stay on disk for the next try. */
+  abandon(): void { for (const project of this.open.values()) project.transfer = null; }
 
   /** Writes received data to disk before more is accepted, so memory stays small. */
   async settle(): Promise<void> { await Promise.all([...this.open.values()].map((project) => project.transfer?.queue.catch(() => { /* reported by commit */ }))); }
@@ -202,27 +237,61 @@ export class ProjectStore {
       await fs.promises.rm(staged, { recursive: true, force: true });
       await fs.promises.mkdir(staged, { recursive: true });
       for (const [i, item] of transfer.writes.entries()) await this.assemble(project, transfer, item, path.join(staged, String(i)));
-      for (const item of [...transfer.writes, ...transfer.deletes]) await this.expectNow(project, item.path, item.expect);
-
-      const trash = path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-'));
-      for (const [i, item] of transfer.writes.entries()) {
-        const target = await safeTarget(project.files, item.path);
-        if (item.expect !== null) await toTrash(project.files, trash, item.path);
-        await fs.promises.mkdir(path.dirname(target), { recursive: true });
-        await replaceFile(path.join(staged, String(i)), target);
-        project.base.set(item.path, this.entryOf(item));
-      }
-      for (const item of transfer.deletes) { await toTrash(project.files, trash, item.path); project.base.delete(item.path); }
-      for (const name of transfer.forget) project.base.delete(name);
-      for (const [name, entry] of transfer.adopt) project.base.set(name, entry);
-      await project.cache.written(project.files, transfer.writes);
-      await project.cache.save({ has: (name) => project.base.has(name) });
-      await this.saveBase(project);
-      await fs.promises.rm(path.join(project.dir, 'state', 'blocks'), { recursive: true, force: true });
-      await fs.promises.rm(staged, { recursive: true, force: true });
+      for (const item of transfer.writes) await this.expectNow(project, item.from ?? item.path, item.expect);
+      for (const item of transfer.deletes) await this.expectNow(project, item.path, item.expect);
+      const journal: Journal = {
+        v: 1, trash: path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-')),
+        writes: transfer.writes, deletes: transfer.deletes, forget: transfer.forget, adopt: writeIndex(transfer.adopt),
+      };
+      await writeJson(this.journal(project), journal);
+      let left: string[];
+      // If this fails halfway, the project is read again from disk and finished before anything else uses it.
+      try { left = await this.apply(project, journal); } catch (error) { this.open.delete(project.id); throw error; }
       await this.pruneTrash(project);
-      return { revision: indexDigest(project.base), written: transfer.writes.length, deleted: transfer.deletes.length, files: project.base.size };
+      return { revision: await this.revision(project), written: transfer.writes.length, deleted: transfer.deletes.length, files: project.base.size, left };
     });
+  }
+
+  /**
+   * Moves a prepared copy in. Safe to repeat from any point. A file that changed
+   * since it was checked is left alone and named, never replaced.
+   */
+  private async apply(project: Project, journal: Journal): Promise<string[]> {
+    const staged = path.join(project.dir, 'state', 'staged');
+    const left: string[] = [];
+    const placed: Array<Entry & { path: string; mtimeMs: number }> = [];
+    const kept = (name: string): string => path.join(journal.trash, ...name.split('/'));
+    for (const [i, item] of journal.writes.entries()) {
+      const from = path.join(staged, String(i));
+      const ready = await fs.promises.lstat(from).catch(() => null);
+      const target = await safeTarget(project.files, item.path);
+      if (ready) {
+        const old = await safeTarget(project.files, item.from ?? item.path);
+        const was = item.expect === null ? null : await takeAside(old, kept(item.from ?? item.path));
+        if (was && was.sha256 !== item.expect) {
+          await installNew(was.kept, was.sha256 === item.sha256 ? target : old);
+          if (was.sha256 !== item.sha256) left.push(item.path);
+        } else if (await installNew(from, target)) placed.push({ ...item, mtimeMs: ready.mtimeMs });
+        else if ((await project.cache.entry(project.files, item.path))?.sha256 !== item.sha256) left.push(item.path);
+        await fs.promises.rm(from, { force: true });
+      }
+      if (item.from !== undefined) project.base.delete(item.from);
+      project.base.set(item.path, this.entryOf(item));
+    }
+    for (const item of journal.deletes) {
+      const target = await safeTarget(project.files, item.path);
+      const was = await takeAside(target, kept(item.path));
+      if (was && was.sha256 !== item.expect) { await installNew(was.kept, target); left.push(item.path); } else project.base.delete(item.path);
+    }
+    for (const name of journal.forget) project.base.delete(name);
+    for (const { path: name, ...entry } of journal.adopt) project.base.set(name, entry);
+    await project.cache.written(placed);
+    await project.cache.save({ has: (name) => project.base.has(name) });
+    await this.saveBase(project);
+    await fs.promises.rm(this.journal(project), { force: true });
+    await fs.promises.rm(path.join(project.dir, 'state', 'blocks'), { recursive: true, force: true });
+    await fs.promises.rm(staged, { recursive: true, force: true });
+    return left;
   }
 
   private entryOf({ size, sha256: hash, exec, blocks }: Entry): Entry { return { size, sha256: hash, exec, ...(blocks ? { blocks } : {}) }; }
@@ -265,7 +334,8 @@ export class ProjectStore {
       const found: Index = new Map();
       const left: Array<{ path: string; reason: string }> = [];
       const add = async (name: string): Promise<void> => {
-        if (secretName(path.posix.basename(name))) { left.push({ path: name, reason: 'may hold secrets' }); return; }
+        const blocked = protectedPath(name);
+        if (blocked) { left.push({ path: name, reason: blocked }); return; }
         const problem = pathProblem(name);
         if (problem) { left.push({ path: name, reason: problem }); return; }
         if (found.size >= 5_000) throw new ComputerError('too_many_files', 'That is more than 5000 files. Name a smaller folder.');
@@ -287,7 +357,7 @@ export class ProjectStore {
   /** Reads one block of a file, and refuses if it is no longer the content that was described. */
   async read(id: string, name: string, at: number, size: number, hash: string): Promise<Buffer> {
     const project = await this.load(id);
-    if (secretName(path.posix.basename(name)) || !Number.isSafeInteger(at) || at < 0 || !Number.isSafeInteger(size) || size < 0 || size > BLOCK_BYTES) throw new ComputerError('bad_manifest', 'That part of a file cannot be read.');
+    if (protectedPath(name) || !Number.isSafeInteger(at) || at < 0 || !Number.isSafeInteger(size) || size < 0 || size > BLOCK_BYTES) throw new ComputerError('bad_manifest', 'That part of a file cannot be read.');
     const handle = await fs.promises.open(await safeTarget(project.files, name), 'r');
     try {
       const data = await readFull(handle, Buffer.allocUnsafe(size), at * BLOCK_BYTES);
@@ -314,7 +384,7 @@ export class ProjectStore {
   forget(params: any): Promise<object> {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
-      if (this.inUse(project.id)) throw new ComputerError('busy', 'A job is running in this project.');
+      if (this.inUse(project.id, 'any')) throw new ComputerError('busy', 'A job is running in this project, so its folder was not deleted.');
       this.open.delete(project.id);
       await fs.promises.rm(project.dir, { recursive: true, force: true, maxRetries: 5 });
       return { removed: true };

@@ -1,0 +1,128 @@
+/**
+ * Putting files in place without ever losing one. A file is replaced in two
+ * steps that cannot be interrupted halfway: the old one is moved aside and its
+ * real content is checked, then the new one goes in only if nothing is there.
+ * Whatever another program writes in between wins and is kept.
+ */
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { ComputerError, sha256 } from './protocol';
+import { SKIP_DIRS, pathProblem, secretName } from './snapshot';
+
+export const BLOCK_BYTES = 4 * 1024 * 1024;
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const random = (): string => crypto.randomBytes(4).toString('hex');
+
+/** Reads until the buffer is full or the file ends. A single read may return less. */
+export async function readFull(handle: fs.promises.FileHandle, buffer: Buffer, position: number): Promise<Buffer> {
+  let got = 0;
+  while (got < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, got, buffer.length - got, position + got);
+    if (!bytesRead) break;
+    got += bytesRead;
+  }
+  return buffer.subarray(0, got);
+}
+
+export async function hashFile(file: string): Promise<{ size: number; sha256: string; blocks?: string[] }> {
+  const whole = crypto.createHash('sha256');
+  const blocks: string[] = [];
+  let size = 0;
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(BLOCK_BYTES);
+    for (;;) {
+      const data = await readFull(handle, buffer, size);
+      if (!data.length) break;
+      size += data.length;
+      whole.update(data);
+      blocks.push(sha256(data));
+      if (data.length < BLOCK_BYTES) break;
+    }
+  } finally { await handle.close(); }
+  return { size, sha256: whole.digest('hex'), ...(blocks.length > 1 ? { blocks } : {}) };
+}
+
+/** Folders and names that never travel, in either direction, wherever they are in the path. '' when it may. */
+export function protectedPath(name: string): string {
+  const parts = name.split('/');
+  if (parts.some((part) => SKIP_DIRS.has(part.toLowerCase()))) return 'not copied';
+  return parts.some((part) => secretName(part)) ? 'may hold secrets' : '';
+}
+
+/** Two names with the same key are one file on Windows and most Macs. */
+export const nameKey = (name: string): string => name.normalize('NFC').toLowerCase();
+
+/** Refuses a path that would pass through a link, or that would replace a folder. The root itself is checked too. */
+export async function safeTarget(root: string, name: string): Promise<string> {
+  const problem = pathProblem(name);
+  if (problem) throw new ComputerError('unsafe_path', `"${String(name).slice(0, 200)}" ${problem}.`);
+  const top = await fs.promises.lstat(root).catch(() => null);
+  if (!top?.isDirectory()) throw new ComputerError('link', 'The project folder was moved or replaced by a link, so nothing was done there.');
+  const parts = name.split('/');
+  let at = root;
+  for (const [i, part] of parts.entries()) {
+    at = path.join(at, part);
+    const stat = await fs.promises.lstat(at).catch((error) => { if (error?.code === 'ENOENT') return null; throw error; });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) throw new ComputerError('link', `"${parts.slice(0, i + 1).join('/')}" is a link, so nothing is read or written through it.`);
+    if (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) throw new ComputerError('name_collision', `"${parts.slice(0, i + 1).join('/')}" is not the kind of file expected there.`);
+  }
+  return path.join(root, ...parts);
+}
+
+/** Puts a finished file in place only if nothing is there. False when something is; `from` is then left alone. */
+export async function installNew(from: string, to: string): Promise<boolean> {
+  await fs.promises.mkdir(path.dirname(to), { recursive: true });
+  try {
+    await fs.promises.link(from, to);
+    await fs.promises.rm(from, { force: true });
+    return true;
+  } catch (error: any) {
+    if (error?.code === 'EEXIST') return false;
+    if (!['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL', 'UNKNOWN'].includes(error?.code)) throw error;
+  }
+  // This disk has no second names for a file, or it is another disk.
+  try { await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL); } catch (error: any) { if (error?.code === 'EEXIST') return false; throw error; }
+  await fs.promises.rm(from, { force: true });
+  return true;
+}
+
+/**
+ * Moves a file out of the way in one step and says what was really there. Null
+ * when nothing was. `kept` is where it is now; an older one there is not replaced.
+ */
+export async function takeAside(target: string, keep: string): Promise<{ sha256: string; kept: string } | null> {
+  const held = `${target}.prom-${random()}.old`;
+  for (let attempt = 0; ; attempt += 1) {
+    try { await fs.promises.rename(target, held); break; } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      // Windows refuses while another program has the file open.
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
+      if (attempt >= 20) throw new ComputerError('in_use', `"${path.basename(target)}" is open in another program, so it could not be replaced.`);
+      await pause(50 * Math.min(attempt + 1, 10));
+    }
+  }
+  await fs.promises.mkdir(path.dirname(keep), { recursive: true });
+  const free = await fs.promises.lstat(keep).then(() => `${keep}.${random()}`, () => keep);
+  await fs.promises.rename(held, free).catch(async (error) => {
+    if (error?.code !== 'EXDEV') throw error;
+    await fs.promises.copyFile(held, free);
+    await fs.promises.rm(held);
+  });
+  return { sha256: (await hashFile(free)).sha256, kept: free };
+}
+
+export type Placed = 'done' | 'left';
+/**
+ * Replaces `target` with the finished file `from`, but only while it still holds
+ * `expect` (null: nothing). Otherwise what is there stays, and `from` too.
+ */
+export async function replaceChecked(from: string, target: string, expect: string | null, keep: string, old = target): Promise<Placed> {
+  if (expect !== null) {
+    const was = await takeAside(old, keep);
+    if (was && was.sha256 !== expect) { await installNew(was.kept, old); return 'left'; }
+  }
+  return (await installNew(from, target)) ? 'done' : 'left';
+}

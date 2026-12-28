@@ -13,8 +13,8 @@ import WebSocket from 'ws';
 import { readHealth } from './health';
 import { readJson, writeJson } from './json-file';
 import {
-  BlobReceiver, CONNECT_PATH, ComputerError, FEATURES, HANDSHAKE_MS, LEASE_MS, LIMITS, MAX_FRAME_BYTES, PROTOCOL, RENEW_MS,
-  blobFrames, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
+  BlobReceiver, CONNECT_PATH, ComputerError, FEATURES, TextParts, HANDSHAKE_MS, LEASE_MS, LIMITS, MAX_FRAME_BYTES, PROTOCOL, RENEW_MS,
+  blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
@@ -38,10 +38,12 @@ export type ExecutorOptions = {
   log?: (line: string) => void;
   onEnd?: (reason: 'revoked' | 'denied' | 'refused' | 'updated') => void;
   onReady?: () => void;
-  /** Puts a newer version of this program in place. Without it, this computer does not offer to be updated. */
+  /** Puts Home's version of this program in place. Without it, this computer does not offer to be updated. */
   install?: (program: Buffer) => Promise<void>;
   /** Fingerprint of the running program. */
   program?: string;
+  /** Versions that were tried here and did not work. */
+  declined?: string[];
   /** Where project folders go. Beside the other files when not set. */
   projectsDir?: string;
   /** Tests shorten this. It can only be made stricter than the protocol's limit. */
@@ -94,6 +96,7 @@ export class Executor {
   private update: BlobReceiver | null = null;
   private updating = false;
   private unwritten = 0;
+  private readonly parts = new TextParts();
   /** One result at a time on the wire. */
   private sending: Promise<void> = Promise.resolve();
   private readonly timers = new Set<NodeJS.Timeout>();
@@ -106,7 +109,7 @@ export class Executor {
 
   constructor(private readonly options: ExecutorOptions) {
     this.leaseMs = Math.min(options.leaseMs ?? LEASE_MS, LEASE_MS);
-    this.projects = new ProjectStore(options.projectsDir || this.file('projects'), (id) => [...this.jobs.values()].some((job) => !job.spec.light && job.spec.project?.id === id));
+    this.projects = new ProjectStore(options.projectsDir || this.file('projects'), (id, by) => [...this.jobs.values()].some((job) => (by === 'any' || !job.spec.light) && job.spec.project?.id === id));
   }
 
   /** Commands and messages are shown in a terminal, so control characters are removed. */
@@ -131,7 +134,7 @@ export class Executor {
     this.descriptor = {
       name: this.identity.name, platform: process.platform, osVersion: await osVersion(), arch: process.arch, shell: jobShell().shell,
       cpus: os.cpus().length, memoryGb: Math.round(os.totalmem() / 1073741824), tools: await detectTools(), instanceId: this.instanceId,
-      gpu: await detectGpu(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program,
+      gpu: await detectGpu(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program, declined: this.options.declined,
     };
     await this.reconcileLedger();
     this.every(1_000, () => this.checkLease());
@@ -199,6 +202,8 @@ export class Executor {
       // Files only ever arrive on the connection that carried the job.
       for (const job of this.jobs.values()) if (job.phase === 'admitting' || job.phase === 'receiving') this.stopJob(job, 'refused', 'The connection dropped before the files arrived.');
       this.update = null;
+      this.parts.clear();
+      this.projects.abandon();
       if (this.ended) return;
       const wait = Math.min(1_000 * 2 ** this.retry, 15_000);
       this.retry += 1;
@@ -274,6 +279,7 @@ export class Executor {
       if (sent && message.epoch === this.epoch) { this.lease = sent; this.renewals.delete(message.seq); }
     } else if (message.t === 'job') void this.admit(message.spec, message.grant, message.sig).catch((error) => this.refuse(message?.spec?.jobId, error));
     else if (message.t === 'cancel') { const job = this.jobs.get(String(message.jobId)); if (job) this.stopJob(job, 'cancelled', 'Stopped from Home.'); }
+    else if (message.t === 'op_part') this.parts.add(message);
     else if (message.t === 'op') void this.op(message);
     else if (message.t === 'update') this.startUpdate(message);
     else if (message.t === 'receipt_ack' && typeof message.jobId === 'string') {
@@ -352,7 +358,8 @@ export class Executor {
     if (this.jobs.get(job.spec.jobId) !== job || job.phase !== 'receiving' || job.stop || !job.blobs.complete) return;
     job.phase = 'starting';
     void this.execute(job).catch(async (error) => {
-      job.stop ||= { state: 'refused', detail: error instanceof Error ? error.message : String(error) };
+      // Once a process was started, "it never ran" would not be true.
+      job.stop ||= { state: job.root ? 'interrupted' : 'refused', detail: error instanceof Error ? error.message : String(error) };
       await this.finish(job, null, null, !job.root || await stopTree(job.root));
     });
   }
@@ -412,7 +419,7 @@ export class Executor {
   /** If this process dies, its end of the pipe closes and the watchdog stops the job. */
   private startWatchdog(job: ActiveJob, root: Root): ChildProcess {
     const watchdog = spawn(this.options.watchdog.command, [...this.options.watchdog.args, String(root.pid), String(root.startedAt)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env: jobEnv() });
-    watchdog.on('error', () => this.stopJob(job, 'refused', 'Could not start the safety watchdog, so the job was stopped.'));
+    watchdog.on('error', () => this.stopJob(job, 'interrupted', 'Could not start the safety watchdog, so the job was stopped.'));
     watchdog.stdin?.on('error', () => { /* it already finished */ });
     watchdog.unref();
     return watchdog;
@@ -483,7 +490,7 @@ export class Executor {
   /** Same checks as a job: Home's key, this process, this connection, never twice. */
   private async op(message: any): Promise<void> {
     const grant = message.grant as OpGrant;
-    const { connectionId } = this;
+    const { connectionId, ws } = this;
     let ok = true;
     let text: string;
     try {
@@ -491,18 +498,21 @@ export class Executor {
       if (grant.deviceId !== this.deviceId || grant.instanceId !== this.instanceId || grant.epoch !== this.epoch || grant.connectionId !== connectionId || !(grant.seq > this.lastOp)) throw new ComputerError('stale', 'The request belongs to an earlier connection.');
       this.lastOp = grant.seq;
       if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection yet.');
-      const params = unpackText(message);
+      const params = await unpackText(this.parts.add({ ...message, more: false })!);
       if (sha256(params) !== grant.params) throw new ComputerError('altered', 'The request does not match its signature.');
-      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params)) ?? {});
+      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!) ?? {});
     } catch (error) {
       ok = false;
       text = JSON.stringify({ code: error instanceof ComputerError ? error.code : 'failed', message: (error instanceof Error ? error.message : String(error)).slice(0, 1_000) });
     }
+    const bodies = await packText(text).catch(() => { ok = false; text = JSON.stringify({ code: 'too_many_files', message: 'The list of files is too long to send.' }); return [`t${text}`]; });
     if (this.connectionId !== connectionId) return;
-    this.send({ t: 'op_result', seq: grant?.seq, ok, ...packText(text), sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
+    const last = bodies.pop()!;
+    for (const body of bodies) this.send({ t: 'op_part', seq: grant?.seq, body, more: true });
+    this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }
 
-  private async perform(kind: string, params: any): Promise<unknown> {
+  private async perform(kind: string, params: any, ws: WebSocket): Promise<unknown> {
     switch (kind) {
       case 'project.look': return this.projects.look(params);
       case 'project.prepare': return this.projects.prepare(params);
@@ -514,7 +524,7 @@ export class Executor {
       case 'project.read': {
         for (const item of Array.isArray(params.want) ? params.want : []) {
           const data = await this.projects.read(params.id, item.path, item.at, item.size, item.sha256);
-          if (!await this.sendBytes(data, item.sha256)) throw new ComputerError('offline', 'The connection dropped.');
+          if (!await this.sendBytes(data, blockTag(String(params.batch), item.sha256), ws)) throw new ComputerError('offline', 'The connection dropped.');
         }
         return {};
       }
@@ -522,21 +532,22 @@ export class Executor {
     }
   }
 
-  private async sendBytes(bytes: Buffer, hash: string): Promise<boolean> {
-    for (const frame of blobFrames(bytes, hash)) {
-      while ((this.ws?.bufferedAmount || 0) > 1024 * 1024) await new Promise((resolve) => setTimeout(resolve, 10));
-      if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) return false;
-      this.ws.send(frame);
+  /** Only ever on the connection that asked. */
+  private async sendBytes(bytes: Buffer, tag: string, ws = this.ws): Promise<boolean> {
+    for (const frame of blobFrames(bytes, tag)) {
+      while ((ws?.bufferedAmount || 0) > 1024 * 1024 && ws?.readyState === WebSocket.OPEN) await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!this.ready || ws !== this.ws || ws?.readyState !== WebSocket.OPEN) return false;
+      ws.send(frame);
     }
     return true;
   }
 
-  // ---- newer versions of this program --------------------------------------
+  // ---- Home's version of this program --------------------------------------
 
   private startUpdate(message: any): void {
     const { grant } = message;
     if (!this.options.install || this.jobs.size || this.updating || !verify(this.identity!.homeKey, 'update', grant, message.sig)
-      || grant.deviceId !== this.deviceId || grant.connectionId !== this.connectionId || !Number.isSafeInteger(grant.size) || grant.size < 1 || grant.size > 8 * 1024 * 1024) return;
+      || grant.deviceId !== this.deviceId || grant.connectionId !== this.connectionId || !Number.isSafeInteger(grant.size) || grant.size < 1 || grant.size > 8 * 1024 * 1024 || this.options.declined?.includes(grant.sha256)) return;
     this.update = new BlobReceiver([{ sha256: grant.sha256, size: grant.size }]);
     this.send({ t: 'update_ready', sha256: grant.sha256 });
   }
@@ -548,12 +559,12 @@ export class Executor {
     this.updating = true;
     try {
       await this.options.install!(program);
-      this.log('Home sent a newer version of this program. Restarting it.');
+      this.log('Home sent its version of this program. Restarting with it.');
       await this.close('This computer is updating.');
       this.options.onEnd?.('updated');
     } catch (error) {
       this.updating = false;
-      this.log(`The newer version was not used: ${error instanceof Error ? error.message : String(error)}`);
+      this.log(`The version Home sent was not used: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

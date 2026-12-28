@@ -3,15 +3,15 @@
  * only what differs has to travel. Hashes are kept between runs and trusted only
  * while a file's size and time are unchanged.
  */
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { writeJson } from './json-file';
 import { ComputerError, sha256 } from './protocol';
-import { SKIP_DIRS, listFiles, pathProblem, secretName, walk } from './snapshot';
+import { BLOCK_BYTES, hashFile, nameKey, protectedPath } from './safe-files';
+import { listFiles, pathProblem, walk } from './snapshot';
 
 /** Files are sent in blocks this big, each named by its own hash. */
-export const BLOCK_BYTES = 4 * 1024 * 1024;
+export { BLOCK_BYTES };
 export const PROJECT_LIMITS = { files: 30_000, fileBytes: 8 * 1024 ** 3, bytes: 60 * 1024 ** 3 } as const;
 
 /** `blocks` is present only when a file is bigger than one block. */
@@ -26,36 +26,6 @@ export const blockSize = (entry: Entry, at: number): number => Math.min(BLOCK_BY
 /** One fingerprint for a whole project: the same files give the same value on any computer. */
 export function indexDigest(index: Index): string {
   return sha256([...index].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, entry]) => `${name}\0${entry.sha256}\0${entry.exec ? 1 : 0}`).join('\n'));
-}
-
-export async function hashFile(file: string): Promise<{ size: number; sha256: string; blocks?: string[] }> {
-  const whole = crypto.createHash('sha256');
-  const blocks: string[] = [];
-  let size = 0;
-  const handle = await fs.promises.open(file, 'r');
-  try {
-    const buffer = Buffer.allocUnsafe(BLOCK_BYTES);
-    for (;;) {
-      const data = await readFull(handle, buffer, size);
-      if (!data.length) break;
-      size += data.length;
-      whole.update(data);
-      blocks.push(sha256(data));
-      if (data.length < BLOCK_BYTES) break;
-    }
-  } finally { await handle.close(); }
-  return { size, sha256: whole.digest('hex'), ...(blocks.length > 1 ? { blocks } : {}) };
-}
-
-/** Reads until the buffer is full or the file ends. A single read may return less. */
-export async function readFull(handle: fs.promises.FileHandle, buffer: Buffer, position: number): Promise<Buffer> {
-  let got = 0;
-  while (got < buffer.length) {
-    const { bytesRead } = await handle.read(buffer, got, buffer.length - got, position + got);
-    if (!bytesRead) break;
-    got += bytesRead;
-  }
-  return buffer.subarray(0, got);
 }
 
 export class HashCache {
@@ -89,14 +59,11 @@ export class HashCache {
     return { ...hashed, exec: mode };
   }
 
-  /** Files this program just wrote and checked itself, so they need not be read again. */
-  async written(root: string, entries: Array<Entry & { path: string }>): Promise<void> {
+  /** Files this program just put in place and checked itself. Their time is from before that, so a later edit is noticed. */
+  async written(entries: Array<Entry & { path: string; mtimeMs: number }>): Promise<void> {
     const files = await this.load();
     const hashedAt = Date.now();
-    for (const { path: name, size, sha256: hash, exec, blocks } of entries) {
-      const stat = await fs.promises.lstat(path.join(root, ...name.split('/'))).catch(() => null);
-      if (stat?.isFile() && stat.size === size) files[name] = { size, sha256: hash, exec, ...(blocks ? { blocks } : {}), mtimeMs: stat.mtimeMs, hashedAt };
-    }
+    for (const { path: name, size, sha256: hash, exec, blocks, mtimeMs } of entries) files[name] = { size, sha256: hash, exec, ...(blocks ? { blocks } : {}), mtimeMs, hashedAt };
   }
 
   /** `keep` drops everything else, so the cache does not grow forever. */
@@ -117,13 +84,25 @@ export type Left = Array<{ path: string; reason: string }>;
 const clean = (value: string): string => String(value || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 const under = (name: string, folders: string[]): boolean => folders.some((folder) => name === folder || name.startsWith(`${folder}/`));
 
+export type Root = { root: string; id: string };
+/** The real folder and its identity on the disk, so a folder swapped for another one later is noticed. */
+export async function pinRoot(input: string): Promise<Root> {
+  const root = await fs.promises.realpath(input).catch(() => { throw new ComputerError('no_folder', `Folder not found: ${input}`); });
+  const stat = await fs.promises.lstat(root, { bigint: true });
+  if (!stat.isDirectory()) throw new ComputerError('no_folder', `Not a folder: ${input}`);
+  return { root, id: `${stat.dev}:${stat.ino}` };
+}
+export async function sameRoot(pinned: Root): Promise<void> {
+  const now = await pinRoot(pinned.root);
+  if (now.root !== pinned.root || now.id !== pinned.id) throw new ComputerError('changed', 'The project folder was replaced by another one meanwhile. Nothing was done; try again.');
+}
+
 /**
  * The files of a Home project that belong on another computer: what git tracks
  * plus new files git would not ignore, or everything when there is no git.
  */
 export async function indexProject(rootInput: string, cache: HashCache, options: ProjectOptions = {}): Promise<{ root: string; index: Index; omitted: Left; bytes: number }> {
-  const root = await fs.promises.realpath(rootInput).catch(() => { throw new ComputerError('no_folder', `Folder not found: ${rootInput}`); });
-  if (!(await fs.promises.stat(root)).isDirectory()) throw new ComputerError('no_folder', `Not a folder: ${rootInput}`);
+  const root = (await pinRoot(rootInput)).root;
   const include = (options.include || []).map(clean).filter(Boolean);
   const exclude = (options.exclude || []).map(clean).filter(Boolean);
   for (const name of [...include, ...exclude]) if (name.split('/').includes('..') || path.isAbsolute(name)) throw new ComputerError('unsafe_path', `"${name}" is outside the project folder.`);
@@ -146,15 +125,15 @@ export async function indexProject(rootInput: string, cache: HashCache, options:
   for (const name of [...names].sort()) {
     if (under(name, exclude)) continue;
     const parts = name.split('/');
-    if (parts.slice(0, -1).some((part) => SKIP_DIRS.has(part.toLowerCase()))) continue;
-    if (secretName(parts[parts.length - 1])) { omitted.push({ path: name, reason: 'may hold secrets' }); continue; }
+    const blocked = protectedPath(name);
+    if (blocked) { if (blocked !== 'not copied') omitted.push({ path: name, reason: blocked }); continue; }
     const problem = pathProblem(name);
     if (problem) { omitted.push({ path: name, reason: problem }); continue; }
     const target = path.join(root, ...parts);
     const real = await fs.promises.realpath(target).catch(() => null);
     if (!real) continue; // deleted, but still listed by git
     if ((await fs.promises.lstat(target)).isSymbolicLink() || !real.startsWith(root + path.sep)) { omitted.push({ path: name, reason: 'link' }); continue; }
-    const key = name.normalize('NFC').toLowerCase();
+    const key = nameKey(name);
     if (seen.has(key)) throw new ComputerError('name_collision', `"${name}" and "${seen.get(key)}" are the same name on some computers.`);
     seen.set(key, name);
     const entry = await cache.entry(root, name, process.platform === 'win32' ? listing.gitExec?.get(name) === true : undefined);
@@ -171,8 +150,11 @@ export async function indexProject(rootInput: string, cache: HashCache, options:
 
 const isHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-/** Both sides treat a list from the other side as untrusted. */
-export function readIndex(raw: unknown): Index {
+/**
+ * Both sides treat a list from the other side as untrusted. Names that are one
+ * file on some computers are refused, unless the list only says what is on one.
+ */
+export function readIndex(raw: unknown, sameNames: 'refuse' | 'allow' = 'refuse'): Index {
   const index: Index = new Map();
   if (!Array.isArray(raw) || raw.length > PROJECT_LIMITS.files) throw new ComputerError('bad_manifest', 'The file list is invalid.');
   for (const row of raw) {
@@ -181,7 +163,20 @@ export function readIndex(raw: unknown): Index {
     if (problem) throw new ComputerError('unsafe_path', `"${String(name).slice(0, 200)}" ${problem}.`);
     index.set(name, readEntry(row, name));
   }
+  if (sameNames === 'refuse') noCollisions([...index.keys()]);
   return index;
+}
+
+export function noCollisions(names: string[]): void {
+  const seen = new Map<string, string>();
+  const folders = new Map<string, string>();
+  for (const name of names) {
+    const key = nameKey(name);
+    if (seen.has(key)) throw new ComputerError('name_collision', `"${name}" and "${seen.get(key)}" are the same name on some computers.`);
+    seen.set(key, name);
+    for (let at = key.lastIndexOf('/'); at > 0; at = key.lastIndexOf('/', at - 1)) folders.set(key.slice(0, at), name);
+  }
+  for (const [key, name] of seen) if (folders.has(key)) throw new ComputerError('name_collision', `"${name}" is both a file and a folder.`);
 }
 
 export function readEntry(row: any, name: string): Entry {
@@ -195,31 +190,3 @@ export function readEntry(row: any, name: string): Entry {
 }
 
 export const writeIndex = (index: Index): Array<Entry & { path: string }> => [...index].map(([name, entry]) => ({ path: name, ...entry }));
-
-/** Refuses a path that would pass through a link, or that would replace a folder. */
-export async function safeTarget(root: string, name: string): Promise<string> {
-  const problem = pathProblem(name);
-  if (problem) throw new ComputerError('unsafe_path', `"${String(name).slice(0, 200)}" ${problem}.`);
-  const parts = name.split('/');
-  let at = root;
-  for (const [i, part] of parts.entries()) {
-    at = path.join(at, part);
-    const stat = await fs.promises.lstat(at).catch((error) => { if (error?.code === 'ENOENT') return null; throw error; });
-    if (!stat) break;
-    if (stat.isSymbolicLink()) throw new ComputerError('link', `"${parts.slice(0, i + 1).join('/')}" is a link, so nothing is written through it.`);
-    if (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile()) throw new ComputerError('name_collision', `"${parts.slice(0, i + 1).join('/')}" is not the kind of file expected there.`);
-  }
-  return path.join(root, ...parts);
-}
-
-/** Moves a file aside instead of deleting it. */
-export async function toTrash(root: string, trash: string, name: string): Promise<void> {
-  const from = await safeTarget(root, name);
-  const to = path.join(trash, ...name.split('/'));
-  await fs.promises.mkdir(path.dirname(to), { recursive: true });
-  await fs.promises.rename(from, to).catch(async (error) => {
-    if (error?.code !== 'EXDEV') throw error;
-    await fs.promises.copyFile(from, to);
-    await fs.promises.rm(from);
-  });
-}
