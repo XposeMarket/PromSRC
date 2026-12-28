@@ -16948,6 +16948,10 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 .pm-gateway-card-actions .pm-btn { min-height: 32px; padding: 6px 9px; font-size: 11px; }
 .pm-gateway-card-actions .danger { color: var(--pm-red, #c94a42); }
 .pm-gateway-empty { padding: 12px 4px; color: var(--pm-muted); font-size: 12px; }
+.pm-computers section { margin-top: 20px; }
+.pm-computer .pm-gateway-card-actions { margin-top: 12px; }
+.pm-computer .pm-computer { margin-top: 12px; box-shadow: none; }
+.pm-computer.is-small h2 { font-size: 13px; }
 .pm-session-gateway { display: block; margin-top: 2px; color: var(--pm-orange); font-size: var(--t-fs-2xs); font-weight: 800; }
 
 .pm-chat-target-chip {

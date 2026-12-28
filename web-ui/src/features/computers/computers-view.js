@@ -1,0 +1,173 @@
+// Computers that do work for this Prometheus. One view for desktop Settings and
+// the phone's Gateway Connections page; each passes its own building blocks.
+import { sendApproval } from '../approvals/owner-approval.js';
+
+const TASKS = { build: 'Builds', test: 'Tests', play: 'Running games and apps', media: 'Recording and video', apple: 'Apple tests', other: 'Other work' };
+const STATES = {
+  awaiting_approval: 'Waiting for your approval', waiting: 'Waiting for its turn', copying: 'Copying files', sending: 'Starting', running: 'Running', returning: 'Bringing files back',
+  stopping: 'Stopping', disconnected: 'Connection lost', unknown: 'Ending not known',
+};
+const RESULTS = { succeeded: 'Done', failed: 'Failed', cancelled: 'Stopped', interrupted: 'Interrupted', timed_out: 'Reached its time limit', refused: 'Did not run', 'not run': 'Did not run', unknown: 'Ending not known' };
+
+export const escapeText = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+export function ago(at, now = Date.now()) {
+  if (!at) return 'never';
+  const minutes = Math.max(0, Math.round((now - at) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
+  return `${Math.round(minutes / 1440)} days ago`;
+}
+
+function computerStatus(computer) {
+  if (computer.blockedBy) return { text: 'Needs a check', tone: 'warn' };
+  if (computer.paused) return { text: 'Paused', tone: 'off' };
+  if (!computer.online) return { text: 'Offline', tone: 'off' };
+  return computer.running.length ? { text: 'Working', tone: 'on' } : { text: 'Ready', tone: 'on' };
+}
+
+function condition(computer) {
+  if (!computer.online) return `Last seen ${ago(computer.lastSeenAt)}`;
+  const health = computer.health;
+  if (!health) return 'Online';
+  return [
+    `${health.freeMemoryGb} GB memory free`, `${health.freeDiskGb} GB disk free`,
+    health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? '' : ', not plugged in'}` : '', health.locked ? 'screen locked' : '',
+  ].filter(Boolean).join(' · ');
+}
+
+const ruleText = (rule) => [rule.task ? TASKS[rule.task] || rule.task : 'All work', rule.project ? `in ${rule.project}` : ''].filter(Boolean).join(' ');
+
+/** `kit` has section, row, button, note and code. `extra` is what only one surface shows. */
+export function renderComputers(state, kit, extra = {}) {
+  const { data, error, invite } = state;
+  if (!data) return kit.section('Computers', error ? kit.note(error) + kit.button('Try again', 'refresh') : kit.note('Loading…'));
+  const parts = [];
+  if (data.self?.joined) {
+    parts.push(kit.section('This computer', kit.row({
+      name: `Works for ${data.self.home.replace(/^https?:\/\//, '')}`, status: data.self.running ? { text: 'Connected', tone: 'on' } : { text: 'Not connected', tone: 'off' },
+      lines: [data.self.background ? 'Runs without a window and starts when you sign in.' : 'Runs only while its window is open.'],
+      buttons: [kit.button('Stop working for it', 'leave', {}, 'danger')],
+    })));
+  }
+  if (!data.enabled) {
+    parts.push(kit.section('Computers', kit.row({
+      name: 'Let other computers do work', lines: [data.endpoint ? 'Prom can run builds, tests and projects on your other computers. You approve each one.' : 'Other computers cannot reach this one yet. Turn on "Pair from anywhere" first.'],
+      buttons: data.endpoint ? [kit.button('Turn on', 'enable', {}, 'primary')] : [],
+    })));
+    return parts.join('') + (extra.after || '');
+  }
+
+  const rows = data.computers.map((computer) => {
+    const { system } = computer;
+    return kit.row({
+      name: computer.name, status: computerStatus(computer),
+      lines: [
+        [system.os, system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · '),
+        condition(computer),
+        computer.testsOnly ? 'Used for tests only' : '',
+        computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
+        computer.blockedBy ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
+      ],
+      children: computer.running.map((job) => kit.row({
+        small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
+      })),
+      buttons: [
+        kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
+        kit.button(computer.testsOnly ? 'Use for all work' : 'Tests only', 'tests', { id: computer.id, value: String(!computer.testsOnly) }),
+        kit.button('Remove', 'remove', { id: computer.id, name: computer.name }, 'danger'),
+      ],
+    });
+  });
+  const adding = invite ? kit.note('Run one line on the computer you want to add. It works once, for 15 minutes. Approve only if both screens show the same code.')
+    + kit.code('Windows, in PowerShell', invite.windows) + kit.code('Mac or Linux, in Terminal', invite.posix) : '';
+  parts.push(kit.section('Computers', (rows.join('') || kit.note('No other computer has been added yet.')) + adding + (extra.canAdd || ''), kit.button(invite ? 'Close' : 'Add a computer', invite ? 'close-invite' : 'invite')));
+
+  if (data.computers.length || data.rules.length) {
+    parts.push(kit.section('Where work goes', data.rules.map((rule) => kit.row({
+      name: ruleText(rule), lines: [`Runs on ${rule.computer === 'this computer (Home)' ? 'this computer' : rule.computer}`], buttons: [kit.button('Remove', 'remove-rule', { project: rule.project || '', task: rule.task || '' })],
+    })).join('') || kit.note('Everything runs on this computer unless you name another one. Tell Prom, for example, "run my games on the laptop".')));
+  }
+  if (data.workflows.length) {
+    parts.push(kit.section('Runs without asking', data.workflows.map((item) => kit.row({
+      name: item.who, lines: [
+        `${item.project} on ${item.computer}`, item.commands.length ? item.commands.join('; ') : 'Any command in that project', `Up to ${item.maxMinutes} min each time · used ${item.uses} time${item.uses === 1 ? '' : 's'}${item.lastUsedAt ? `, last ${ago(item.lastUsedAt)}` : ''}`,
+      ], buttons: [kit.button('Remove', 'remove-workflow', { id: item.id }, 'danger')],
+    })).join('')));
+  }
+  const past = data.jobs.filter((job) => job.state === 'finished' || job.state === 'unknown');
+  if (past.length) {
+    parts.push(kit.section('Recent', past.slice(0, extra.recent || 8).map((job) => kit.row({
+      small: true, name: job.title, status: { text: RESULTS[job.state === 'unknown' ? 'unknown' : job.result] || job.result, tone: job.result === 'succeeded' ? 'on' : job.state === 'unknown' || job.result === 'failed' ? 'warn' : 'off' },
+      lines: [[job.computer, job.project, job.by, ago(job.at)].filter(Boolean).join(' · '), job.result === 'not run' ? job.reason : ''],
+    })).join('')));
+  }
+  parts.push(kit.section('', kit.row({ name: 'Stop using other computers', lines: ['Ends all work there now. Added computers stay in the list for when you turn this on again.'], buttons: [kit.button('Turn off', 'disable', {}, 'danger')] })));
+  return parts.join('');
+}
+
+/**
+ * Keeps a page current and handles its buttons. `request(path, options)` talks to
+ * this gateway. Returns { refresh, stop }.
+ */
+export function mountComputers(root, { kit, request, toast, confirm = (text) => window.confirm(text), extra = () => ({}), visible = () => root.isConnected, sessionId = '' }) {
+  const state = { data: null, error: '', invite: null };
+  let shown = '';
+  let stopped = false;
+  let busy = false;
+  const draw = () => {
+    const html = renderComputers(state, kit, extra(state));
+    // Redrawing an unchanged page would drop keyboard focus and text selection.
+    if (html !== shown) { shown = html; root.innerHTML = html; }
+  };
+  const refresh = async () => {
+    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = error?.message || 'Could not read your computers.'; }
+    if (!stopped) draw();
+  };
+  const post = async (path, body = {}) => {
+    const answer = await request(path, { method: 'POST', body: JSON.stringify({ ...body, sessionId }) });
+    if (!answer?.approvalId) return;
+    try { await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`); } catch (error) {
+      if (error?.code !== 'OWNER_APPROVAL_REQUIRED') throw error;
+      toast('Waiting for your approval in the desktop app or on a phone that may give owner approvals.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  };
+  const actions = {
+    refresh,
+    enable: () => post('/api/computers/enabled', { enabled: true }),
+    disable: () => confirm('Stop using other computers? Work running there ends now.') && post('/api/computers/enabled', { enabled: false }),
+    invite: async () => { state.invite = await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) }); },
+    'close-invite': () => { state.invite = null; },
+    pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
+    tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
+    remove: ({ id, name }) => confirm(`Remove ${name}? Work running there ends now. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
+    stop: ({ id }) => post(`/api/computers/jobs/${encodeURIComponent(id)}/stop`),
+    'remove-rule': ({ project, task }) => post('/api/computers/rules', { project: project || undefined, task: task || undefined, remove: true }),
+    'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),
+    leave: () => confirm('Stop working for that Prometheus? Work running here for it ends now.') && post('/api/computers/self/leave'),
+    copy: async ({ text }) => { await navigator.clipboard.writeText(text); toast('Copied.'); },
+  };
+  const onClick = async (event) => {
+    const button = event.target.closest?.('[data-computers-action]');
+    if (!button || !root.contains(button) || busy) return;
+    const { computersAction, ...details } = button.dataset;
+    const action = extra(state).actions?.[computersAction] || actions[computersAction];
+    if (!action) return;
+    busy = true;
+    button.disabled = true;
+    try { await action(details); } catch (error) { toast(error?.message || 'It did not work.', true); } finally { busy = false; button.disabled = false; await refresh(); }
+  };
+  root.addEventListener('click', onClick);
+  const timer = setInterval(() => { if (!busy && visible() && !document.hidden) void refresh(); }, 5000);
+  draw();
+  void refresh();
+  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); } };
+}
+
+/** A button. Its details travel as data attributes, always escaped. */
+export function buttonHtml(className, label, action, details = {}) {
+  const data = Object.entries(details).map(([key, value]) => ` data-${key}="${escapeText(value)}"`).join('');
+  return `<button type="button" class="${className}" data-computers-action="${action}"${data}>${escapeText(label)}</button>`;
+}

@@ -2,7 +2,7 @@
  * Program the other computer runs. Bundled to one file by
  * scripts/build-computer-executor.mjs.
  *
- *   join --home <address> --key <home key> --code <join code> [--name <name>]
+ *   join --home <address> --key <home key> --code <join code> [--name <name>] [--prepared]
  *   run | stop | status | leave
  *   background on | off
  *   projects-folder [<folder>]
@@ -20,7 +20,7 @@ import path from 'path';
 import { backgroundOn, startHidden, turnOff, turnOn } from './autostart';
 import { Executor, forgetHome } from './executor';
 import { readJson, replaceFile, writeJson } from './json-file';
-import { sha256 } from './protocol';
+import { sha256, type KeyPair } from './protocol';
 import { startOf, stopTree } from './processes';
 
 const dir = path.resolve(process.env.PROMETHEUS_COMPUTER_DIR || path.join(os.homedir(), '.prometheus-computer'));
@@ -175,14 +175,18 @@ async function work(join: boolean): Promise<void> {
     onEnd: (reason) => {
       if (reason === 'updated') { process.exit(UPDATED); }
       console.log(reason === 'revoked' ? 'This computer is no longer connected to that Home.' : 'Not joined.');
-      if (reason === 'revoked') void turnOff().catch(() => { /* nothing to remove */ });
+      if (reason === 'revoked' && process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART !== '1') void turnOff().catch(() => { /* nothing to remove */ });
       setTimeout(() => process.exit(reason === 'revoked' ? FINISHED : GAVE_UP), 1_000);
     },
   });
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(name, stop);
   // Without its supervisor nothing would restart it, so it ends in an orderly way.
   if (process.send) process.on('disconnect', stop);
-  await executor.start(join ? { endpoint: flag('home'), homeKey: flag('key'), joinId: flag('code'), name: flag('name') } : undefined);
+  // Made before Home was told about this computer, so Home already knows which key to expect. Used once.
+  const prepared = path.join(dir, 'prepared.json');
+  const keys = join && process.argv.includes('--prepared') ? (await readJson<{ keys: KeyPair }>(prepared))?.keys : undefined;
+  await executor.start(join ? { endpoint: flag('home'), homeKey: flag('key'), joinId: flag('code'), name: flag('name'), keys } : undefined);
+  await fs.promises.rm(prepared, { force: true });
 }
 
 async function main(): Promise<void> {
@@ -224,7 +228,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'leave') {
-    await turnOff().catch(() => { /* it was not set */ });
+    if (process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART !== '1') await turnOff().catch(() => { /* it was not set */ });
     await tellRunning('stop');
     for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
     const executor = new Executor({ dir, watchdog: { command: process.execPath, args: [...process.execArgv, script, '__watchdog'] } });

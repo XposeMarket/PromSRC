@@ -119,12 +119,12 @@ export class Executor {
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
 
-  async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string }): Promise<void> {
+  async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string; keys?: KeyPair }): Promise<void> {
     const saved = await readJson<Identity>(this.file('identity.json'));
     if (join) {
       if (saved?.enrolled) throw new ComputerError('already_joined', `This computer already belongs to ${saved.endpoint}. Run "leave" first.`);
       this.identity = {
-        v: 1, keys: generateKeys(), endpoint: normalizeEndpoint(join.endpoint), homeKey: join.homeKey, enrolled: false,
+        v: 1, keys: join.keys || generateKeys(), endpoint: normalizeEndpoint(join.endpoint), homeKey: join.homeKey, enrolled: false,
         name: String(join.name || os.hostname().replace(/\.local$/i, '')).slice(0, 60),
       };
     } else {
@@ -663,5 +663,5 @@ export class Executor {
 
 /** Removes only what this program created. */
 export async function forgetHome(dir: string): Promise<void> {
-  for (const name of ['identity.json', 'jobs', 'ledger']) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 });
+  for (const name of ['identity.json', 'prepared.json', 'jobs', 'ledger']) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 });
 }

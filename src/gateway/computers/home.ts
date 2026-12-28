@@ -57,7 +57,9 @@ export type Job = {
 /** A folder on this computer that is kept in step with one on another computer. */
 export type ProjectRef = { root: string; label: string; include?: string[]; exclude?: string[] };
 type SavedProject = { root: string; label: string; include?: string[]; exclude?: string[] };
-type Join = { id: string; chatId: string; name: string; endpoint: string; expiresAt: number; claimedBy?: string };
+type Join = { id: string; chatId: string; name: string; endpoint: string; expiresAt: number; claimedBy?: string;
+  /** The one key this code is for, already approved by the owner's phone that read it from that computer. */
+  deviceKey?: string };
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offered?: boolean; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
@@ -244,6 +246,7 @@ export class ComputerHome {
     return id === undefined ? [...this.joins.values()].some((join) => join.expiresAt > now) : (this.joins.get(id)?.expiresAt || 0) > now;
   }
   get homeKey(): string { return this.options.keys.publicKey; }
+  get name(): string { return this.options.name; }
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
 
   /** Exact id or unique name. Never falls back to another computer. */
@@ -382,13 +385,13 @@ export class ComputerHome {
    * A join code only lets a computer ask. It is not a credential: the owner still
    * approves that computer's own key by comparing the check code on both screens.
    */
-  createJoin(input: { chatId: string; name?: string; endpoint: string }): Join {
+  createJoin(input: { chatId: string; name?: string; endpoint: string; deviceKey?: string }): Join {
     const now = Date.now();
     for (const [id, join] of this.joins) if (join.expiresAt <= now) this.joins.delete(id);
     if (this.joins.size >= 5) throw new ComputerError('too_many', 'There are already 5 open join codes. Wait for one to expire.');
     const alphabet = 'ACDEFGHJKMNPQRTUVWXY3479';
     const id = Array.from({ length: 12 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
-    const join: Join = { id, chatId: input.chatId, name: clip(input.name, 60), endpoint: input.endpoint, expiresAt: now + JOIN_TTL_MS };
+    const join: Join = { id, chatId: input.chatId, name: clip(input.name, 60), endpoint: input.endpoint, expiresAt: now + JOIN_TTL_MS, deviceKey: input.deviceKey };
     this.joins.set(id, join);
     return join;
   }
@@ -465,7 +468,7 @@ export class ComputerHome {
 
   private async approveJoin(id: string, transcript: Transcript, descriptor: Descriptor, reply: (message: object) => void, gone: AbortSignal): Promise<Device | null> {
     const join = this.joins.get(transcript.joinId);
-    if (!join || join.expiresAt <= Date.now() || join.endpoint !== transcript.endpoint || (join.claimedBy && join.claimedBy !== id)) return null;
+    if (!join || join.expiresAt <= Date.now() || join.endpoint !== transcript.endpoint || (join.claimedBy && join.claimedBy !== id) || (join.deviceKey && join.deviceKey !== transcript.deviceKey)) return null;
     join.claimedBy = id;
     const taken = new Set([...this.devices.values()].filter((device) => !device.removedAt).map((device) => device.name.toLowerCase()));
     const base = join.name || descriptor.name;
@@ -475,7 +478,8 @@ export class ComputerHome {
     reply({ t: 'waiting' });
     // The card closes when the code expires, so a late yes cannot use it.
     const expired = AbortSignal.timeout(Math.max(1, join.expiresAt - Date.now()));
-    const approved = await this.options.requestApproval({
+    // The handshake proved it holds this key, and the owner gave Home this key for it.
+    const approved = join.deviceKey === transcript.deviceKey || await this.options.requestApproval({
       type: 'join', chatId: join.chatId, title: `Let ${name} run jobs?`,
       summary: `Approve only if ${name} shows the same check code: ${code}`,
       detail: code,
