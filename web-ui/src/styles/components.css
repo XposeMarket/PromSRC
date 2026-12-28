@@ -3425,6 +3425,13 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
      against the gold send control across every desktop skin. */
   filter: brightness(0) invert(1);
 }
+/* The wave moves while the button is pointed at. An animated image in an empty
+   composer redraws the whole window for as long as the app is open. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-read-motion="reduce"]) .chat-input-area .send-btn.voice-mode-btn:is(:hover, :focus-visible) .send-voice-icon {
+    content: url('/assets/icons8-sound-wave-50.apng.png');
+  }
+}
 .chat-slash-command-popover {
   position: absolute;
   left: 0;

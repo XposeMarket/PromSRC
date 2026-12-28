@@ -588,6 +588,14 @@
     syncMotion();
     return {raw,values};
   }
+  // Status fades (refined-markdown.css) all change on one beat, so a turn redraws the
+  // window once per step and not once per indicator.
+  document.addEventListener?.('animationstart', event => {
+    if (!event.animationName?.startsWith('prom-status-')) return;
+    for (const animation of event.target.getAnimations?.({subtree:true}) || []) {
+      if (animation.animationName === event.animationName) animation.startTime = 0;
+    }
+  });
   const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   if (media?.addEventListener) media.addEventListener('change',syncMotion);
   else media?.addListener?.(syncMotion);

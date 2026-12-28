@@ -11,6 +11,8 @@ const link = (file) => `<link rel="stylesheet" href="${origin}/src/styles/${file
 const label = '<strong class="t-think"><span class="t-think-text" data-text="Running command">Running command</span></strong>';
 const icons = ['running', 'preparing', 'succeeded'].map((s) => `<i id="icon-${s}" class="tool-activity-status-icon" data-status="${s}"></i>`).join('');
 
+const voiceIcon = fs.readFileSync(path.join(root, 'index.html'), 'utf8').match(/<img id="voice-mode-icon"[^>]*>/)[0].replace('voice-mode-icon', 'wave');
+assert.ok(fs.existsSync(path.resolve(`.${voiceIcon.match(/src="([^"]+)"/)[1]}`)), 'the still voice icon exists');
 const desktop = `<div id="sidebar" class="sidebar"><div class="chat-session-item job-item is-working"><span class="session-working-sheen"><i id="sheen"></i></span>Chat</div><span id="attn" class="attn-spinner"></span></div>
 <div class="prom-multi-chat-tab is-running"><span id="tab" class="prom-multi-chat-tab-status"></span></div>
 <div id="chat-view"><div id="chat-messages" class="is-streaming">
@@ -21,7 +23,7 @@ const desktop = `<div id="sidebar" class="sidebar"><div class="chat-session-item
     <details class="live-turn-tool-group"><summary id="done" class="live-turn-tool-summary">${label}</summary></details>
     <div id="compacting" class="live-turn-compaction" data-status="compacting"><strong>Compacting</strong></div>
   </div></div>
-</div></div>`;
+</div><div class="chat-input-area"><button id="voice" class="send-btn voice-mode-btn">${voiceIcon.replace(' hidden', '')}</button></div></div>`;
 const phone = `<div class="pm-drawer"><div class="pm-session-row is-working"><span id="row" class="pm-session-working-spinner"></span></div></div>
 <div class="pm-thinking-dots"><span id="dot"></span><span id="dot2"></span></div>
 <details class="pm-trace-tool-group" data-pm-trace-live-current="1" open><summary id="label" class="pm-trace-tool-summary"><i id="tool" class="pm-trace-tool-icon is-live"></i>${label}</summary><div class="pm-trace-tool-body">${icons}</div></details>
@@ -96,13 +98,47 @@ try {
       assert.equal(glow[1], 'none', surface.name);
       assert.notEqual(glow[2], 'rgba(0, 0, 0, 0)', `${surface.name}: the brighter copy of the label is visible`);
     }
+
+    // Each change redraws the whole window. Indicators that appear at different moments
+    // still have to change together: four beats of .6 s, one more for a cut-off window.
+    await page.addScriptTag({ path: path.join(root, 'src/theme-registry.js') });
+    await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
+    const changes = await page.evaluate(async (ids) => {
+      const owners = ids.map((id) => { const [sel, pseudo] = id.split('::'); const el = document.querySelector(sel); return [pseudo ? el.querySelector('.t-think-text, strong') : el, pseudo ? '::before' : null]; });
+      for (const [el] of owners) el.style.display = 'none';
+      for (const [el] of owners) { await new Promise((done) => setTimeout(done, 70)); el.style.display = ''; }
+      await new Promise((done) => setTimeout(done, 1500));
+      const read = () => owners.map(([el, pseudo]) => getComputedStyle(el, pseudo).opacity).join();
+      const started = performance.now();
+      let last = read(), count = 0;
+      while (performance.now() - started < 2400) {
+        await new Promise((done) => requestAnimationFrame(done));
+        const now = read();
+        if (now !== last) { count += 1; last = now; }
+      }
+      return count;
+    }, expected);
+    assert.ok(changes >= 3 && changes <= 5, `${surface.name}: indicators must change together, saw ${changes} redraws in 2.4 s`);
+
     if (!isPhone) {
+      // The voice button is there whenever the composer is empty.
+      const wave = page.locator('#wave');
+      const moves = () => wave.evaluate((el) => /apng/.test(getComputedStyle(el).content) || /apng/.test(el.src));
+      assert.equal(await moves(), false, `${surface.name}: the voice icon rests while nobody uses it`);
+      await page.locator('#voice').hover();
+      assert.equal(await moves(), false, `${surface.name}: the voice icon rests with reduced motion`);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-read-motion'));
+      assert.equal(await moves(), true, `${surface.name}: the voice icon moves under the pointer`);
+      await page.mouse.move(0, 0);
+      assert.equal(await moves(), false, `${surface.name}: the voice icon rests again`);
+      await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
       await page.evaluate(() => document.body.classList.add('chat-document-hidden'));
       assert.deepEqual(await running(page), {}, `${surface.name}: a hidden window runs nothing`);
     }
     await page.close();
   }
-  console.log('PASS working indicators: desktop bundle, desktop source and phone stay alive; reduced motion fades instead of moving; finished and hidden stay still');
+  console.log('PASS working indicators: desktop bundle, desktop source and phone stay alive; reduced motion fades on one beat instead of moving; finished, hidden and resting icons stay still');
 } finally {
   await browser.close();
 }

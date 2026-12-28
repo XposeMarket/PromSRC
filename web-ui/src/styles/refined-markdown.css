@@ -275,8 +275,9 @@ html[data-read-motion="reduce"] body *:not(:where(.creative-stage *,[data-motion
 }
 /* Reduced motion means nothing moves, not that work looks stalled. Indicators that
    say "still running" fade in place instead of spinning, bouncing or sweeping.
-   Opacity only, so it stays off the main thread, and stepped to about 7 changes a
-   second, so a long turn does not redraw the window at full frame rate.
+   Every change redraws the window, so the fade is opacity only and moves on a slow
+   beat of .6 s. theme-registry.js puts all of them on the same beat; keep the
+   duration and the delays whole multiples of it.
    The pin never matches; it lifts these above the blanket pauses on chat rows. */
 @keyframes prom-status-fade { 0%, 100% { opacity:.3; } 50% { opacity:1; } }
 @keyframes prom-status-glow { 50% { opacity:1; } }
@@ -296,10 +297,10 @@ html[data-read-motion="reduce"] body:not(.chat-document-hidden) :is(
   .live-turn-compaction[data-status="compacting"] strong,
   .pm-trace-compaction[data-status="compacting"] strong
 ):not(.chat-paint-paused *)::before {
-  animation:prom-status-fade 2.4s steps(8) infinite!important;
+  animation:prom-status-fade 2.4s steps(2) infinite!important;
 }
-html[data-read-motion="reduce"] body :is(#prom-status-pin#prom-status-pin, .thinking-dot, .pm-thinking-dots > span):nth-child(2) { animation-delay:.3s!important; }
-html[data-read-motion="reduce"] body :is(#prom-status-pin#prom-status-pin, .thinking-dot, .pm-thinking-dots > span):nth-child(3) { animation-delay:.6s!important; }
+html[data-read-motion="reduce"] body :is(#prom-status-pin#prom-status-pin, .thinking-dot, .pm-thinking-dots > span):nth-child(2) { animation-delay:.6s!important; }
+html[data-read-motion="reduce"] body :is(#prom-status-pin#prom-status-pin, .thinking-dot, .pm-thinking-dots > span):nth-child(3) { animation-delay:1.2s!important; }
 /* The label's sweep becomes a plain copy of the text that brightens and dims. */
 html[data-read-motion="reduce"] body :is(#prom-status-pin#prom-status-pin, [data-live-trace-current="1"], [data-pm-trace-live-current="1"]) .t-think-text::before {
   display:block!important;overflow:hidden;text-overflow:ellipsis;background:none;
