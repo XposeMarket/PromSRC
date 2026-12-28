@@ -1433,9 +1433,13 @@ export async function executeWebSearch(args: {
   if (!useMultiEngine) {
     const attempted = diagnostics.attempted.find(a => a.status === 'failed') || diagnostics.attempted[0];
     const selectedProvider = attempted?.provider || providerOverride || cfg.preferred;
+    // Name the fallbacks that failed too, or the caller retries engines that were already tried.
+    const alsoFailed = diagnostics.attempted
+      .filter(a => a.status === 'failed' && a !== attempted)
+      .map(a => `${a.provider} (${a.reason || 'failed'})`);
     return {
       success: false,
-      error: `${selectedProvider} search failed${attempted?.reason ? ` (${attempted.reason})` : ''}.`,
+      error: `${selectedProvider} search failed${attempted?.reason ? ` (${attempted.reason})` : ''}.${alsoFailed.length ? ` Fallbacks also failed: ${alsoFailed.join(', ')}.` : ''}`,
       data: { query: args.query, provider: selectedProvider, search_diagnostics: diagnostics },
     };
   }

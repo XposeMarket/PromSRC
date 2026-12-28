@@ -23,6 +23,12 @@ async function main() {
     const failed = await executeWebSearch({ query: 'blue ceramic travel mug' });
     assert.match(failed.error!, /brave search failed \(Brave HTTP 429\)/);
     assert.equal(failed.data.provider, 'brave');
+    assert.doesNotMatch(failed.error!, /Fallbacks/, 'engines without a key were never tried');
+    search.tinyfish_api_key = 'fixture';
+    const allFailed = await executeWebSearch({ query: 'blue ceramic travel mug' });
+    assert.match(allFailed.error!, /^brave search failed \(Brave HTTP 429\)\. Fallbacks also failed: tinyfish \(unexpected fixture host\)\.$/);
+    delete search.tinyfish_api_key;
+    attempts.length = 1;
     assert.equal(failed.data.search_diagnostics.attempted.at(-1).reason, 'missing_google_api_key');
     const pinned = await executeWebSearch({ query: 'blue ceramic travel mug', provider: 'google' });
     assert.match(pinned.error!, /google search failed \(missing_google_api_key\)/);
