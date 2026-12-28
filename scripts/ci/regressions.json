@@ -75,6 +75,7 @@
 
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 10 },
+    { "name": "Verify the desktop plan card never covers the newest chat text", "run": "node scripts/test-desktop-plan-clearance.mjs", "seconds": 7 },
     {
       "name": "Verify mobile microphone PCM conversion",
       "run": "node scripts/test-mobile-capture-pcm.mjs",

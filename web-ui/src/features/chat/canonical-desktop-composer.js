@@ -40,6 +40,7 @@ let desktopComposerResizeObserver = null;
 let desktopComposerLayoutFrame = 0;
 let desktopComposerSyncAfterMotion = false;
 const observedDesktopComposers = new WeakSet();
+const observedMessageScrollers = new WeakSet();
 
 function visibleDesktopElement(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return false;
@@ -62,6 +63,12 @@ function syncDesktopComposerLayout(composer) {
   if (!visibleDesktopElement(composer)) return;
   const messages = messageScrollerForComposer(composer);
   if (!messages) return;
+  // The clearance runs from the bottom of the messages, which can move while the
+  // composer stays put: a launch notice below the chat goes away, for example.
+  if (desktopComposerResizeObserver && !observedMessageScrollers.has(messages)) {
+    observedMessageScrollers.add(messages);
+    desktopComposerResizeObserver.observe(messages, { box: 'border-box' });
+  }
 
   const messagesRect = messages.getBoundingClientRect();
   const composerRect = composer.getBoundingClientRect();
