@@ -25,7 +25,7 @@ const WINDOWS_LIST = "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Proce
 async function listProcesses(): Promise<Row[] | null> {
   const windows = process.platform === 'win32';
   const { ok, text } = windows
-    ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LIST])
+    ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LIST], 60_000) // Slow on a busy PC, and giving up leaves the job's ending in doubt.
     : await run('ps', ['-axo', 'pid=,ppid=,pgid=,stat=,lstart=']);
   if (!ok) return null;
   const all = text.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((row) => Number(row[0]) > 0).map((row) => (windows
