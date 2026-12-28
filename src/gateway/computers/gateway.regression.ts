@@ -167,7 +167,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const dir = windows ? path.join(profile, '.prometheus-computer') : path.join(root, 'other computer');
   const env: NodeJS.ProcessEnv = { ...process.env, PROMETHEUS_COMPUTER_DIR: windows ? '' : dir, PROM_TEST_API_KEY: 'must-not-travel' };
   if (windows) {
-    fs.mkdirSync(profile);
+    fs.mkdirSync(path.join(profile, 'AppData', 'Local'), { recursive: true }); // without it PowerShell leaves its cache in this repository
     fs.symlinkSync(path.dirname(process.execPath), nodeLink, 'junction');
     const searched = Object.keys(env).find((name) => name.toUpperCase() === 'PATH')!;
     env.USERPROFILE = profile;
