@@ -49,6 +49,11 @@ type AttachmentContextOptions = {
   maxPreviewCharsPerFile?: number;
   maxVisionImages?: number;
   maxVisionBytesPerImage?: number;
+  /**
+   * Sample attached videos into videoSheets. Only for callers that send visionAttachments
+   * with this same message; team chat and task recovery do not reliably do that.
+   */
+  openVideos?: boolean;
   /** False when the model on this turn cannot view images. */
   acceptsImages?: boolean;
   signal?: AbortSignal;
@@ -236,25 +241,48 @@ async function createVisionAttachmentFromFile(
   return normalizeForVision(await fs.promises.readFile(absPath), mimeType, name, maxVisionBytesPerImage);
 }
 
-function describeAttachment(preview: AttachmentPreview, index: number, chatWorkspace?: string) {
+function describeAttachment(preview: AttachmentPreview, index: number) {
   const rawPath = String(preview.workspacePath || preview.path || preview.filePath || '').trim();
-  const resolved = resolveAttachmentPath(rawPath) || (chatWorkspace ? resolveAttachmentPath(rawPath, chatWorkspace) : null);
+  const resolved = resolveAttachmentPath(rawPath);
   const name = String(preview.name || (resolved ? path.basename(resolved.absPath) : `attachment-${index + 1}`)).trim();
   return { rawPath, resolved, name };
 }
 
-type OpenedVideoPreview = OpenedVideo & { name: string; absPath: string; relPath: string; size: number };
+export function videoPreviews(rawPreviews: unknown): AttachmentPreview[] {
+  return (Array.isArray(rawPreviews) ? rawPreviews : [])
+    .filter((item, index) => item && typeof item === 'object' && isVideoAttachment({ kind: item.kind, mimeType: item.mimeType, name: describeAttachment(item, index).name }));
+}
 
-/** Opens every video that is on disk. Keyed by its position in `previews`. */
+/** The real file behind an attachment, or null when it is missing or links to somewhere outside the workspace. */
+async function locateVideo(rawPath: string, chatWorkspace?: string): Promise<{ absPath: string; size: number } | null> {
+  for (const root of [getConfig().getWorkspacePath(), chatWorkspace]) {
+    const resolved = root ? resolveAttachmentPath(rawPath, root) : null;
+    if (!resolved) continue;
+    try {
+      const absPath = await fs.promises.realpath(resolved.absPath);
+      if (!resolveAttachmentPath(absPath, await fs.promises.realpath(root!))) continue;
+      const stat = await fs.promises.stat(absPath);
+      if (stat.isFile()) return { absPath, size: stat.size };
+    } catch { /* Missing or invalid here; the caller reports it as not opened. */ }
+  }
+  return null;
+}
+
+type OpenedVideoPreview = OpenedVideo & { name: string; rawPath: string; size?: number };
+
+/** Opens every attached video. Keyed by its position in `previews`; a video that is not on disk gets a note. */
 async function openVideoPreviews(previews: AttachmentPreview[], options: AttachmentContextOptions): Promise<Map<number, OpenedVideoPreview>> {
   const videos = previews.flatMap((preview, index) => {
-    const { resolved, name } = describeAttachment(preview, index, options.chatWorkspace);
-    if (!resolved || !isVideoAttachment({ kind: preview.kind, mimeType: preview.mimeType, name })) return [];
-    const stat = fs.statSync(resolved.absPath, { throwIfNoEntry: false });
-    return stat?.isFile() ? [{ index, name: name.replace(/\s+/g, ' ').slice(0, 160), ...resolved, size: stat.size }] : [];
+    const { rawPath, name } = describeAttachment(preview, index);
+    return isVideoAttachment({ kind: preview.kind, mimeType: preview.mimeType, name }) ? [{ index, rawPath, name: name.replace(/\s+/g, ' ').slice(0, 160) }] : [];
   });
-  const opened = videos.length ? await openVideoAttachments(videos, options) : [];
-  return new Map(videos.map(({ index, ...video }, position) => [index, { ...video, ...opened[position] }]));
+  const files = await Promise.all(videos.map((video) => locateVideo(video.rawPath, options.chatWorkspace)));
+  const opened = await openVideoAttachments(files.flatMap((file, position) => (file ? [{ name: videos[position].name, absPath: file.absPath }] : [])), options);
+  return new Map(videos.map(({ index, ...video }, position) => {
+    const file = files[position];
+    const result = file ? opened.shift()! : { lines: ['Frames: none, the file is not available. You have not seen this video.'], sheets: [] };
+    return [index, { ...video, size: file?.size, ...result }];
+  }));
 }
 
 /**
@@ -270,7 +298,7 @@ export async function buildVideoAttachmentContext(
   if (!videos.size) return { block: '', sheets: [] };
   const lines = ['[ATTACHED VIDEO]', VIDEO_GUIDANCE];
   for (const video of videos.values()) {
-    lines.push('', `- ${video.name}`, ...[`Path: ${video.absPath}`, `Size: ${formatBytes(video.size)}`, ...video.lines].map((line) => `   ${line}`));
+    lines.push('', `- ${video.name}`, ...[`Path: ${video.rawPath || 'unknown'}`, `Size: ${formatBytes(video.size)}`, ...video.lines].map((line) => `   ${line}`));
   }
   return { block: lines.join('\n'), sheets: [...videos.values()].flatMap((video) => video.sheets) };
 }
@@ -284,7 +312,7 @@ export async function buildAttachmentRuntimeContext(
     .slice(0, Math.max(1, Math.floor(Number(options.maxAttachments) || 8))) as AttachmentPreview[];
 
   if (!previews.length) return { block: '', visionAttachments: [], videoSheets: [], attachmentCount: 0 };
-  const videos = await openVideoPreviews(previews, options);
+  const videos: Map<number, OpenedVideoPreview> = options.openVideos ? await openVideoPreviews(previews, options) : new Map();
 
   const maxTotalPreviewChars = Math.max(1000, Math.floor(Number(options.maxTotalPreviewChars) || 12000));
   const maxPreviewCharsPerFile = Math.max(500, Math.floor(Number(options.maxPreviewCharsPerFile) || 5000));

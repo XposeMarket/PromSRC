@@ -98,11 +98,6 @@ export function resolvePrimaryModelCapabilities(hint?: CapabilityHint): ModelCap
   }
 }
 
-/** True when images reach the model, directly or through the xAI Composer vision summary. */
-export function imagesReachModel(capabilities: ModelCapabilities): boolean {
-  return capabilities.hasVision || (capabilities.provider.toLowerCase() === 'xai' && /^grok-composer/i.test(capabilities.model));
-}
-
 export function primarySupportsVision(): boolean {
   return resolvePrimaryModelCapabilities().hasVision;
 }

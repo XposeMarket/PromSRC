@@ -60,7 +60,9 @@ async function probe(filePath: string, signal: AbortSignal): Promise<Probe> {
     // In-app camera recordings carry no length. Reading packet times does not decode anything.
     const times = await run(ffprobe, ['-v', 'error', ...SAFE_INPUT, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', filePath], signal, 3_000)
       .catch(() => Buffer.alloc(0));
-    duration = Number(times.toString('latin1').trim().split(/\s+/).pop()?.replace(/,.*$/, '')) || 0;
+    // Reordered frames can put the latest time a few packets before the end.
+    const tail = times.toString('latin1', Math.max(0, times.length - 600)).split(/\s+/).slice(1).map(parseFloat).filter(Number.isFinite);
+    duration = Math.max(0, ...tail);
   }
   return {
     hasVideo: !!video,
@@ -126,7 +128,8 @@ async function composeSheet(frames: Frame[], title: string): Promise<Buffer> {
     .toBuffer();
 }
 
-async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImages: boolean, signal: AbortSignal): Promise<OpenedVideo> {
+/** `sampling` ends before `signal`, which leaves time to lay out the frames already read. */
+async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImages: boolean, sampling: AbortSignal, signal: AbortSignal): Promise<OpenedVideo> {
   const info = await probe(video.absPath, signal);
   const facts = [
     info.duration ? `Length: ${clock(info.duration)}` : 'Length: unknown',
@@ -139,16 +142,17 @@ async function openVideo(video: VideoAttachment, maxSheets: number, acceptsImage
   }
   const times = sampleTimes(info.duration, maxSheets * MAX_FRAMES_PER_SHEET);
   const ffmpeg = resolveRuntimeBinary('ffmpeg', { allowPathFallback: true });
-  let frames = await readFrames(ffmpeg, video.absPath, times, signal);
+  let frames = await readFrames(ffmpeg, video.absPath, times, sampling);
   // The bundled build is from 2018. The newer one, where installed, reads formats it cannot.
   const newer = resolveMuxingFfmpeg();
-  if (!frames.length && !signal.aborted && newer !== ffmpeg) frames = await readFrames(newer, video.absPath, times, signal);
-  if (!frames.length) return { lines: [facts, failureLine(signal.aborted)], sheets: [] };
+  if (!frames.length && !sampling.aborted && newer !== ffmpeg) frames = await readFrames(newer, video.absPath, times, sampling);
+  if (!frames.length) return { lines: [facts, failureLine(sampling.aborted)], sheets: [] };
 
   const sheets: VideoSheet[] = [];
   const sheetCount = Math.ceil(frames.length / MAX_FRAMES_PER_SHEET);
   const perSheet = Math.ceil(frames.length / sheetCount);
   for (let index = 0; index < sheetCount; index += 1) {
+    signal.throwIfAborted();
     const jpeg = await composeSheet(frames.slice(index * perSheet, (index + 1) * perSheet), `${video.name.slice(0, 60)}  (sheet ${index + 1} of ${sheetCount})`);
     sheets.push({ base64: jpeg.toString('base64'), mimeType: 'image/jpeg', name: `${video.name} frames ${index + 1}/${sheetCount}` });
   }
@@ -177,10 +181,17 @@ export async function openVideoAttachments(
       continue;
     }
     // An equal share of what is left, so one heavy video cannot use up the others' time.
-    const share = AbortSignal.timeout(Math.max(1, Math.floor((deadline - Date.now()) / (opened - index))));
-    const signal = options.signal ? AbortSignal.any([share, options.signal]) : share;
-    results.push(await openVideo(video, opened > 2 ? 1 : 2, options.acceptsImages !== false, signal)
-      .catch(() => ({ lines: [failureLine(signal.aborted)], sheets: [] })));
+    const share = Math.max(0, Math.floor((deadline - Date.now()) / (opened - index)));
+    const within = (ms: number): AbortSignal => AbortSignal.any([AbortSignal.timeout(ms), ...(options.signal ? [options.signal] : [])]);
+    const signal = within(share);
+    const outOfTime = new Promise<never>((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const work = share > 0 && !signal.aborted
+      ? openVideo(video, opened > 2 ? 1 : 2, options.acceptsImages !== false, within(share - Math.min(1_000, Math.floor(share / 4))), signal)
+      : outOfTime;
+    results.push(await Promise.race([work, outOfTime]).catch(() => ({ lines: [failureLine(signal.aborted)], sheets: [] })));
   }
   return results;
 }

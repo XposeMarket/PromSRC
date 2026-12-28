@@ -3,6 +3,7 @@
 // turn (or live steer) that carries it, and must never fail or stall that turn.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,8 +53,12 @@ async function main(): Promise<void> {
   const concat = path.join(uploads, 'concat.mp4');
   fs.writeFileSync(concat, "ffconcat version 1.0\nfile 'clip.mp4'\n");
 
-  // Agent chat, team chat and steers all use this shared context.
-  const shared = await buildAttachmentRuntimeContext([preview(clip)]);
+  // Live steers open videos here. Team chat and task recovery share this helper but do not
+  // deliver its images with the same message, so for them nothing may change.
+  const unopened = await buildAttachmentRuntimeContext([preview(clip)]);
+  assert.equal(unopened.visionAttachments.length, 0);
+  assert.doesNotMatch(unopened.block, /opened for you/);
+  const shared = await buildAttachmentRuntimeContext([preview(clip)], { openVideos: true });
   assert.equal(shared.visionAttachments.length, 2, 'the video reaches the model as images');
   assert.match(shared.block, /samples: you have not seen what happens between them/);
   assert.match(shared.block, /Length: 0:10; 640x360; has sound \(not transcribed\)/);
@@ -86,10 +91,26 @@ async function main(): Promise<void> {
   const [cancelled] = await openVideoAttachments([{ name: 'clip.mp4', absPath: clip }], { signal: AbortSignal.abort() });
   assert.equal(cancelled.sheets.length, 0, 'a stopped turn opens nothing');
 
-  assert.deepEqual(await buildVideoAttachmentContext([preview(path.join(root, 'outside.mp4')), { kind: 'image', name: 'a.png' }]), { block: '', sheets: [] });
+  for (const budgetMs of [900, 1_500]) {
+    const began = Date.now();
+    const tight = await openVideoAttachments([{ name: 'a.mp4', absPath: clip }, { name: 'b.mp4', absPath: clip }], { budgetMs });
+    assert.ok(Date.now() - began < budgetMs + 700, `sampling and layout both stay inside ${budgetMs} ms`);
+    assert.ok(tight.every((video) => video.lines.length > 0));
+  }
+
+  assert.deepEqual(await buildVideoAttachmentContext([{ kind: 'image', name: 'a.png' }]), { block: '', sheets: [] });
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   fs.copyFileSync(silent, path.join(project, 'telegram.mp4'));
+  // Outside the workspace directly, outside through a link, deleted, and an invalid path.
+  const link = path.join(uploads, 'link');
+  fs.symlinkSync(project, link, 'junction');
+  for (const file of [path.join(project, 'telegram.mp4'), path.join(link, 'telegram.mp4'), path.join(uploads, 'gone.mp4'), `${uploads}/bad\0.mp4`]) {
+    const refused = await buildVideoAttachmentContext([preview(file), preview(silent)]);
+    assert.equal(refused.sheets.length, 1, 'only the good video is opened');
+    assert.match(refused.block, /the file is not available\. You have not seen this video/);
+  }
+  fs.unlinkSync(link);
   assert.equal((await buildVideoAttachmentContext([preview(path.join(project, 'telegram.mp4'))], { chatWorkspace: project })).sheets.length, 1, 'a chat linked to a project folder can use its own uploads');
   assert.ok(isVideoAttachment({ name: 'IMG_1.MOV' }) && !isVideoAttachment({ name: 'server.ts' }) && !isVideoAttachment({ name: 'voice.webm', mimeType: 'audio/webm' }));
 
@@ -121,6 +142,14 @@ async function main(): Promise<void> {
   await turn('video_turn', seeing);
   assert.equal(imagesIn(seeing.requests[1].messages).length, 0, 'later turns do not resend the frames');
   assert.doesNotMatch(JSON.stringify(sessions.getSession('video_turn').history), /base64|\[ATTACHED VIDEO\]/, 'frames are not stored in the chat');
+
+  // A phone message that waited in the gateway queue runs as a normal turn with these previews.
+  const { hydrateMobileQueuedBody } = require('../routes/chat/mobile-queue') as typeof import('../routes/chat/mobile-queue');
+  const digest = createHash('sha256').update(fs.readFileSync(clip)).digest('hex');
+  const queued: any = hydrateMobileQueuedBody({ message: 'And this?', uploadRefs: [{ path: 'uploads/clip.mp4', name: 'clip.mp4', mimeType: 'video/mp4', kind: 'video', digest }] } as any);
+  const waited = new ScriptedProvider([{ text: 'Red, then blue.' }]);
+  await turn('video_queue', waited, queued.attachmentPreviews);
+  assert.equal(imagesIn(waited.requests[0].messages).length, 2, 'a queued phone message still carries its video');
 
   const runtimeId = runtimes.registerLiveRuntime({ kind: 'main_chat', label: 'test', sessionId: 'video_steer', source: 'web' } as any);
   const steered = new ScriptedProvider([() => {

@@ -19,7 +19,8 @@ import { formatToolStateSummaryForContext, persistToolResultsAsObservations, typ
 import { formatBackgroundSpawnContinuity } from '../../../tasks/background-spawn-continuity';
 import { autoAttachChatInputResources, redactResourceText } from '../../../resources/resource-store';
 import { buildVideoAttachmentContext } from '../../../chat/attachment-context';
-import { imagesReachModel, resolvePrimaryModelCapabilities } from '../../../vision-chat';
+import { resolvePrimaryModelCapabilities } from '../../../vision-chat';
+import { parseProviderModelRef } from '../../../../agents/model-routing';
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
@@ -708,8 +709,9 @@ export async function runInteractiveTurn(
   // Opened for this turn only: the frames go to the model, never into chat history.
   const videoStartedAt = Date.now();
   if (attachmentPreviews?.some((item) => item?.kind === 'video')) sendSSE('ui_preflight', { message: 'Opening the video...' });
+  const turnModel = parseProviderModelRef(modelOverride) || { providerId: turnRouteSnapshot.providerId, model: modelOverride || turnRouteSnapshot.model };
   const video = await buildVideoAttachmentContext(attachmentPreviews, {
-    acceptsImages: imagesReachModel(resolvePrimaryModelCapabilities({ providerId: turnRouteSnapshot.providerId, model: turnRouteSnapshot.model })),
+    acceptsImages: resolvePrimaryModelCapabilities(turnModel).hasVision,
     signal: abortSignal?.signal,
     chatWorkspace: getWorkspace(sessionId),
   });

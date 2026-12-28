@@ -72,7 +72,7 @@ import { desktopWait, desktopScreenshotWithHistory, desktopGetActiveMonitorIndex
 import { desktopBackgroundReleaseSession } from '../../../desktop-background';
 import { executeXaiImageVisionSummary } from '../../../tools/handlers/xai-handlers.js';
 import { executeWebFetch } from '../../../../tools/web';
-import { resolvePrimaryModelCapabilities, buildVisionImagePart, imagesReachModel, type ModelCapabilities } from '../../../vision-chat';
+import { resolvePrimaryModelCapabilities, buildVisionImagePart, type ModelCapabilities } from '../../../vision-chat';
 import { createTask, loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal, mutatePlan } from '../../../tasks/task-store';
 import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirrorSessionChatEvent } from '../../../tasks/task-run-mirror';
 import { BackgroundTaskRunner } from '../../../tasks/background-task-runner';
@@ -3494,7 +3494,7 @@ Do not produce prose. Use the canonical thread tool now.` });
   console.log('[v2] -- CHAT --');
 
   const appendSteerEventToMessages = async (steer: RuntimeSteerEvent): Promise<void> => {
-    const previewContext = await buildAttachmentRuntimeContext(steer.attachmentPreviews, { acceptsImages: imagesReachModel(currentModelCapabilities), signal: abortSignal?.signal });
+    const previewContext = await buildAttachmentRuntimeContext(steer.attachmentPreviews, { openVideos: true, acceptsImages: currentModelCapabilities.hasVision, signal: abortSignal?.signal, chatWorkspace: getWorkspace(sessionId) });
     const { videoSheets } = previewContext;
     const steerBlock = buildChatSteerContextBlock(steer);
     const steerText = appendAttachmentContextToMessage(steerBlock, previewContext.block);
