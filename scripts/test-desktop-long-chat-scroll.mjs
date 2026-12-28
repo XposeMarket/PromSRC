@@ -103,8 +103,12 @@ try {
   });
   assert.deepEqual(log, { nodes: 0, kept: true });
 
-  // Expanding far past the normal window turns skipping back on.
-  for (let i = 0; i < 30 && await rows.count() <= 125; i++) await page.evaluate(() => window.showEarlierDesktopTimeline());
+  // Expanding far past the normal window, from the top as a reader does, turns skipping back on.
+  for (let i = 0; i < 30 && await rows.count() <= 125; i++) {
+    await pane.evaluate(p => { p.scrollTop = 0; });
+    await page.waitForTimeout(60);
+    await page.evaluate(() => window.showEarlierDesktopTimeline());
+  }
   assert.ok(await rows.count() > 120, `expanded to ${await rows.count()} rows`);
   // Stay above the end: arriving there returns to the normal window.
   await pane.evaluate(p => { p.scrollTop = p.scrollHeight - p.clientHeight - 200; });
