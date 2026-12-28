@@ -177,16 +177,31 @@ async function main() {
     fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "Export Stale"\ndescription: "d"\n---\n\nBody.\n');
     fs.writeFileSync(path.join(dir, 'references', 'old.md'), 'old');
     fs.writeFileSync(path.join(dir, 'references', 'new.md'), 'new');
+    fs.mkdirSync(path.join(dir, 'custom'));
+    fs.writeFileSync(path.join(dir, 'custom', 'added.md'), 'added');
+    // The native manifest is newer: custom/ is outside the folders the loader scans. The id differs from the folder.
+    fs.writeFileSync(path.join(dir, 'skill.json'), JSON.stringify({
+      id: 'export-renamed', resources: [
+        { path: 'references/old.md', type: 'doc', description: 'Native notes' },
+        { path: 'references/new.md', type: 'template', description: 'New notes' },
+        { path: 'custom/added.md', type: 'doc', description: 'Added notes' },
+      ],
+    }));
     fs.mkdirSync(path.join(skillsDir, '.manifests'), { recursive: true });
     fs.writeFileSync(path.join(skillsDir, '.manifests', 'export-stale.skill.json'), JSON.stringify({
-      id: 'export-stale', resources: [{ path: 'references/old.md', type: 'doc', description: 'Old notes' }],
+      id: 'export-renamed', resources: [{ path: 'references/old.md', type: 'doc', description: 'Old notes' }],
     }));
-    const res = await newManager().exportBundle('export-stale', 'out/export-stale.zip');
-    assert.equal(fs.realpathSync(res.path), fs.realpathSync(path.join(base, 'out', 'export-stale.zip')));
+    // The workspace is not always the parent of the skills folder.
+    const workspace = path.join(base, 'workspace');
+    const res = await newManager().exportBundle('export-renamed', 'out/export-stale.zip', workspace);
+    assert.equal(res.path, path.join(workspace, 'out', 'export-stale.zip'));
     const zip = await require('jszip').loadAsync(fs.readFileSync(res.path));
-    const manifest = JSON.parse(await zip.file('export-stale/skill.json').async('string'));
-    assert.deepEqual(manifest.resources.map((r: any) => r.path).sort(), ['references/new.md', 'references/old.md']);
-    assert.equal(manifest.resources.find((r: any) => r.path === 'references/old.md').description, 'Old notes');
+    const manifest = JSON.parse(await zip.file('export-renamed/skill.json').async('string'));
+    assert.deepEqual(manifest.resources, [
+      { path: 'custom/added.md', type: 'doc', description: 'Added notes' },
+      { path: 'references/new.md', type: 'template', description: 'New notes' },
+      { path: 'references/old.md', type: 'doc', description: 'Old notes' },
+    ]);
   });
 
   await check('discovery: exact bare short name finds the available skill (skill_list path)', () => {
