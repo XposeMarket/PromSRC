@@ -185,6 +185,7 @@ import { router as projectsRouter } from './routes/projects.router';
 import { router as memoryRouter } from './routes/memory.router';
 import { router as pairingRouter } from './routes/pairing.router';
 import { router as ownerConsentRouter } from './routes/owner-consent.router';
+import { attachComputers, computersRouter, stopComputers } from './computers/runtime';
 import { router as mcpOAuthCallbackRouter } from './routes/mcp-oauth-callback.router';
 import { router as connectorOAuthCallbackRouter } from './routes/connector-oauth-callback.router';
 import { router as chatgptBridgeRouter, setChatGPTBridgeFallbackCatalog } from './routes/chatgpt-bridge.router';
@@ -1083,6 +1084,8 @@ startupMark('routers initialized');
 app.use('/', pairingRouter);
 // PR821 I1: HMAC-authenticated owner-approval lock from Electron main (no gateway credential).
 app.use('/', ownerConsentRouter);
+// The joining computer has no account here; each connection proves its own key (see computers/home.ts).
+app.use('/', computersRouter);
 app.use('/', mcpOAuthCallbackRouter);
 app.use('/', connectorOAuthCallbackRouter);
 // Trigger webhooks are called by external services (GitHub, Zapier, local
@@ -1200,6 +1203,7 @@ const xaiVoiceStreaming = attachXaiVoiceStreaming(server);
 const secureXaiVoiceStreaming = secureBundle ? attachXaiVoiceStreaming(secureBundle.server) : null;
 const openAiRealtimeProxy = attachOpenAiRealtimeProxy(server);
 const secureOpenAiRealtimeProxy = secureBundle ? attachOpenAiRealtimeProxy(secureBundle.server) : null;
+const computerSockets = [server, secureBundle?.server].filter((item) => !!item).map((item) => attachComputers(item!));
 // Post-listen warmups wait for the UI's first request burst to pause.
 server.on('request', () => noteGatewayRequest());
 server.on('upgrade', () => noteGatewayRequest());
@@ -1228,6 +1232,7 @@ setShutdownHooks({
     stopThreadSupervisionRunner();
     shutdownCodexRealtimeBridge();
     return Promise.all([
+      stopComputers(),
       shutdownMemorySearchWorker(),
       shutdownMemoryIndexRefreshWorker(),
       shutdownContextBuildWorkerPool(),
@@ -1254,6 +1259,7 @@ setShutdownHooks({
     try { secureXaiVoiceStreaming?.close(); } catch {}
     try { openAiRealtimeProxy.close(); } catch {}
     try { secureOpenAiRealtimeProxy?.close(); } catch {}
+    for (const sockets of computerSockets) { try { sockets.close(); } catch {} }
   },
   closeHttpServer: () => new Promise<void>((resolve) => {
     try {

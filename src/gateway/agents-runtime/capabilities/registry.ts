@@ -5,6 +5,7 @@ import { platformCapabilityExecutor } from './platform-executor';
 import { skillsCapabilityExecutor } from './skills-executor';
 import { teamAgentCapabilityExecutor } from './team-agent-executor';
 import { webMediaCapabilityExecutor } from './web-media-executor';
+import { computerCapabilityExecutor } from '../../computers/tool';
 import { estimateTextTokensForModel } from '../../context/model-context';
 import type {
   CapabilityDispatchResult,
@@ -20,6 +21,7 @@ const CAPABILITY_EXECUTORS: CapabilityExecutor[] = [
   memoryCapabilityExecutor,
   platformCapabilityExecutor,
   webMediaCapabilityExecutor,
+  computerCapabilityExecutor,
 ];
 
 function attachCapabilityTelemetry(result: any, ctx: CapabilityExecutionContext, startedAt: number): any {
