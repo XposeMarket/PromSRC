@@ -8,7 +8,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { blockSize, blocksOf, readIndex, sameRoot, writeIndex, type Entry, type HashCache, type Index, type Root } from './project-index';
+import { blockSize, blocksOf, indexDigest, readIndex, sameRoot, writeIndex, type Entry, type HashCache, type Index, type Root } from './project-index';
 import { ComputerError, sha256 } from './protocol';
 import { BLOCK_BYTES, installNew, nameKey, protectedPath, readFull, replaceChecked, safeTarget } from './safe-files';
 
@@ -72,11 +72,12 @@ export function planCopy(home: Index, base: Index, there: Index, options: { onCo
 export const tooManyDeletes = (plan: Plan, base: Index): boolean => plan.deletes.length > Math.max(25, Math.floor(base.size / 5)) || (plan.deletes.length > 0 && plan.deletes.length === base.size);
 
 export type Wire = {
-  op: (kind: string, params: object, options?: { timeoutMs?: number }) => Promise<any>;
+  /** `check` runs in the same step as sending. */
+  op: (kind: string, params: object, options?: { timeoutMs?: number; check?: () => void }) => Promise<any>;
   /** Sends one block of a transfer. Waits while the connection is behind. */
   sendBlock: (transfer: string, hash: string, data: Buffer) => Promise<void>;
   /** Asks for blocks and hands each one over once, checked. */
-  fetchBlocks: (id: string, want: Array<{ path: string; at: number; size: number; sha256: string }>, take: (sha256: string, data: Buffer) => Promise<void>) => Promise<void>;
+  fetchBlocks: (id: string, want: Array<{ path: string; at: number; size: number; sha256: string }>, take: (sha256: string, data: Buffer) => Promise<void>, check: () => void) => Promise<void>;
   posix: boolean;
 };
 
@@ -86,9 +87,11 @@ export type CopyResult = { written: number; deleted: number; sentBytes: number; 
 
 export async function copyToComputer(wire: Wire, project: { id: string; name: string; root: string; index: Index }, options: { onConflict?: OnConflict; allowDeletes?: boolean; progress?: (sent: number, total: number) => void; check?: () => void } = {}): Promise<CopyResult> {
   const check = options.check || (() => { /* nothing can end it early */ });
-  const seen = await wire.op('project.look', { id: project.id, name: project.name, names: [...project.index.keys()] }, { timeoutMs: 30 * 60_000 });
+  const seen = await wire.op('project.look', { id: project.id, name: project.name, names: [...project.index.keys()] }, { timeoutMs: 30 * 60_000, check });
   const base = readIndex(seen.base);
-  const plan = planCopy(project.index, base, readIndex(seen.current, 'allow'), { onConflict: options.onConflict, modes: wire.posix });
+  const there: Index = new Map([...base, ...readIndex(seen.changed, 'allow')]);
+  for (const name of Array.isArray(seen.gone) ? seen.gone : []) there.delete(name);
+  const plan = planCopy(project.index, base, there, { onConflict: options.onConflict, modes: wire.posix });
   if (plan.conflicts.length) {
     const shown = plan.conflicts.slice(0, 15).map((item) => `${item.path} (${item.reason})`).join(', ');
     throw new ComputerError('conflict', `${plan.conflicts.length} file${plan.conflicts.length === 1 ? ' is' : 's are'} in conflict, so nothing was copied: ${shown}${plan.conflicts.length > 15 ? ' and more' : ''}. Bring the other computer's version back to compare, or repeat with on_conflict "home" (the other version goes to that project's trash folder) or "computer" (it is left as it is).`);
@@ -96,17 +99,29 @@ export async function copyToComputer(wire: Wire, project: { id: string; name: st
   if (tooManyDeletes(plan, base) && !options.allowDeletes) {
     throw new ComputerError('many_deletes', `This would remove ${plan.deletes.length} of ${base.size} files there, for example ${plan.deletes.slice(0, 5).map((item) => item.path).join(', ')}. If that is right, repeat with allow_deletes true.`);
   }
+  /** Everything there must be Home's file, except the ones known to have changed only there. Anything else is not run on. */
+  const sameAsExpected = (revision: string): void => {
+    const own = new Set(plan.waiting);
+    const expected: Index = new Map(project.index);
+    for (const name of own) {
+      const agreed = base.get(name);
+      const theirs = there.get(name);
+      if (agreed && theirs) expected.set(name, { ...theirs, exec: wire.posix ? theirs.exec : agreed.exec }); else expected.delete(name);
+    }
+    if (indexDigest(expected) !== revision) throw new ComputerError('changed', 'Files on that computer changed during the copy and do not match what was sent. Try again.');
+  };
   if (!plan.writes.size && !plan.deletes.length && !plan.adopt.size && !plan.forget.length) {
+    sameAsExpected(String(seen.revision || ''));
     return { written: 0, deleted: 0, sentBytes: 0, totalFiles: base.size, waiting: plan.waiting, revision: String(seen.revision || '') };
   }
   check();
-  const ready = await wire.op('project.prepare', { id: project.id, writes: writeIndex(plan.writes), expects: plan.expects, renames: plan.renames, deletes: plan.deletes, adopt: writeIndex(plan.adopt), forget: plan.forget }, { timeoutMs: 30 * 60_000 });
+  const ready = await wire.op('project.prepare', { id: project.id, writes: writeIndex(plan.writes), expects: plan.expects, renames: plan.renames, deletes: plan.deletes, adopt: writeIndex(plan.adopt), forget: plan.forget }, { timeoutMs: 30 * 60_000, check });
   const need = new Set<string>(Array.isArray(ready.need) ? ready.need : []);
   let sent = 0;
   for (const [name, entry] of plan.writes) {
     const wanted = blocksOf(entry).map((hash, at) => ({ hash, at })).filter((item) => need.has(item.hash));
     if (!wanted.length) continue;
-    const handle = await fs.promises.open(path.join(project.root, ...name.split('/')), 'r');
+    const handle = await fs.promises.open(await safeTarget(project.root, name), 'r');
     try {
       for (const { hash, at } of wanted) {
         // The same block can appear more than once in a file. Once is enough.
@@ -123,9 +138,11 @@ export async function copyToComputer(wire: Wire, project: { id: string; name: st
   }
   if (need.size) throw new ComputerError('bad_manifest', 'The other computer asked for data that is not part of this project.');
   check();
-  const done = await wire.op('project.commit', { id: project.id, transfer: ready.transfer }, { timeoutMs: 30 * 60_000 });
+  const done = await wire.op('project.commit', { id: project.id, transfer: ready.transfer }, { timeoutMs: 30 * 60_000, check });
   const left = (Array.isArray(done.left) ? done.left.slice(0, 1_000) : []).map(String);
-  return { written: plan.writes.size, deleted: plan.deletes.length, sentBytes: sent, totalFiles: Number(done.files) || project.index.size, waiting: [...plan.waiting, ...left], revision: String(done.revision || '') };
+  if (left.length) throw new ComputerError('changed', `${left.length} file${left.length === 1 ? '' : 's'} changed there during the copy and ${left.length === 1 ? 'was' : 'were'} left alone: ${left.slice(0, 10).join(', ')}. The rest was copied. Try again.`);
+  sameAsExpected(String(done.revision || ''));
+  return { written: plan.writes.size, deleted: plan.deletes.length, sentBytes: sent, totalFiles: Number(done.files) || project.index.size, waiting: plan.waiting, revision: String(done.revision || '') };
 }
 
 export type BringResult = { saved: string[]; same: number; conflicts: Conflict[]; left: Array<{ path: string; reason: string }>; bytes: number; backup: string };
@@ -138,7 +155,7 @@ export type BringResult = { saved: string[]; same: number; conflicts: Conflict[]
 export async function bringBack(wire: Wire, project: { id: string }, paths: string[], into: { dir: string; check?: () => void; project?: { root: Root; cache: HashCache; conflictDir: string; backupDir: string } }): Promise<BringResult> {
   const check = into.check || (() => { /* nothing can end it early */ });
   const home = into.project?.root.root || '';
-  const seen = await wire.op('project.describe', { id: project.id, paths }, { timeoutMs: 30 * 60_000 });
+  const seen = await wire.op('project.describe', { id: project.id, paths }, { timeoutMs: 30 * 60_000, check });
   const files = readIndex(seen.files);
   const base = readIndex(seen.base);
   const left = (Array.isArray(seen.left) ? seen.left.slice(0, 200) : []).map((item: any) => ({ path: String(item?.path).slice(0, 400), reason: String(item?.reason).slice(0, 100) }));
@@ -179,7 +196,7 @@ export async function bringBack(wire: Wire, project: { id: string }, paths: stri
         try { await out.write(data, 0, data.length, place.at * BLOCK_BYTES); } finally { await out.close(); }
       }
       result.bytes += data.length;
-    });
+    }, check);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const [i, { name, entry, root, replace }] of targets.entries()) {
       const from = path.join(staged, String(i));
@@ -194,7 +211,7 @@ export async function bringBack(wire: Wire, project: { id: string }, paths: stri
         const backup = path.join(into.project.backupDir, stamp);
         const placed = await replaceChecked(from, await safeTarget(home, name), replace, path.join(backup, ...name.split('/')));
         if (placed === 'done') { if (replace !== null) result.backup = backup; agreed.set(name, entry); result.saved.push(name); continue; }
-        result.conflicts.push({ path: name, reason: 'changed here while it was being brought back' });
+        result.conflicts.push({ path: name, reason: 'changed or deleted here while it was being brought back' });
       }
       const dir = into.project ? into.project.conflictDir : root;
       await fs.promises.mkdir(dir, { recursive: true });

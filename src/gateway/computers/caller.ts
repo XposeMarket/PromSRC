@@ -10,6 +10,7 @@ import { resolveTaskForSession } from '../agents-runtime/session-ownership';
 import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance';
 import { currentScheduledRun, scheduleDigest, type ScheduledRun } from '../scheduling/scheduled-run';
 import { isLiveRestartOwnerStatus } from '../tasks/restart-owner';
+import { onTaskCreated } from '../tasks/task-start-hooks';
 import { canonicalJson, sha256 } from './protocol';
 import type { Caller } from './workflows';
 
@@ -17,8 +18,10 @@ type Job = Parameters<typeof scheduleDigest>[0];
 type Agent = { id: string; name?: string; [key: string]: unknown };
 export type Workforce = {
   jobs: () => Job[]; agents: () => Agent[]; task: (sessionId: string) => any; run: () => ScheduledRun | null;
-  /** An agent's instruction files, and when they last changed. */
-  instructions: (agent: Agent) => { text: string; changedAt: number };
+  /** An agent's instruction files. */
+  instructions: (agent: Agent) => string;
+  /** What the agent was when this task was created. Unknown after a restart, and then it asks. */
+  began: (taskId: string) => string | undefined;
 };
 export type WorkflowSubject = { kind: 'schedule' | 'agent'; id: string; label: string; digest: string; about: string };
 
@@ -37,13 +40,18 @@ const live: Workforce = {
   run: currentScheduledRun,
   instructions: (agent) => {
     const dir = resolveAgentWorkspace(agent as any);
-    let changedAt = 0;
-    const text = ['system_prompt.md', 'AGENTS.md', 'config.json'].map((name) => {
-      try { const file = path.join(dir, name); changedAt = Math.max(changedAt, fs.statSync(file).mtimeMs); return fs.readFileSync(file, 'utf8'); } catch { return ''; }
-    }).join('\0');
-    return { text, changedAt };
+    return ['system_prompt.md', 'AGENTS.md', 'config.json'].map((name) => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return ''; } }).join('\0');
   },
+  began: (taskId) => started.get(taskId),
 };
+/** In memory only, so nothing on disk can change what a running task began with. */
+const started = new Map<string, string>();
+onTaskCreated((task) => {
+  const agent = live.agents().find((item) => item.id === String(task.teamSubagent?.agentId || task.subagentProfile || ''));
+  if (!agent) return;
+  started.set(task.id, agentDigest(agent, live.instructions(agent)));
+  if (started.size > 2_000) started.delete(started.keys().next().value!);
+});
 
 export function subject(kind: 'schedule' | 'agent', id: string, from: Workforce = live): WorkflowSubject | null {
   const wanted = String(id || '').trim();
@@ -53,7 +61,7 @@ export function subject(kind: 'schedule' | 'agent', id: string, from: Workforce 
     return job ? { kind, id: job.id, label: job.name || job.id, digest: scheduleDigest(job), about: `It is told: ${String(job.command || job.prompt || job.systemEventText || '').replace(/\s+/g, ' ').slice(0, 240)}` } : null;
   }
   const agent = from.agents().find((item) => item.id === wanted || item.name === wanted);
-  return agent ? { kind, id: agent.id, label: String(agent.name || agent.id), digest: agentDigest(agent, from.instructions(agent).text), about: String(agent.description || 'A saved agent.') } : null;
+  return agent ? { kind, id: agent.id, label: String(agent.name || agent.id), digest: agentDigest(agent, from.instructions(agent)), about: String(agent.description || 'A saved agent.') } : null;
 }
 
 export function callerFor(sessionId: string, from: Workforce = live): Caller {
@@ -80,10 +88,9 @@ export function callerFor(sessionId: string, from: Workforce = live): Caller {
     const id = named || from.agents().map((agent) => agent.id).filter((item) => rest === item || rest.startsWith(`${item}_`)).sort((a, b) => b.length - a.length)[0] || '';
     const agent = from.agents().find((item) => item.id === id);
     if (!agent) return { ...base, kind: 'other', id: id || sid, label: `the agent "${id || 'unknown'}"` };
-    const { text, changedAt } = from.instructions(agent);
-    // Its instructions must not have changed since this task began, even if they were put back.
-    const steady = task && Number(task.startedAt) > 0 && changedAt < Number(task.startedAt);
-    return { ...base, kind: 'agent', id, label: `the agent "${agent.name || id}"`, digest: steady ? agentDigest(agent, text) : undefined };
+    // What it was when this task began and what it is now must both be what was approved.
+    const now = task ? agentDigest(agent, from.instructions(agent)) : undefined;
+    return { ...base, kind: 'agent', id, label: `the agent "${agent.name || id}"`, digest: now && from.began(String(task.id)) === now ? now : undefined };
   }
   if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat' };
   // A chat that hosts a live task of its own kind (a goal, a plan) is still that chat.

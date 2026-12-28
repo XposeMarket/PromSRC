@@ -105,6 +105,9 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(native.consentAction('POST', other), '', other);
 
   // ---- off means absent ----
+  // Built first: the gateway reads the program once, and an older build could be lying here.
+  const { buildComputerExecutor } = await import(pathToFileURL(path.join(__dirname, '..', '..', '..', 'scripts', 'build-computer-executor.mjs')).href);
+  await buildComputerExecutor();
   const app = express();
   app.use(computersRouter);
   const server = http.createServer(app);
@@ -141,8 +144,6 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   }
 
   // ---- join and run, the way an owner does it ----
-  const { buildComputerExecutor } = await import(pathToFileURL(path.join(__dirname, '..', '..', '..', 'scripts', 'build-computer-executor.mjs')).href);
-  await buildComputerExecutor();
   set({ enabled: true, endpoint: 'https://home;whoami.example' });
   const unsafe = await ops({ action: 'add', computer: 'Test Mac' });
   assert.ok(unsafe.error && !unsafe.result.includes('whoami'), 'an address with shell characters reached the line to paste');

@@ -90,27 +90,28 @@ export async function installNew(from: string, to: string): Promise<boolean> {
 }
 
 /**
- * Moves a file out of the way in one step and says what was really there. Null
- * when nothing was. `kept` is where it is now; an older one there is not replaced.
+ * Moves a file out of the way in one step, to `keep`, and says what was really
+ * there. Null when nothing was, unless an interrupted call already moved it: then
+ * that one. An older file at `keep` is not replaced: `kept` says where it went.
+ * `keep` must be on the same disk.
  */
 export async function takeAside(target: string, keep: string): Promise<{ sha256: string; kept: string } | null> {
-  const held = `${target}.prom-${random()}.old`;
+  const taken = await fs.promises.lstat(keep).then(() => true, () => false);
+  const nothing = async (): Promise<{ sha256: string; kept: string } | null> => (taken ? { sha256: (await hashFile(keep)).sha256, kept: keep } : null);
+  if (!await fs.promises.lstat(target).catch(() => null)) return nothing();
+  // Another folder, not a longer name: names can already be as long as the disk allows.
+  const free = taken ? path.join(path.dirname(keep), `again-${random()}`, path.basename(keep)) : keep;
+  await fs.promises.mkdir(path.dirname(free), { recursive: true });
   for (let attempt = 0; ; attempt += 1) {
-    try { await fs.promises.rename(target, held); break; } catch (error: any) {
-      if (error?.code === 'ENOENT') return null;
+    try { await fs.promises.rename(target, free); break; } catch (error: any) {
+      if (error?.code === 'ENOENT') return nothing();
+      if (error?.code === 'EXDEV') throw new ComputerError('other_disk', 'The project and its backup folder are on different disks, so nothing was replaced.');
       // Windows refuses while another program has the file open.
       if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
       if (attempt >= 20) throw new ComputerError('in_use', `"${path.basename(target)}" is open in another program, so it could not be replaced.`);
       await pause(50 * Math.min(attempt + 1, 10));
     }
   }
-  await fs.promises.mkdir(path.dirname(keep), { recursive: true });
-  const free = await fs.promises.lstat(keep).then(() => `${keep}.${random()}`, () => keep);
-  await fs.promises.rename(held, free).catch(async (error) => {
-    if (error?.code !== 'EXDEV') throw error;
-    await fs.promises.copyFile(held, free);
-    await fs.promises.rm(held);
-  });
   return { sha256: (await hashFile(free)).sha256, kept: free };
 }
 
@@ -122,7 +123,9 @@ export type Placed = 'done' | 'left';
 export async function replaceChecked(from: string, target: string, expect: string | null, keep: string, old = target): Promise<Placed> {
   if (expect !== null) {
     const was = await takeAside(old, keep);
-    if (was && was.sha256 !== expect) { await installNew(was.kept, old); return 'left'; }
+    // Deleted since it was compared: that is a newer decision, so it stands.
+    if (!was) return 'left';
+    if (was.sha256 !== expect) { await installNew(was.kept, old); return 'left'; }
   }
   return (await installNew(from, target)) ? 'done' : 'left';
 }

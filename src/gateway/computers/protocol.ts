@@ -238,7 +238,8 @@ export class BlobReceiver {
 export const blockTag = (transfer: string, hash: string): string => sha256(`${transfer}:${hash}`);
 
 const PART_CHARS = 4 * 1024 * 1024;
-const MOST_CHARS = 64 * 1024 * 1024;
+/** Bytes of text, the same on both sides. Room for 30,000 files with the longest names there can be. */
+const MOST_BYTES = 128 * 1024 * 1024;
 const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip) as (data: Buffer, options: zlib.ZlibOptions) => Promise<Buffer>;
 
@@ -249,7 +250,7 @@ const gunzip = promisify(zlib.gunzip) as (data: Buffer, options: zlib.ZlibOption
  */
 export async function packText(text: string): Promise<string[]> {
   if (text.length < 64 * 1024) return [`t${text}`];
-  if (text.length > MOST_CHARS) throw new ComputerError('too_many_files', 'This list of files is too long to send. Leave folders out with "exclude".');
+  if (Buffer.byteLength(text) > MOST_BYTES) throw new ComputerError('too_many_files', 'This list of files is too long to send. Leave folders out with "exclude".');
   const packed = `z${(await gzip(text)).toString('base64')}`;
   const parts: string[] = [];
   for (let at = 0; at < packed.length; at += PART_CHARS) parts.push(packed.slice(at, at + PART_CHARS));
@@ -264,7 +265,7 @@ export class TextParts {
     if (typeof message.body !== 'string' || !Number.isSafeInteger(message.seq)) throw new ComputerError('protocol', 'A message was not readable.');
     const parts = this.held.get(message.seq) || [];
     parts.push(message.body);
-    if (parts.reduce((sum, part) => sum + part.length, 0) > MOST_CHARS || this.held.size > 16) throw new ComputerError('protocol', 'A message was too long.');
+    if (parts.reduce((sum, part) => sum + part.length, 0) > MOST_BYTES * 1.4 || this.held.size > 16) throw new ComputerError('protocol', 'A message was too long.');
     if (message.more) { this.held.set(message.seq, parts); return null; }
     this.held.delete(message.seq);
     return parts.join('');
@@ -274,7 +275,7 @@ export class TextParts {
 export async function unpackText(body: string): Promise<string> {
   if (body[0] === 't') return body.slice(1);
   if (body[0] !== 'z') throw new ComputerError('protocol', 'A message was not readable.');
-  return (await gunzip(Buffer.from(body.slice(1), 'base64'), { maxOutputLength: MOST_CHARS })).toString('utf8');
+  return (await gunzip(Buffer.from(body.slice(1), 'base64'), { maxOutputLength: MOST_BYTES })).toString('utf8');
 }
 
 /**

@@ -141,7 +141,9 @@ async function supervise(first: string[]): Promise<number> {
     });
     clearTimeout(tooLong);
     if (code === UPDATED) { args = ['__run']; failures = 0; continue; }
-    if (code === FINISHED || code === GAVE_UP || stopping) return code === GAVE_UP ? 1 : 0;
+    // Giving up is final for a version that worked before. For one on probation it is one more failure.
+    const failedTrial = unproven && !connected && !stopping && code !== FINISHED;
+    if (!failedTrial && (code === FINISHED || code === GAVE_UP || stopping)) return code === GAVE_UP ? 1 : 0;
     if (connected) args = ['__run'];
     failures = connected || (!unproven && Date.now() - startedAt > 10 * 60_000) ? 1 : failures + 1;
     if (unproven && !connected && failures >= 3) { await goBack(); failures = 0; }

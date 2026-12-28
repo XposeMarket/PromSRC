@@ -25,11 +25,13 @@ export class Requests {
     ws: WebSocket; connectionId: string; device: { id: string; key: string; name: string; platform: string }; instanceId: string; epoch: number; homePrivateKey: string;
   }) {}
 
-  async ask(kind: string, params: object, options: { timeoutMs?: number } = {}): Promise<any> {
+  /** `check` runs in the same step as sending, so nothing can be withdrawn in between. */
+  async ask(kind: string, params: object, options: { timeoutMs?: number; check?: () => void } = {}): Promise<any> {
     const { ws, device, connectionId, instanceId, epoch, homePrivateKey } = this.link;
     const text = JSON.stringify(params);
     const bodies = await packText(text);
     if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
+    options.check?.();
     // Numbered and sent in one step, so requests arrive in the order of their numbers.
     const seq = (this.seq += 1);
     const grant: OpGrant = { v: 1, seq, kind, deviceId: device.id, instanceId, epoch, connectionId, params: sha256(text) };
@@ -107,7 +109,7 @@ export class Requests {
       posix: this.link.device.platform !== 'win32',
       op: (kind, params, options) => this.ask(kind, params, options),
       sendBlock: (transfer, hash, data) => this.push(blockTag(transfer, hash), data),
-      fetchBlocks: async (id, want, take) => {
+      fetchBlocks: async (id, want, take, check) => {
         for (let at = 0; at < want.length;) {
           const batch: typeof want = [];
           for (let bytes = 0; at < want.length && batch.length < 2_000 && (!batch.length || bytes + want[at].size <= BATCH_BYTES); at += 1) { batch.push(want[at]); bytes += want[at].size; }
@@ -117,7 +119,7 @@ export class Requests {
             this.taking.set(blockTag(name, item.sha256), { hash: item.sha256, size: item.size, got: 0, parts: [], take: (data) => { writing = writing.then(() => take(item.sha256, data)); writing.catch(() => { /* awaited below */ }); } });
           }
           try {
-            await this.ask('project.read', { id, batch: name, want: batch }, { timeoutMs: 30 * 60_000 });
+            await this.ask('project.read', { id, batch: name, want: batch }, { timeoutMs: 30 * 60_000, check });
             await writing;
             if (batch.some((item) => this.taking.has(blockTag(name, item.sha256)))) throw new ComputerError('incomplete', `${this.link.device.name} did not send every part.`);
           } finally { for (const item of batch) this.taking.delete(blockTag(name, item.sha256)); }

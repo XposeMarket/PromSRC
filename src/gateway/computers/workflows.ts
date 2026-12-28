@@ -44,13 +44,16 @@ export type ActiveIds = { get: () => string[]; set: (ids: string[]) => void };
 export function reachesOutside(command: string): string {
   // "C:\\tools\\git.exe" push and 'git' push are the same command.
   const text = command.toLowerCase().replace(/["'^\`]/g, '').replace(/\b([\w-]+)\.(exe|cmd|bat|com|ps1)\b/g, '$1').replace(/\s+/g, ' ');
+  // Letters are kept as written for curl: -f means "fail", -F sends a form. Options may be joined to their value.
+  // The rest of the line counts, because an address in quotes may hold any sign.
+  if (/\b[Cc][Uu][Rr][Ll](\.exe)?["']?(?=\s)[^]*?\s["']?(-[a-zA-Z]*[dFTXK]|--(data|form|json|upload-file|request|url-query|config))/.test(command)) return 'sends data to the internet';
+  if (/(^|[;&|(]\s*)(http|https|xhs?|curlie)\s/.test(text)) return 'sends data to the internet';
   if (/(^|\s)-e(nc|ncodedcommand|c)?\s+[a-z0-9+/=]{16,}|\b(iex|invoke-expression)\b|(^|[;&|]\s*)eval\s|\|\s*(sh|bash|zsh|node|python3?|powershell|pwsh|cmd)\b/.test(text)) return 'runs text that cannot be read here';
   if (/\b(npm|pnpm|yarn|bun|cargo|gem|poetry|dotnet nuget)\s+(\S+\s+)*(publish|push)\b|\btwine\s+upload\b/.test(text)) return 'publishes a package';
   if (/\bgit\s+(\S+\s+)*(push|send-email)\b|\bgh\s+\S/.test(text)) return 'pushes to a remote repository';
   if (/\b(vercel|netlify|wrangler|firebase|flyctl|fly|railway|heroku|surge|eas|fastlane)\b|\bbutler\s+push\b|\b(docker|podman)\s+(\S+\s+)*push\b|\b(aws|gcloud|gsutil|az|azcopy|kubectl|terraform|pulumi|s3cmd|rclone|doctl)\s/.test(text)) return 'deploys or changes an online service';
   if (/\b(ssh|scp|sftp|ftp|telnet|nc|ncat|netcat|socat)\s|\brsync\b[^;&|]*\S+:/.test(text)) return 'connects to another computer';
-  if (/\bcurl\b[^;&|]*\s(-[a-z]*[dft]|--data\S*|--form\S*|--upload-file|-x\s*(post|put|patch|delete)|--request[= ](post|put|patch|delete)|--json)(\s|=|$)/.test(text)
-    || /\bwget\b[^;&|]*--(post-data|post-file|body-data|body-file|method)\b/.test(text) || /\b(http|https|xh)\s+(post|put|patch|delete)\b/.test(text)
+  if (/\bwget\b[^;&|]*--(post-data|post-file|body-data|body-file|method)\b/.test(text)
     || /\b(invoke-restmethod|invoke-webrequest|irm|iwr)\b[^;&|]*-(m|me|met|meth|metho|method|b|bo|bod|body|in|inf|infi|infil|infile|form)\b/.test(text) || /\bstart-bitstransfer\b[^;&|]*upload|\bbitsadmin\b/.test(text)) return 'sends data to the internet';
   if (/\b(send-mailmessage|sendmail|mailx?|mutt|msmtp)\b|\bosascript\b[^;&|]*\b(mail|messages)\b/.test(text)) return 'sends a message';
   return '';

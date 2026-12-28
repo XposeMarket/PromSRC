@@ -172,6 +172,8 @@ export class ComputerHome {
   private readonly caches = new Map<string, HashCache>();
   private readonly health = new Map<string, Health>();
   private readonly pending = new Set<Pending>();
+  /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
+  private readonly permits = new Map<string, () => void>();
   /** One copy at a time per project and computer. */
   private readonly turns = new Map<string, Promise<unknown>>();
   workflows: Workflows;
@@ -666,7 +668,13 @@ export class ComputerHome {
   private async bringResults(connection: Connection, job: Job, dir: string): Promise<void> {
     const item = this.begin(job.chatId, job.deviceId);
     item.workflowId = job.workflowId;
-    const check = (): void => { if (item.abort.signal.aborted) throw item.abort.signal.reason; };
+    const permitted = this.permits.get(job.id);
+    this.permits.delete(job.id);
+    const check = (): void => {
+      if (item.abort.signal.aborted) throw item.abort.signal.reason;
+      if (!permitted) throw new ComputerError('ended', 'Prometheus restarted meanwhile, so the approval for this job is over.');
+      permitted();
+    };
     try {
       const brought = await this.inTurn(job.deviceId, job.project!.id, () => { check(); return bringBack(connection.requests.forComputer(), { id: job.project!.id }, job.bring!, { dir, check }); });
       this.settle(job, { state: 'finished', brought });
@@ -822,7 +830,7 @@ export class ComputerHome {
 
   private chatFacts(device: Device): string[] {
     return [
-      `For ${ACCESS_MS / 3_600_000} hours, this chat can run more commands on ${device.name} and send it files without asking again. It can also keep project folders in step there and bring files back into them here. Replaced files are kept in a trash or backup folder.`,
+      `For ${ACCESS_MS / 3_600_000} hours, this chat can run more commands on ${device.name} and send it files without asking again. It can also copy your project folders there and bring files back into them here. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
       `To end it sooner, tell Prom to stop using ${device.name}, or stop Prometheus there. Restarting Prometheus also ends it, but a command that is already running may finish.`,
     ];
   }
@@ -850,6 +858,8 @@ export class ComputerHome {
         permit.check();
         await sameRoot(project.pinned);
         if (permit.workflow) this.workflows.used(permit.workflow, '', `${input.op} ${project.label}`);
+        // The folder check above takes a moment, and an approval can end in a moment.
+        permit.check();
         return work(this.ready(device, true), project, permit.check);
       });
     } finally { item.done(); }
@@ -878,7 +888,11 @@ export class ComputerHome {
       const dir = path.join(this.options.resultsDir, `from-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${crypto.randomBytes(2).toString('hex')}`);
       await fs.promises.mkdir(dir, { recursive: true });
       const result = await bringBack(connection.requests.forComputer(), { id: project.id }, input.paths, {
-        dir, check, project: input.intoProject ? { root: project.pinned, cache: project.cache, conflictDir: path.join(dir, 'conflicts'), backupDir: path.join(dir, 'replaced') } : undefined,
+        dir, check, project: input.intoProject ? {
+          root: project.pinned, cache: project.cache, conflictDir: path.join(dir, 'conflicts'),
+          // A file is moved to the backup in one step, which only works on the same disk.
+          backupDir: (await pinRoot(dir)).id.split(':')[0] === project.pinned.id.split(':')[0] ? path.join(dir, 'replaced') : path.join(project.root, '.prometheus', 'replaced-by-computer'),
+        } : undefined,
       });
       this.options.audit?.('computer_files_brought', { computer: connection.device.name, id: connection.device.id, chatId: input.caller.chatId, project: project.label, saved: result.saved.length, conflicts: result.conflicts.length, bytes: result.bytes });
       return { ...result, dir };
@@ -890,7 +904,7 @@ export class ComputerHome {
     await this.withProject({
       ...input, op: 'forget', what: `Delete the copy of ${input.project.label} on`, detail: `${input.project.label}\non ${this.find(input.computer).name}`,
       facts: ['This deletes that whole folder for good, with files that exist only there and its trash folder. The project on this computer stays.'],
-    }, (connection, project) => connection.requests.ask('project.forget', { id: project.id }, { timeoutMs: 10 * 60_000 }));
+    }, (connection, project, check) => connection.requests.ask('project.forget', { id: project.id }, { timeoutMs: 10 * 60_000, check }));
   }
 
   /** What is kept there. Names and counts only, so it needs no approval. */
@@ -920,6 +934,7 @@ export class ComputerHome {
       facts: [
         `Who: ${workflow.kind === 'schedule' ? 'the schedule' : 'the agent'} "${workflow.label}". ${clip(workflow.about, 300)}`,
         `Each run stops after ${duration(input.minutes * 60_000)} at most.`,
+        commands.length ? 'Before a command, the project is copied there. Files it names as results come back to a new folder under computer-jobs. It may not copy or fetch anything else.' : 'It may also copy the project there, and fetch files from it to a new folder under computer-jobs.',
         'It stops counting if its instructions, the computer or the project change.',
         'Commands that publish, push, deploy or send still ask each time. A script it runs could do more than its name says, so approve only work you trust.',
         ...this.trustFacts(device),
@@ -1033,6 +1048,7 @@ export class ComputerHome {
         const copy = await this.inTurn(device.id, project.id, async () => {
           permit.check();
           await sameRoot(project.pinned);
+          permit.check();
           return copyToComputer(link.requests.forComputer(), { id: project.id, name: label, root: source.root, index: source.index }, {
           onConflict: request.onConflict, allowDeletes: request.allowDeletes, check: permit.check,
             progress: (sent, total) => { job.progress = `copied ${megabytes(sent)} of ${megabytes(total)}`; },
@@ -1041,7 +1057,6 @@ export class ComputerHome {
         job.copy = copy;
         revision = copy.revision;
         job.ranDigest = revision;
-        if (revision !== inputDigest && !copy.waiting.length) return notRun(`The files on ${device.name} do not match the project here, and it is not known why. Nothing was run; try again.`);
         if (this.online(device.id) !== connection) return notRun(`The connection to ${device.name} dropped before the command was sent.`);
       }
       const spec: JobSpec = {
@@ -1050,6 +1065,7 @@ export class ComputerHome {
       };
       Object.assign(job, { state: 'sending', instanceId, digest: jobDigest(spec), progress: undefined });
       if (permit.workflow) this.workflows.used(permit.workflow, job.id, command);
+      if (job.bring) this.permits.set(job.id, permit.check);
       this.live.set(job.id, { spec, data: snapshot.data, output: '' });
       // On disk before it leaves, so a crash here is seen as "may have run".
       try { await this.save(); } catch (error) { return notRun(`The job could not be recorded, so it was not sent: ${error instanceof Error ? error.message : String(error)}`); }

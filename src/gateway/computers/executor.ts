@@ -500,7 +500,9 @@ export class Executor {
       if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection yet.');
       const params = await unpackText(this.parts.add({ ...message, more: false })!);
       if (sha256(params) !== grant.params) throw new ComputerError('altered', 'The request does not match its signature.');
-      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!) ?? {});
+      const alive = (): void => { if (this.connectionId !== connectionId || this.ws !== ws || !this.ready) throw new ComputerError('stale', 'The request belongs to an earlier connection.'); };
+      alive();
+      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!, alive) ?? {});
     } catch (error) {
       ok = false;
       text = JSON.stringify({ code: error instanceof ComputerError ? error.code : 'failed', message: (error instanceof Error ? error.message : String(error)).slice(0, 1_000) });
@@ -512,14 +514,14 @@ export class Executor {
     this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }
 
-  private async perform(kind: string, params: any, ws: WebSocket): Promise<unknown> {
+  private async perform(kind: string, params: any, ws: WebSocket, alive: () => void): Promise<unknown> {
     switch (kind) {
       case 'project.look': return this.projects.look(params);
-      case 'project.prepare': return this.projects.prepare(params);
-      case 'project.commit': return this.projects.commit(params);
+      case 'project.prepare': return this.projects.prepare(params, alive);
+      case 'project.commit': return this.projects.commit(params, alive);
       case 'project.describe': return this.projects.describe(params);
       case 'project.agree': return this.projects.agree(params);
-      case 'project.forget': return this.projects.forget(params);
+      case 'project.forget': return this.projects.forget(params, alive);
       case 'project.list': return { projects: await this.projects.list() };
       case 'project.read': {
         for (const item of Array.isArray(params.want) ? params.want : []) {

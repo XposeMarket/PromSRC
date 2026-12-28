@@ -17,7 +17,8 @@ export const PROJECT_LIMITS = { files: 30_000, fileBytes: 8 * 1024 ** 3, bytes: 
 /** `blocks` is present only when a file is bigger than one block. */
 export type Entry = { size: number; sha256: string; exec: boolean; blocks?: string[] };
 export type Index = Map<string, Entry>;
-type Cached = Entry & { mtimeMs: number; hashedAt: number };
+/** `ctimeMs` moves with every change and cannot be put back by a program, unlike the time a file shows. */
+type Cached = Entry & { mtimeMs: number; ctimeMs: number; hashedAt: number };
 type CacheFile = { v: 1; files: Record<string, Cached> };
 
 export const blocksOf = (entry: Entry): string[] => (entry.size === 0 ? [] : entry.blocks ?? [entry.sha256]);
@@ -48,22 +49,15 @@ export class HashCache {
     const mode = exec ?? (process.platform !== 'win32' && (stat.mode & 0o100) !== 0);
     const known = files[name];
     // A file saved in the same moment it was hashed could have changed again without its time moving.
-    if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs && stat.mtimeMs < known.hashedAt - 100) {
+    if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ctimeMs === stat.ctimeMs && stat.ctimeMs < known.hashedAt - 100) {
       return { size: known.size, sha256: known.sha256, exec: mode, ...(known.blocks ? { blocks: known.blocks } : {}) };
     }
     const hashedAt = Date.now();
     const hashed = await hashFile(target);
     const after = await fs.promises.lstat(target).catch(() => null);
-    if (!after || after.mtimeMs !== stat.mtimeMs || after.size !== stat.size || hashed.size !== stat.size) throw new ComputerError('changed', `"${name}" changed while it was being read. Try again.`);
-    files[name] = { ...hashed, exec: mode, mtimeMs: stat.mtimeMs, hashedAt };
+    if (!after || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || after.size !== stat.size || hashed.size !== stat.size) throw new ComputerError('changed', `"${name}" changed while it was being read. Try again.`);
+    files[name] = { ...hashed, exec: mode, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, hashedAt };
     return { ...hashed, exec: mode };
-  }
-
-  /** Files this program just put in place and checked itself. Their time is from before that, so a later edit is noticed. */
-  async written(entries: Array<Entry & { path: string; mtimeMs: number }>): Promise<void> {
-    const files = await this.load();
-    const hashedAt = Date.now();
-    for (const { path: name, size, sha256: hash, exec, blocks, mtimeMs } of entries) files[name] = { size, sha256: hash, exec, ...(blocks ? { blocks } : {}), mtimeMs, hashedAt };
   }
 
   /** `keep` drops everything else, so the cache does not grow forever. */
@@ -132,7 +126,8 @@ export async function indexProject(rootInput: string, cache: HashCache, options:
     const target = path.join(root, ...parts);
     const real = await fs.promises.realpath(target).catch(() => null);
     if (!real) continue; // deleted, but still listed by git
-    if ((await fs.promises.lstat(target)).isSymbolicLink() || !real.startsWith(root + path.sep)) { omitted.push({ path: name, reason: 'link' }); continue; }
+    // Exactly this path, and not the same place reached through a link, also when that is inside the project.
+    if (nameKey(path.relative(root, real).split(path.sep).join('/')) !== nameKey(name)) { omitted.push({ path: name, reason: 'link' }); continue; }
     const key = nameKey(name);
     if (seen.has(key)) throw new ComputerError('name_collision', `"${name}" and "${seen.get(key)}" are the same name on some computers.`);
     seen.set(key, name);

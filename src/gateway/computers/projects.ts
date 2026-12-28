@@ -122,13 +122,18 @@ export class ProjectStore {
   look(params: any): Promise<object> {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id, String(params.name || params.id));
-      const current: Index = new Map();
-      for (const name of new Set([...project.base.keys(), ...names(params.names)])) {
+      const changed: Index = new Map();
+      const gone: string[] = [];
+      const all = new Set([...project.base.keys(), ...names(params.names)]);
+      for (const name of all) {
         const entry = await project.cache.entry(project.files, name);
-        if (entry) current.set(name, entry);
+        const agreed = project.base.get(name);
+        if (!entry) gone.push(name);
+        else if (agreed?.sha256 !== entry.sha256 || agreed.exec !== entry.exec) changed.set(name, entry);
       }
-      await project.cache.save({ has: (name) => current.has(name) || project.base.has(name) });
-      return { base: writeIndex(project.base), current: writeIndex(current), revision: await this.revision(project), freeBytes: await this.free() };
+      await project.cache.save(all);
+      // Only what differs from the agreed copy, so a big unchanged project is one list and not two.
+      return { base: writeIndex(project.base), changed: writeIndex(changed), gone, revision: await this.revision(project), freeBytes: await this.free() };
     });
   }
 
@@ -144,7 +149,7 @@ export class ProjectStore {
   }
 
   /** Checks a planned change and says which blocks have to be sent. Nothing in the project changes yet. */
-  prepare(params: any): Promise<object> {
+  prepare(params: any, alive: () => void = () => {}): Promise<object> {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
       if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job is running in this project, so its files are not changed now.');
@@ -182,8 +187,10 @@ export class ProjectStore {
           sending += size;
         }
       }
-      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve() };
       await fs.promises.mkdir(path.join(project.dir, 'state', 'blocks'), { recursive: true });
+      // The connection that asked may be gone by now. Its data will never come.
+      alive();
+      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve() };
       return { transfer: id, need: [...wanted], sending, total };
     });
   }
@@ -223,9 +230,10 @@ export class ProjectStore {
   /** Writes received data to disk before more is accepted, so memory stays small. */
   async settle(): Promise<void> { await Promise.all([...this.open.values()].map((project) => project.transfer?.queue.catch(() => { /* reported by commit */ }))); }
 
-  commit(params: any): Promise<object> {
+  commit(params: any, alive: () => void = () => {}): Promise<object> {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
+      alive();
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
       await transfer.queue;
@@ -243,6 +251,7 @@ export class ProjectStore {
         v: 1, trash: path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-')),
         writes: transfer.writes, deletes: transfer.deletes, forget: transfer.forget, adopt: writeIndex(transfer.adopt),
       };
+      alive();
       await writeJson(this.journal(project), journal);
       let left: string[];
       // If this fails halfway, the project is read again from disk and finished before anything else uses it.
@@ -259,22 +268,22 @@ export class ProjectStore {
   private async apply(project: Project, journal: Journal): Promise<string[]> {
     const staged = path.join(project.dir, 'state', 'staged');
     const left: string[] = [];
-    const placed: Array<Entry & { path: string; mtimeMs: number }> = [];
     const kept = (name: string): string => path.join(journal.trash, ...name.split('/'));
     for (const [i, item] of journal.writes.entries()) {
       const from = path.join(staged, String(i));
       const ready = await fs.promises.lstat(from).catch(() => null);
       const target = await safeTarget(project.files, item.path);
+      let mine = true;
       if (ready) {
         const old = await safeTarget(project.files, item.from ?? item.path);
         const was = item.expect === null ? null : await takeAside(old, kept(item.from ?? item.path));
-        if (was && was.sha256 !== item.expect) {
-          await installNew(was.kept, was.sha256 === item.sha256 ? target : old);
-          if (was.sha256 !== item.sha256) left.push(item.path);
-        } else if (await installNew(from, target)) placed.push({ ...item, mtimeMs: ready.mtimeMs });
-        else if ((await project.cache.entry(project.files, item.path))?.sha256 !== item.sha256) left.push(item.path);
+        if (was && was.sha256 !== item.expect) { await installNew(was.kept, was.sha256 === item.sha256 ? target : old); mine = was.sha256 === item.sha256; }
+        else if (item.expect !== null && !was) mine = false; // deleted since it was checked
+        else if (!await installNew(from, target)) mine = (await project.cache.entry(project.files, item.path))?.sha256 === item.sha256;
         await fs.promises.rm(from, { force: true });
       }
+      // Left as it was found, and still compared with what both sides last agreed on.
+      if (!mine) { left.push(item.path); continue; }
       if (item.from !== undefined) project.base.delete(item.from);
       project.base.set(item.path, this.entryOf(item));
     }
@@ -285,7 +294,6 @@ export class ProjectStore {
     }
     for (const name of journal.forget) project.base.delete(name);
     for (const { path: name, ...entry } of journal.adopt) project.base.set(name, entry);
-    await project.cache.written(placed);
     await project.cache.save({ has: (name) => project.base.has(name) });
     await this.saveBase(project);
     await fs.promises.rm(this.journal(project), { force: true });
@@ -381,9 +389,10 @@ export class ProjectStore {
   }
 
   /** Deletes only a folder this program made. */
-  forget(params: any): Promise<object> {
+  forget(params: any, alive: () => void = () => {}): Promise<object> {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
+      alive();
       if (this.inUse(project.id, 'any')) throw new ComputerError('busy', 'A job is running in this project, so its folder was not deleted.');
       this.open.delete(project.id);
       await fs.promises.rm(project.dir, { recursive: true, force: true, maxRetries: 5 });
