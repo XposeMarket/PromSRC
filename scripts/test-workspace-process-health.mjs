@@ -21,12 +21,13 @@ try {
   do {
     const status = await executor.executeTool('process_status', { runId: run.runId, port, health_url: `http://127.0.0.1:${port}/` }, root, {}, 'workspace_health_test');
     payload = JSON.parse(status.result);
-    if (payload.verdict === 'running_and_healthy' && payload.listening_socket) break;
+    if (payload.verdict === 'running_and_healthy' && (payload.listening_socket || process.platform !== 'win32')) break;
     await new Promise((resolve) => setTimeout(resolve, 150));
   } while (Date.now() < deadline);
   assert.equal(payload.verdict, 'running_and_healthy');
   assert.equal(payload.service_health.status, 200);
-  assert.equal(payload.listening_socket.LocalPort, port);
+  // The owning process is only looked up on Windows.
+  if (process.platform === 'win32') assert.equal(payload.listening_socket.LocalPort, port);
   assert.equal(payload.process.command, 'node server.js');
   assert.ok('stderr' in payload.recent_output);
   const verdict = async (args) => JSON.parse((await executor.executeTool('process_status', { runId: run.runId, ...args }, root, {}, 'workspace_health_test')).result).verdict;
