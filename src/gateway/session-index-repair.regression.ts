@@ -110,7 +110,7 @@ async function main(): Promise<void> {
     assert.equal(index.summaries.web_one_msg.title, longText.slice(0, 60), 'one-message preview==title row is not re-read');
     assert.equal(index.summaries.web_healthy.title, 'hello there', 'healthy rows are left as-is');
     assert.equal(index.summaries.web_old_unindexed, undefined, 'older unindexed transcripts are not scanned in');
-    assert.equal(index.summaries.web_link, undefined, 'older unindexed transcripts are not scanned in');
+    assert.equal(index.summaries.web_link, undefined, 'a link out of the store is not followed');
     assert.equal(index.summaries.web_crash_orphan?.resumeChannel, 'telegram', 'recovered row indexes its picker channel');
     assert.ok(index.summaries.web_crash_orphan, 'transcript newer than the index is recovered into it');
     assert.ok(index.summaries.web_live, 'a live save during reconcile is not lost');
