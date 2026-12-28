@@ -18,7 +18,7 @@ async function main() {
       attempts.push(host);
       if (host === 'api.search.brave.com') return new Response('busy', { status: 429 });
       if (host === 'api.tavily.com') return Response.json({ results: [{ title: 'Blue ceramic travel mug 12 oz', url: 'https://shop.example/products/blue-ceramic-travel-mug', content: 'Blue ceramic travel mug for $19.99, in stock.' }] });
-      throw new Error('unexpected fixture host');
+      throw new Error(`Failed to parse URL from ${url}`);
     };
     const failed = await executeWebSearch({ query: 'blue ceramic travel mug' });
     assert.match(failed.error!, /brave search failed \(Brave HTTP 429\)/);
@@ -26,8 +26,13 @@ async function main() {
     assert.doesNotMatch(failed.error!, /Fallbacks/, 'engines without a key were never tried');
     search.tinyfish_api_key = 'fixture';
     const allFailed = await executeWebSearch({ query: 'blue ceramic travel mug' });
-    assert.match(allFailed.error!, /^brave search failed \(Brave HTTP 429\)\. Fallbacks also failed: tinyfish \(unexpected fixture host\)\.$/);
+    assert.match(allFailed.error!, /^brave search failed \(Brave HTTP 429\)\. Fallbacks also failed: tinyfish \(request failed\)\.$/);
     delete search.tinyfish_api_key;
+    search.searxng_url = 'http://user:hunter2@searx.example';
+    const withUrl = await executeWebSearch({ query: 'blue ceramic travel mug' });
+    assert.match(withUrl.error!, /Fallbacks also failed: searxng \(/);
+    assert.doesNotMatch(withUrl.error!, /hunter2|searx\.example/, 'a configured URL never reaches the error');
+    delete search.searxng_url;
     attempts.length = 1;
     assert.equal(failed.data.search_diagnostics.attempted.at(-1).reason, 'missing_google_api_key');
     const pinned = await executeWebSearch({ query: 'blue ceramic travel mug', provider: 'google' });
