@@ -56,7 +56,7 @@ export function mountMobileComputers(root) {
     extra: ({ data }) => ({
       recent: 5, actions: { link, restart },
       canAdd: data?.enabled ? others.filter((other) => !other.self?.joined || !other.self.running).map((other) => row(other.self?.joined ? {
-        name: other.name, lines: [`Set up to work for ${other.self.home.replace(/^https?:\/\//, '')}, but its program is not running.`], buttons: [kit.button('Start', 'restart', { id: other.id })],
+        name: other.name, lines: [`Set up to work for ${other.self.home.replace(/^https?:\/\//, '')}, but its program is not connected.`], buttons: [kit.button('Start', 'restart', { id: other.id })],
       } : {
         name: other.name, lines: [other.problem || 'Paired with this phone. It can work for this Prometheus too.'], buttons: other.problem ? [] : [kit.button('Use for work', 'link', { id: other.id })],
       })).join('') : '',

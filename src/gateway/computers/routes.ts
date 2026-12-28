@@ -79,7 +79,15 @@ router.post('/api/computers/enabled', route(async (req, res) => {
   const enabled = req.body?.enabled === true;
   const save = async (): Promise<void> => { const config = getConfig(); const now = config.getConfig() as any; config.updateConfig({ ...now, computers: { ...now.computers, enabled } } as any); };
   // Saved first, so nothing new starts or connects while the rest ends. A card to turn it on closes too.
-  if (!enabled) { turningOn.abort(); turningOn = new AbortController(); await save(); await turnOffComputers(); return {}; }
+  if (!enabled) {
+    turningOn.abort();
+    turningOn = new AbortController();
+    // Right after a restart nothing has asked for Home yet, and it is the one that knows which jobs may still run.
+    if (computersEnabled()) await getComputerHome().catch((error) => console.warn('[computers] could not read what is running:', error));
+    await save();
+    await turnOffComputers();
+    return {};
+  }
   homeEndpoint();
   return withOwner(req, res, { title: 'Let other computers do work for this Prometheus?', summary: 'You choose each computer, and each chat, schedule or agent still needs your approval to use one.', detail: 'Turns on Computers', facts: ['Computers you add connect to this one. You can turn this off again at any time.'] }, save, turningOn.signal);
 }));
@@ -122,7 +130,7 @@ router.post('/api/computers/self/join', route(async (req) => {
   if (!program) throw new ComputerError('not_built', 'That computer\'s Prometheus does not include this feature yet. Update it first.');
   return { self: await joinHome({ endpoint: text(req.body?.endpoint, 300), homeKey: text(req.body?.homeKey), joinId: text(req.body?.joinId, 40), name: text(req.body?.name, 60) }, program.text) };
 }));
-router.post('/api/computers/self/leave', route(async () => ({ self: await leaveHome() })));
+router.post('/api/computers/self/leave', route(async () => { const self = await leaveHome(); problem = self.warning || ''; return { self }; }));
 router.post('/api/computers/self/start', route(async (req, res) => {
   const { joined, home } = await selfState();
   if (!joined) throw new ComputerError('not_joined', 'This computer does not work for a Prometheus Home yet.');

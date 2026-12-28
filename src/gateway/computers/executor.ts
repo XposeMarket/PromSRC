@@ -93,6 +93,7 @@ export class Executor {
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly projects: ProjectStore;
   private lastOp = 0;
+  private working = 0;
   private update: BlobReceiver | null = null;
   private updating = false;
   private unwritten = 0;
@@ -118,6 +119,8 @@ export class Executor {
   private jobDir(jobId: string): string { return this.file('jobs', jobId); }
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
+  /** Something here would be cut off by stopping now: a job, a request from Home or files on their way. */
+  get busy(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving; }
 
   async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string; keys?: KeyPair }): Promise<void> {
     const saved = await readJson<Identity>(this.file('identity.json'));
@@ -487,8 +490,13 @@ export class Executor {
     if (health) this.send({ t: 'health', health });
   }
 
-  /** Same checks as a job: Home's key, this process, this connection, never twice. */
   private async op(message: any): Promise<void> {
+    this.working += 1;
+    try { await this.answer(message); } finally { this.working -= 1; }
+  }
+
+  /** Same checks as a job: Home's key, this process, this connection, never twice. */
+  private async answer(message: any): Promise<void> {
     const grant = message.grant as OpGrant;
     const { connectionId, ws } = this;
     let ok = true;

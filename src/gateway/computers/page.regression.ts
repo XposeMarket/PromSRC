@@ -45,7 +45,8 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   app.use(express.json());
   app.use(computersRouter);
   const surface = (req: any): any => ({ surface: req.headers['x-test-surface'] || 'none' });
-  app.use(createComputersPageRouter(surface));
+  let pageRouter = createComputersPageRouter(surface);
+  app.use((req, res, next) => pageRouter(req, res, next));
   const server = http.createServer(app);
   const sockets = attachComputers(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -209,22 +210,57 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   await until('it to be ended', () => now.job(away.id)?.receipt);
   assert.equal(now.job(away.id).receipt.state, 'cancelled');
 
+  // The same right after a restart, before anything has asked for Home. Fresh modules are what a new process has.
+  const endlessJob = async (): Promise<any> => {
+    const sent = now.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
+    if (!now.accessLeft('chat_1', id)) resolveApprovalDecision({ approvalId: (await until('the card', pending)).id, decision: 'approved', ownerVerified: true });
+    const job = await sent;
+    await until('it to run', () => job.state === 'running');
+    return job;
+  };
+  const over = await endlessJob();
+  await stopComputers();
+  server.removeAllListeners('upgrade');
+  for (const name of ['./runtime', './routes']) delete require.cache[require.resolve(name)];
+  const fresh = require('./runtime') as typeof import('./runtime');
+  pageRouter = (require('./routes') as typeof import('./routes')).createComputersPageRouter(surface);
+  await off();
+  await call('paired_device', '/api/computers/enabled', { enabled: true });
+  now = await fresh.getComputerHome();
+  assert.equal(now.job(over.id).stopRequested, true, 'a job from before the restart was forgotten');
+  const freshSockets = fresh.attachComputers(server);
+  await until('it to be ended too', () => now.job(over.id)?.receipt);
+  assert.equal(now.job(over.id).receipt.state, 'cancelled');
+
+  // ---- setting up the start at sign-in does not cut off work ----
+  await until('Laptop to be ready', async () => (await page()).computers[0]?.online);
+  const working = await endlessJob();
+  assert.equal((await call('paired_device', '/api/computers/self/start', {})).self.running, true);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  assert.equal(working.state, 'running', 'work was stopped to set up starting at sign-in');
+  await now.cancel(working.id);
+  await now.wait(working.id, 30_000);
+
   // ---- a leave that did not happen is not called done ----
-  const working = fs.readFileSync(program);
+  const good = fs.readFileSync(program);
   fs.writeFileSync(program, 'console.error("it broke"); process.exit(1)');
   const refusedLeave = await call('none', '/api/computers/self/leave', {});
-  assert.deepEqual([refusedLeave.status, /still works for that Home.*it broke/.test(refusedLeave.error)], [409, true]);
-  fs.writeFileSync(program, working);
+  assert.deepEqual([refusedLeave.success, /still works for that Home.*it broke/.test(refusedLeave.error)], [false, true]);
+  fs.writeFileSync(program, good);
   assert.equal((await call('none', '/api/computers/self/start', {})).status, 202, 'starting it needed nobody');
   resolveApprovalDecision({ approvalId: pending().id, decision: 'rejected' });
   assert.equal((await call('paired_device', '/api/computers/self/start', {})).self.running, true);
 
   // ---- leaving from that computer's own side ----
+  process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART = 'stuck';
   const left = await call('none', '/api/computers/self/leave', {});
+  assert.match(left.self.warning, /no longer works for that Home\. It is still set to start when you sign in/, 'a login entry that stayed was not mentioned');
+  assert.equal((await page()).problem, left.self.warning);
   assert.deepEqual([left.self.joined, fs.existsSync(path.join(other, 'identity.json'))], [false, false]);
   await until('Home to see it leave', async () => !(await page()).computers.length);
 
-  await stopComputers();
+  await fresh.stopComputers();
+  freshSockets.close();
   sockets.close();
   server.close();
   if (process.platform === 'win32') execFileSync('cmd', ['/c', 'exit 0']);

@@ -105,7 +105,8 @@ export async function startSelf(): Promise<SelfState> {
 export async function leaveHome(): Promise<SelfState> {
   let text = '';
   if (fs.existsSync(program())) text = (await run(['leave'])).text;
-  else { await turnOff(); await forgetHome(dir()); }
+  else { text = await turnOff().then(() => '', (error) => String(error.message)); await forgetHome(dir()); }
   if (fs.existsSync(path.join(dir(), 'identity.json'))) throw new ComputerError('failed', `This computer still works for that Home. ${lastLine(text)}`.trim());
-  return selfState(/Home was not reachable/.test(text) ? 'That Home was not reachable, so remove this computer there too.' : undefined);
+  const left = [/Home was not reachable/.test(text) ? 'That Home was not reachable, so remove this computer there too.' : '', text.split('\n').find((line) => /still set to start/.test(line)) || ''].filter(Boolean);
+  return selfState(left.length ? `It no longer works for that Home. ${left.join(' ')}` : undefined);
 }
