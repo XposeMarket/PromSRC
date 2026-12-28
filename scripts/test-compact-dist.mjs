@@ -115,7 +115,7 @@ try {
 }
 
 const pipeline = fs.readFileSync(path.join(here, 'build-backend.mjs'), 'utf8');
-const order = ['typescript/bin/tsc', 'copy-extension-descriptors.js', 'compact-dist.mjs', "['scripts/build-module-pack.js']"].map((step) => pipeline.indexOf(step));
+const order = ['typescript/bin/tsc', 'copy-extension-descriptors.js', 'build-computer-executor.mjs', 'compact-dist.mjs', "['scripts/build-module-pack.js']"].map((step) => pipeline.indexOf(step));
 assert.ok(order.every((index, i) => index > (order[i - 1] ?? 0)), 'compaction runs after every step that writes modules and before the pack stores them');
 
 console.log('compact dist regression passed');

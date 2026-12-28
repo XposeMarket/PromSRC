@@ -19,6 +19,7 @@
  *   - dist/.build-complete.json, dist/.build-in-progress.json (scripts/build-backend.mjs)
  *   - dist/.compact-state.json (scripts/compact-dist.mjs)
  *   - dist/.transpile-state.json (scripts/transpile-backend.mjs)
+ *   - dist/gateway/computers/executor-bundle.cjs (scripts/build-computer-executor.mjs)
  *   - a compiled output (.js, .js.map, .d.ts, .d.ts.map) whose src/<path>.ts|.tsx|.mts|.cts exists
  *   - dist/extensions/prometheus-personal-chrome/<p> when extensions/prometheus-personal-chrome/<p> exists
  *   - any other dist/<p> when src/<p> exists (assets copied by the build: config prompts,
@@ -85,6 +86,8 @@ function isOwned(rel, root) {
   if (rel === '.build-complete.json' || rel === '.build-in-progress.json') return true;
   // What scripts/compact-dist.mjs and scripts/transpile-backend.mjs already did, per file.
   if (rel === '.compact-state.json' || rel === '.transpile-state.json') return true;
+  // Bundled from src/gateway/computers/executor-cli.ts under another name; joining computers download it.
+  if (rel === 'gateway/computers/executor-bundle.cjs') return true;
   // Startup module pack (scripts/build-module-pack.js); self-validating per module.
   if (rel === 'boot/module-pack.bin' || rel === 'boot/module-pack.v8cache' || rel === 'boot/module-pack.local.json') return true;
   for (const [distDir, srcDir] of MIRRORS) {
