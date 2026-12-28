@@ -42,7 +42,7 @@ const COMPUTER_OPS_TOOL = {
         wait_for_turn_minutes: { type: 'number', description: 'For run: wait this long if the computer is busy. Default 0, max 240.' },
         paths: list('For bring: files or folders in the project there. For run with folder: only send these.'),
         into_project: { type: 'boolean', description: 'For bring: put the files into the project here. A file changed here since is never replaced; both versions are kept.' },
-        on_conflict: { type: 'string', enum: ['stop', 'home', 'computer'], description: 'When a file changed on both computers. stop (default) copies nothing and names them.' },
+        on_conflict: { type: 'string', enum: ['stop', 'home', 'computer'], description: 'When a file changed on both computers. stop (default) copies nothing and names them. computer is only for "copy".' },
         allow_deletes: { type: 'boolean', description: 'Allow a copy that removes many files there. Deleted files go to that project\'s trash folder.' },
         include: list('For project: ignored files or folders to send too, such as art kept out of git. Remembered.'),
         exclude: list('For project: folders to leave out. Remembered.'),

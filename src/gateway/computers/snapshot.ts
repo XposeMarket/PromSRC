@@ -27,6 +27,7 @@ export function secretName(name: string): boolean {
 export function pathProblem(relative: string): string {
   if (typeof relative !== 'string' || !relative || relative.length > 400) return 'is empty or too long';
   if (relative.startsWith('/') || /[\\:*?"<>|\x00-\x1f\x7f]/.test(relative)) return 'uses characters that are not portable';
+  if (/\p{Surrogate}/u.test(relative)) return 'is not readable text';
   for (const part of relative.split('/')) {
     if (!part || part === '.' || part === '..') return 'leaves its folder';
     if (/[. ]$/.test(part)) return 'ends with a dot or space';

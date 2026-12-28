@@ -154,9 +154,11 @@ export class ProjectStore {
       const project = await this.load(params.id);
       if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job is running in this project, so its files are not changed now.');
       const planned = readIndex(params.writes);
-      const expects = params.expects && typeof params.expects === 'object' ? params.expects : {};
-      const renames = params.renames && typeof params.renames === 'object' ? params.renames : {};
-      const writes: Write[] = [...planned].map(([name, entry]) => ({ path: name, ...entry, expect: typeof expects[name] === 'string' ? expects[name] : null, ...(typeof renames[name] === 'string' ? { from: names([renames[name]])[0] } : {}) }));
+      const rows = new Map<string, any>(params.writes.map((row: any) => [row.path, row]));
+      const writes: Write[] = [...planned].map(([name, entry]) => {
+        const { expect, from } = rows.get(name);
+        return { path: name, ...entry, expect: typeof expect === 'string' ? expect : null, ...(typeof from === 'string' ? { from: names([from])[0] } : {}) };
+      });
       const deletes = names((params.deletes || []).map((row: any) => row?.path)).map((name, i) => ({ path: name, expect: String(params.deletes[i].expect) }));
       const adopt = readIndex(params.adopt || []);
       for (const item of writes) await this.expectNow(project, item.from ?? item.path, item.expect);
@@ -251,8 +253,8 @@ export class ProjectStore {
         v: 1, trash: path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-')),
         writes: transfer.writes, deletes: transfer.deletes, forget: transfer.forget, adopt: writeIndex(transfer.adopt),
       };
-      alive();
-      await writeJson(this.journal(project), journal);
+      // From the moment this is in place the copy is finished, whatever happens to the connection. Before that, nothing is.
+      await writeJson(this.journal(project), journal, alive);
       let left: string[];
       // If this fails halfway, the project is read again from disk and finished before anything else uses it.
       try { left = await this.apply(project, journal); } catch (error) { this.open.delete(project.id); throw error; }
@@ -273,8 +275,11 @@ export class ProjectStore {
       const from = path.join(staged, String(i));
       const ready = await fs.promises.lstat(from).catch(() => null);
       const target = await safeTarget(project.files, item.path);
-      let mine = true;
-      if (ready) {
+      let mine: boolean;
+      // Dealt with before an interruption. What is there now tells how: Home's file, or one that was left alone.
+      if (!ready) mine = (await project.cache.entry(project.files, item.path))?.sha256 === item.sha256;
+      else {
+        mine = true;
         const old = await safeTarget(project.files, item.from ?? item.path);
         const was = item.expect === null ? null : await takeAside(old, kept(item.from ?? item.path));
         if (was && was.sha256 !== item.expect) { await installNew(was.kept, was.sha256 === item.sha256 ? target : old); mine = was.sha256 === item.sha256; }

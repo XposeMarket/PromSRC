@@ -47,7 +47,7 @@ function clipMiddle(text: string, limit: number): string {
 const copied = (copy: CopyResult): string => (copy.written || copy.deleted
   ? `${plural(copy.written, 'file')} updated${copy.deleted ? `, ${copy.deleted} removed` : ''}, ${megabytes(copy.sentBytes)} sent; ${plural(copy.totalFiles, 'file')} in the project`
   : `already up to date, ${plural(copy.totalFiles, 'file')}`);
-const waiting = (copy: CopyResult): string[] => (copy.waiting.length ? [`Changed only over there and left alone: ${some(copy.waiting, 12)}. Use "bring" to get them.`] : []);
+const waiting = (copy: CopyResult): string[] => (copy.waiting.length ? [`Changed over there and left alone: ${some(copy.waiting, 12)}. Use "bring" to get them.`] : []);
 const brought = (result: BringResult, where: string): string[] => [
   `Brought back ${plural(result.saved.length, 'file')} (${megabytes(result.bytes)}) to ${where}${result.saved.length ? `: ${some(result.saved, 30)}` : ''}${result.same ? `. ${result.same} were already the same` : ''}`,
   ...(result.left.length ? [`Not brought back: ${some(result.left.map((item) => `${item.path} (${item.reason})`), 12)}`] : []),

@@ -23,7 +23,7 @@ export type Plan = {
   adopt: Index;
   /** Gone on both sides. */
   forget: string[];
-  /** Changed only on the other computer. Left alone until brought back. */
+  /** Left alone until brought back: changed only on the other computer, or on both when that one was chosen. */
   waiting: string[];
   conflicts: Conflict[];
 };
@@ -75,7 +75,7 @@ export type Wire = {
   /** `check` runs in the same step as sending. */
   op: (kind: string, params: object, options?: { timeoutMs?: number; check?: () => void }) => Promise<any>;
   /** Sends one block of a transfer. Waits while the connection is behind. */
-  sendBlock: (transfer: string, hash: string, data: Buffer) => Promise<void>;
+  sendBlock: (transfer: string, hash: string, data: Buffer, check: () => void) => Promise<void>;
   /** Asks for blocks and hands each one over once, checked. */
   fetchBlocks: (id: string, want: Array<{ path: string; at: number; size: number; sha256: string }>, take: (sha256: string, data: Buffer) => Promise<void>, check: () => void) => Promise<void>;
   posix: boolean;
@@ -85,21 +85,28 @@ export type CopyResult = { written: number; deleted: number; sentBytes: number; 
   /** Fingerprint of the files as they really are there, including any that differ from Home. */
   revision: string };
 
-export async function copyToComputer(wire: Wire, project: { id: string; name: string; root: string; index: Index }, options: { onConflict?: OnConflict; allowDeletes?: boolean; progress?: (sent: number, total: number) => void; check?: () => void } = {}): Promise<CopyResult> {
+/** Each path once, or twice when it was renamed, so the longest plan there can be still fits in one request. */
+export const prepareRequest = (id: string, plan: Plan): object => ({
+  id, writes: writeIndex(plan.writes).map((row) => ({ ...row, expect: plan.expects[row.path], from: plan.renames[row.path] })),
+  deletes: plan.deletes, adopt: writeIndex(plan.adopt), forget: plan.forget,
+});
+
+/** `forJob`: a job runs on Home's files and ones changed only there, so a file changed on both sides stops it, also when that side was chosen. */
+export async function copyToComputer(wire: Wire, project: { id: string; name: string; root: string; index: Index }, options: { onConflict?: OnConflict; forJob?: boolean; allowDeletes?: boolean; progress?: (sent: number, total: number) => void; check?: () => void } = {}): Promise<CopyResult> {
   const check = options.check || (() => { /* nothing can end it early */ });
   const seen = await wire.op('project.look', { id: project.id, name: project.name, names: [...project.index.keys()] }, { timeoutMs: 30 * 60_000, check });
   const base = readIndex(seen.base);
   const there: Index = new Map([...base, ...readIndex(seen.changed, 'allow')]);
   for (const name of Array.isArray(seen.gone) ? seen.gone : []) there.delete(name);
-  const plan = planCopy(project.index, base, there, { onConflict: options.onConflict, modes: wire.posix });
+  const plan = planCopy(project.index, base, there, { onConflict: options.forJob && options.onConflict === 'computer' ? 'stop' : options.onConflict, modes: wire.posix });
   if (plan.conflicts.length) {
     const shown = plan.conflicts.slice(0, 15).map((item) => `${item.path} (${item.reason})`).join(', ');
-    throw new ComputerError('conflict', `${plan.conflicts.length} file${plan.conflicts.length === 1 ? ' is' : 's are'} in conflict, so nothing was copied: ${shown}${plan.conflicts.length > 15 ? ' and more' : ''}. Bring the other computer's version back to compare, or repeat with on_conflict "home" (the other version goes to that project's trash folder) or "computer" (it is left as it is).`);
+    throw new ComputerError('conflict', `${plan.conflicts.length} file${plan.conflicts.length === 1 ? ' is' : 's are'} in conflict, so nothing was copied: ${shown}${plan.conflicts.length > 15 ? ' and more' : ''}. Bring the other computer's version back to compare, or repeat with on_conflict "home" (the other version goes to that project's trash folder)${options.forJob ? '. A job cannot run on files that changed on both' : ' or "computer" (it is left as it is)'}.`);
   }
   if (tooManyDeletes(plan, base) && !options.allowDeletes) {
     throw new ComputerError('many_deletes', `This would remove ${plan.deletes.length} of ${base.size} files there, for example ${plan.deletes.slice(0, 5).map((item) => item.path).join(', ')}. If that is right, repeat with allow_deletes true.`);
   }
-  /** Everything there must be Home's file, except the ones known to have changed only there. Anything else is not run on. */
+  /** Everything there must be Home's file, except the ones knowingly left alone. Anything else is not run on. */
   const sameAsExpected = (revision: string): void => {
     const own = new Set(plan.waiting);
     const expected: Index = new Map(project.index);
@@ -115,7 +122,7 @@ export async function copyToComputer(wire: Wire, project: { id: string; name: st
     return { written: 0, deleted: 0, sentBytes: 0, totalFiles: base.size, waiting: plan.waiting, revision: String(seen.revision || '') };
   }
   check();
-  const ready = await wire.op('project.prepare', { id: project.id, writes: writeIndex(plan.writes), expects: plan.expects, renames: plan.renames, deletes: plan.deletes, adopt: writeIndex(plan.adopt), forget: plan.forget }, { timeoutMs: 30 * 60_000, check });
+  const ready = await wire.op('project.prepare', prepareRequest(project.id, plan), { timeoutMs: 30 * 60_000, check });
   const need = new Set<string>(Array.isArray(ready.need) ? ready.need : []);
   let sent = 0;
   for (const [name, entry] of plan.writes) {
@@ -129,7 +136,7 @@ export async function copyToComputer(wire: Wire, project: { id: string; name: st
         check();
         const data = await readFull(handle, Buffer.allocUnsafe(blockSize(entry, at)), at * BLOCK_BYTES);
         if (sha256(data) !== hash) throw new ComputerError('changed', `"${name}" changed while it was being sent. Try again; what was already sent is kept.`);
-        await wire.sendBlock(ready.transfer, hash, data);
+        await wire.sendBlock(ready.transfer, hash, data, check);
         need.delete(hash);
         sent += data.length;
         options.progress?.(sent, Number(ready.sending) || sent);
@@ -219,6 +226,7 @@ export async function bringBack(wire: Wire, project: { id: string }, paths: stri
       else if (!into.project) result.saved.push(name);
     }
   } finally { await fs.promises.rm(staged, { recursive: true, force: true }); }
-  if (into.project && agreed.size) await wire.op('project.agree', { id: project.id, files: writeIndex(agreed) });
+  // Without this the next copy only compares these files again, so what was brought back still counts.
+  if (into.project && agreed.size) await wire.op('project.agree', { id: project.id, files: writeIndex(agreed) }, { check }).catch(() => { /* see above */ });
   return result;
 }

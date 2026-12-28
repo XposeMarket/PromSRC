@@ -19,7 +19,7 @@ import { Executor } from './executor';
 import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
 import { cleanRule, pickRule, type Rule } from './placement';
 import { BLOCK_BYTES, HashCache, indexProject, readIndex, writeIndex, type Index } from './project-index';
-import { planCopy, tooManyDeletes } from './project-sync';
+import { planCopy, prepareRequest, tooManyDeletes } from './project-sync';
 import { TextParts, blobFrames, blockTag, generateKeys, packText, sha256, sign, unpackText } from './protocol';
 import { ProjectStore } from './projects';
 import { reachesOutside, type Caller } from './workflows';
@@ -253,8 +253,11 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([back.saved.sort(), back.conflicts.map((item) => item.path)], [['c.txt', 'shots/end.png'], ['a.txt']]);
     assert.deepEqual([read(dir, 'a.txt'), read(dir, 'c.txt'), read(back.dir, 'conflicts/a.txt'), read(back.backup, 'c.txt')], ['edited here', 'better', 'made there', 'base']);
 
+    // Keeping the other version is fine for a copy, but a job never runs on it.
+    assert.deepEqual((await bench.copy(dir, { onConflict: 'computer' })).waiting, ['a.txt']);
+    assert.match((await bench.run('echo no', { project: { root: dir, label: 'p' }, onConflict: 'computer' })).notRun || 'IT RAN', /in conflict.*a\.txt.*cannot run on files that changed on both/);
     const forced = await bench.copy(dir, { onConflict: 'home' });
-    assert.deepEqual([forced.written, read(remote, 'a.txt'), read(remote, 'c.txt')], [2, 'edited here', 'better']);
+    assert.deepEqual([forced.written, read(remote, 'a.txt'), read(remote, 'c.txt')], [1, 'edited here', 'better']);
 
     // A wrong or emptied folder must not empty the other computer.
     const many = folder(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`n${i}.txt`, String(i)])));
@@ -274,8 +277,11 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     for (const body of bodies) assert.equal(parts.add({ seq: 1, body, more: true }), null);
     assert.equal(parts.add({ seq: 2, body: 'tother' }), 'tother', 'two messages were mixed');
     assert.equal(await unpackText(parts.add({ seq: 1, body: last })!), long);
-    // The longest names there can be, in letters that take three bytes each.
-    const wide = JSON.stringify(Array.from({ length: 30_000 }, (_, i) => ({ path: `${'\u6f22'.repeat(390)}-${i}`, size: i, sha256: sha256(String(i)), exec: false })));
+    // The longest plan there can be: every file renamed, with the longest names, in letters that take three bytes each.
+    const files = (dir: string): Index => new Map(Array.from({ length: 30_000 }, (_, i) => [`${dir}/${'\u6f22'.repeat(390)}-${i}`, entry(String(i))]));
+    const plan = planCopy(files('Art'), files('art'), files('art'));
+    assert.equal(Object.keys(plan.renames).length, 30_000);
+    const wide = JSON.stringify(prepareRequest('demo', plan));
     assert.equal((await unpackText((await packText(wide)).join(''))).length, wide.length);
 
     const bench = await new Bench().start();
@@ -297,7 +303,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const dir = folder();
     const stage = async (store: ProjectStore, files: Record<string, string>, expects: Record<string, string>): Promise<any> => {
       const writes = new Map(Object.entries(files).map(([name, text]) => [name, entry(text)]));
-      const ready: any = await store.prepare({ id: 'demo', writes: writeIndex(writes), expects, deletes: [], adopt: [], forget: [] });
+      const ready: any = await store.prepare({ id: 'demo', writes: writeIndex(writes).map((row) => ({ ...row, expect: expects[row.path] })), deletes: [], adopt: [], forget: [] });
       for (const text of new Set(Object.values(files))) if (ready.need.includes(sha256(text))) for (const frame of blobFrames(Buffer.from(text), blockTag(ready.transfer, sha256(text)))) store.receive(frame);
       return ready;
     };
@@ -352,6 +358,28 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await third.look({ id: 'demo', names: [] });
     assert.equal(read(files, 'c'), 'typed there', 'an edit was left in the trash folder');
 
+    // Stopped after that edit was put back, but before it was noted that it was left alone: it still is.
+    const later = await stage(third, { b: 'b3' }, { b: sha256('b2') });
+    const { writeFile } = fs.promises;
+    (fs.promises as any).rename = async (from: string, to: string) => { if (String(from) === path.join(fs.realpathSync(files), 'b')) { fs.promises.rename = rename; fs.writeFileSync(from, 'typed there too'); } return rename(from, to); };
+    (fs.promises as any).writeFile = async (file: any, ...rest: any[]) => { if (String(file).includes('base.json')) throw new Error('power cut'); return (writeFile as any)(file, ...rest); };
+    await assert.rejects(third.commit({ id: 'demo', transfer: later.transfer }), /power cut/);
+    fs.promises.writeFile = writeFile;
+    fs.promises.rename = rename;
+    const fourth = new ProjectStore(dir);
+    const seen: any = await fourth.look({ id: 'demo', names: [] });
+    assert.deepEqual([read(files, 'b'), seen.base.find((item: any) => item.path === 'b').sha256], ['typed there too', sha256('b2')], 'a file that was left alone was noted as copied');
+
+    // The line dropped while the last note before the change was being written: nothing changes, now or at the next start.
+    let dropped = false;
+    const last = await stage(third, { c: 'c9' }, { c: sha256('typed there') });
+    (fs.promises as any).writeFile = async (file: any, ...rest: any[]) => { await (writeFile as any)(file, ...rest); if (String(file).includes('commit.json')) dropped = true; };
+    await assert.rejects(third.commit({ id: 'demo', transfer: last.transfer }, () => { if (dropped) throw Object.assign(new Error('gone'), { code: 'stale' }); }), code('stale'));
+    fs.promises.writeFile = writeFile;
+    assert.equal(dropped, true);
+    await new ProjectStore(dir).look({ id: 'demo', names: [] });
+    assert.equal(read(files, 'c'), 'typed there', 'a copy was finished for a connection that was gone');
+
     // A name as long as the disk allows can be replaced like any other.
     const long = 'n'.repeat(process.platform === 'win32' ? 120 : 250);
     await third.commit({ id: 'demo', transfer: (await stage(third, { [long]: 'l1' }, {})).transfer });
@@ -360,7 +388,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
 
     // The line dropped while a request was still being worked on: it starts nothing and changes nothing.
     const gone = (): void => { throw Object.assign(new Error('gone'), { code: 'stale' }); };
-    await assert.rejects(third.prepare({ id: 'demo', writes: writeIndex(index({ z: 'z' })), expects: {}, deletes: [], adopt: [], forget: [] }, gone), code('stale'));
+    await assert.rejects(third.prepare({ id: 'demo', writes: writeIndex(index({ z: 'z' })), deletes: [], adopt: [], forget: [] }, gone), code('stale'));
     const begun = await stage(third, { z: 'z1' }, {});
     await assert.rejects(third.commit({ id: 'demo', transfer: begun.transfer }, gone), code('stale'));
     await assert.rejects(third.forget({ id: 'demo' }, gone), code('stale'));
@@ -553,12 +581,32 @@ const tests: Array<[string, () => Promise<void> | void]> = [
       link.requests.ask = ask;
       assert.equal(read(there(pc), 'a.txt'), before, kind);
     }
-    // Results are fetched under the approval the job ran with. When that is over, they stay there.
-    const making = await bench.home.submit({ chatId: 'chat', computer: 'PC', command: `${node} -e "setTimeout(()=>require('fs').writeFileSync('made.txt','x'),1500)"`, project, bring: ['made.txt'] });
-    await until('it to run', () => making.state === 'running');
-    (bench.home as any).permits.set(making.id, () => { throw Object.assign(new Error('that approval is over'), { code: 'ended' }); });
-    const unbrought = await bench.home.wait(making.id, 60_000);
-    assert.deepEqual([unbrought.receipt?.state, fs.existsSync(path.join(unbrought.resultDir || root, 'files', 'made.txt'))], ['succeeded', false]);
+    // Ended while file data waits for a slow line: that data is not sent.
+    await bench.copy(dir);
+    put(dir, 'a.txt', crypto.randomBytes(BLOCK_BYTES));
+    let slow = true;
+    let looked = 0;
+    Object.defineProperty(link.ws, 'bufferedAmount', { configurable: true, get: () => { looked += 1; return slow ? 2 * 1024 * 1024 : 0; } });
+    const copying = assert.rejects(bench.copy(dir), /Cancelled|ended/);
+    await until('the data to wait', () => looked > 3);
+    const sentBefore = bench.sent;
+    await bench.home.endAccess('chat', 'PC');
+    slow = false;
+    await copying;
+    await pause(200);
+    delete link.ws.bufferedAmount;
+    assert.ok(bench.sent - sentBefore < 100_000, `${bench.sent - sentBefore} bytes left after the chat was cut off`);
+    // Results are fetched under the yes the job ran with. One that follows without a gap continues it, one after a gap does not.
+    put(dir, 'a.txt', 'a');
+    const home = bench.home as any;
+    for (const gap of [false, true]) {
+      const making = await bench.home.submit({ chatId: 'chat', computer: 'PC', command: `${node} -e "setTimeout(()=>require('fs').writeFileSync('made.txt','x'),1500)"`, project, bring: ['made.txt'] });
+      await until('it to run', () => making.state === 'running');
+      if (gap) home.forgetAccess('chat', id);
+      home.allow('chat', home.find('PC'), making.instanceId);
+      const ended = await bench.home.wait(making.id, 60_000);
+      assert.deepEqual([ended.receipt?.state, fs.existsSync(path.join(ended.resultDir || root, 'files', 'made.txt'))], ['succeeded', !gap]);
+    }
     // A yes that comes after the chat was cut off gives nothing back.
     await bench.home.endAccess('chat', 'PC');
     bench.answer = () => { void bench.home.endAccess('chat', 'PC'); return true; };

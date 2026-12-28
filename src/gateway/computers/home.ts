@@ -61,7 +61,8 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offered?: boolean; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
-type Access = { instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
+/** `since` is the same object while one yes follows another without a gap. After a gap it is a new one, and nothing from before counts under it. */
+type Access = { since: object; instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
 
 export type ApprovalCard = { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
   /** Who asked, when that is not a chat with the owner. */
@@ -339,7 +340,15 @@ export class ComputerHome {
     this.access.delete(pair(chatId, deviceId));
   }
 
+  /** Throws once the yes that counts now is over, also when there has been another one since. */
+  private accessCheck(chatId: string, device: Device): () => void {
+    const current = (): object | null => (this.accessLeft(chatId, device.id) ? this.access.get(pair(chatId, device.id))!.since : null);
+    const since = current();
+    return () => { if (!since || current() !== since) throw new ComputerError('ended', `The time this chat could use ${device.name} ran out.`); };
+  }
+
   private allow(chatId: string, device: Device, instanceId: string): void {
+    const since = this.accessLeft(chatId, device.id) ? this.access.get(pair(chatId, device.id))!.since : {};
     this.forgetAccess(chatId, device.id);
     // Sending files takes time too, so a job can still be running when the time is up. It stops then.
     const timer = setTimeout(() => {
@@ -347,7 +356,7 @@ export class ComputerHome {
       void this.stopFor(chatId, device.id, ['waiting', 'copying', 'sending', 'running', 'disconnected']).catch(() => { /* the job keeps its own time limit */ });
     }, this.options.accessMs ?? ACCESS_MS);
     timer.unref();
-    this.access.set(pair(chatId, device.id), { instanceId, mono: mono(), wall: Date.now(), timer });
+    this.access.set(pair(chatId, device.id), { since, instanceId, mono: mono(), wall: Date.now(), timer });
     this.options.audit?.('computer_chat_allowed', { computer: device.name, id: device.id, chatId });
   }
 
@@ -793,7 +802,8 @@ export class ComputerHome {
     if (caller.kind === 'chat') {
       // No job may outlast the approval it runs under.
       if (general && this.accessLeft(caller.id, device.id) >= Math.max(1, ask.minutes * 60_000)) {
-        return { check: () => { standing(); if (!this.accessLeft(caller.id, device.id)) throw new ComputerError('ended', `The time this chat could use ${device.name} ran out.`); } };
+        const allowed = this.accessCheck(caller.id, device);
+        return { check: () => { standing(); allowed(); } };
       }
     } else {
       const found = this.workflows.match(caller, request);
@@ -825,7 +835,8 @@ export class ComputerHome {
     };
     same();
     if (whole) this.allow(caller.id, device, instanceId);
-    return { check: () => { standing(); same(); if (whole && !this.accessLeft(caller.id, device.id)) throw new ComputerError('ended', `The time this chat could use ${device.name} ran out.`); } };
+    const allowed = whole ? this.accessCheck(caller.id, device) : undefined;
+    return { check: () => { standing(); same(); allowed?.(); } };
   }
 
   private chatFacts(device: Device): string[] {
@@ -1050,7 +1061,7 @@ export class ComputerHome {
           await sameRoot(project.pinned);
           permit.check();
           return copyToComputer(link.requests.forComputer(), { id: project.id, name: label, root: source.root, index: source.index }, {
-          onConflict: request.onConflict, allowDeletes: request.allowDeletes, check: permit.check,
+            onConflict: request.onConflict, forJob: true, allowDeletes: request.allowDeletes, check: permit.check,
             progress: (sent, total) => { job.progress = `copied ${megabytes(sent)} of ${megabytes(total)}`; },
           });
         });

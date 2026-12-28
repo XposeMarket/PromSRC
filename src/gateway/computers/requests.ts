@@ -93,12 +93,14 @@ export class Requests {
   /** Sends bytes whose bare hash the other side already expects, such as a newer version of its program. */
   async sendExpected(hash: string, data: Buffer): Promise<void> { await this.push(hash, data); }
 
-  private async push(tag: string, data: Buffer): Promise<void> {
+  /** `check` runs in the same step as sending each piece, after any wait for a slow line. */
+  private async push(tag: string, data: Buffer, check?: () => void): Promise<void> {
     const { ws } = this.link;
     for (const frame of blobFrames(data, tag)) {
       // Kept short, so lease answers are never stuck behind file data on a slow line.
       while (ws.bufferedAmount > 1024 * 1024 && ws.readyState === ws.OPEN) await new Promise((resolve) => setTimeout(resolve, 10));
       if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
+      check?.();
       ws.send(frame);
     }
   }
@@ -108,7 +110,7 @@ export class Requests {
     return {
       posix: this.link.device.platform !== 'win32',
       op: (kind, params, options) => this.ask(kind, params, options),
-      sendBlock: (transfer, hash, data) => this.push(blockTag(transfer, hash), data),
+      sendBlock: (transfer, hash, data, check) => this.push(blockTag(transfer, hash), data, check),
       fetchBlocks: async (id, want, take, check) => {
         for (let at = 0; at < want.length;) {
           const batch: typeof want = [];
