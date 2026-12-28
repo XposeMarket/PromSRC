@@ -101,6 +101,11 @@ export function requireProtectedOwner(req: any, res: any, next: () => void, proo
   next();
 }
 
+/** An owner's phone, or the desktop window plus its native approval of this exact request. */
+export function ownerApprovedRequest(req: any, proof: OwnerProof = defaultOwnerProof): boolean {
+  return secureInputTransportAllowed(req) && (ownerDeviceOk(req, proof) || (ownerCookieOk(req, proof) && proof.verifyConsent?.(req) === true));
+}
+
 export function createSecureAccessRouter(runtime: typeof defaultRuntime = defaultRuntime, proof: OwnerProof = defaultOwnerProof, entryProof: EntryProof = defaultEntryProof,
  learning?: () => import('../brain-learning/coordinator').Coordinator) {
 const { getSecureAccess, secureAccessCredentials, secureAccessStatus, prepareProtectedLogin, submitProtectedLogin, cancelProtectedLogin } = runtime;
