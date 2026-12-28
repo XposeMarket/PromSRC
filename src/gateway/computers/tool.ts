@@ -86,11 +86,12 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'add') {
     if (!executorAvailable()) throw new ComputerError('not_built', 'This build does not include the program other computers run. Rebuild Prometheus first.');
     const join = home.createJoin({ chatId: ctx.sessionId, name: args.computer, endpoint: homeEndpoint() });
-    // Neither follows redirects: one could lead anywhere, including off HTTPS.
+    // Neither follows redirects: one could lead anywhere, including off HTTPS. The parentheses matter:
+    // through a pipe, Windows PowerShell runs what came with a redirect before it reports the error.
     return [
       'Ask the owner to run one line on the computer they want to add. Show it in a code block, unchanged. If you know which system it has, show only that one.', '',
       'Mac or Linux, in Terminal:', '```sh', `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '```', '',
-      'Windows, in PowerShell (a normal window, not as administrator):', '```powershell', `irm -MaximumRedirection 0 ${join.endpoint}/api/computers/join/${join.id}/windows | iex`, '```', '',
+      'Windows, in PowerShell (a normal window, not as administrator):', '```powershell', `iex (irm -MaximumRedirection 0 -ErrorAction Stop '${join.endpoint}/api/computers/join/${join.id}/windows')`, '```', '',
       `It works once, for ${JOIN_TTL_MS / 60_000} minutes. That computer then shows a check code, and an approval card with the same code appears in this chat. They should approve only if the codes match.`,
       'It stays connected while that window is open and the computer is awake.',
     ].join('\n');

@@ -166,6 +166,8 @@ export function normalizeEndpoint(raw: string): string {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
     throw new ComputerError('insecure_endpoint', 'Another computer can only join over HTTPS.');
   }
+  // It goes into a line the owner pastes into a shell, and URL accepts ; & and ( in a host.
+  if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(url.origin)) throw new ComputerError('bad_endpoint', 'The Home address has characters a host name cannot have.');
   return url.origin;
 }
 

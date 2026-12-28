@@ -102,7 +102,6 @@ function executorBundle(): { text: string; hash: string } | null {
 export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string; windows?: boolean }): string {
   for (const value of [input.homeKey, input.joinId, input.bundleHash]) if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new ComputerError('failed', 'Invalid join details.');
   const endpoint = normalizeEndpoint(input.endpoint);
-  if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(endpoint)) throw new ComputerError('failed', 'Invalid join details.');
   // Runs through iex in the owner's own window: "exit" would close it, and Windows PowerShell drops double quotes inside arguments.
   if (input.windows) return `# Lets a Prometheus Home run jobs you approve on this computer.
 # To undo: & "$env:USERPROFILE\\.prometheus-computer\\start.cmd" leave
@@ -110,7 +109,10 @@ function Join-PrometheusHome {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
   $base = '${endpoint}'
-  $dir = if ($env:PROMETHEUS_COMPUTER_DIR) { $env:PROMETHEUS_COMPUTER_DIR } else { Join-Path $env:USERPROFILE '.prometheus-computer' }
+  $dir = Join-Path $env:USERPROFILE '.prometheus-computer'
+  $start = '& "$env:USERPROFILE\\.prometheus-computer\\start.cmd"'
+  if ($env:PROMETHEUS_COMPUTER_DIR) { $dir = $env:PROMETHEUS_COMPUTER_DIR; $start = '& "$env:PROMETHEUS_COMPUTER_DIR\\start.cmd"' }
+  if (Test-Path -LiteralPath (Join-Path $dir 'identity.json')) { Write-Host "This computer already belongs to a Prometheus Home. To leave it first, run: $start leave" -ForegroundColor Red; return }
   $node = $null
   $found = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   foreach ($c in @($found, "$env:ProgramFiles\\nodejs\\node.exe", "$env:LOCALAPPDATA\\Programs\\Prometheus\\resources\\node\\node.exe", "$env:ProgramFiles\\Prometheus\\resources\\node\\node.exe")) {
@@ -129,9 +131,11 @@ function Join-PrometheusHome {
     Remove-Item -LiteralPath $new -Force; Write-Host 'The download was incomplete or altered. Nothing was installed.' -ForegroundColor Red; return
   }
   Move-Item -LiteralPath $new -Destination $program -Force
-  $start = Join-Path $dir 'start.cmd'
-  Set-Content -LiteralPath $start -Encoding Oem -Value @('@echo off', ('"' + $node.Replace('%', '%%') + '" "%~dp0executor.cjs" %*'))
-  Write-Host "To connect again later, run: & '$start'"
+  # A batch file cannot hold every account name, so the profile folder is looked up when it runs.
+  $saved = $node.Replace('%', '%%')
+  if ($node.StartsWith($env:USERPROFILE + '\\', 'OrdinalIgnoreCase')) { $saved = '%USERPROFILE%' + $node.Substring($env:USERPROFILE.Length).Replace('%', '%%') }
+  Set-Content -LiteralPath (Join-Path $dir 'start.cmd') -Encoding Oem -Value @('@echo off', ('"' + $saved + '" "%~dp0executor.cjs" %*'))
+  Write-Host "To connect again later, run: $start"
   & $node $program join --home $base --key '${input.homeKey}' --code '${input.joinId}'
 }
 Join-PrometheusHome
@@ -144,6 +148,7 @@ umask 077
 main() {
   home='${endpoint}'
   dir="\${PROMETHEUS_COMPUTER_DIR:-$HOME/.prometheus-computer}"
+  if [ -e "$dir/identity.json" ]; then echo "This computer already belongs to a Prometheus Home. To leave it first, run: $dir/start leave" >&2; exit 1; fi
   node=''
   for c in "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /Applications/Prometheus.app/Contents/Resources/node/node "$HOME/Applications/Prometheus.app/Contents/Resources/node/node"; do
     if [ -n "$c" ] && [ -x "$c" ] && "$c" -e 'process.exit(Number(process.versions.node.split(".")[0])>=20?0:1)' >/dev/null 2>&1; then node="$c"; break; fi

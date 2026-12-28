@@ -134,7 +134,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.match(checkCode(transcript), /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     assert.notEqual(checkCode(transcript), checkCode({ ...transcript, deviceKey: 'other' }));
     assert.equal(normalizeEndpoint('https://home.example:8443/'), 'https://home.example:8443');
-    for (const bad of ['http://home.example', 'http://192.168.1.5:3000', 'ws://127.0.0.1', 'https://user:pw@home.example', 'https://home.example/path', 'nope']) assert.throws(() => normalizeEndpoint(bad), bad);
+    for (const bad of ['http://home.example', 'http://192.168.1.5:3000', 'ws://127.0.0.1', 'https://user:pw@home.example', 'https://home.example/path', 'https://home;whoami.example', 'https://a&b.example', 'https://$(id).example', 'nope']) assert.throws(() => normalizeEndpoint(bad), bad);
   }],
 
   ['commands that are never sent', () => {
