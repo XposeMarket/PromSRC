@@ -51,6 +51,7 @@ Catalog branding uses locally bundled assets in `web-ui/src/assets/connectors` a
 - For routine MCP setup, let the orchestrator preserve identity resolution, approvals, resumable user input, and verification. Use `mcp_server_manage` for advanced administration/debug only.
 - Presets live under `src/extensions/bundled/mcp_presets/`; provider manifests live under `src/extensions/bundled/providers/`. Neither is itself a native connector runtime. Inspect the manifest and preset builder before extending either.
 - Once connected, MCP server tools are namespaced `mcp__serverId__toolName`. List tools from the connected/trusted server and use only tools/capabilities the user intended to expose.
+- `src/gateway/mcp-tool-result.ts` turns MCP content blocks into the tool result. Pictures are saved under `downloads/media-analysis-previews/` and `handle-chat.ts` attaches them for the next model step (`appendMcpPictures`), up to 12 per call. Text-only models get a note. Audio and other binary blocks become one-line notes, so base64 never reaches the result text. Composites pass on their steps' pictures; realtime voice receives the first picture. The ChatGPT web bridge gets only the text note and saved path. Regression: `mcp-tool-result.regression.ts`.
 - `src/extensions/mcp-preset-service.ts` contains preset-to-server mapping; actual process/transport lifecycle is owned by the connection/MCP runtime. Never hard-code credentials into preset manifests.
 
 ### API escape hatch contract

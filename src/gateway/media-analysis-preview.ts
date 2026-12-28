@@ -8,6 +8,10 @@ export async function buildDirectMediaObservationMessage(toolName: string, toolR
   if (toolResult?.error || toolResult?.data?.observation_mode !== 'direct') return undefined;
   const previews = buildMediaAnalysisPreviewPayloads(toolName, toolResult);
   if (!previews.length) throw new Error('No visual inputs were prepared.');
+  return buildPreviewObservationMessage(toolName, previews, prompt);
+}
+
+export async function buildPreviewObservationMessage(toolName: string, previews: Record<string, any>[], prompt?: string) {
   const images = await Promise.all(previews.map(async preview => {
     // Downscale before attaching: provider pixel caps (Anthropic 8000px) reject the whole request.
     const normalized = await normalizeVisionImageBuffer(await fs.readFile(preview.workspacePath), preview.mimeType);
@@ -41,6 +45,17 @@ function inferAnalysisPreviewMimeType(filePath: string): string {
   return 'image/png';
 }
 
+export function mediaPreviewPayload(filePath: string, title: string, artifactKind: string): Record<string, any> {
+  const workspacePath = filePath.replace(/\\/g, '/');
+  return {
+    dataUrl: `/api/canvas/inline?path=${encodeURIComponent(workspacePath)}`,
+    workspacePath,
+    mimeType: inferAnalysisPreviewMimeType(workspacePath),
+    title,
+    artifactKind,
+  };
+}
+
 export function buildMediaAnalysisPreviewPayloads(
   toolName: string,
   toolResult?: { error?: boolean; data?: any },
@@ -57,13 +72,7 @@ export function buildMediaAnalysisPreviewPayloads(
     const key = preserveSequence ? `${normalizedPath}:${title}` : normalizedPath;
     if (seen.has(key)) return;
     seen.add(key);
-    previews.push({
-      dataUrl: `/api/canvas/inline?path=${encodeURIComponent(workspacePath)}`,
-      workspacePath,
-      mimeType: inferAnalysisPreviewMimeType(workspacePath),
-      title,
-      artifactKind,
-    });
+    previews.push(mediaPreviewPayload(workspacePath, title, artifactKind));
   };
 
   // New results record the exact inputs sent to vision. Keep the legacy

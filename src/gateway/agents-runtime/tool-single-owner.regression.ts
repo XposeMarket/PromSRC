@@ -14,7 +14,6 @@ import { getRegisteredCapabilityExecutors } from './capabilities/registry';
 
 // Unreachable copies that open work is still editing. Delete the block, then its line here.
 const PENDING_REMOVAL = new Set([
-  'handlers/default-tools.ts: mcp__*',
   'handlers/default-tools.ts: mcp_server_manage',
   'handlers/default-tools.ts: set_agent_model',
   'handlers/default-tools.ts: get_agent_models',

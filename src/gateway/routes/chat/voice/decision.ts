@@ -220,12 +220,13 @@ export function takeLastVoiceScreenshotPreview(sessionId: string, expectedTool =
   // Ignore stale captures (>30s) that weren't from this tool call.
   if (Date.now() - entry.at > 30_000) return null;
   const { dataUrl, mimeType, width, height, source } = entry;
-  return { dataUrl, mimeType, width, height, source };
+  // Realtime clients read `source` to the model as "Fresh <source> screenshot".
+  return { dataUrl, mimeType, width, height, source: source === 'media_analysis' ? 'connected tool' : source };
 }
 
 export function broadcastVoiceScreenshotPreview(
   sessionId: string,
-  source: 'browser' | 'desktop',
+  source: 'browser' | 'desktop' | 'media_analysis',
   tool: string,
   shot: { base64?: string; mimeType?: string; width?: number; height?: number } | null | undefined,
 ): void {
