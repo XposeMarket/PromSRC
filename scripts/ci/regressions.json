@@ -580,7 +580,7 @@
     { "name": "Verify process store warm restore matches cold order, privacy and live writes", "run": "npx tsx src/gateway/process/store-bootstrap.regression.ts", "seconds": 2 },
     {
       "name": "Verify sidebar chat metadata stays out of the transcript cache",
-      "run": ["npm run test:session-identity-peek", "node scripts/test-desktop-sidebar-title-rail.mjs"],
+      "run": ["npm run test:session-identity-peek", "npm run test:session-index-repair", "node scripts/test-desktop-sidebar-title-rail.mjs"],
       "seconds": 3
     },
     { "name": "Verify session sidebar reorder reads only moved rows and ignores unknown-only requests", "run": "npx tsx src/gateway/session-sidebar-order.regression.ts", "seconds": 4 },
