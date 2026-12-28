@@ -47,7 +47,7 @@ import { ensureScheduleRuntimeForAgent } from '../../scheduling/schedule-agent';
 import { checkScheduleReasoning } from '../../scheduling/schedule-reasoning';
 import { systemDiagnosticsTool } from '../../diagnostics/system-diagnostics';
 import { createDiagnosticPacket, getDiagnosticPacket, listDiagnosticPackets, updateDiagnosticPacketStatus } from '../../diagnostics/diagnostic-packet-store';
-import { addProblemReport, clearProblemReports, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports } from '../../diagnostics/problem-reports';
+import { addProblemReport, clearProblemReports, closedReportLabel, closeProblemReport, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports, reopenProblemReport, splitProblemReports } from '../../diagnostics/problem-reports';
 import { getDesktopStartup, setDesktopStartup } from '../../desktop-startup';
 import { isRegisteredToolName } from '../../tool-builder';
 import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../../threads/thread-ops';
@@ -1082,8 +1082,21 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         try {
           const action = String(args.action || 'list').toLowerCase();
           if (action === 'list') {
-            const reports = readProblemReports(workspacePath);
-            return { name, args, result: JSON.stringify({ groups: groupProblemReports(reports), total: reports.length }), error: false };
+            const all = readProblemReports(workspacePath);
+            const { open, closed } = splitProblemReports(all);
+            const status = String(args.status || 'open').toLowerCase();
+            if (!['open', 'closed', 'all'].includes(status)) return { name, args, result: 'problem_reports status must be open, closed, or all.', error: true };
+            const reports = status === 'all' ? all : status === 'closed' ? closed : open;
+            return { name, args, result: JSON.stringify({ status, groups: groupProblemReports(reports), total: reports.length, openTotal: open.length, closedTotal: closed.length }), error: false };
+          }
+          if (action === 'close' || action === 'reopen') {
+            const id = String(args.id || '').trim();
+            if (!id) return { name, args, result: `problem_reports ${action} requires id.`, error: true };
+            const report = action === 'close'
+              ? closeProblemReport(workspacePath, id, { pr: args.pr, note: args.note })
+              : reopenProblemReport(workspacePath, id);
+            if (!report) return { name, args, result: `No problem report found: ${id}`, error: true };
+            return { name, args, result: action === 'close' ? `${closedReportLabel(report)}: ${id}.` : `Reopened ${id}.`, error: false };
           }
           if (action === 'dismiss') {
             const id = String(args.id || '').trim();

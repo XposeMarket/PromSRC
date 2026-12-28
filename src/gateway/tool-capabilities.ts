@@ -200,7 +200,7 @@ interface ActionToolCapabilities {
  *   stored state (internal_watch list, thread supervision_wait) is a write.
  */
 const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>> = Object.freeze({
-  problem_reports: { read: ['list'], write: ['dismiss'], destructive: ['clear'] },
+  problem_reports: { read: ['list'], write: ['close', 'reopen', 'dismiss'], destructive: ['clear'] },
   startup_setting: { read: ['get'], write: ['set'] },
   prometheus_thread_ops: {
     read: ['list', 'find', 'search', 'read', 'status', 'supervisions', 'list_projects'],

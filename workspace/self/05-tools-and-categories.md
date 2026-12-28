@@ -62,7 +62,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 | `automation_tasks` | Inspect/run/watch background task and automation executions. |
 | `automation_recovery` | Recover interrupted requests, approvals and failed automation runs. |
 | `automation_sessions` | Create/send/steer Prometheus sessions and threads. |
-| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/dismiss/clear, incident packets, controlled gateway restart. |
+| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/close/reopen/dismiss/clear, incident packets, controlled gateway restart. |
 | `external_apps` | Connector wrappers (`connector_<app>`, selected consolidated wrappers), connected extension-backed tools; only active category constructs live dynamic definitions. |
 | `integration_admin` | MCP server configuration, webhooks and integration setup/quick-start operations. |
 | `social_intelligence` | Social profile analysis and recommendations. |
@@ -80,7 +80,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 
 The manifest menu label is descriptive, not an exact full tool list. Category assignment is partly an explicit set in `tool-builder.ts`, partly prefixes and wrappers; when it drifts from actual definitions, update both mapping/classifier and regression tests.
 
-`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue.
+`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue. `close` keeps the report as history with an optional `pr` number and `note`; `dismiss` deletes it. A repeat of a closed problem opens a new report.
 
 ### Requesting a category and its lifetime
 `request_tool_category` requires a category ID; its optional scope defaults to `turn`:
