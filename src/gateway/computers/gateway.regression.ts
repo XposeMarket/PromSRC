@@ -38,6 +38,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const { buildTools } = await import('../tool-builder');
   const { ownerApprovedRequest } = await import('../routes/secure-access.router');
   const { resolveToolCapabilityMetadata } = await import('../tool-capabilities');
+  const { getPolicyEngine } = await import('../policy');
   const express = (await import('express')).default;
   const cm = getConfig();
   const set = (computers: object): void => { cm.updateConfig({ ...(cm.getConfig() as any), workspace: { ...(cm.getConfig() as any).workspace, path: workspace }, computers } as any); };
@@ -90,6 +91,8 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'owner-phone', origin: 'https://evil.example' }), proof), false);
   }
   assert.equal((resolveToolCapabilityMetadata('computer_ops', undefined, { action: 'remove' }) as any).readOnly === true, false);
+  // The audit log must not call a command on another computer "only looking things up".
+  assert.match(getPolicyEngine().evaluateAction('main', 'computer_ops', { action: 'run' }).reason, /need the owner's own approval/);
 
   // ---- the desktop's native window shows the gateway's copy ----
   const native = require('../../../electron/owner-consent.js');
