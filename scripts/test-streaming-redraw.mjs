@@ -34,7 +34,6 @@ const server = http.createServer((req, res) => {
   if (pathname === `/api/sessions/${id}/context-window`) return json(gauge);
   if (pathname === `/api/sessions/${id}`) return json({ success: true, session });
   if (pathname.startsWith('/api/')) return json({ success: true, authenticated: true, accountRequired: false, nextStep: 'done', modelConnected: true, sessions: [], tasks: [], projects: [], items: [] });
-  if (req.headers['sec-fetch-dest'] === 'iframe') { res.setHeader('content-type', 'text/html'); return res.end('<!doctype html>'); }
   const file = path.join(root, pathname === '/' ? 'index.html' : decodeURIComponent(pathname));
   if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.statusCode = 404; return res.end(); }
   res.setHeader('content-type', { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.json': 'application/json' }[path.extname(file)] || 'application/octet-stream');
@@ -46,7 +45,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' });
   const page = await context.newPage();
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  // Playwright's own service-worker block throws inside the page's sandboxed frames.
+  page.on('pageerror', (error) => { if (!/'serviceWorker' property/.test(error.message)) errors.push(error.message); });
   await page.goto(`http://127.0.0.1:${server.address().port}/?desktop=1`);
   await page.waitForFunction(() => typeof window.openSession === 'function' && typeof window.setMode === 'function');
   await page.evaluate(async (fixture) => { window.setMode('chat'); window.chatSessions.unshift(fixture); await window.openSession(fixture.id); }, session);
