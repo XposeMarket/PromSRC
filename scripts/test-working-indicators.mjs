@@ -103,22 +103,38 @@ try {
     // still have to change together: four beats of .6 s, one more for a cut-off window.
     await page.addScriptTag({ path: path.join(root, 'src/theme-registry.js') });
     await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
-    const changes = await page.evaluate(async (ids) => {
+    const changes = (span) => page.evaluate(async ({ ids, span }) => {
       const owners = ids.map((id) => { const [sel, pseudo] = id.split('::'); const el = document.querySelector(sel); return [pseudo ? el.querySelector('.t-think-text, strong') : el, pseudo ? '::before' : null]; });
       for (const [el] of owners) el.style.display = 'none';
       for (const [el] of owners) { await new Promise((done) => setTimeout(done, 70)); el.style.display = ''; }
       await new Promise((done) => setTimeout(done, 1500));
-      const read = () => owners.map(([el, pseudo]) => getComputedStyle(el, pseudo).opacity).join();
+      // A window that was hidden pauses some of them and lets them go at any moment.
+      document.body.classList.add('chat-document-hidden');
+      await new Promise((done) => setTimeout(done, 130));
+      document.body.classList.remove('chat-document-hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((done) => setTimeout(done, 200));
+      const read = () => owners.map(([el, pseudo]) => { const c = getComputedStyle(el, pseudo); return [c.opacity, c.transform, c.backgroundPosition].join(); }).join('|');
       const started = performance.now();
       let last = read(), count = 0;
-      while (performance.now() - started < 2400) {
+      while (performance.now() - started < span) {
         await new Promise((done) => requestAnimationFrame(done));
         const now = read();
         if (now !== last) { count += 1; last = now; }
       }
       return count;
-    }, expected);
-    assert.ok(changes >= 3 && changes <= 5, `${surface.name}: indicators must change together, saw ${changes} redraws in 2.4 s`);
+    }, { ids: expected, span });
+    const fades = await changes(2400);
+    assert.ok(fades >= 3 && fades <= 5, `${surface.name}: indicators must change together, saw ${fades} redraws in 2.4 s`);
+    if (!isPhone) {
+      // The moving ones share a clock of twelve steps a second, however many there are.
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-read-motion'));
+      const steps = await changes(2000);
+      assert.ok(steps >= 12 && steps <= 25, `${surface.name}: moving indicators must step together, saw ${steps} redraws in 2 s`);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
+    }
 
     if (!isPhone) {
       // The voice button is there whenever the composer is empty.
@@ -138,7 +154,7 @@ try {
     }
     await page.close();
   }
-  console.log('PASS working indicators: desktop bundle, desktop source and phone stay alive; reduced motion fades on one beat instead of moving; finished, hidden and resting icons stay still');
+  console.log('PASS working indicators: desktop bundle, desktop source and phone stay alive; full motion steps on one clock; reduced motion fades on one beat instead of moving; finished, hidden and resting icons stay still');
 } finally {
   await browser.close();
 }
