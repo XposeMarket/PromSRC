@@ -59,7 +59,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   const home = await getComputerHome();
   if (action === 'list') {
     const computers = home.list();
-    if (!computers.length) return 'No other computer has joined yet. Use action "add" to get a command for its Terminal.';
+    if (!computers.length) return 'No other computer has joined yet. Use action "add" to get the line to paste there.';
     const access = (id: string): string => { const left = home.accessLeft(ctx.sessionId, id); return left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
     return computers.map((device) => `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.running ? `, running job ${device.running.id}` : ''}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}\n  ${describe(device.descriptor)}`).join('\n');
   }
@@ -86,12 +86,13 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'add') {
     if (!executorAvailable()) throw new ComputerError('not_built', 'This build does not include the program other computers run. Rebuild Prometheus first.');
     const join = home.createJoin({ chatId: ctx.sessionId, name: args.computer, endpoint: homeEndpoint() });
+    // Neither follows redirects: one could lead anywhere, including off HTTPS.
     return [
-      'Ask the owner to open Terminal on the Mac or Linux computer they want to add, and run this (show it in a code block, unchanged):', '', '```sh',
-      // No -L: a redirect could lead anywhere, including off HTTPS.
-      `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '```', '',
+      'Ask the owner to run one line on the computer they want to add. Show it in a code block, unchanged. If you know which system it has, show only that one.', '',
+      'Mac or Linux, in Terminal:', '```sh', `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '```', '',
+      'Windows, in PowerShell (a normal window, not as administrator):', '```powershell', `irm -MaximumRedirection 0 ${join.endpoint}/api/computers/join/${join.id}/windows | iex`, '```', '',
       `It works once, for ${JOIN_TTL_MS / 60_000} minutes. That computer then shows a check code, and an approval card with the same code appears in this chat. They should approve only if the codes match.`,
-      'It stays connected while that Terminal window is open. Windows computers cannot be added this way yet.',
+      'It stays connected while that window is open and the computer is awake.',
     ].join('\n');
   }
   if (action === 'clear') return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.';

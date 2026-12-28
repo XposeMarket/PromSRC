@@ -21,7 +21,7 @@ export const COMPUTER_OPS_TOOL = {
       type: 'object',
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['list', 'run', 'status', 'cancel', 'end', 'add', 'remove', 'clear'], description: 'list computers; run a command; status or cancel of a job; end this chat\'s use of a computer and stop what it is running there; add a computer (returns a command for its Terminal); remove a computer; clear a job whose ending is unknown after the owner checked it.' },
+        action: { type: 'string', enum: ['list', 'run', 'status', 'cancel', 'end', 'add', 'remove', 'clear'], description: 'list computers; run a command; status or cancel of a job; end this chat\'s use of a computer and stop what it is running there; add a computer (returns a line to paste into its Terminal or PowerShell); remove a computer; clear a job whose ending is unknown after the owner checked it.' },
         computer: { type: 'string', description: 'For run, end and remove: computer name or id from list. For add: optional name to give it.' },
         command: { type: 'string', description: 'For run: the exact command, in that computer\'s shell.' },
         purpose: { type: 'string', description: 'For run: one short sentence for the owner saying what this does and why.' },

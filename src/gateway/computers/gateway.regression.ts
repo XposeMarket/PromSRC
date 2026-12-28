@@ -1,11 +1,11 @@
 /**
  * The gateway side of remote jobs: who may approve, what is reachable while the
  * feature is off, and the real join command followed by a real job through
- * computer_ops. On macOS and Linux it runs the exact line the owner pastes.
+ * computer_ops. It runs the exact line the owner pastes on this system.
  * Run: npx tsx src/gateway/computers/gateway.regression.ts
  */
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -129,7 +129,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- the join script ----
   for (const bad of [{ joinId: "x'; id #" }, { homeKey: '$(id)' }, { bundleHash: '`id`' }, { endpoint: 'http://home.example' }, { endpoint: "https://a.b/'" }]) {
-    assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', ...bad }), JSON.stringify(bad));
+    for (const windows of [false, true]) assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', windows, ...bad }), JSON.stringify(bad));
   }
 
   // ---- join and run, the way an owner does it ----
@@ -137,26 +137,27 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   await buildComputerExecutor();
   const added = await ops({ action: 'add', computer: 'Test Mac' });
   assert.equal(added.error, false, added.result);
-  const line = /^curl .*$/m.exec(added.result)![0];
-  assert.ok(!/curl -\w*L/.test(line + '\n' + joinScript({ endpoint: 'https://home.example', homeKey: 'a', joinId: 'B', bundleHash: 'c' })), 'the download follows redirects');
+  const line = /^curl .*$/m.exec(added.result)![0], windowsLine = /^irm .*$/m.exec(added.result)![0];
+  const example = { endpoint: 'https://home.example', homeKey: 'a', joinId: 'B', bundleHash: 'c' };
+  assert.ok(!/curl -\w*L/.test(line + '\n' + joinScript(example)), 'the download follows redirects');
+  for (const text of [windowsLine, ...joinScript({ ...example, windows: true }).split('\n').filter((row) => row.includes('Invoke-WebRequest'))]) assert.match(text, /-MaximumRedirection 0 /, 'the download follows redirects');
   const joinId = /join\/([A-Z0-9]+)/.exec(line)![1];
   const script = await (await fetch(`${endpoint}/api/computers/join/${joinId.toLowerCase().replace(/(.{4})/g, '$1-')}`)).text();
   assert.match(script, /^#!\/bin\/sh/, 'a hand-typed code did not work');
+  assert.equal(await status(`/api/computers/join/ABCDEFGHJKMN/windows`), 404, 'a made-up code worked');
   const dir = path.join(root, 'other computer');
   const env = { ...process.env, PROMETHEUS_COMPUTER_DIR: dir, PROM_TEST_API_KEY: 'must-not-travel' };
   let screen = '';
-  let program: ChildProcess;
-  if (process.platform === 'win32') {
-    const bundle = path.join(root, 'executor.cjs');
-    fs.writeFileSync(bundle, await (await fetch(`${endpoint}/api/computers/executor.cjs`)).text());
-    program = spawn(process.execPath, [bundle, 'join', '--home', endpoint, '--key', /--key '([^']+)'/.exec(script)![1], '--code', joinId], { env });
-  } else program = spawn('sh', ['-c', line], { env, detached: true });
+  const program: ChildProcess = process.platform === 'win32'
+    ? spawn('powershell.exe', ['-NoProfile', '-Command', windowsLine], { env })
+    : spawn('sh', ['-c', line], { env, detached: true });
   for (const stream of [program.stdout!, program.stderr!]) stream.on('data', (chunk) => { screen += chunk; });
   const joinCard = await until('the join card', () => pending() || (program.exitCode !== null && (() => { throw new Error(screen); })()));
   assert.ok(screen.includes(joinCard.remoteComputer.detail) || await until('the code on the other screen', () => screen.includes(joinCard.remoteComputer.detail)));
   assert.equal(resolveApprovalDecision({ approvalId: joinCard.id, decision: 'approved', ownerVerified: true }).success, true);
   await until('it to come online', async () => /Test Mac .*: online/.test((await ops({ action: 'list' })).result));
-  assert.equal(await status(`/api/computers/join/${joinId}`), 404, 'a used code still works');
+  for (const route of ['', '/windows']) assert.equal(await status(`/api/computers/join/${joinId}${route}`), 404, 'a used code still works');
+  if (process.platform === 'win32') assert.match(spawnSync(path.join(dir, 'start.cmd').replace(/^(.*)$/, '"$1"'), ['status'], { env, shell: true, encoding: 'utf8' }).stdout, /has joined/, 'the command to connect again does not work');
 
   const project = path.join(workspace, 'demo');
   fs.mkdirSync(project);
