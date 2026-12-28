@@ -5,7 +5,7 @@
  * Run: npx tsx src/gateway/computers/gateway.regression.ts
  */
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,7 +19,10 @@ fs.mkdirSync(workspace, { recursive: true });
 process.env.PROMETHEUS_DATA_DIR = root;
 process.env.PROMETHEUS_WORKSPACE_DIR = workspace;
 
+const windows = process.platform === 'win32';
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Everything a command printed. Empty when that program is not on this computer. */
+const output = (program: string, args: string[], env = process.env): Promise<string> => new Promise((resolve) => execFile(program, args, { env }, (_error, out, err) => resolve(out + err)));
 async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ;) {
     const value = await check();
@@ -129,26 +132,55 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- the join script ----
   for (const bad of [{ joinId: "x'; id #" }, { homeKey: '$(id)' }, { bundleHash: '`id`' }, { endpoint: 'http://home.example' }, { endpoint: "https://a.b/'" }]) {
-    for (const windows of [false, true]) assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', windows, ...bad }), JSON.stringify(bad));
+    for (const forWindows of [false, true]) assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', windows: forWindows, ...bad }), JSON.stringify(bad));
   }
 
   // ---- join and run, the way an owner does it ----
   const { buildComputerExecutor } = await import(pathToFileURL(path.join(__dirname, '..', '..', '..', 'scripts', 'build-computer-executor.mjs')).href);
   await buildComputerExecutor();
+  set({ enabled: true, endpoint: 'https://home;whoami.example' });
+  const unsafe = await ops({ action: 'add', computer: 'Test Mac' });
+  assert.ok(unsafe.error && !unsafe.result.includes('whoami'), 'an address with shell characters reached the line to paste');
+  set({ enabled: true, endpoint });
   const added = await ops({ action: 'add', computer: 'Test Mac' });
   assert.equal(added.error, false, added.result);
-  const line = /^curl .*$/m.exec(added.result)![0], windowsLine = /^irm .*$/m.exec(added.result)![0];
+  const line = /^curl .*$/m.exec(added.result)![0], windowsLine = /^iex .*$/m.exec(added.result)![0];
   const example = { endpoint: 'https://home.example', homeKey: 'a', joinId: 'B', bundleHash: 'c' };
   assert.ok(!/curl -\w*L/.test(line + '\n' + joinScript(example)), 'the download follows redirects');
-  for (const text of [windowsLine, ...joinScript({ ...example, windows: true }).split('\n').filter((row) => row.includes('Invoke-WebRequest'))]) assert.match(text, /-MaximumRedirection 0 /, 'the download follows redirects');
+  assert.match(joinScript({ ...example, windows: true }), /Invoke-WebRequest .*-MaximumRedirection 0 /, 'the download follows redirects');
+  if (windows) {
+    // The same line, printing what would have run. A redirect's own text must not get that far.
+    const printing = windowsLine.replace(/^iex /, "'WOULD RUN ' + ");
+    const elsewhere = http.createServer((_req, res) => { res.writeHead(302, { location: endpoint, 'content-type': 'text/plain' }); res.end('REDIRECT-TEXT'); });
+    await new Promise<void>((resolve) => elsewhere.listen(0, '127.0.0.1', resolve));
+    const redirected = printing.replace(endpoint, `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`);
+    assert.match(await output('powershell.exe', ['-NoProfile', '-Command', printing]), /WOULD RUN # Lets a Prometheus Home/);
+    for (const shell of ['powershell.exe', 'pwsh.exe']) assert.doesNotMatch(await output(shell, ['-NoProfile', '-Command', redirected]), /WOULD RUN REDIRECT-TEXT/, shell);
+    elsewhere.close();
+  }
   const joinId = /join\/([A-Z0-9]+)/.exec(line)![1];
   const script = await (await fetch(`${endpoint}/api/computers/join/${joinId.toLowerCase().replace(/(.{4})/g, '$1-')}`)).text();
   assert.match(script, /^#!\/bin\/sh/, 'a hand-typed code did not work');
   assert.equal(await status(`/api/computers/join/ABCDEFGHJKMN/windows`), 404, 'a made-up code worked');
-  const dir = path.join(root, 'other computer');
-  const env = { ...process.env, PROMETHEUS_COMPUTER_DIR: dir, PROM_TEST_API_KEY: 'must-not-travel' };
+  // On Windows: an account name no batch file can hold, with Node installed for that account only.
+  const profile = path.join(root, "O'Brien 李明"), nodeLink = path.join(profile, 'node');
+  const dir = windows ? path.join(profile, '.prometheus-computer') : path.join(root, 'other computer');
+  const env: NodeJS.ProcessEnv = { ...process.env, PROMETHEUS_COMPUTER_DIR: windows ? '' : dir, PROM_TEST_API_KEY: 'must-not-travel' };
+  if (windows) {
+    fs.mkdirSync(profile);
+    fs.symlinkSync(path.dirname(process.execPath), nodeLink, 'junction');
+    const searched = Object.keys(env).find((name) => name.toUpperCase() === 'PATH')!;
+    env.USERPROFILE = profile;
+    env[searched] = `${nodeLink};${env[searched]}`;
+  }
+  const saveScript = path.join(root, windows ? 'join.ps1' : 'join.sh');
+  fs.writeFileSync(saveScript, joinScript({ endpoint, homeKey: 'abc', joinId, bundleHash: 'abc', windows }));
+  const runScript = (): Promise<string> => (windows ? output('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', saveScript], env) : output('sh', [saveScript], env));
+  assert.match(await runScript(), /incomplete or altered/);
+  assert.deepEqual([fs.readdirSync(dir), pending()], [[], undefined], 'an altered download was installed');
+
   let screen = '';
-  const program: ChildProcess = process.platform === 'win32'
+  const program: ChildProcess = windows
     ? spawn('powershell.exe', ['-NoProfile', '-Command', windowsLine], { env })
     : spawn('sh', ['-c', line], { env, detached: true });
   for (const stream of [program.stdout!, program.stderr!]) stream.on('data', (chunk) => { screen += chunk; });
@@ -157,7 +189,10 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal(resolveApprovalDecision({ approvalId: joinCard.id, decision: 'approved', ownerVerified: true }).success, true);
   await until('it to come online', async () => /Test Mac .*: online/.test((await ops({ action: 'list' })).result));
   for (const route of ['', '/windows']) assert.equal(await status(`/api/computers/join/${joinId}${route}`), 404, 'a used code still works');
-  if (process.platform === 'win32') assert.match(spawnSync(path.join(dir, 'start.cmd').replace(/^(.*)$/, '"$1"'), ['status'], { env, shell: true, encoding: 'utf8' }).stdout, /has joined/, 'the command to connect again does not work');
+  if (windows) assert.match(await output('powershell.exe', ['-NoProfile', '-Command', `${/connect again later, run: (.*)/.exec(screen)![1].trim()} status`], env), /has joined/, 'the command to connect again does not work');
+  const installed = fs.statSync(path.join(dir, 'executor.cjs')).mtimeMs;
+  assert.match(await runScript(), /already belongs to a Prometheus Home/);
+  assert.equal(fs.statSync(path.join(dir, 'executor.cjs')).mtimeMs, installed, 'a refused join replaced the installed program');
 
   const project = path.join(workspace, 'demo');
   fs.mkdirSync(project);
@@ -203,6 +238,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   await stopComputers();
   sockets.close();
   server.close();
+  if (windows) fs.unlinkSync(nodeLink); // only the link, never the Node folder behind it
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   console.log('ok - gateway approvals, join command and computer_ops');
   process.exit(0);
