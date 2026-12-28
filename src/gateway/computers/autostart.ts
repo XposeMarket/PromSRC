@@ -20,15 +20,20 @@ const xml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g
 const plist = (): string => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const unit = (): string => path.join(os.homedir(), '.config', 'systemd', 'user', 'prometheus-computer.service');
 
+/** Tests must never change what starts when a real person signs in. To them, this system refuses it. */
+const untouchable = process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART === '1';
+
 export type Program = { node: string; script: string; dir: string };
 
 export async function backgroundOn(): Promise<boolean> {
+  if (untouchable) return false;
   if (process.platform === 'win32') return (await run('reg.exe', ['query', RUN_KEY, '/v', NAME])).ok;
   return fs.existsSync(process.platform === 'darwin' ? plist() : unit());
 }
 
 /** Starts it now and at every sign-in. */
 export async function turnOn({ node, script, dir }: Program): Promise<void> {
+  if (untouchable) throw new ComputerError('failed', 'Starting at sign-in is not allowed here.');
   if (process.platform === 'win32') {
     // conhost runs a console program without showing a window.
     const line = `conhost.exe --headless "${node}" "${script}" run`;
@@ -74,6 +79,7 @@ export function startHidden(node: string, script: string, dir: string): void {
 
 /** Removes the login entry. A running program is stopped separately. */
 export async function turnOff(): Promise<void> {
+  if (untouchable) return;
   if (process.platform === 'win32') { await run('reg.exe', ['delete', RUN_KEY, '/v', NAME, '/f']); return; }
   if (process.platform === 'darwin') {
     await fs.promises.rm(plist(), { force: true });

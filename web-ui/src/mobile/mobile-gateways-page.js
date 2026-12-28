@@ -169,11 +169,13 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
 
   page.querySelector('#pm-gateway-device-add')?.addEventListener('click', () => navigate?.('#mobile/pair/add'));
   page.querySelector('#pm-gateway-scan')?.addEventListener('click', () => _openPairingScanner(navigate));
-  page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { await refreshGatewayStatuses(); renderList(); });
+  page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { void computers.rescan(); await refreshGatewayStatuses(); renderList(); });
   filterAll?.addEventListener('click', () => { setGatewayFilter(entries.map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
   const unsubscribe = onGatewayCatalogChanged(detail => {
     if (detail?.type === 'gateway_identity_migrated' && detail.fromGatewayIds.includes(editingId)) editingId = detail.gateway.gatewayId;
+    const paired = entries.map((entry) => entry.gatewayId).join();
     renderList(); renderFilter();
+    if (entries.map((entry) => entry.gatewayId).join() !== paired) void computers.rescan();
   });
   const computers = mountMobileComputers(page.querySelector('#pm-computers'));
   page._pmCleanup = () => { unsubscribe(); closeEditor?.(); computers.stop(); };

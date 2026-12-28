@@ -10,7 +10,7 @@ import { ownerSurfaceState } from '../routes/secure-access.router';
 import { HOME, cleanRule } from './placement';
 import { ComputerError } from './protocol';
 import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval, turnOffComputers } from './runtime';
-import { joinHome, leaveHome, prepareSelf, selfState } from './self';
+import { joinHome, leaveHome, prepareSelf, selfState, startSelf } from './self';
 import { computersEnabled } from './tool-def';
 
 const text = (value: unknown, most = 200): string => (typeof value === 'string' ? value.trim().slice(0, most) : '');
@@ -31,26 +31,37 @@ const router = Router();
 const phoneOfOwner = (req: Request): boolean => ownerSurface(req).surface === 'paired_device';
 
 /** An owner's phone goes ahead. The desktop gets an approval to answer, and the change happens when the owner says yes. */
-async function withOwner(req: Request, res: Response, card: { title: string; summary: string; detail: string; facts: string[] }, change: () => Promise<unknown>): Promise<unknown> {
+async function withOwner(req: Request, res: Response, card: { title: string; summary: string; detail: string; facts: string[] }, change: () => Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+  problem = '';
   if (phoneOfOwner(req)) return (await change()) || {};
-  await new Promise<void>((resolve) => {
-    void requestOwnerApproval({ type: 'clear', chatId: text(req.body?.sessionId) || 'default', ...card }, new AbortController().signal, (approvalId) => {
+  return new Promise((resolve, reject) => {
+    let asked = false;
+    requestOwnerApproval({ type: 'clear', chatId: text(req.body?.sessionId) || 'default', ...card }, signal, (approvalId) => {
+      asked = true;
       res.status(202).json({ success: true, approvalId });
-      resolve();
-    }).then((approved) => (approved ? change() : undefined)).catch((error) => console.warn('[computers] an approved change failed:', error));
+      resolve(undefined);
+    }).then((approved) => {
+      if (!asked) throw new ComputerError('ended', 'This is not possible right now. Try again.');
+      return approved && !signal.aborted ? change() : undefined;
+    }).then((result: any) => { problem = result?.self?.warning || ''; }).catch((error) => {
+      // The page already has its answer, so it reads this with the next one.
+      if (asked) problem = error instanceof Error ? error.message : 'It failed.'; else reject(error);
+    });
   });
-  return undefined;
 }
+/** Why the last approved change did not work, until the next one. */
+let problem = '';
+let turningOn = new AbortController();
 
 router.get('/api/computers', route(async (req) => {
   const enabled = computersEnabled();
   let endpoint = '';
   try { endpoint = homeEndpoint(); } catch { /* shown as "no address yet" */ }
-  const base = { enabled, endpoint, owner: ownerSurface(req).surface, self: await selfState() };
-  if (!enabled) return { ...base, computers: [], rules: [], workflows: [], jobs: [] };
+  const base = { enabled, endpoint, owner: ownerSurface(req).surface, self: await selfState(), problem };
+  if (!enabled) return { ...base, computers: [], rules: [], workflows: [], jobs: [], invites: [] };
   const home = await getComputerHome();
   return {
-    ...base, homeName: home.name,
+    ...base, homeName: home.name, invites: home.openJoins(),
     computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running }) => ({
       id, name, online, paused: paused === true, testsOnly: testsOnly === true, lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
@@ -67,16 +78,16 @@ router.get('/api/computers', route(async (req) => {
 router.post('/api/computers/enabled', route(async (req, res) => {
   const enabled = req.body?.enabled === true;
   const save = async (): Promise<void> => { const config = getConfig(); const now = config.getConfig() as any; config.updateConfig({ ...now, computers: { ...now.computers, enabled } } as any); };
-  // Saved first, so nothing new starts or connects while the rest ends.
-  if (!enabled) { await save(); await turnOffComputers(); return {}; }
+  // Saved first, so nothing new starts or connects while the rest ends. A card to turn it on closes too.
+  if (!enabled) { turningOn.abort(); turningOn = new AbortController(); await save(); await turnOffComputers(); return {}; }
   homeEndpoint();
-  return withOwner(req, res, { title: 'Let other computers do work for this Prometheus?', summary: 'You choose each computer, and each chat, schedule or agent still needs your approval to use one.', detail: 'Turns on Computers', facts: ['Computers you add connect to this one. You can turn this off again at any time.'] }, save);
+  return withOwner(req, res, { title: 'Let other computers do work for this Prometheus?', summary: 'You choose each computer, and each chat, schedule or agent still needs your approval to use one.', detail: 'Turns on Computers', facts: ['Computers you add connect to this one. You can turn this off again at any time.'] }, save, turningOn.signal);
 }));
 
 router.post('/api/computers/invite', route(async (req) => {
   const home = await getComputerHome();
   const join = home.createJoin({ chatId: text(req.body?.sessionId) || 'default', name: text(req.body?.name, 60), endpoint: homeEndpoint() });
-  return { ...joinLines(join), expiresAt: join.expiresAt };
+  return { id: join.id, ...joinLines(join) };
 }));
 
 /** Another computer's own key, read from it by a phone the owner paired with both. That computer needs no code. */
@@ -112,6 +123,11 @@ router.post('/api/computers/self/join', route(async (req) => {
   return { self: await joinHome({ endpoint: text(req.body?.endpoint, 300), homeKey: text(req.body?.homeKey), joinId: text(req.body?.joinId, 40), name: text(req.body?.name, 60) }, program.text) };
 }));
 router.post('/api/computers/self/leave', route(async () => ({ self: await leaveHome() })));
+router.post('/api/computers/self/start', route(async (req, res) => {
+  const { joined, home } = await selfState();
+  if (!joined) throw new ComputerError('not_joined', 'This computer does not work for a Prometheus Home yet.');
+  return withOwner(req, res, { title: 'Run work for that Home here?', summary: `Starts the program that works for ${home}, now and each time you sign in.`, detail: home, facts: ['Work its owner approves runs as the person signed in here. It is not sandboxed.'] }, async () => ({ self: await startSelf() }), new AbortController().signal);
+}));
 
 router.post('/api/computers/:id/remove', route(async (req) => { await (await getComputerHome()).remove(String(req.params.id)); return {}; }));
 router.post('/api/computers/:id', route(async (req, res) => {
@@ -119,10 +135,11 @@ router.post('/api/computers/:id', route(async (req, res) => {
   const device = home.find(String(req.params.id));
   const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
   const change = { paused: flag(req.body?.paused), testsOnly: flag(req.body?.testsOnly), name: typeof req.body?.name === 'string' ? req.body.name : undefined };
-  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true }); };
-  const lifting = (device.paused && change.paused === false) || (device.testsOnly && change.testsOnly === false);
-  if (!lifting) { await apply(); return {}; }
-  return withOwner(req, res, { title: `Change ${device.name}?`, summary: change.paused === false ? 'Work can run there again.' : 'It can take all kinds of work, not only tests.', detail: device.name, facts: ['Each chat, schedule and agent still needs its own approval.'] }, apply);
+  // The owner's yes counts for exactly what the card says.
+  const lifting = home.lifts(device, change);
+  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting }); };
+  if (!lifting.length) { await apply(); return {}; }
+  return withOwner(req, res, home.liftCard(device, lifting), apply, home.lifetime);
 }));
 
 return router;

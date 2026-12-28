@@ -44,11 +44,13 @@ export function renderComputers(state, kit, extra = {}) {
   const { data, error, invite } = state;
   if (!data) return kit.section('Computers', error ? kit.note(error) + kit.button('Try again', 'refresh') : kit.note('Loading…'));
   const parts = [];
+  if (error) parts.push(kit.section('', kit.note(`${error} This is what was last known.`)));
+  if (data.problem) parts.push(kit.section('', kit.note(data.problem)));
   if (data.self?.joined) {
     parts.push(kit.section('This computer', kit.row({
       name: `Works for ${data.self.home.replace(/^https?:\/\//, '')}`, status: data.self.running ? { text: 'Connected', tone: 'on' } : { text: 'Not connected', tone: 'off' },
-      lines: [data.self.background ? 'Runs without a window and starts when you sign in.' : 'Runs only while its window is open.'],
-      buttons: [kit.button('Stop working for it', 'leave', {}, 'danger')],
+      lines: [data.self.background ? 'Runs without a window and starts when you sign in.' : 'It does not start by itself when you sign in.'],
+      buttons: [data.self.running && data.self.background ? '' : kit.button(data.self.running ? 'Start at sign-in' : 'Start', 'start'), kit.button('Stop working for it', 'leave', {}, 'danger')].filter(Boolean),
     })));
   }
   if (!data.enabled) {
@@ -121,8 +123,8 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   const onPress = () => { pressed = true; };
   const onRelease = () => { pressed = false; };
   let open = null;
-  /** Not expired, and no computer has joined with it. */
-  const usable = (invite) => Boolean(invite) && invite.expiresAt > Date.now() && state.data?.computers.length <= invite.after;
+  /** Home still takes this code: not expired, not used, and Home did not start again since. */
+  const usable = (invite) => Boolean(invite) && state.data?.invites?.includes(invite.id) === true;
   const draw = () => {
     if (state.invite && !usable(state.invite)) state.invite = null;
     const html = renderComputers(state, kit, extra(state));
@@ -138,7 +140,9 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     if (!stopped) draw();
   };
   const post = async (path, body = {}) => {
-    const answer = await request(path, { method: 'POST', body: JSON.stringify({ ...body, sessionId }) });
+    // Stopping work or a program there waits for it to really end.
+    const answer = await request(path, { method: 'POST', body: JSON.stringify({ ...body, sessionId }), timeoutMs: 90000 });
+    if (answer?.self?.warning) toast(answer.self.warning, true);
     if (!answer?.approvalId) return;
     try { await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`); } catch (error) {
       if (error?.code !== 'OWNER_APPROVAL_REQUIRED') throw error;
@@ -151,7 +155,13 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     enable: () => post('/api/computers/enabled', { enabled: true }),
     disable: () => confirm('Stop using other computers? Work running there ends now.') && post('/api/computers/enabled', { enabled: false }),
     // A line that still works is shown again. Each one is a new open code, and only a few may be open.
-    invite: async () => { state.invite = usable(open) ? open : open = { ...await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) }), after: state.data.computers.length }; },
+    invite: async () => {
+      if (!usable(open)) {
+        open = await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) });
+        state.data.invites = [...state.data.invites || [], open.id];
+      }
+      state.invite = open;
+    },
     'close-invite': () => { state.invite = null; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
     tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
@@ -159,6 +169,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     stop: ({ id }) => post(`/api/computers/jobs/${encodeURIComponent(id)}/stop`),
     'remove-rule': ({ project, task }) => post('/api/computers/rules', { project: project || undefined, task: task || undefined, remove: true }),
     'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),
+    start: () => post('/api/computers/self/start'),
     leave: () => confirm('Stop working for that Prometheus? Work running here for it ends now.') && post('/api/computers/self/leave'),
     copy: async ({ text }) => { await navigator.clipboard.writeText(text); toast('Copied.'); },
   };

@@ -42,20 +42,28 @@ export function mountMobileComputers(root) {
     const post = (path, body, timeoutMs = 20000) => gatewayFetchJson(entry, path, { method: 'POST', body: JSON.stringify(body), allowProbe: true, timeoutMs });
     const { deviceKey } = await post('/api/computers/self/prepare', {});
     const invite = await api('/api/computers/link', { method: 'POST', body: JSON.stringify({ deviceKey, name: gatewayDisplayName(entry) }) });
-    await post('/api/computers/self/join', { ...invite, name: gatewayDisplayName(entry) }, 90000);
-    toast(`${gatewayDisplayName(entry)} now works for this Prometheus.`);
+    const { self } = await post('/api/computers/self/join', { ...invite, name: gatewayDisplayName(entry) }, 150000);
+    toast(self?.warning || `${gatewayDisplayName(entry)} now works for this Prometheus.`, Boolean(self?.warning));
+    await scan();
+  };
+  const restart = async ({ id }) => {
+    const { self } = await gatewayFetchJson(id, '/api/computers/self/start', { method: 'POST', body: '{}', allowProbe: true, timeoutMs: 90000 });
+    if (self?.warning) toast(self.warning, true);
     await scan();
   };
   const page = mountComputers(root, {
     kit, request: api, toast,
     extra: ({ data }) => ({
-      recent: 5, actions: { link },
-      canAdd: data?.enabled ? others.filter((other) => !other.self?.joined).map((other) => row({
+      recent: 5, actions: { link, restart },
+      canAdd: data?.enabled ? others.filter((other) => !other.self?.joined || !other.self.running).map((other) => row(other.self?.joined ? {
+        name: other.name, lines: [`Set up to work for ${other.self.home.replace(/^https?:\/\//, '')}, but its program is not running.`], buttons: [kit.button('Start', 'restart', { id: other.id })],
+      } : {
         name: other.name, lines: [other.problem || 'Paired with this phone. It can work for this Prometheus too.'], buttons: other.problem ? [] : [kit.button('Use for work', 'link', { id: other.id })],
       })).join('') : '',
     }),
   });
   const scan = async () => { others = await readOthers(); await page.refresh(); };
-  void scan().catch(() => { /* the list above still works without them */ });
-  return page;
+  const rescan = () => scan().catch(() => { /* the list above still works without them */ });
+  void rescan();
+  return { ...page, rescan };
 }

@@ -16891,7 +16891,7 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 
 /* P10-36 independent gateway catalog */
 .pm-gateways-page {
-  padding: 14px 14px calc(28px + env(safe-area-inset-bottom));
+  padding: 14px 14px calc(var(--pm-tabbar-h) + 28px + env(safe-area-inset-bottom));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }

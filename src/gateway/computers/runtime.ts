@@ -242,10 +242,8 @@ export function attachComputers(server: HttpServer): { close: () => void } {
 export function turnOffComputers(): Promise<void> {
   ending ||= (async () => {
     const home = await starting?.catch(() => null);
-    await home?.stopAll();
-    await home?.close();
-    starting = null;
-  })().finally(() => { ending = null; });
+    try { await home?.stopAll(); } finally { await home?.close(); }
+  })().finally(() => { starting = null; ending = null; });
   return ending;
 }
 

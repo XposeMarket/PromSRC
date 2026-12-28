@@ -175,7 +175,7 @@ async function work(join: boolean): Promise<void> {
     onEnd: (reason) => {
       if (reason === 'updated') { process.exit(UPDATED); }
       console.log(reason === 'revoked' ? 'This computer is no longer connected to that Home.' : 'Not joined.');
-      if (reason === 'revoked' && process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART !== '1') void turnOff().catch(() => { /* nothing to remove */ });
+      if (reason === 'revoked') void turnOff().catch(() => { /* nothing to remove */ });
       setTimeout(() => process.exit(reason === 'revoked' ? FINISHED : GAVE_UP), 1_000);
     },
   });
@@ -213,7 +213,12 @@ async function main(): Promise<void> {
     if (!saved?.enrolled) { console.error('Join a Home first.'); process.exit(1); }
     await tellRunning('stop');
     for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
-    await turnOn({ node: process.execPath, script, dir });
+    try { await turnOn({ node: process.execPath, script, dir }); } catch (error) {
+      // It was stopped for this. No half-made login entry stays, and it runs on until the next sign-in.
+      await turnOff().catch(() => { /* nothing was made */ });
+      startHidden(process.execPath, script, dir);
+      throw error;
+    }
     console.log('It now runs without a window and starts when you sign in. To undo: background off, then stop.');
     return;
   }
@@ -228,7 +233,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'leave') {
-    if (process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART !== '1') await turnOff().catch(() => { /* it was not set */ });
+    await turnOff().catch(() => { /* it was not set */ });
     await tellRunning('stop');
     for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
     const executor = new Executor({ dir, watchdog: { command: process.execPath, args: [...process.execArgv, script, '__watchdog'] } });

@@ -170,6 +170,11 @@ export class ComputerHome {
   private finishing = new Set<string>();
   private handshakes = 0;
   private closed = false;
+  /** Set when the last write is done. Another Home may own the same records from then on. */
+  private retired = false;
+  /** Aborted when this Home stops taking work: open cards close, and nothing they answered counts. */
+  private readonly over = new AbortController();
+  private readonly sockets = new Set<WebSocket>();
   private rules: Rule[] = [];
   private projects: Record<string, SavedProject> = {};
   private readonly caches = new Map<string, HashCache>();
@@ -209,7 +214,18 @@ export class ComputerHome {
     }
   }
 
+  get lifetime(): AbortSignal { return this.over.signal; }
+
+  private async ask(card: ApprovalCard, signal: AbortSignal = new AbortController().signal): Promise<boolean> {
+    return await this.options.requestApproval(card, AbortSignal.any([signal, this.over.signal])) && !this.over.signal.aborted;
+  }
+
   private save(): Promise<void> {
+    if (this.retired) {
+      const refused = Promise.reject(new ComputerError('ended', 'Using other computers was turned off or restarted, so this was not saved.'));
+      refused.catch(() => { /* callers that depend on it await it */ });
+      return refused;
+    }
     this.options.onRules?.(this.rules, (id) => this.deviceName(id));
     // Only jobs whose ending is settled are ever dropped.
     const settled = [...this.jobs.values()].filter((job) => job.state === 'finished' || job.clearedAt).sort((a, b) => b.createdAt - a.createdAt);
@@ -245,6 +261,8 @@ export class ComputerHome {
     const now = Date.now();
     return id === undefined ? [...this.joins.values()].some((join) => join.expiresAt > now) : (this.joins.get(id)?.expiresAt || 0) > now;
   }
+  /** Codes a computer can still join with. */
+  openJoins(): string[] { const now = Date.now(); return [...this.joins.values()].filter((join) => join.expiresAt > now && !join.claimedBy).map((join) => join.id); }
   get homeKey(): string { return this.options.keys.publicKey; }
   get name(): string { return this.options.name; }
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
@@ -298,16 +316,25 @@ export class ComputerHome {
     return { device, why: `A rule sends ${[rule.task && `${rule.task} work`, rule.project && `work in ${rule.project}`].filter(Boolean).join(' and ')} there.` };
   }
 
-  /** Stopping or limiting work takes effect at once. Lifting what the owner set needs the owner, unless `owner` already proved it. */
-  async setDevice(wanted: string, change: { testsOnly?: boolean; paused?: boolean; name?: string }, by: { owner: true } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
+  /** Every limit this change would lift, in the words the owner reads. */
+  lifts(device: Device, change: { testsOnly?: boolean; paused?: boolean }): string[] {
+    return [device.paused && change.paused === false ? 'let work run there again' : '', device.testsOnly && change.testsOnly === false ? 'let it take all kinds of work, not only tests' : ''].filter(Boolean);
+  }
+  liftCard(device: Device, lifting: string[]): Omit<ApprovalCard, 'chatId'> {
+    return { type: 'clear', title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'), facts: ['Each chat, schedule and agent still needs its own approval.'] };
+  }
+
+  /** Stopping or limiting work takes effect at once. Lifting what the owner set needs the owner. `lifting` is what the owner already said yes to. */
+  async setDevice(wanted: string, change: { testsOnly?: boolean; paused?: boolean; name?: string }, by: { owner: true; lifting?: string[] } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
     const device = this.find(wanted);
-    const lifting = [device.paused && change.paused === false ? 'let work run there again' : '', device.testsOnly && change.testsOnly === false ? 'let it take all kinds of work, not only tests' : ''].filter(Boolean);
-    if (lifting.length && !('owner' in by)) {
-      const approved = await this.options.requestApproval({
-        type: 'clear', chatId: by.chatId, title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'), facts: ['Each chat, schedule and agent still needs its own approval.'],
-      }, by.signal || new AbortController().signal);
-      if (!approved) throw new ComputerError('not_approved', 'The owner did not approve it, so nothing changed.');
+    let agreed = 'owner' in by ? by.lifting : [];
+    if (!('owner' in by)) {
+      const lifting = this.lifts(device, change);
+      if (lifting.length && !await this.ask({ ...this.liftCard(device, lifting), chatId: by.chatId }, by.signal)) throw new ComputerError('not_approved', 'The owner did not approve it, so nothing changed.');
+      agreed = lifting;
     }
+    // A limit set while the card was open was not on it.
+    if (device.removedAt || (agreed && this.lifts(device, change).some((item) => !agreed!.includes(item)))) throw new ComputerError('changed', `${device.name} changed after you were asked, so nothing was done. Try again.`);
     if (change.name !== undefined) {
       const name = clip(change.name, 60);
       if (!name || [...this.devices.values()].some((other) => other !== device && !other.removedAt && other.name.toLowerCase() === name.toLowerCase())) throw new ComputerError('bad_name', 'Choose a name no other computer has.');
@@ -398,7 +425,8 @@ export class ComputerHome {
 
   /** One connection, from first byte to close. Everything before `proof` is untrusted. */
   accept(ws: WebSocket): void {
-    if (this.closed || this.handshakes >= MAX_WAITING_CONNECTIONS) { ws.close(1013, 'busy'); return; }
+    if (this.over.signal.aborted || this.handshakes >= MAX_WAITING_CONNECTIONS) { ws.close(1013, 'busy'); return; }
+    this.sockets.add(ws);
     this.handshakes += 1;
     let waiting = true;
     const settled = (): void => { if (waiting) { waiting = false; this.handshakes -= 1; } };
@@ -417,7 +445,7 @@ export class ComputerHome {
     const deny = (message: string, final: boolean): void => { reply({ t: 'denied', message, final }); ws.close(4003, 'denied'); };
 
     ws.on('error', () => { /* close follows */ });
-    ws.on('close', () => { clearTimeout(timer); clearInterval(beat); settled(); gone.abort(); if (connection) this.disconnected(connection); });
+    ws.on('close', () => { this.sockets.delete(ws); clearTimeout(timer); clearInterval(beat); settled(); gone.abort(); if (connection) this.disconnected(connection); });
     ws.on('message', (raw, binary) => {
       void (async () => {
         if (step === 'ready' && connection) { await this.receive(connection, raw as Buffer, binary); return; }
@@ -454,6 +482,7 @@ export class ComputerHome {
         device.descriptor = { ...descriptor, name: device.name };
         await this.save();
         if (device.removedAt) { reply({ t: 'revoked' }); ws.close(4001, 'removed'); return; }
+        if (this.over.signal.aborted) { ws.terminate(); return; }
         connection = { ws, id: transcript.connectionId, device, online: false, closing: false, renewedAt: Date.now(), incoming: null,
           requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }) };
         this.connections.set(id, connection);
@@ -479,7 +508,7 @@ export class ComputerHome {
     // The card closes when the code expires, so a late yes cannot use it.
     const expired = AbortSignal.timeout(Math.max(1, join.expiresAt - Date.now()));
     // The handshake proved it holds this key, and the owner gave Home this key for it.
-    const approved = join.deviceKey === transcript.deviceKey || await this.options.requestApproval({
+    const approved = join.deviceKey === transcript.deviceKey || await this.ask({
       type: 'join', chatId: join.chatId, title: `Let ${name} run jobs?`,
       summary: `Approve only if ${name} shows the same check code: ${code}`,
       detail: code,
@@ -780,6 +809,7 @@ export class ComputerHome {
     const endings = this.endings.get(key);
     const item: Pending = { chatId, deviceId, abort, ended: () => this.endings.get(key) !== endings };
     this.pending.add(item);
+    if (this.over.signal.aborted) abort.abort(this.over.signal.reason);
     return Object.assign(item, { done: () => { this.pending.delete(item); signal?.removeEventListener('abort', outside); } });
   }
 
@@ -826,7 +856,7 @@ export class ComputerHome {
       why = found.why;
     }
     const whole = caller.kind === 'chat' && general;
-    const approved = await this.options.requestApproval({
+    const approved = await this.ask({
       type: whole ? 'chat' : 'job', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
@@ -942,7 +972,7 @@ export class ComputerHome {
     for (const command of commands) { const denied = deniedCommand(command); if (denied) throw new ComputerError('not_allowed', denied); }
     if (!workflow.digest) throw new ComputerError('not_found', 'That schedule or agent could not be read, so it cannot be approved.');
     if (!Number.isFinite(input.minutes) || input.minutes <= 0 || input.minutes > LIMITS.maxMinutes) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${LIMITS.maxMinutes}.`);
-    const approved = await this.options.requestApproval({
+    const approved = await this.ask({
       type: 'workflow', chatId: input.by, title: `Let ${workflow.label} work on ${device.name} by itself?`,
       summary: `Until you remove this, it can run in the project ${project.label} on ${device.name} without asking.`,
       detail: commands.length ? commands.join('\n') : 'Any command in that project folder',
@@ -954,7 +984,7 @@ export class ComputerHome {
         'Commands that publish, push, deploy or send still ask each time. A script it runs could do more than its name says, so approve only work you trust.',
         ...this.trustFacts(device),
       ],
-    }, input.signal || new AbortController().signal);
+    }, input.signal);
     if (!approved || this.devices.get(device.id)?.removedAt) return null;
     const { grant, replaced } = this.workflows.add({ kind: workflow.kind, callerId: workflow.id, callerLabel: clip(workflow.label, 120), callerDigest: workflow.digest, deviceId: device.id, deviceName: device.name, projectId: project.id, projectLabel: project.label, commands, maxMinutes: input.minutes });
     await Promise.all(replaced.map((id) => this.endWorkflow(id)));
@@ -1136,11 +1166,11 @@ export class ComputerHome {
     const job = this.job(id);
     if (!job) throw new ComputerError('not_found', 'No such job.');
     if (job.state !== 'unknown' || job.clearedAt) throw new ComputerError('not_needed', 'That job is not blocking anything.');
-    const approved = await this.options.requestApproval({
+    const approved = await this.ask({
       type: 'clear', chatId, title: `Allow new jobs on ${job.deviceName}?`,
       summary: `It is not known how job ${job.id.slice(0, 8)} ended. Approve only after checking that computer.`,
       detail: job.command, facts: ['Parts of it may have run, and something it started may still be running.'],
-    }, signal || new AbortController().signal);
+    }, signal);
     if (!approved || job.state !== 'unknown') return job.state !== 'unknown';
     job.clearedAt = Date.now();
     await this.save();
@@ -1150,21 +1180,35 @@ export class ComputerHome {
 
   /** Ends everything everywhere and gives the other computers a moment to confirm it. */
   async stopAll(): Promise<void> {
-    this.endPending(() => true, 'Cancelled: using other computers was turned off.');
+    const reason = 'Cancelled: using other computers was turned off.';
+    this.over.abort(new ComputerError('ended', reason));
+    this.joins.clear();
+    // Computers still asking to join.
+    const joined = new Set([...this.connections.values()].map((connection) => connection.ws));
+    for (const ws of this.sockets) if (!joined.has(ws)) ws.terminate();
+    this.endPending(() => true, reason);
     for (const access of this.access.values()) clearTimeout(access.timer);
     this.access.clear();
-    const active = [...this.devices.values()].flatMap((device) => this.running(device.id));
+    // One that cannot be reached now is told when it comes back, and stops by itself when its lease runs out.
+    for (const job of this.jobs.values()) if (job.state === 'unknown' && !job.receipt) job.stopRequested = true;
+    const active = [...this.jobs.values()].filter((job) => !['finished', 'unknown'].includes(job.state));
     await Promise.all(active.map((job) => this.cancel(job.id)));
-    await Promise.all(active.map((job) => this.wait(job.id, 15_000)));
+    await Promise.all(active.filter((job) => job.state !== 'disconnected').map((job) => this.wait(job.id, 15_000)));
+    await this.save();
   }
 
   async close(): Promise<void> {
     this.closed = true;
+    this.over.abort(new ComputerError('ended', 'Cancelled: Prometheus is stopping.'));
     this.endPending(() => true, 'Cancelled: Prometheus is stopping.');
-    for (const connection of this.connections.values()) { connection.requests.close(); connection.ws.terminate(); }
+    for (const connection of this.connections.values()) connection.requests.close();
+    for (const ws of this.sockets) ws.terminate();
     for (const timer of this.graceTimers.values()) clearTimeout(timer);
     for (const access of this.access.values()) clearTimeout(access.timer);
     this.access.clear();
-    await this.saving.catch(() => { /* reported to its caller */ });
+    // Results being written now are finished first, and so is every save they cause.
+    for (let i = 0; i < 100 && this.finishing.size; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let last: Promise<void> | null = null; last !== this.saving;) { last = this.saving; await last.catch(() => { /* reported to its caller */ }); }
+    this.retired = true;
   }
 }
