@@ -116,10 +116,22 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   let shown = '';
   let stopped = false;
   let busy = false;
+  // Replacing a button between press and release would lose the tap.
+  let pressed = false;
+  const onPress = () => { pressed = true; };
+  const onRelease = () => { pressed = false; };
+  let open = null;
+  /** Not expired, and no computer has joined with it. */
+  const usable = (invite) => Boolean(invite) && invite.expiresAt > Date.now() && state.data?.computers.length <= invite.after;
   const draw = () => {
+    if (state.invite && !usable(state.invite)) state.invite = null;
     const html = renderComputers(state, kit, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
-    if (html !== shown) { shown = html; root.innerHTML = html; }
+    if (html === shown || pressed) return;
+    const focused = root.contains(document.activeElement) ? JSON.stringify({ ...document.activeElement.dataset }) : '';
+    shown = html;
+    root.innerHTML = html;
+    if (focused) [...root.querySelectorAll('button')].find((button) => JSON.stringify({ ...button.dataset }) === focused)?.focus({ preventScroll: true });
   };
   const refresh = async () => {
     try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = error?.message || 'Could not read your computers.'; }
@@ -138,7 +150,8 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     refresh,
     enable: () => post('/api/computers/enabled', { enabled: true }),
     disable: () => confirm('Stop using other computers? Work running there ends now.') && post('/api/computers/enabled', { enabled: false }),
-    invite: async () => { state.invite = await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) }); },
+    // A line that still works is shown again. Each one is a new open code, and only a few may be open.
+    invite: async () => { state.invite = usable(open) ? open : open = { ...await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) }), after: state.data.computers.length }; },
     'close-invite': () => { state.invite = null; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
     tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
@@ -160,10 +173,12 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     try { await action(details); } catch (error) { toast(error?.message || 'It did not work.', true); } finally { busy = false; button.disabled = false; await refresh(); }
   };
   root.addEventListener('click', onClick);
+  root.addEventListener('pointerdown', onPress);
+  for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, onRelease);
   const timer = setInterval(() => { if (!busy && visible() && !document.hidden) void refresh(); }, 5000);
   draw();
   void refresh();
-  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); } };
+  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); root.removeEventListener('pointerdown', onPress); for (const name of ['pointerup', 'pointercancel']) window.removeEventListener(name, onRelease); } };
 }
 
 /** A button. Its details travel as data attributes, always escaped. */

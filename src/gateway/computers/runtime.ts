@@ -84,8 +84,11 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
 }
 
 let starting: Promise<ComputerHome> | null = null;
+let ending: Promise<void> | null = null;
 export function getComputerHome(): Promise<ComputerHome> {
   if (!computersEnabled()) return Promise.reject(new ComputerError('disabled', 'Using other computers is turned off.'));
+  // Turned on again while the last one is still closing: both would write the same records.
+  if (ending) return ending.then(getComputerHome);
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
@@ -233,6 +236,17 @@ export function attachComputers(server: HttpServer): { close: () => void } {
     );
   });
   return { close: () => { for (const client of sockets.clients) client.terminate(); sockets.close(); } };
+}
+
+/** For after the setting was turned off: ends all work and every connection, and keeps the records. */
+export function turnOffComputers(): Promise<void> {
+  ending ||= (async () => {
+    const home = await starting?.catch(() => null);
+    await home?.stopAll();
+    await home?.close();
+    starting = null;
+  })().finally(() => { ending = null; });
+  return ending;
 }
 
 /** Records settle and connections close before the gateway goes down. */

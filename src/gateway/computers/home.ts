@@ -1148,6 +1148,16 @@ export class ComputerHome {
     return true;
   }
 
+  /** Ends everything everywhere and gives the other computers a moment to confirm it. */
+  async stopAll(): Promise<void> {
+    this.endPending(() => true, 'Cancelled: using other computers was turned off.');
+    for (const access of this.access.values()) clearTimeout(access.timer);
+    this.access.clear();
+    const active = [...this.devices.values()].flatMap((device) => this.running(device.id));
+    await Promise.all(active.map((job) => this.cancel(job.id)));
+    await Promise.all(active.map((job) => this.wait(job.id, 15_000)));
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.endPending(() => true, 'Cancelled: Prometheus is stopping.');

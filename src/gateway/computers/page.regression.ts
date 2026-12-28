@@ -132,6 +132,15 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const lines = await call('desktop', '/api/computers/invite', { name: 'Mac' });
   assert.match(lines.posix + lines.windows, /^curl .* \| sh.*iex \(irm /);
 
+  // ---- turning it off ends what runs there, and turning it on again finds the same computers ----
+  const endless = await home.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
+  await until('it to run', () => endless.state === 'running');
+  assert.equal((await call('none', '/api/computers/enabled', { enabled: false })).status, 200);
+  assert.deepEqual([endless.receipt?.state, (await page()).computers, home.accessLeft('chat_1', id)], ['cancelled', [], 0], 'work went on after it was turned off');
+  await call('paired_device', '/api/computers/enabled', { enabled: true });
+  await until('Laptop to come back', async () => (await page()).computers[0]?.online);
+  assert.equal((await getComputerHome()).accessLeft('chat_1', id), 0);
+
   // ---- leaving from that computer's own side ----
   const left = await call('none', '/api/computers/self/leave', {});
   assert.deepEqual([left.self.joined, fs.existsSync(path.join(other, 'identity.json'))], [false, false]);

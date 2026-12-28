@@ -9,7 +9,7 @@ import { getConfig } from '../../config/config';
 import { ownerSurfaceState } from '../routes/secure-access.router';
 import { HOME, cleanRule } from './placement';
 import { ComputerError } from './protocol';
-import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval } from './runtime';
+import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval, turnOffComputers } from './runtime';
 import { joinHome, leaveHome, prepareSelf, selfState } from './self';
 import { computersEnabled } from './tool-def';
 
@@ -67,7 +67,8 @@ router.get('/api/computers', route(async (req) => {
 router.post('/api/computers/enabled', route(async (req, res) => {
   const enabled = req.body?.enabled === true;
   const save = async (): Promise<void> => { const config = getConfig(); const now = config.getConfig() as any; config.updateConfig({ ...now, computers: { ...now.computers, enabled } } as any); };
-  if (!enabled) { await save(); return {}; }
+  // Saved first, so nothing new starts or connects while the rest ends.
+  if (!enabled) { await save(); await turnOffComputers(); return {}; }
   homeEndpoint();
   return withOwner(req, res, { title: 'Let other computers do work for this Prometheus?', summary: 'You choose each computer, and each chat, schedule or agent still needs your approval to use one.', detail: 'Turns on Computers', facts: ['Computers you add connect to this one. You can turn this off again at any time.'] }, save);
 }));
