@@ -344,7 +344,7 @@ export class ComputerHome {
     const device: Device = { id, key: transcript.deviceKey, name, endpoint: join.endpoint, descriptor, joinedAt: Date.now(), epoch: 0, lastSeenAt: Date.now() };
     this.devices.set(id, device);
     await this.save();
-    this.options.audit?.('computer_joined', { computer: name, id });
+    this.options.audit?.('computer_joined', { computer: name, id, chatId: join.chatId });
     return device;
   }
 
@@ -495,7 +495,7 @@ export class ComputerHome {
     Object.assign(job, change, { finishedAt: Date.now() });
     // Output seen before a lost connection is worth keeping until the real log arrives.
     if (job.state === 'finished' || job.receipt) this.live.delete(job.id);
-    this.options.audit?.('computer_job_ended', { id: job.id, computer: job.deviceName, state: job.state, result: job.receipt?.state || job.notRun || 'unknown' });
+    this.options.audit?.('computer_job_ended', { id: job.id, chatId: job.chatId, computer: job.deviceName, state: job.state, result: job.receipt?.state || job.notRun || 'unknown' });
     void this.save();
     this.changed(job.id);
   }
@@ -564,7 +564,7 @@ export class ComputerHome {
     this.jobs.set(job.id, job);
     this.aborts.set(job.id, abort);
     await this.save();
-    this.options.audit?.('computer_job_requested', { id: job.id, computer: device.name, command, files: job.fileCount, digest });
+    this.options.audit?.('computer_job_requested', { id: job.id, chatId: job.chatId, computer: device.name, command, files: job.fileCount, digest });
 
     const outside = (): void => abort.abort();
     request.signal?.addEventListener('abort', outside, { once: true });
@@ -669,7 +669,7 @@ export class ComputerHome {
     if (!approved || job.state !== 'unknown') return job.state !== 'unknown';
     job.clearedAt = Date.now();
     await this.save();
-    this.options.audit?.('computer_job_cleared', { id: job.id, computer: job.deviceName });
+    this.options.audit?.('computer_job_cleared', { id: job.id, chatId, computer: job.deviceName });
     return true;
   }
 

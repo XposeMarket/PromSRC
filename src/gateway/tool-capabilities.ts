@@ -6,6 +6,8 @@ export interface ToolCapabilityMetadata {
   credentialUse: boolean;
   /** False means the tool was not explicitly classified and must fail closed. */
   known: boolean;
+  /** Said in the audit log instead of the usual sentence, where that sentence would be untrue. */
+  reason?: string;
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -175,6 +177,8 @@ interface ActionToolCapabilities {
   read?: readonly string[];
   write?: readonly string[];
   destructive?: readonly string[];
+  /** For tools whose "read" actions only skip this gate because they have a stricter one. */
+  readReason?: string;
 }
 
 /**
@@ -234,7 +238,10 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   // run, add and clear have their own owner approval, which no permission mode can skip
   // or give, so they get no second card here. run asks once per chat, for up to 8 hours.
   // cancel and end only stop work.
-  computer_ops: { read: ['list', 'status', 'run', 'add', 'clear', 'cancel', 'end'], write: ['remove'] },
+  computer_ops: {
+    read: ['list', 'status', 'run', 'add', 'clear', 'cancel', 'end'], write: ['remove'],
+    readReason: 'Works with another computer. Joining it, running commands there and clearing a job each need the owner\'s own approval.',
+  },
   webhook_manage: { read: ['get'] },
 });
 
@@ -251,7 +258,7 @@ function resolveActionToolCapabilities(name: string, args?: Record<string, any>)
     return undefined; // supplied but not a string: the handler would stringify it
   }
   if (!action) return undefined;
-  if (spec.read?.includes(action)) return READ_ONLY;
+  if (spec.read?.includes(action)) return spec.readReason ? { ...READ_ONLY, reason: spec.readReason } : READ_ONLY;
   if (spec.destructive?.includes(action)) return DESTRUCTIVE;
   if (spec.write?.includes(action)) return LOCAL_WRITE;
   return undefined;

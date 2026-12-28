@@ -46,7 +46,7 @@ function homeKeys(): KeyPair {
 const broadcast = (event: object): void => { try { require('../comms/broadcaster').broadcastWS(event); } catch { /* no client is connected */ } };
 
 function audit(event: string, details: Record<string, unknown>): void {
-  try { appendAuditEntry({ actionType: 'tool_call', toolName: 'computer_ops', toolArgs: { event, ...details }, resultSummary: event } as any); } catch { /* best effort */ }
+  try { appendAuditEntry({ sessionId: details.chatId, actionType: 'tool_call', toolName: 'computer_ops', toolArgs: { event, ...details }, resultSummary: event } as any); } catch { /* best effort */ }
 }
 
 /** Shows the card and resolves true only for an approval that carried owner proof. */
