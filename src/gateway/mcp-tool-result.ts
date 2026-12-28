@@ -30,7 +30,8 @@ class McpPictures {
 const picturesOf = (result: { data?: unknown } | null | undefined): McpPicture[] =>
   result?.data instanceof McpPictures ? result.data.pictures : [];
 
-const label = (value: unknown): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+/** Server-supplied names and addresses. A data: address carries the file itself, so keep only its type. */
+const label = (value: unknown): string => String(value || '').replace(/data:([^,\s]*),\S*/gi, 'data:$1').replace(/\s+/g, ' ').trim().slice(0, 300);
 
 const base64Payload = (value: unknown): string => String(value || '').trim().replace(/^data:[^,]*;base64,/i, '');
 
@@ -137,8 +138,10 @@ export async function appendMcpPictures(
   return true;
 }
 
-/** Realtime voice clients take one picture per tool call; hand over the first. */
-export async function firstMcpPicture(toolResult: { data?: unknown }): Promise<NormalizedVisionImage | null> {
+/** Realtime voice clients take one picture per tool call; hand over the first, with a link for chat events. */
+export async function firstMcpPicture(toolResult: { data?: unknown }): Promise<(NormalizedVisionImage & { eventUrl: string }) | null> {
   const [picture] = picturesOf(toolResult);
-  return picture ? normalizeVisionImageBuffer(await fs.readFile(picture.path), picture.mimeType) : null;
+  if (!picture) return null;
+  const image = await normalizeVisionImageBuffer(await fs.readFile(picture.path), picture.mimeType);
+  return { ...image, eventUrl: mediaPreviewPayload(picture.path, picture.title, 'analyzed_image').dataUrl };
 }

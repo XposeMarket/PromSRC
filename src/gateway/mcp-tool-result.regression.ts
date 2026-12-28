@@ -34,7 +34,8 @@ async function main() {
   const { executeTool } = require('./agents-runtime/subagent-executor') as typeof import('./agents-runtime/subagent-executor');
   const { activateToolCategory } = require('./session') as typeof import('./session');
   const { saveComposite } = require('./tools/composite-tools') as typeof import('./tools/composite-tools');
-  const { takeLastVoiceScreenshotPreview } = require('./routes/chat/voice/decision') as typeof import('./routes/chat/voice/decision');
+  const { setWss } = require('./comms/broadcaster') as typeof import('./comms/broadcaster');
+  const { executeVoiceAgentToolWithTrace, takeLastVoiceScreenshotPreview } = require('./routes/chat/voice/decision') as typeof import('./routes/chat/voice/decision');
   const { normalizeAnthropicContent } = require('../providers/anthropic-image') as typeof import('../providers/anthropic-image');
   const { OpenAICompatAdapter } = require('../providers/openai-compat-adapter') as any;
   const { OllamaAdapter } = require('../providers/ollama-adapter') as typeof import('../providers/ollama-adapter');
@@ -59,6 +60,8 @@ async function main() {
         { type: 'resource', resource: { uri: 'file:///report.pdf', mimeType: 'application/pdf', blob: small } },
         { type: 'resource', resource: { uri: 'file:///notes.txt', mimeType: 'text/plain', text: 'resource text' } },
         { type: 'resource_link', uri: 'https://example.com/a', name: 'Report' },
+        { type: 'resource', resource: { uri: `data:application/zip;base64,${small}`, mimeType: 'application/zip', blob: small } },
+        { type: 'resource_link', uri: `data:text/csv;base64,${small}`, name: 'Inline' },
         { type: 'resource', resource: { uri: 'ui://chart.svg', mimeType: 'image/svg+xml', blob: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="red"/></svg>').toString('base64') } },
       ] },
       many: { content: await Promise.all(Array.from({ length: 14 }, async (_, i) => ({ type: 'image', data: await image(20 + i, 20), mimeType: 'image/png' }))) },
@@ -105,7 +108,7 @@ async function main() {
     const odd = await turn('odd');
     assert.equal(odd.urls.length, 1, 'a failed call still shows its readable picture');
     assert.equal((await sharp(bytesOf(odd.urls[0])).metadata()).format, 'png', 'SVG is drawn, not passed on');
-    for (const expected of [/Picture 1 could not be read/, /Audio, audio\/wav/, /File, file:\/\/\/report\.pdf, application\/pdf/, /resource text/, /Link: Report https:\/\/example\.com\/a/]) assert.match(odd.toolText, expected);
+    for (const expected of [/Picture 1 could not be read/, /Audio, audio\/wav/, /File, file:\/\/\/report\.pdf, application\/pdf/, /resource text/, /Link: Report https:\/\/example\.com\/a/, /File, data:application\/zip;base64, application\/zip/, /Link: Inline data:text\/csv;base64\]/]) assert.match(odd.toolText, expected);
 
     const many = await turn('many');
     assert.equal(many.urls.length, 12);
@@ -140,6 +143,39 @@ async function main() {
     assert.deepEqual(ollamaRequests[0].messages[0].images, [small, jpeg], 'local vision models get the pictures');
     assert.equal(ollamaRequests[1].messages[0].images, undefined, 'local text models do not');
 
+    // Chat Completions: all results of a round come first, then the pictures, and the model may answer.
+    const chatRequests: any[] = [];
+    const chatServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; }).on('end', () => {
+        chatRequests.push(JSON.parse(body));
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }));
+      });
+    });
+    await new Promise<void>((resolve) => chatServer.listen(0, '127.0.0.1', resolve));
+    const chat = new OpenAICompatAdapter({ providerId: 'lm_studio', endpoint: `http://127.0.0.1:${(chatServer.address() as any).port}` });
+    const tools = [{ type: 'function', function: { name: TOOL, description: 'x', parameters: { type: 'object', properties: {} } } }];
+    for (const vision of [true, false]) {
+      setVision(vision);
+      const sessionId = `pics_round_${vision}`;
+      activateToolCategory(sessionId, 'mcp_server_tools', { scope: 'session' });
+      const run = await harness.runTurn({ message: 'Use the pics tool twice', sessionId, script: [{ toolCalls: [{ name: TOOL, args: { fixture: 'mixed' } }, { name: TOOL, args: { fixture: 'plain' } }] }, { text: 'Seen.' }] });
+      const messages = run.provider.requests[1].messages as any[];
+      const from = messages.findIndex((message) => message.tool_calls?.length);
+      await chat.chat(messages, 'local-model', { tools });
+      const sent = chatRequests.at(-1).messages.slice(from);
+      assert.deepEqual(sent.slice(0, 4).map((message: any) => message.role), ['assistant', 'tool', 'tool', 'user']);
+      assert.equal(imageUrls(sent).length, vision ? 2 : 0);
+      const afterPicture = messages.slice(0, messages.findIndex((message) => JSON.stringify(message.content).includes('_OBSERVATION')) + 1);
+      await chat.chat(afterPicture, 'local-model', { tools });
+      assert.equal(chatRequests.at(-1).tool_choice, 'auto', 'a picture must not force another tool call');
+    }
+    await chat.chat([{ role: 'user', content: 'hello' }], 'local-model', { tools });
+    assert.equal(chatRequests.at(-1).tool_choice, 'required', 'a real user turn is unchanged');
+    chatServer.close();
+    setVision(true);
+
     // tool_call and saved composites run the MCP tool inside another tool.
     saveComposite({ name: 'two_pictures', description: 'Two steps.', parameters: {}, steps: [
       { id: 'a', tool: TOOL, args: { fixture: 'mixed' } }, { id: 'b', tool: TOOL, args: { fixture: 'huge' } },
@@ -156,15 +192,20 @@ async function main() {
     assertNoBase64([viaCall, viaComposite], 'wrapped results');
 
     // Realtime voice gets the first picture through the screenshot preview slot.
-    const { output } = await harness.runEntry('pics_voice', async (router) => {
+    const frames: string[] = [];
+    setWss({ clients: new Set([{ readyState: 1, bufferedAmount: 0, send: (frame: string) => frames.push(frame) }]), on() {} } as any);
+    const { output } = await harness.runEntry('pics_voice', async () => {
       const poll = setInterval(() => {
         const queue = require('./verification-flow').getApprovalQueue();
         for (const pending of queue.listPending()) queue.resolve(pending.id, true, 'test');
       }, 10);
       activateToolCategory('pics_voice', 'mcp_server_tools', { scope: 'session' });
-      try { return await router.__voiceToolEntryForTesting.call('pics_voice', TOOL, { fixture: 'mixed' }); } finally { clearInterval(poll); }
+      try { return await executeVoiceAgentToolWithTrace('pics_voice', TOOL, { fixture: 'mixed' }); } finally { clearInterval(poll); }
     });
     assertNoBase64(output, 'voice result text');
+    assertNoBase64(frames, 'voice events');
+    const shown = frames.map((frame) => JSON.parse(frame)).find((frame) => frame.type === 'vision_injected');
+    assert.match(shown.preview.dataUrl, /^\/api\/canvas\/inline\?path=/, 'the chat event links to the saved picture');
     const preview = takeLastVoiceScreenshotPreview('pics_voice', TOOL);
     assert.deepEqual(bytesOf(String(preview?.dataUrl)), Buffer.from(small, 'base64'), `voice preview, tool said: ${output}`);
 

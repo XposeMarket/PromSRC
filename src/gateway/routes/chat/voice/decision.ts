@@ -208,7 +208,7 @@ export function broadcastVoiceAgentToolEvent(sessionId: string, event: 'tool_cal
 // Last voice-agent screenshot preview per session. The realtime-tool HTTP endpoint
 // reads this so the mobile orb can overlay the capture directly from the response it
 // already awaits — independent of the broadcastWS relay reaching the mobile client.
-export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number }>();
+export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number; eventUrl?: string }>();
 
 export function takeLastVoiceScreenshotPreview(sessionId: string, expectedTool = ''): { dataUrl: string; mimeType: string; width?: number; height?: number; source: string } | null {
   const sid = String(sessionId || '').trim();
@@ -228,7 +228,7 @@ export function broadcastVoiceScreenshotPreview(
   sessionId: string,
   source: 'browser' | 'desktop' | 'media_analysis',
   tool: string,
-  shot: { base64?: string; mimeType?: string; width?: number; height?: number } | null | undefined,
+  shot: { base64?: string; mimeType?: string; width?: number; height?: number; eventUrl?: string } | null | undefined,
 ): void {
   const sid = String(sessionId || '').trim();
   const base64 = String(shot?.base64 || '').trim();
@@ -242,6 +242,7 @@ export function broadcastVoiceScreenshotPreview(
     source,
     tool: String(tool || '').trim(),
     at: Date.now(),
+    eventUrl: shot?.eventUrl,
   });
 }
 
@@ -257,7 +258,7 @@ export function emitLastVoiceScreenshotPreview(sessionId: string, tool: string):
     source: entry.source,
     tool: action,
     preview: {
-      dataUrl: entry.dataUrl,
+      dataUrl: entry.eventUrl || entry.dataUrl,
       mimeType: entry.mimeType,
       width: entry.width,
       height: entry.height,
