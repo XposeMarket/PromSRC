@@ -167,10 +167,17 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const dir = windows ? path.join(profile, '.prometheus-computer') : path.join(root, 'other computer');
   const env: NodeJS.ProcessEnv = { ...process.env, PROMETHEUS_COMPUTER_DIR: windows ? '' : dir, PROM_TEST_API_KEY: 'must-not-travel' };
   if (windows) {
-    fs.mkdirSync(profile);
+    fs.mkdirSync(path.join(profile, 'AppData', 'Local'), { recursive: true }); // without it PowerShell leaves its cache in this repository
     fs.symlinkSync(path.dirname(process.execPath), nodeLink, 'junction');
     const searched = Object.keys(env).find((name) => name.toUpperCase() === 'PATH')!;
     env.USERPROFILE = profile;
+    // A newer PowerShell's folder first, as a program it started would pass on: Windows PowerShell then loses some commands.
+    const newer = path.join(root, 'newer', 'Microsoft.PowerShell.Utility');
+    fs.mkdirSync(newer, { recursive: true });
+    fs.writeFileSync(path.join(newer, 'Microsoft.PowerShell.Utility.psd1'), "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; CompatiblePSEditions = @('Core'); FunctionsToExport = @(); CmdletsToExport = @('Get-FileHash') }");
+    const modules = Object.keys(env).find((name) => name.toUpperCase() === 'PSMODULEPATH') || 'PSModulePath';
+    env[modules] = `${path.dirname(newer)};${env[modules] || ''}`;
+    assert.match(await output('powershell.exe', ['-NoProfile', '-Command', 'Get-FileHash -LiteralPath $PSHOME\\powershell.exe'], env), /Get-FileHash/, 'this setup no longer hides Get-FileHash, so it tests nothing');
     env[searched] = `${nodeLink};${env[searched]}`;
   }
   const saveScript = path.join(root, windows ? 'join.ps1' : 'join.sh');
