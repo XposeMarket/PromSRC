@@ -96,6 +96,10 @@ export function mobileApprovalCardCopy(approval = {}, { resolvedTitle = '' } = {
     title = pending ? (target || 'Confirm final action') : (resolvedTitle || 'Final action approval');
     toolLabel = `Final action${actionKind ? ` · ${actionKind}` : ''}`;
     subtitle = String(finalAction.surface || '').trim();
+  } else if (kind === 'remote_computer') {
+    title = String(approval?.remoteComputer?.title || 'Another computer');
+    toolLabel = 'Another computer';
+    subtitle = '';
   } else {
     title = pending ? 'Allow this tool to run?' : (resolvedTitle || 'Tool access');
     toolLabel = tool || 'tool';
@@ -104,7 +108,8 @@ export function mobileApprovalCardCopy(approval = {}, { resolvedTitle = '' } = {
 
   const eyebrowParts = [];
   if (pending) eyebrowParts.push('Needs your OK');
-  if (oneShot) eyebrowParts.push('one time');
+  if (approval?.remoteComputer?.type === 'chat') eyebrowParts.push('for this chat');
+  else if (oneShot) eyebrowParts.push('one time');
   if (riskText) eyebrowParts.push(`risk ${Number(approval?.riskScore)}/10`);
 
   let approveLabel;
