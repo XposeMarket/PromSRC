@@ -58,6 +58,13 @@ async function main(): Promise<void> {
       channel: 'web', createdAt: now - 30_000, lastActiveAt: now - 30_000,
       history: [{ role: 'user', content: 'old orphan', timestamp: now - 30_000 }, assistant],
     }, indexTime - 10_000);
+    // Newer than the index but a link out of the store: never followed.
+    if (process.platform !== 'win32') {
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
+      writeSession(outside, 'web_link', { channel: 'web', createdAt: now, lastActiveAt: now, history: [{ role: 'user', content: 'elsewhere', timestamp: now }, assistant] });
+      fs.symlinkSync(path.join(outside, 'web_link.json'), path.join(sessionDir, 'web_link.json'));
+    }
     // Unindexed and NEWER than the index: a crash between the transcript and
     // index renames. Background reconcile must re-add it.
     writeSession(sessionDir, 'web_crash_orphan', {
@@ -103,6 +110,7 @@ async function main(): Promise<void> {
     assert.equal(index.summaries.web_one_msg.title, longText.slice(0, 60), 'one-message preview==title row is not re-read');
     assert.equal(index.summaries.web_healthy.title, 'hello there', 'healthy rows are left as-is');
     assert.equal(index.summaries.web_old_unindexed, undefined, 'older unindexed transcripts are not scanned in');
+    assert.equal(index.summaries.web_link, undefined, 'older unindexed transcripts are not scanned in');
     assert.equal(index.summaries.web_crash_orphan?.resumeChannel, 'telegram', 'recovered row indexes its picker channel');
     assert.ok(index.summaries.web_crash_orphan, 'transcript newer than the index is recovered into it');
     assert.ok(index.summaries.web_live, 'a live save during reconcile is not lost');

@@ -1724,7 +1724,12 @@ async function reconcileSessionIndex(staleIds: string[], indexMtimeMs: number): 
       if (loadSessionIndex().summaries[id]) continue;
       let mtimeMs = 0;
       try {
-        mtimeMs = (await fs.promises.stat(getSessionPath(id))).mtimeMs;
+        // One stat per file. The confined-path check costs eight synchronous
+        // calls, for hundreds of files that are almost all skipped below; the
+        // few that changed still go through it when they are read.
+        const stat = await fs.promises.lstat(path.join(SESSION_DIR, name));
+        if (!stat.isFile()) continue;
+        mtimeMs = stat.mtimeMs;
       } catch {
         continue;
       }
