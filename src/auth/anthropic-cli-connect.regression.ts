@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 async function run() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-cli-flow-'));
@@ -129,7 +130,11 @@ async function run() {
         catch (error: any) { return reply(500, { success: false, error: error.message }); }
       },
     });
-    const openWindow = (name: string) => import(`../../web-ui/src/onboarding/claude-connect.js?window=${name}`);
+    const openWindow = (name: string) => {
+      const copy = path.join(root, `window-${name}.mjs`); // its own module, so its own state
+      fs.copyFileSync(path.resolve('web-ui/src/onboarding/claude-connect.js'), copy);
+      return import(pathToFileURL(copy).href);
+    };
     const [a, b] = [await openWindow('a'), await openWindow('b')];
     assert.notEqual(a.cancelClaudeConnect, b.cancelClaudeConnect, 'separate windows');
     const first = { cancelled: false };
