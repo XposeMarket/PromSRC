@@ -12,7 +12,7 @@ import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-t
 import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe } from './../../dev-source-patchset';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { executeTool } from '../execute-tool-again';
-import { patchStripArgument } from '../patch-strip-level';
+import { patchStripArgument, patchTargets } from '../patch-strip-level';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, FILE_TOOL_TREE_INLINE_LIMIT_CHARS, trimReturnedFileLine } from '../file-tool-limits';
 import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
 import { rejectInvalidSourceEdit, coerceBatchFileList } from '../wrapper-normalizers';
@@ -589,11 +589,13 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const patchText = String(args.patch || '');
         if (!patchText.trim()) return { name, args, result: 'patch is required', error: true };
         try {
-          const targets = validatePatchTargetPaths(patchText);
+          validatePatchTargetPaths(patchText);
           const strip = patchStripArgument(patchText);
           const tmpPath = path.join(getConfig().getConfigDir(), `patch-${Date.now()}-${Math.random().toString(36).slice(2)}.diff`);
           fs.writeFileSync(tmpPath, patchText, 'utf-8');
           try {
+            const targets = await patchTargets(tmpPath, patchText, strip, workspacePath);
+            for (const target of targets) resolveAllowedWorkspacePath(target, { allowEmpty: false });
             const check = await deps.runCommandCaptured(`git apply ${strip} --check --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
             const checkOutput = [check.stdout, check.stderr].filter(Boolean).join('\n').trim();
             if (check.code !== 0 || check.timedOut) {
