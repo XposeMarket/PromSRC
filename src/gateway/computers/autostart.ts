@@ -11,7 +11,8 @@ import { ComputerError } from './protocol';
 
 const NAME = 'PrometheusComputer';
 const LABEL = 'com.prometheus.computer';
-const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const RUN_PARENT = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion';
+const RUN_KEY = `${RUN_PARENT}\\Run`;
 
 const run = (command: string, args: string[]): Promise<{ ok: boolean; text: string }> => new Promise((resolve) => {
   execFile(command, args, { windowsHide: true, timeout: 20_000 }, (error, stdout, stderr) => resolve({ ok: !error, text: `${stdout}${stderr}` }));
@@ -20,21 +21,35 @@ const xml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g
 const plist = (): string => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const unit = (): string => path.join(os.homedir(), '.config', 'systemd', 'user', 'prometheus-computer.service');
 
+/** Tests must never change what starts when a real person signs in. '1': this system refuses it. 'stuck': it is on and cannot be removed. 'unknown': it cannot even be looked at. */
+const testing = (): string => process.env.PROMETHEUS_COMPUTER_NO_AUTOSTART || '';
+
 export type Program = { node: string; script: string; dir: string };
 
-export async function backgroundOn(): Promise<boolean> {
-  if (process.platform === 'win32') return (await run('reg.exe', ['query', RUN_KEY, '/v', NAME])).ok;
-  return fs.existsSync(process.platform === 'darwin' ? plist() : unit());
+/** Not being able to look is never the same as "it is not there". */
+async function entry(): Promise<'on' | 'off' | 'unknown'> {
+  if (testing()) return testing() === 'stuck' ? 'on' : testing() === 'unknown' ? 'unknown' : 'off';
+  if (process.platform === 'win32') {
+    // The whole list, because asking for one missing value fails just like not being allowed to ask.
+    const list = await run('reg.exe', ['query', RUN_KEY]);
+    if (list.ok) return new RegExp(`^\\s+${NAME}\\s+REG_`, 'm').test(list.text) ? 'on' : 'off';
+    const parent = await run('reg.exe', ['query', RUN_PARENT]);
+    return parent.ok && !/\\Run\s*$/m.test(parent.text) ? 'off' : 'unknown';
+  }
+  return fs.promises.lstat(process.platform === 'darwin' ? plist() : unit()).then(() => 'on' as const, (error) => (['ENOENT', 'ENOTDIR'].includes(error?.code) ? 'off' : 'unknown'));
 }
 
-/** Starts it now and at every sign-in. */
-export async function turnOn({ node, script, dir }: Program): Promise<void> {
+export const backgroundOn = async (): Promise<boolean> => await entry() === 'on';
+
+/** Starts it at every sign-in, and also now unless `startNow` is false because it is running already. */
+export async function turnOn({ node, script, dir }: Program, startNow = true): Promise<void> {
+  if (testing()) throw new ComputerError('failed', 'Starting at sign-in is not allowed here.');
   if (process.platform === 'win32') {
     // conhost runs a console program without showing a window.
     const line = `conhost.exe --headless "${node}" "${script}" run`;
     if (/"[^"]*%[^"]*"/.test(line)) throw new ComputerError('failed', 'This folder name cannot be used for starting at sign-in.');
     if (!(await run('reg.exe', ['add', RUN_KEY, '/v', NAME, '/t', 'REG_SZ', '/d', line, '/f'])).ok) throw new ComputerError('failed', 'Windows did not accept starting this at sign-in. A device policy may control startup programs.');
-    startHidden(node, script, dir);
+    if (startNow) startHidden(node, script, dir);
     return;
   }
   const log = path.join(dir, 'program.log');
@@ -53,6 +68,8 @@ export async function turnOn({ node, script, dir }: Program): Promise<void> {
 <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict></plist>
 `);
+    // The system reads this folder at the next sign-in by itself.
+    if (!startNow) return;
     const domain = `gui/${process.getuid!()}`;
     await run('/bin/launchctl', ['bootout', `${domain}/${LABEL}`]);
     const started = await run('/bin/launchctl', ['bootstrap', domain, plist()]);
@@ -62,7 +79,7 @@ export async function turnOn({ node, script, dir }: Program): Promise<void> {
   if (!(await run('systemctl', ['--user', '--version'])).ok) throw new ComputerError('unsupported', 'Starting at sign-in needs systemd on Linux. You can still run it in a window.');
   await fs.promises.mkdir(path.dirname(unit()), { recursive: true });
   await fs.promises.writeFile(unit(), `[Unit]\nDescription=Prometheus on this computer\n\n[Service]\nExecStart="${node}" "${script}" run\nEnvironment="PROMETHEUS_COMPUTER_DIR=${dir}"\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n`);
-  const started = await run('systemctl', ['--user', 'enable', '--now', 'prometheus-computer.service']);
+  const started = await run('systemctl', ['--user', 'enable', ...(startNow ? ['--now'] : []), 'prometheus-computer.service']);
   if (!started.ok) throw new ComputerError('failed', `The system did not start it: ${started.text.trim().slice(0, 200)}`);
 }
 
@@ -72,8 +89,17 @@ export function startHidden(node: string, script: string, dir: string): void {
   fs.closeSync(log);
 }
 
-/** Removes the login entry. A running program is stopped separately. */
+/** Removes the login entry, and throws unless it is certainly gone. A running program is stopped separately. */
 export async function turnOff(): Promise<void> {
+  if (!testing()) await removeEntry().catch(() => { /* looked at below */ });
+  const left = await entry();
+  if (left === 'off') return;
+  const where = process.platform === 'win32' ? `"${NAME}" under Startup apps in Windows Settings` : process.platform === 'darwin' ? plist() : unit();
+  throw new ComputerError('failed', left === 'on' ? `It is still set to start when you sign in, and the system did not let that be removed. Turn off or delete ${where}.`
+    : `The system did not let this check whether it is still set to start when you sign in. Look for ${where}, and turn it off or delete it.`);
+}
+
+async function removeEntry(): Promise<void> {
   if (process.platform === 'win32') { await run('reg.exe', ['delete', RUN_KEY, '/v', NAME, '/f']); return; }
   if (process.platform === 'darwin') {
     await fs.promises.rm(plist(), { force: true });

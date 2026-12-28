@@ -2,7 +2,7 @@
  * Program the other computer runs. Bundled to one file by
  * scripts/build-computer-executor.mjs.
  *
- *   join --home <address> --key <home key> --code <join code> [--name <name>]
+ *   join --home <address> --key <home key> --code <join code> [--name <name>] [--prepared]
  *   run | stop | status | leave
  *   background on | off
  *   projects-folder [<folder>]
@@ -20,7 +20,7 @@ import path from 'path';
 import { backgroundOn, startHidden, turnOff, turnOn } from './autostart';
 import { Executor, forgetHome } from './executor';
 import { readJson, replaceFile, writeJson } from './json-file';
-import { sha256 } from './protocol';
+import { sha256, type KeyPair } from './protocol';
 import { startOf, stopTree } from './processes';
 
 const dir = path.resolve(process.env.PROMETHEUS_COMPUTER_DIR || path.join(os.homedir(), '.prometheus-computer'));
@@ -165,6 +165,8 @@ async function work(join: boolean): Promise<void> {
   };
   await lockOrExit((message) => {
     if (message === 'stop') { setImmediate(stop); return 'stopping'; }
+    // Stopped in the same step as the answer, so no work can begin in between.
+    if (message === 'stop-if-idle') { if (executor?.busy) return 'busy'; stop(); return 'stopping'; }
     return JSON.stringify({ state: executor?.connected ? 'connected' : state, pid: process.pid });
   });
   await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -175,14 +177,18 @@ async function work(join: boolean): Promise<void> {
     onEnd: (reason) => {
       if (reason === 'updated') { process.exit(UPDATED); }
       console.log(reason === 'revoked' ? 'This computer is no longer connected to that Home.' : 'Not joined.');
-      if (reason === 'revoked') void turnOff().catch(() => { /* nothing to remove */ });
+      if (reason === 'revoked') void turnOff().catch((error) => console.log(error.message));
       setTimeout(() => process.exit(reason === 'revoked' ? FINISHED : GAVE_UP), 1_000);
     },
   });
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(name, stop);
   // Without its supervisor nothing would restart it, so it ends in an orderly way.
   if (process.send) process.on('disconnect', stop);
-  await executor.start(join ? { endpoint: flag('home'), homeKey: flag('key'), joinId: flag('code'), name: flag('name') } : undefined);
+  // Made before Home was told about this computer, so Home already knows which key to expect. Used once.
+  const prepared = path.join(dir, 'prepared.json');
+  const keys = join && process.argv.includes('--prepared') ? (await readJson<{ keys: KeyPair }>(prepared))?.keys : undefined;
+  await executor.start(join ? { endpoint: flag('home'), homeKey: flag('key'), joinId: flag('code'), name: flag('name'), keys } : undefined);
+  await fs.promises.rm(prepared, { force: true });
 }
 
 async function main(): Promise<void> {
@@ -207,10 +213,19 @@ async function main(): Promise<void> {
     if (wanted === 'off') { await turnOff(); console.log('It no longer starts at sign-in.'); return; }
     if (wanted !== 'on') { console.error('Use: background on, or background off'); process.exit(2); }
     if (!saved?.enrolled) { console.error('Join a Home first.'); process.exit(1); }
-    await tellRunning('stop');
-    for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
-    await turnOn({ node: process.execPath, script, dir });
-    console.log('It now runs without a window and starts when you sign in. To undo: background off, then stop.');
+    if (await backgroundOn() && await tellRunning('status') !== null) { console.log('It is running and already starts when you sign in.'); return; }
+    // Work there is never cut off for this. A version that does not know the question counts as busy.
+    const answer = await tellRunning('stop-if-idle');
+    const busy = answer === 'busy' || answer?.startsWith('{') === true;
+    if (!busy) for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
+    try { await turnOn({ node: process.execPath, script, dir }, !busy); } catch (error) {
+      // No half-made login entry stays. If it was stopped for this, it runs on until the next sign-in.
+      await turnOff().catch(() => { /* nothing was made */ });
+      if (!busy) startHidden(process.execPath, script, dir);
+      throw error;
+    }
+    console.log(busy ? 'From the next sign-in it starts by itself without a window. It is working now, so it was not restarted: keep it running until then. To undo: background off.'
+      : 'It now runs without a window and starts when you sign in. To undo: background off, then stop.');
     return;
   }
   if (command === 'projects-folder') {
@@ -224,7 +239,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'leave') {
-    await turnOff().catch(() => { /* it was not set */ });
+    const stays = await turnOff().then(() => '', (error) => String(error.message));
     await tellRunning('stop');
     for (let i = 0; i < 100 && await tellRunning('status') !== null; i += 1) await new Promise((resolve) => setTimeout(resolve, 200));
     const executor = new Executor({ dir, watchdog: { command: process.execPath, args: [...process.execArgv, script, '__watchdog'] } });
@@ -233,6 +248,7 @@ async function main(): Promise<void> {
     const told = await executor.leave();
     await forgetHome(dir);
     console.log(told ? 'Left Home and removed this computer\'s key.' : 'Removed this computer\'s key. Home was not reachable, so remove this computer there too.');
+    if (stays) console.log(stays);
     process.exit(0);
   }
   console.error('Use one of: join, run, stop, status, background on, background off, projects-folder, leave');

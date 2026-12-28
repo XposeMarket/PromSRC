@@ -58,7 +58,7 @@ function audit(event: string, details: Record<string, unknown>): void {
 }
 
 /** Shows the card and resolves true only for an approval that carried owner proof. */
-export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal): Promise<boolean> {
+export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal, onAsked?: (approvalId: string) => void): Promise<boolean> {
   if (signal.aborted) return false;
   const queue = getApprovalQueue();
   const record = queue.create({
@@ -72,7 +72,9 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   const timer = setTimeout(() => queue.resolve(record.id, false, 'policy:timeout'), APPROVAL_TTL_MS);
   timer.unref();
   try {
-    const answer = await new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
+    const answered = new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
+    onAsked?.(record.id);
+    const answer = await answered;
     broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
     return answer;
   } finally {
@@ -82,8 +84,11 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
 }
 
 let starting: Promise<ComputerHome> | null = null;
+let ending: Promise<void> | null = null;
 export function getComputerHome(): Promise<ComputerHome> {
   if (!computersEnabled()) return Promise.reject(new ComputerError('disabled', 'Using other computers is turned off.'));
+  // Turned on again while the last one is still closing: both would write the same records.
+  if (ending) return ending.then(getComputerHome);
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
@@ -100,13 +105,23 @@ export function getComputerHome(): Promise<ComputerHome> {
 }
 
 let bundle: { text: string; hash: string } | null = null;
-function executorBundle(): { text: string; hash: string } | null {
+export function executorBundle(): { text: string; hash: string } | null {
   if (bundle) return bundle;
   for (const file of [path.join(__dirname, 'executor-bundle.cjs'), path.join(__dirname, '..', '..', '..', 'dist', 'gateway', 'computers', 'executor-bundle.cjs')]) {
     try { const text = fs.readFileSync(file, 'utf8'); bundle = { text, hash: sha256(text) }; return bundle; } catch { /* try the next place */ }
   }
   return null;
 }
+
+/**
+ * The lines to paste on the computer to add. Neither follows redirects: one could
+ * lead anywhere, including off HTTPS. The parentheses matter: through a pipe,
+ * Windows PowerShell runs what came with a redirect before it reports the error.
+ */
+export const joinLines = (join: { id: string; endpoint: string }): { posix: string; windows: string } => ({
+  posix: `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`,
+  windows: `iex (irm -MaximumRedirection 0 -ErrorAction Stop '${join.endpoint}/api/computers/join/${join.id}/windows')`,
+});
 
 /** Wrapped in a function on every system, so a cut-off download runs nothing. */
 export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string; windows?: boolean }): string {
@@ -221,6 +236,15 @@ export function attachComputers(server: HttpServer): { close: () => void } {
     );
   });
   return { close: () => { for (const client of sockets.clients) client.terminate(); sockets.close(); } };
+}
+
+/** For after the setting was turned off: ends all work and every connection, and keeps the records. */
+export function turnOffComputers(): Promise<void> {
+  ending ||= (async () => {
+    const home = await starting?.catch(() => null);
+    try { await home?.stopAll(); } finally { await home?.close(); }
+  })().finally(() => { starting = null; ending = null; });
+  return ending;
 }
 
 /** Records settle and connections close before the gateway goes down. */

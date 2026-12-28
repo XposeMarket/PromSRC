@@ -16891,7 +16891,7 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 
 /* P10-36 independent gateway catalog */
 .pm-gateways-page {
-  padding: 14px 14px calc(28px + env(safe-area-inset-bottom));
+  padding: 14px 14px calc(var(--pm-tabbar-h) + 28px + env(safe-area-inset-bottom));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -16948,6 +16948,15 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 .pm-gateway-card-actions .pm-btn { min-height: 32px; padding: 6px 9px; font-size: 11px; }
 .pm-gateway-card-actions .danger { color: var(--pm-red, #c94a42); }
 .pm-gateway-empty { padding: 12px 4px; color: var(--pm-muted); font-size: 12px; }
+.pm-computers section { margin-top: 20px; }
+.pm-computers .pm-gateway-list { grid-template-columns: minmax(0, 1fr); }
+.pm-computer .pm-gateway-card-title-wrap { align-items: flex-start; }
+.pm-computer .pm-gateway-card-title-wrap p { overflow-wrap: anywhere; }
+.pm-computer .pm-gateway-status-dot { margin-top: 5px; }
+.pm-computer.is-offline .pm-gateway-status-dot { background: var(--pm-muted); box-shadow: none; }
+.pm-computer .pm-gateway-card-actions { margin-top: 12px; }
+.pm-computer .pm-computer { margin-top: 12px; box-shadow: none; }
+.pm-computer.is-small h2 { font-size: 13px; }
 .pm-session-gateway { display: block; margin-top: 2px; color: var(--pm-orange); font-size: var(--t-fs-2xs); font-weight: 800; }
 
 .pm-chat-target-chip {

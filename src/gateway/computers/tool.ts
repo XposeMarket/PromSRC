@@ -10,7 +10,7 @@ import { megabytes, type ComputerHome, type Device, type Job, type ProjectRef } 
 import { HOME, cleanRule, describeRule, readTask } from './placement';
 import type { BringResult, CopyResult, OnConflict } from './project-sync';
 import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './protocol';
-import { executorAvailable, getComputerHome, homeEndpoint } from './runtime';
+import { executorAvailable, getComputerHome, homeEndpoint, joinLines } from './runtime';
 import { computersEnabled } from './tool-def';
 
 const minutes = (ms: number): string => { const total = Math.floor(ms / 60_000); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`; };
@@ -206,12 +206,11 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ownerChat();
     if (!executorAvailable()) throw new ComputerError('not_built', 'This build does not include the program other computers run. Rebuild Prometheus first.');
     const join = home.createJoin({ chatId: ctx.sessionId, name: args.computer, endpoint: homeEndpoint() });
-    // Neither follows redirects: one could lead anywhere, including off HTTPS. The parentheses matter:
-    // through a pipe, Windows PowerShell runs what came with a redirect before it reports the error.
+    const lines = joinLines(join);
     return [
       'Ask the owner to run one line on the computer they want to add. Show it in a code block, unchanged. If you know which system it has, show only that one.', '',
-      'Mac or Linux, in Terminal:', '```sh', `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`, '```', '',
-      'Windows, in PowerShell (a normal window, not as administrator):', '```powershell', `iex (irm -MaximumRedirection 0 -ErrorAction Stop '${join.endpoint}/api/computers/join/${join.id}/windows')`, '```', '',
+      'Mac or Linux, in Terminal:', '```sh', lines.posix, '```', '',
+      'Windows, in PowerShell (a normal window, not as administrator):', '```powershell', lines.windows, '```', '',
       `It works once, for ${JOIN_TTL_MS / 60_000} minutes. That computer then shows a check code, and an approval card with the same code appears in this chat. They should approve only if the codes match.`,
       'It stays connected while that window is open and the computer is awake. To keep it connected without a window, run the "background on" line it prints after joining.',
     ].join('\n');

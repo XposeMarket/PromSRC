@@ -31,6 +31,7 @@ import { loadProblemReports, loadStorageInventory } from './diagnostics.js';
 import { SETTINGS_PAGE_CONTROLLERS, modelsPageDeps, updateSettingsSaveBar } from './save-bar.js';
 import { loadAutoSettleSettings, wireAutoSettleControls } from './auto-settle.js';
 import { loadPairingPanel } from './remote-access.js';
+import { loadComputersPanel } from './computers.js';
 
 // Saved access (secure-access foundation): same shared renderer as mobile.
 let desktopSavedAccess = null;
@@ -85,7 +86,7 @@ function setSettingsTab(tab) {
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'diagnostics', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'brain', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'diagnostics', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'brain', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing', 'computers'];
   updateDestinationTitle(destination);
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
@@ -140,6 +141,7 @@ function setSettingsTab(tab) {
         if (t === 'migration') pendingLoads.push(loadMigrationPanel());
         if (t === 'shortcuts') pendingLoads.push(loadShortcutsPanel());
         if (t === 'pairing')   pendingLoads.push(loadPairingPanel());
+        if (t === 'computers') loadComputersPanel();
         if (t === 'storage') pendingLoads.push(loadStorageInventory());
         if (t === 'diagnostics') pendingLoads.push(loadProblemReports());
       } else {
