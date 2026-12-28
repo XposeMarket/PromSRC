@@ -682,6 +682,12 @@
       "seconds": 1
     },
     {
+      "name": "Verify the shipped editor and QR decoder behave like their published source",
+      "needs": ["web-ui"],
+      "run": "node scripts/test-public-vendor-scripts.mjs",
+      "seconds": 3
+    },
+    {
       "name": "Verify remote mobile gateway JSON mutations",
       "needs": ["web-ui"],
       "run": "node scripts/test-mobile-gateway-json-mutations.mjs",
