@@ -18,6 +18,8 @@ import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError } from '..
 import { formatToolStateSummaryForContext, persistToolResultsAsObservations, type ToolObservation } from '../../../tool-observations';
 import { formatBackgroundSpawnContinuity } from '../../../tasks/background-spawn-continuity';
 import { autoAttachChatInputResources, redactResourceText } from '../../../resources/resource-store';
+import { buildVideoAttachmentContext } from '../../../chat/attachment-context';
+import { imagesReachModel, resolvePrimaryModelCapabilities } from '../../../vision-chat';
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
@@ -703,7 +705,17 @@ export async function runInteractiveTurn(
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
   const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
-  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  // Opened for this turn only: the frames go to the model, never into chat history.
+  const videoStartedAt = Date.now();
+  if (attachmentPreviews?.some((item) => item?.kind === 'video')) sendSSE('ui_preflight', { message: 'Opening the video...' });
+  const video = await buildVideoAttachmentContext(attachmentPreviews, {
+    acceptsImages: imagesReachModel(resolvePrimaryModelCapabilities({ providerId: turnRouteSnapshot.providerId, model: turnRouteSnapshot.model })),
+    signal: abortSignal?.signal,
+    chatWorkspace: getWorkspace(sessionId),
+  });
+  if (video.block) turnTiming.mark('video_attachments_opened', { durationMs: Date.now() - videoStartedAt, sheets: video.sheets.length });
+  const turnImages = [...(Array.isArray(attachments) ? attachments : []), ...video.sheets];
+  const mergedCallerContext = [originCtx, callerContext, video.block, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -717,7 +729,7 @@ export async function runInteractiveTurn(
     modelOverride,
     undefined,
     Array.isArray(flags?.toolFilter) && flags.toolFilter.length ? flags.toolFilter : undefined,
-	    Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
+	    turnImages.length > 0 ? turnImages : undefined,
 	    reasoningOptions,
 	    undefined, // providerOverride
 	    callerOnToken,
