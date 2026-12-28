@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const root = path.resolve(import.meta.dirname, '..');
 // The realtime runtime receives every helper through one destructured `scope`
 // object, so an omitted name is a guaranteed device-only ReferenceError.
 const files = [

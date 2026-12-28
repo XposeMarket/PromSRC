@@ -16,7 +16,7 @@ const hookSource = path.join(repo, 'dist', 'boot', 'module-pack.js');
 assert.ok(fs.existsSync(hookSource), 'run npm run build:backend first (dist/boot/module-pack.js missing)');
 const { buildModulePack } = require('./build-module-pack.js');
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-module-pack-'));
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'prom-module-pack-'));
 const dist = path.join(root, 'dist');
 // Fixed whole-second mtime so "same size, same mtime" rewrites are exact.
 const T = 1_700_000_000;
