@@ -15,8 +15,8 @@
 
 /** Smaller messages are cheaper to rebuild than to remember. */
 const KEEP_MIN_BYTES = 8 * 1024;
-/** Kept bytes are for a chat that is being worked in; let them go soon after. */
-const KEEP_IDLE_MS = 90_000;
+/** Kept bytes are for a chat that is being worked in: a turn can go minutes between saves. */
+const KEEP_IDLE_MS = 10 * 60_000;
 const KEEP_MAX_BYTES = 64 * 1024 * 1024;
 const JOIN_BYTES = 256 * 1024;
 
@@ -24,7 +24,7 @@ const ARRAY = Symbol('array');
 const OBJECT = Symbol('object');
 
 interface KeptMessage { known: unknown[]; json: Buffer; weight: number }
-interface KeptSession { messages: Map<object, KeptMessage>; bytes: number; usedAt: number }
+interface KeptSession { messages: Map<string, KeptMessage>; bytes: number; usedAt: number }
 
 export interface SessionSnapshot {
   /** The file contents, in order. */
@@ -96,6 +96,14 @@ function unchanged(value: unknown, known: unknown[], at: number): number {
   return at;
 }
 
+/**
+ * Where to look for a message's kept bytes. Only a hint: `unchanged` decides.
+ * Not object identity, because rewriting a history replaces every message with a copy.
+ */
+function messageKey(message: any): string {
+  return `${message.messageId || ''}\0${message.role || ''}\0${message.timestamp || ''}`;
+}
+
 function releaseIdle(now = Date.now()): void {
   for (const [id, entry] of kept) if (now - entry.usedAt >= KEEP_IDLE_MS) kept.delete(id);
   if (releaseTimer) clearTimeout(releaseTimer);
@@ -165,9 +173,10 @@ export function* buildSessionSnapshot<M extends object>(
   const own = entry;
   own.usedAt = Date.now();
   const messages = history.slice();
-  const forget = (message: object) => {
-    const old = own.messages.get(message);
-    if (old && own.messages.delete(message)) own.bytes -= old.json.length;
+  const seen = new Set<string>();
+  const forget = (key: string) => {
+    const old = own.messages.get(key);
+    if (old && own.messages.delete(key)) own.bytes -= old.json.length;
   };
 
   text('{');
@@ -186,13 +195,16 @@ export function* buildSessionSnapshot<M extends object>(
       const message = messages[i];
       if (i) text(',');
       const isObject = !!message && typeof message === 'object';
-      const old = isObject ? own.messages.get(message) : undefined;
+      let at = isObject ? messageKey(message) : '';
+      while (isObject && seen.has(at)) at += '\0again';
+      seen.add(at);
+      const old = isObject ? own.messages.get(at) : undefined;
       if (old && unchanged(message, old.known, 0) === old.known.length) {
         flush();
         chunks.push(old.json);
         weight += old.weight;
       } else {
-        if (old) forget(message);
+        if (old) forget(at);
         const json = JSON.stringify(scrubMessage(message)) ?? 'null';
         const known: unknown[] = [];
         const messageWeight = isObject && json.length >= KEEP_MIN_BYTES ? record(message, known) : -1;
@@ -202,7 +214,7 @@ export function* buildSessionSnapshot<M extends object>(
           const bytes = Buffer.from(json, 'utf8');
           chunks.push(bytes);
           weight += messageWeight;
-          own.messages.set(message, { known, json: bytes, weight: messageWeight });
+          own.messages.set(at, { known, json: bytes, weight: messageWeight });
           own.bytes += bytes.length;
         }
       }
@@ -213,8 +225,7 @@ export function* buildSessionSnapshot<M extends object>(
   text('}');
   flush();
 
-  const current = new Set<object>(messages);
-  for (const message of [...own.messages.keys()]) if (!current.has(message)) forget(message);
+  for (const key of [...own.messages.keys()]) if (!seen.has(key)) forget(key);
   if (!own.messages.size && kept.get(sessionId) === own) kept.delete(sessionId);
   limitKeptBytes(sessionId);
   releaseIdle();

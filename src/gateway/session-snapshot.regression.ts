@@ -62,6 +62,16 @@ function checkBytes(): void {
   delete history[1].when;
   save('plain again', [history[0], history[1]]);
   save('and kept again', [history[0]]);
+  for (let i = 0; i < history.length; i++) history[i] = { ...history[i] };
+  save('every message replaced by a copy', [history[0]]);
+  history[2] = JSON.parse(JSON.stringify(history[2]));
+  history[2].liveTraceEntries[149].text += ' edited in the copy';
+  save('a copy with one edit', [history[0], history[2]]);
+  history.push({ ...history[2], liveTraceEntries: trace(130, 'same id') });
+  save('two messages with the same identity', [history[0], history[3]]);
+  save('...are both kept', [history[0]]);
+  history.pop();
+  save('and dropped again', [history[0]]);
   history.push({ role: 'user', content: 'next', timestamp: 4 });
   save('message appended', [history[0], history[3]]);
   history.splice(1, 1);
@@ -77,7 +87,7 @@ function checkBytes(): void {
   forgetSessionSnapshot('bytes');
 }
 
-async function checkSessions(root: string): Promise<void> {
+async function checkSessions(): Promise<void> {
   const api = await import('./session');
   const file = (id: string) => path.join(api.getSessionStorageDirectory(), `${id}.json`);
   const read = (id: string) => JSON.parse(fs.readFileSync(file(id), 'utf8'));
@@ -136,7 +146,7 @@ async function checkSessions(root: string): Promise<void> {
   await older;
   assert.equal(fs.existsSync(file(id)), false, 'a deleted chat stays deleted');
   assert.deepEqual(fs.readdirSync(api.getSessionStorageDirectory()).filter((name) => name.endsWith('.tmp')), [], 'no temporary files are left');
-  assert.ok(root);
+  await api.flushPendingChatAuditWrites();
 }
 
 async function main(): Promise<void> {
@@ -145,7 +155,7 @@ async function main(): Promise<void> {
   process.env.PROMETHEUS_WORKSPACE_DIR = root;
   try {
     checkBytes();
-    await checkSessions(root);
+    await checkSessions();
     console.log('session snapshot regression: ok');
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
