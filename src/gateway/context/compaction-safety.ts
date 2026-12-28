@@ -128,10 +128,7 @@ export function compactionStructureProblem(text: string): string {
 }
 
 export function isUsableCompactionSummary(value: unknown, _maxWords = 0, budget: CompactionSummaryBudget = {}): value is string {
-  const text = String(value || '').trim();
-  if (!text || summaryBudgetRejection(text, budget)) return false;
-  if (/\[\.\.\.truncated(?:[^\]]*)\]|\bCOMPACTION_(?:INCOMPLETE|FAILED)\b/i.test(text)) return false;
-  return !compactionStructureProblem(text);
+  return !compactionSummaryRejection(String(value || '').trim(), _maxWords, false, budget);
 }
 
 /** The first line that mentions a section the summary got wrong, for the rejection log. */
@@ -240,10 +237,9 @@ export async function runCompactionTransaction<T>(
     let summary = normalizeCompactionSummary(await input.summarize(prompt));
     if (input.isAborted?.()) return { compacted: false, reason: 'aborted' };
     const summaryBudget = { sourceTokens: sourceTokens + previousTokens, outputBudgetTokens: input.numPredict, tokenizer: input.tokenizer };
-    const valid = (text: string) => isUsableCompactionSummary(text, input.maxWords, summaryBudget)
-      && text !== previousSummary;
-    const reportInvalid = (attempt: number) => {
+    const check = (attempt: number) => {
       const reason = compactionSummaryRejection(summary, input.maxWords, summary === previousSummary, summaryBudget);
+      if (!reason) return '';
       const near = reason.startsWith('sections_or_content:') ? compactionProblemExcerpt(summary, reason) : '';
       input.onInvalidSummary?.({
         reason,
@@ -252,18 +248,19 @@ export async function runCompactionTransaction<T>(
         attempt,
         ...(near ? { near } : {}),
       });
+      return reason;
     };
-    if (!valid(summary)) {
-      reportInvalid(1);
+    let problem = check(1);
+    if (problem) {
       // One bounded repair attempt. Never truncate a handoff or advance the
       // checkpoint after an invalid response. Provider errors still propagate.
-      const repairPrompt = `${prompt}\n\n[FORMAT_REPAIR]\nThe prior attempt was rejected. Return all 10 required numbered headings, plain text, with meaningful request/current-work/continuation details. Meaningfully shorten the combined source and previous summary. The adaptive target is guidance; stay within ${input.numPredict} output tokens. Do not omit constraints or output a truncated summary.`;
+      const repairPrompt = `${prompt}\n\n[FORMAT_REPAIR]\nThe prior attempt was rejected (${problem}). Correct that problem. Return all 10 numbered headings in order, once each, with meaningful request/current-work/continuation details. Preserve the full handoff and original adaptive target within ${input.numPredict} output tokens. Do not quote truncation markers from the source.`;
       if (compactionPromptFits(repairPrompt, tokenBudget, input.tokenizer)) {
         summary = normalizeCompactionSummary(await input.summarize(repairPrompt));
         if (input.isAborted?.()) return { compacted: false, reason: 'aborted' };
-        if (!valid(summary)) reportInvalid(2);
+        problem = check(2);
       }
-      if (!valid(summary)) return { compacted: false, reason: 'invalid_summary' };
+      if (problem) return { compacted: false, reason: 'invalid_summary' };
     }
     previousSummary = summary;
     nextMessage = end;
