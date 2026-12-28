@@ -2301,7 +2301,9 @@ export async function loadMobileChatStreamReplay(sessionId, after = 0) {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
   const seq = Math.max(0, Math.floor(Number(after || 0)) || 0);
-  const qs = seq ? `?after=${encodeURIComponent(seq)}` : '';
+  // journal=0: replay reads the frames only. The run's checkpoint journal comes
+  // from loadMobileChatRunStatus, once per recovery, not with every poll.
+  const qs = `?${seq ? `after=${encodeURIComponent(seq)}&` : ''}journal=0`;
   return mfetch(`/api/mobile/chat/stream/${encodeURIComponent(sid)}${qs}`);
 }
 
