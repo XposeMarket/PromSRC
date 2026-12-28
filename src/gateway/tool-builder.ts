@@ -16,6 +16,7 @@ import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
 import { getCompositeDefs, getCompositeManagementTools, loadComposites } from './tools/composite-tools';
 import { getToolSearchDefinitions } from './tool-search';
+import { COMPUTER_OPS_TOOL, computersEnabled } from './computers/tool-def';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
 import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
@@ -1162,12 +1163,14 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   const cacheTtlMs = dynamicSurfaceActive ? DYNAMIC_TOOL_BUILD_CACHE_TTL_MS : TOOL_BUILD_CACHE_TTL_MS;
   const subagentMode = configSnapshot.orchestration?.subagent_mode === true;
   const agentBuilderEnabled = configSnapshot?.agent_builder?.enabled === true;
+  const otherComputers = computersEnabled();
   const cacheKey = cacheable
     ? [
       `public:${isPublicBuild ? '1' : '0'}`,
       `devTools:${devToolsVisible ? '1' : '0'}`,
       `subagent:${subagentMode ? '1' : '0'}`,
       `agentBuilder:${agentBuilderEnabled ? '1' : '0'}`,
+      `computers:${otherComputers ? '1' : '0'}`,
       `workspaceMode:${workspaceToolMode}`,
       `problemReports:${problemReportMode}`,
       `brainThought:${includeBrainThoughtTools ? '1' : '0'}`,
@@ -1452,6 +1455,8 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   if (agentBuilderEnabled) {
     registerAgentBuilderTools(toolDefs);
   }
+
+  if (otherComputers) toolDefs.push(COMPUTER_OPS_TOOL);
 
   // ── connector_list: always-available connector discovery tool ─────────────
   toolDefs.push({

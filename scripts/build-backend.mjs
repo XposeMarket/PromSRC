@@ -29,6 +29,7 @@ export const BACKEND_BUILD_STEPS = [
   ['scripts/copy-creative-renderers.js'],
   ['scripts/copy-runtime-prompt-assets.js'],
   ['scripts/copy-extension-descriptors.js'],
+  ['scripts/build-computer-executor.mjs'],
   // Comments and two-byte strings cost heap in every process; before the pack, which stores final bytes.
   ['scripts/compact-dist.mjs'],
   // Last: packs the final dist/ modules for fast gateway startup (src/boot/module-pack.ts).
