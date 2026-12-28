@@ -147,7 +147,9 @@ async function emptyIndexStillRebuilds(): Promise<void> {
     const script = `
       process.env.PROMETHEUS_DATA_DIR = ${JSON.stringify(root)};
       process.env.PROMETHEUS_WORKSPACE_DIR = ${JSON.stringify(root)};
-      import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'session.ts')).href)}).then((api) => {
+      import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'session.ts')).href)}).then((module) => {
+        // Node 22 puts the exports of a compiled .ts file under default.
+        const api = module.listSessionSummaries ? module : module.default;
         const page = api.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 10, offset: 0 });
         process.stdout.write(JSON.stringify(page.sessions.map((s) => s.id)));
       });`;
