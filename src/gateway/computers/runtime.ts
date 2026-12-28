@@ -16,11 +16,13 @@ import { takeOwnerVerification } from '../approval-actions';
 import { ownerSurfaceState } from '../routes/secure-access.router';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
 import { ComputerHome, type ApprovalCard } from './home';
+import { describeRule } from './placement';
 import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
-import { computersEnabled } from './tool-def';
+import { computersEnabled, setPlacementText } from './tool-def';
 
 // Reserved vault namespace: config, MCP and model tools cannot read or write it.
 const HOME_KEY = 'secure.access.computers.home-key';
+const WORKFLOWS_KEY = 'secure.access.computers.workflows';
 const CALLER = 'secure-access';
 const APPROVAL_TTL_MS = 30 * 60_000;
 
@@ -43,6 +45,12 @@ function homeKeys(): KeyPair {
   return keys;
 }
 
+/** Which approved workflows count. In the vault, so editing the state file cannot add one or bring one back. */
+const activeWorkflows = {
+  get: (): string[] => { const saved = getVault(getConfig().getConfigDir()).get(WORKFLOWS_KEY, CALLER)?.expose(); return saved ? JSON.parse(saved) : []; },
+  set: (ids: string[]): void => { getVault(getConfig().getConfigDir()).set(WORKFLOWS_KEY, JSON.stringify(ids), CALLER); },
+};
+
 const broadcast = (event: object): void => { try { require('../comms/broadcaster').broadcastWS(event); } catch { /* no client is connected */ } };
 
 function audit(event: string, details: Record<string, unknown>): void {
@@ -54,7 +62,7 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   if (signal.aborted) return false;
   const queue = getApprovalQueue();
   const record = queue.create({
-    sessionId: card.chatId, originType: 'main_chat', originLabel: 'Main Chat', toolName: 'computer_ops', toolArgs: {}, approvalKind: 'remote_computer',
+    sessionId: card.chatId, originType: card.from ? 'background_task' : 'main_chat', originLabel: card.from || 'Main Chat', toolName: 'computer_ops', toolArgs: {}, approvalKind: 'remote_computer',
     remoteComputer: { type: card.type, title: card.title, summary: card.summary, detail: card.detail, facts: card.facts, files: card.files },
     action: card.title, reason: card.summary, policyTier: 'commit', riskScore: 7, affectedSystems: [],
   });
@@ -81,7 +89,9 @@ export function getComputerHome(): Promise<ComputerHome> {
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
     const home = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
-      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit,
+      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows,
+      program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
+      onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
     });
     await home.load();
     return home;
@@ -138,6 +148,7 @@ function Join-PrometheusHome {
   if ($node.StartsWith($env:USERPROFILE + '\\', 'OrdinalIgnoreCase')) { $saved = '%USERPROFILE%' + $node.Substring($env:USERPROFILE.Length).Replace('%', '%%') }
   Set-Content -LiteralPath (Join-Path $dir 'start.cmd') -Encoding Oem -Value @('@echo off', ('"' + $saved + '" "%~dp0executor.cjs" %*'))
   Write-Host "To connect again later, run: $start"
+  Write-Host "To stay connected without a window, run after joining: $start background on"
   & $node $program join --home $base --key '${input.homeKey}' --code '${input.joinId}'
 }
 Join-PrometheusHome
@@ -162,9 +173,10 @@ main() {
     rm -f "$dir/executor.new"; echo 'The download was incomplete or altered. Nothing was installed.' >&2; exit 1
   fi
   mv "$dir/executor.new" "$dir/executor.cjs"
-  printf '#!/bin/sh\\nexec "%s" "%s/executor.cjs" "\${1:-run}"\\n' "$node" "$dir" > "$dir/start"
+  printf '#!/bin/sh\\nexec "%s" "%s/executor.cjs" "$@"\\n' "$node" "$dir" > "$dir/start"
   chmod 700 "$dir/start"
   echo "To connect again later, run: $dir/start"
+  echo "To stay connected without a window, run after joining: $dir/start background on"
   exec "$node" "$dir/executor.cjs" join --home "$home" --key '${input.homeKey}' --code '${input.joinId}'
 }
 main

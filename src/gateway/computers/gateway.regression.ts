@@ -130,6 +130,11 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.deepEqual([await upgrades(), await upgrades({ Origin: 'https://evil.example' })], [true, false], 'a web page could connect');
   assert.match((await ops({ action: 'list' })).result, /No other computer has joined/);
 
+  const { evaluateHardToolDeny } = await import('../tool-deny-policy');
+  const denied = (command: string): boolean => evaluateHardToolDeny({ toolName: 'run_command', args: { command } } as any).denied;
+  for (const fine of ['ls >/dev/null 2>&1', 'cat x > /dev/null', 'echo a >/dev/stderr; true']) assert.equal(denied(fine), false, fine);
+  for (const bad of ['cat x > /dev/disk2', 'echo a >/dev/sda', 'cat x >/dev/nullx', 'cat x > /dev/null/../sda']) assert.equal(denied(bad), true, bad);
+
   // ---- the join script ----
   for (const bad of [{ joinId: "x'; id #" }, { homeKey: '$(id)' }, { bundleHash: '`id`' }, { endpoint: 'http://home.example' }, { endpoint: "https://a.b/'" }]) {
     for (const forWindows of [false, true]) assert.throws(() => joinScript({ endpoint: 'https://home.example', homeKey: 'abc', joinId: 'ABC', bundleHash: 'ab12', windows: forWindows, ...bad }), JSON.stringify(bad));
@@ -201,11 +206,23 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match(await runScript(), /already belongs to a Prometheus Home/);
   assert.equal(fs.statSync(path.join(dir, 'executor.cjs')).mtimeMs, installed, 'a refused join replaced the installed program');
 
+  /** Work that runs without the owner never borrows a chat's approval. It asks for each run, and cannot change who may do what. */
+  const others = async (): Promise<void> => {
+    for (const session of ['auto_job_1_x', 'cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) {
+      const attempt = ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, session);
+      const asked = await until(`${session} to be asked`, pending);
+      assert.deepEqual([asked.remoteComputer.type, asked.sessionId], ['job', session]);
+      assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
+      resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });
+      assert.match((await attempt).result, /not approved/, session);
+      for (const action of ['add', 'remove', 'end', 'allow', 'disallow', 'set_rule', 'settings', 'forget', 'clear']) assert.match((await ops({ action, computer: 'Test Mac', project: 'demo', task: 'build', paused: false }, session)).result, /main_chat_only/, `${session} ${action}`);
+    }
+  };
   const project = path.join(workspace, 'demo');
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project, 'test.js'), "const fs=require('fs');console.log('ran on',process.platform,process.arch,'key',process.env.PROM_TEST_API_KEY||'none');fs.writeFileSync('report.json',JSON.stringify({passed:3}));");
   fs.writeFileSync(path.join(project, '.env'), 'SECRET=1');
-  for (const blocked of ['cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, blocked)).result, /main_chat_only/, blocked);
+  await others();
   assert.equal(pending(), undefined);
   assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no', folder: root })).result, /outside the folders/);
   const running = ops({ action: 'run', computer: 'test mac', command: 'node test.js', folder: 'demo', purpose: 'Run the demo test' });
@@ -225,7 +242,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match(second.result, /succeeded/);
   assert.match((await ops({ action: 'list' })).result, /this chat may use it for 7 h 5\d min more/);
   assert.match((await ops({ action: 'list' }, 'chat_other')).result, /this chat needs approval to use it/);
-  for (const blocked of ['cron_job_1', 'subagent_x_1', 'background_bg_1', 'task_1']) assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, blocked)).result, /main_chat_only/, blocked);
+  await others();
   assert.match((await ops({ action: 'end', computer: 'Test Mac' })).result, /This chat can no longer use Test Mac/);
   for (const chat of ['chat_other', 'chat_main']) {
     const refused = ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, chat);
@@ -234,6 +251,27 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });
     assert.match((await refused).result, /not approved/, chat);
   }
+
+  // A project folder that stays, chosen by a rule the model can see.
+  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no' })).result, /runs_here/);
+  assert.match((await ops({ action: 'set_rule', project: 'demo', computer: 'Test Mac' })).result, /all work in demo runs on Test Mac/);
+  assert.match(JSON.stringify((buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).find((tool: any) => tool.function?.name === 'computer_ops')), /all work in demo runs on Test Mac/);
+  assert.match((await ops({ action: 'place', project: 'demo', task: 'build' })).result, /^Test Mac\. A rule sends work in demo there\. It is online/);
+  const kept = ops({ action: 'run', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
+  const keptCard = await until('the project card', pending);
+  assert.match(keptCard.remoteComputer.facts.join('\n'), /copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
+  resolveApprovalDecision({ approvalId: keptCard.id, decision: 'approved', ownerVerified: true });
+  const keptResult = (await kept).result;
+  assert.match(keptResult, /succeeded \(exit 0\)[\s\S]*Project: demo[\s\S]*1 file updated[\s\S]*report\.json \(added[\s\S]*Brought back 1 file/);
+  const back = (await ops({ action: 'bring', project: 'demo', computer: 'Test Mac', paths: ['report.json'], into_project: true })).result;
+  assert.match(back, /Brought back 1 file .* to demo: report\.json/);
+  assert.equal(fs.readFileSync(path.join(project, 'report.json'), 'utf8'), '{"passed":3}');
+  assert.match((await ops({ action: 'copy', project: '.', computer: 'Test Mac' })).result, /not the whole workspace/);
+  assert.match((await ops({ action: 'list' })).result, /Now: CPU[\s\S]*Projects kept there: demo[\s\S]*Rules: all work in demo runs on Test Mac/);
+  assert.match((await ops({ action: 'settings', computer: 'Test Mac', tests_only: true })).result, /tests only/);
+  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no', task: 'build' })).result, /tests_only/);
+  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo yes', task: 'test' })).result, /succeeded/);
+  assert.match((await ops({ action: 'remove_rule', project: 'demo' })).result, /Rule removed/);
 
   // Turning it off takes the tool away at once; removing ends the other side.
   assert.match((await ops({ action: 'remove', computer: 'Test Mac' })).result, /was removed/);

@@ -14,12 +14,12 @@ export type Snapshot = {
   data: Map<string, Buffer>;
 };
 
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', '.venv', '__pycache__', '.cache', '.next', '.aws', '.ssh', '.gnupg']);
+export const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', '.venv', '__pycache__', '.cache', '.next', '.aws', '.ssh', '.gnupg', '.prometheus']);
 const SECRET_FILES = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|vault\.(key|enc)|vault\.key\.enc|credentials(\.json)?|cookies(\.sqlite)?|.+\.(pem|key|p12|pfx|keystore|jks|mobileprovision))$/i;
 const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/i;
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 
-function secretName(name: string): boolean {
+export function secretName(name: string): boolean {
   return SECRET_FILES.test(name) && !ENV_TEMPLATE.test(name);
 }
 
@@ -64,7 +64,7 @@ function git(root: string, args: string[]): Promise<string | null> {
 
 type Listing = { paths: string[]; omitted: Snapshot['omitted']; gitExec: Map<string, boolean> | null };
 
-async function walk(root: string): Promise<Pick<Listing, 'paths' | 'omitted'>> {
+export async function walk(root: string, most = LIMITS.files * 4): Promise<Pick<Listing, 'paths' | 'omitted'>> {
   const paths: string[] = [];
   const omitted: Snapshot['omitted'] = [];
   const stack = [''];
@@ -78,15 +78,16 @@ async function walk(root: string): Promise<Pick<Listing, 'paths' | 'omitted'>> {
         else stack.push(relative);
       } else if (entry.isFile()) paths.push(relative);
       else omitted.push({ path: relative, reason: 'not a regular file' });
-      if (paths.length > LIMITS.files * 4) throw new ComputerError('too_many_files', `This folder has too many files. A job can carry at most ${LIMITS.files}; pass "paths" to pick some.`);
+      if (paths.length > most) throw new ComputerError('too_many_files', `This folder has more than ${most} files. Pick some with "paths", or leave folders out with "exclude".`);
     }
   }
   return { paths, omitted };
 }
 
-async function list(root: string): Promise<Listing> {
+export async function listFiles(root: string, most?: number): Promise<Listing> {
   const listed = await git(root, ['ls-files', '-z', '-co', '--exclude-standard']);
-  if (listed === null) return { ...(await walk(root)), gitExec: null };
+  // Empty also means a folder that a surrounding repository ignores, which says nothing about its files.
+  if (!listed) return { ...(await walk(root, most)), gitExec: null };
   const gitExec = new Map<string, boolean>();
   for (const row of (await git(root, ['ls-files', '-z', '-s']) || '').split('\0')) {
     const match = /^(\d{6}) [a-f0-9]+ \d\t([\s\S]+)$/.exec(row);
@@ -108,7 +109,7 @@ export async function captureSnapshot(rootInput: string, options: { paths?: stri
   if (!(await fs.promises.stat(root)).isDirectory()) throw new ComputerError('no_folder', `Not a folder: ${rootInput}`);
   const wanted = (options.paths || []).map(cleanPath).filter((item) => item && item !== '.');
   const declared = new Set((options.executable || []).map(cleanPath));
-  const listing = await list(root);
+  const listing = await listFiles(root);
   const omitted = listing.omitted.filter((item) => inside(cleanPath(item.path), wanted));
   const link = omitted.find((item) => item.reason === 'link');
   if (link) throw new ComputerError('link', `"${link.path}" is a link. Links are not sent; pass "paths" to pick files without it.`);

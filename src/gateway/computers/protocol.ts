@@ -7,6 +7,7 @@
  * pinned at join time, so a rotated TLS certificate never changes who is trusted.
  */
 import crypto from 'crypto';
+import zlib from 'zlib';
 
 export const PROTOCOL = 'prometheus-computer/1';
 export const CONNECT_PATH = '/api/computers/connect';
@@ -24,8 +25,13 @@ export const LIMITS = {
   returnedBytes: 16 * 1024 * 1024,
   logBytes: 2 * 1024 * 1024,
   commandChars: 8_000,
-  maxMinutes: 60,
+  maxMinutes: 240,
+  /** At once on one computer: one heavy job, and this many in all. */
+  jobs: 5,
 } as const;
+
+/** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
+export const FEATURES = ['projects/1', 'jobs/2', 'update/1'] as const;
 
 export type FileEntry = {
   path: string;
@@ -50,7 +56,14 @@ export type JobSpec = {
   source: string;
   files: FileEntry[];
   omitted: Array<{ path: string; reason: string }>;
+  /** Runs in this project's own folder there, at exactly this copy, instead of a new empty folder. */
+  project?: { id: string; revision: string };
+  /** Light jobs, such as a local server or a quick check, may run beside others. Absent means heavy. */
+  light?: true;
 };
+
+/** One short request, such as comparing a project. Signed for one connection and used once, in order. */
+export type OpGrant = { v: 1; seq: number; kind: string; deviceId: string; instanceId: string; epoch: number; connectionId: string; params: string };
 
 export type JobGrant = { v: 1; jobId: string; deviceId: string; instanceId: string; epoch: number; connectionId: string; digest: string };
 
@@ -70,6 +83,8 @@ export type Receipt = {
   changes: Array<FileEntry & { kind: 'added' | 'modified' }>;
   deleted: string[];
   notReturned: Array<{ path: string; reason: string }>;
+  /** For a job in a project folder: what it touched there. The files stay there until they are brought back. */
+  project?: { changed: Array<{ path: string; size: number; kind: 'added' | 'modified' }>; deleted: string[]; more: number };
 };
 
 export type Descriptor = {
@@ -82,7 +97,14 @@ export type Descriptor = {
   memoryGb: number;
   tools: Record<string, string>;
   instanceId: string;
+  gpu?: string[];
+  features?: string[];
+  /** Fingerprint of the program it runs. */
+  program?: string;
 };
+
+/** Changes while a computer is on. `null` means it could not tell. */
+export type Health = { cpuLoad: number; freeMemoryGb: number; freeDiskGb: number; battery: { percent: number; charging: boolean } | null; locked: boolean | null; at: number };
 
 export type KeyPair = { publicKey: string; privateKey: string };
 
@@ -114,7 +136,7 @@ export const nonce = (): string => crypto.randomBytes(32).toString('base64url');
 export const isNonce = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const deviceIdFor = (publicKey: string): string => `pc_${sha256(publicKey).slice(0, 24)}`;
 
-type SignDomain = 'home-hello' | 'device-hello' | 'job' | 'receipt';
+type SignDomain = 'home-hello' | 'device-hello' | 'job' | 'receipt' | 'op' | 'op-result' | 'update' | 'workflow';
 const signedBytes = (domain: SignDomain, value: unknown): Buffer => Buffer.from(`${PROTOCOL}\0${domain}\0${canonicalJson(value)}`, 'utf8');
 
 export function sign(privateKey: string, domain: SignDomain, value: unknown): string {
@@ -191,6 +213,8 @@ export class BlobReceiver {
 
   get complete(): boolean { return this.parts.size === 0; }
 
+  wants(frame: Buffer): boolean { return this.parts.has(frame.subarray(0, 32).toString('hex')); }
+
   push(frame: Buffer): void {
     const hash = frame.subarray(0, 32).toString('hex');
     const part = this.parts.get(hash);
@@ -205,6 +229,16 @@ export class BlobReceiver {
     this.parts.delete(hash);
     this.done.set(hash, data);
   }
+}
+
+/** Long lists travel compressed. The text itself is what gets signed. */
+export function packText(text: string): { text: string } | { z: string } {
+  return text.length < 64 * 1024 ? { text } : { z: zlib.gzipSync(text).toString('base64') };
+}
+export function unpackText(value: any): string {
+  if (typeof value?.text === 'string') return value.text;
+  if (typeof value?.z !== 'string') throw new ComputerError('protocol', 'A message was not readable.');
+  return zlib.gunzipSync(Buffer.from(value.z, 'base64'), { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
 }
 
 /**
