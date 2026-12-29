@@ -43,6 +43,9 @@ try {
   assert.ok(restoreWorkspaceSnapshot(root, missing.id).ok);
   assert.equal(fs.existsSync(targetPath), false);
   write('project/app.js', 'v1');
+  write('project/lib/nested.js', 'nested');
+  write('project/z.js', 'sibling');
+  write('omitted/node_modules/ignored.js', 'dependency');
   write('notes.md', 'keep me');
   write('.prometheus/keep.json', '{"precious":true}');
   write('audit/log.txt', 'audit');
@@ -52,6 +55,10 @@ try {
   const snap = createWorkspaceSnapshot({ workspacePath: root, targetPath: root, displayPath: '.', operation: 'terminal_baseline' });
   assert.ok(snap && snap.kind === 'directory', 'root snapshot is a directory snapshot');
 
+  assert.ok(!fs.existsSync(path.join(snap.contentPath!, 'omitted')), 'excluded-only subtree stays absent');
+  fs.unlinkSync(path.join(root, 'project/lib/nested.js'));
+  fs.unlinkSync(path.join(root, 'project/z.js'));
+
   // The command edits a covered file and adds a new one.
   write('project/app.js', 'v2');
   write('project/new.js', 'created by command');
@@ -59,6 +66,8 @@ try {
   const restored = restoreWorkspaceSnapshot(root, snap!.id);
   assert.equal(restored.ok, true, restored.error);
   assert.equal(fs.readFileSync(path.join(root, 'project/app.js'), 'utf8'), 'v1', 'covered file is restored');
+  assert.equal(fs.readFileSync(path.join(root, 'project/lib/nested.js'), 'utf8'), 'nested');
+  assert.equal(fs.readFileSync(path.join(root, 'project/z.js'), 'utf8'), 'sibling');
   assert.equal(fs.existsSync(path.join(root, 'project/new.js')), false, 'file created after the snapshot is removed');
   assert.equal(fs.readFileSync(path.join(root, 'notes.md'), 'utf8'), 'keep me');
   assert.equal(fs.readFileSync(path.join(root, '.prometheus/keep.json'), 'utf8'), '{"precious":true}', '.prometheus survives a root restore');
