@@ -57,6 +57,30 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     return { id: pending().id, answer, abort };
   };
   {
+    // The owner answers outside the originating trace. The waiting turn owns
+    // the elapsed time, without exposing card contents in the summary.
+    const trace = require('../observability/turn-trace') as typeof import('../observability/turn-trace');
+    const dir = path.join(root, 'trace-test');
+    trace.setTraceDirectory(dir);
+    const startedAt = Date.now();
+    const result = trace.runInTrace({ sessionId: card.chatId }, async () => {
+      const approved = await requestOwnerApproval(card, new AbortController().signal);
+      trace.recordSpan({ kind: 'turn', name: 'test', startedAt, durationMs: Date.now() - startedAt, status: 'ok' });
+      return approved;
+    });
+    const id = pending().id;
+    await pause(20);
+    getApprovalQueue().resolve(id, false, 'policy:timeout');
+    assert.equal(await result, false);
+    const file = path.join(dir, 'summaries', 'turns.jsonl');
+    const line = await until('the approval summary', () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim());
+    const summary = JSON.parse(String(line));
+    assert.ok(summary.remoteApprovalWaitMs > 0 && summary.remoteApprovalWaitMs <= summary.durationMs, String(line));
+    assert.equal(summary.toolCalls, 0);
+    assert.ok(!String(line).includes(id));
+    trace.setTraceDirectory(null);
+  }
+  {
     const { id, answer } = await ask();
     for (const resolvedBy of ['web', 'telegram', 'voice']) {
       const refused = resolveApprovalDecision({ approvalId: id, decision: 'approved', resolvedBy });

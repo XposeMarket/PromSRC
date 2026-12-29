@@ -4,6 +4,7 @@
  * `computers.enabled` is true; while off there is no endpoint and no tool.
  */
 import fs from 'fs';
+import { startRemoteApprovalWait } from '../observability/turn-trace';
 import path from 'path';
 import os from 'os';
 import type { Server as HttpServer } from 'http';
@@ -72,13 +73,16 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   signal.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => queue.resolve(record.id, false, 'policy:timeout'), APPROVAL_TTL_MS);
   timer.unref();
+  const finishWait = startRemoteApprovalWait();
   try {
     const answered = new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
     onAsked?.(record.id);
     const answer = await answered;
+    finishWait();
     broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
     return answer;
   } finally {
+    finishWait();
     clearTimeout(timer);
     signal.removeEventListener('abort', cancel);
   }
