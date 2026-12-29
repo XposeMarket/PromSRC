@@ -16,7 +16,7 @@ try {
   if(u.pathname.startsWith('/api/')){if(u.pathname==='/api/coding/diff')diffRequests.push(Object.fromEntries(u.searchParams));const json={'/api/background':{statuses:gatewayRuns},'/api/account/status':{authenticated:true,accountRequired:false},'/api/onboarding/status':{nextStep:'done',modelConnected:true},'/api/coding/diff':{diff:patch,baselineKind:'git-head',insertions:1,deletions:1},'/api/canvas/file':{success:true,content:'const size = 316;',inWorkspace:true}};return route.fulfill({json:json[u.pathname]||{}});}
   const file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));
   if(!file.startsWith(path.resolve(root)+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return route.fulfill({status:404,body:''});
-  if(/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(u.pathname))return route.fulfill({contentType:'text/javascript',body:readPageModuleWithHooks(file,{fixture:{...Object.fromEntries(['sourcePanelState','chatResourcesState','setSourcePanelChatContext','renderSourcePanel','openFullSourcePanel','showSourcesMinimizedPanel','loadSourceRuns','ensureBackgroundSpawnDockMap'].map(name=>[name,name])),getTabs:'()=>canvasTabs'}})});
+  if(/^\/src\/pages\/(ChatPage\.js$|chat\/)/.test(u.pathname))return route.fulfill({contentType:'text/javascript',body:readPageModuleWithHooks(file,{fixture:{...Object.fromEntries(['sourcePanelState','chatResourcesState','setSourcePanelChatContext','renderSourcePanel','openFullSourcePanel','announceSourcePanelFileChanges','loadSourceRuns','ensureBackgroundSpawnDockMap'].map(name=>[name,name])),getTabs:'()=>canvasTabs'}})});
   return route.fulfill({path:file});
  });
  await page.goto(base+'/?desktop=1');await page.waitForFunction(()=>window.fixture);await page.waitForTimeout(800);
@@ -33,6 +33,18 @@ try {
  // Expanded Sources keeps its place; the chat column makes room instead of sitting under it.
  const shift=await page.evaluate(()=>{const cv=document.getElementById('chat-view'),dock=document.getElementById('right-panel').getBoundingClientRect(),pad=parseFloat(getComputedStyle(cv).paddingRight);return {pad,content:Math.round(cv.getBoundingClientRect().right-pad),dock:Math.round(dock.left)};});
  assert(shift.pad>=300 && shift.content<=shift.dock-16,JSON.stringify(shift));
+
+ // New sources open this same panel, and closing it holds for that chat until it is opened again.
+ const isOpen=()=>panel.evaluate(e=>e.classList.contains('open'));
+ const addSource=id=>page.evaluate(id=>{const f=window.fixture,sid=window.activeChatSessionId;f.chatResourcesState.sessionId=sid;f.announceSourcePanelFileChanges(sid);f.chatResourcesState.resources=[...f.chatResourcesState.resources,{id,title:id,threadId:sid,kind:'file',status:'available',locator:{path:id}}];f.announceSourcePanelFileChanges(sid);},id);
+ const useChat=sid=>page.evaluate(sid=>{window.activeChatSessionId=sid;if(!window.chatSessions.some(s=>s.id===sid))window.chatSessions.push({id:sid,title:sid,history:[]});window.fixture.setSourcePanelChatContext({surface:'main_chat',sessionId:sid},{load:false});},sid);
+ await page.locator('#source-panel-close').click();await page.waitForTimeout(400);
+ await addSource('ignored');assert.equal(await isOpen(),false,'closed panel must stay closed in that chat');
+ await useChat('other-chat');await addSource('fresh');assert.equal(await isOpen(),true,'new sources open the panel');
+ await page.waitForTimeout(400);await page.locator('#source-panel-close').click();await page.waitForTimeout(400);
+ await page.mouse.move(700,450);await page.mouse.down();await page.mouse.move(1438,450,{steps:3});await page.waitForTimeout(250);assert.equal(await isOpen(),false,'a drag to the edge is not a reveal');await page.mouse.up();
+ await page.mouse.move(700,450);await page.mouse.move(1438,450,{steps:3});await page.waitForTimeout(500);assert.equal(await isOpen(),true,'resting on the right edge opens the panel');
+ await page.mouse.move(700,450);await useChat('sources-review');await page.waitForTimeout(300);
 
  await shot('overview',panel);
  await page.evaluate(()=>{const f=window.fixture,sid=window.activeChatSessionId,t=Date.now();localStorage.setItem('prometheus_background_agent_work_v1',JSON.stringify([{id:'audit',sessionId:sid,agentName:'Review layout',status:'running',providerId:'anthropic',model:'Claude',reasoningEffort:'medium',updatedAt:t},{id:'other',sessionId:'another-thread',agentName:'Unrelated run',status:'running',updatedAt:t}]));f.chatResourcesState.sessionId=sid;f.chatResourcesState.resources=Array.from({length:36},(_,i)=>({id:'r'+i,title:['Layout notes','Before.png','Editor reference'][i%3],threadId:sid,kind:'file',origin:i%2?'user_upload':'web_fetch',status:'available',locator:{path:'notes/'+i},createdAt:new Date(t-i*60000).toISOString()}));const file={id:'size',path:'/demo/layout.js',displayPath:'layout.js',status:'modified',baselineKind:'git-head',insertions:1,deletions:1};f.sourcePanelState.codingContext={root:'/demo',files:[file],roots:[]};f.renderSourcePanel();});
