@@ -140,17 +140,20 @@ export function validateChatModelRoute(route: Omit<ChatModelRoute, 'version' | '
 }
 
 /** A live switch is a selector change, not a write to global Settings. */
-export function switchCurrentChatModel(sessionId: string | undefined, target: {providerId: string; model: string}) {
+export function switchCurrentChatModel(sessionId: string | undefined, target: {providerId: string; model: string; reasoningEffort?: string}) {
   if (!sessionId?.trim()) {
     throw new Error('A requesting chat session is required. For the global default, use Settings or set_agent_model(main_chat).');
   }
   const previous = resolveChatModelRouteSource(sessionId).state.effective;
   const { providerId, model } = target;
-  const route = { providerId, model, ...(previous.providerId === providerId ? {
+  const route: Omit<ChatModelRoute, 'version' | 'updatedAt'> = { providerId, model, ...(previous.providerId === providerId ? {
     accountId: previous.accountId,
     reasoningEffort: normalizeReasoningEffort(providerId, model, previous.reasoningEffort),
     speed: normalizeSpeed(providerId, model, previous.speed),
   } : {}) };
+  // An asked-for effort is never dropped: the check below refuses one this model does not have.
+  const effort = target.reasoningEffort?.trim();
+  if (effort) route.reasoningEffort = normalizeReasoningEffort(providerId, model, effort) || effort;
   const checked = validateChatModelRoute(route);
   if (checked.availability !== 'ready') throw new ChatModelRouteUnavailableError(checked);
   return setChatModelRoute(sessionId, route);

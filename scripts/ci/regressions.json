@@ -779,6 +779,11 @@
       "seconds": 7
     },
     {
+      "name": "Verify a chat model and effort switch stays in that chat",
+      "run": "npx tsx src/gateway/set-current-model-chat-route.regression.ts",
+      "seconds": 8
+    },
+    {
       "name": "Verify gateway progress lease persistence",
       "run": "npm run test:gateway-progress-lease",
       "seconds": 1
