@@ -45,25 +45,6 @@ export interface DefaultToolContext extends ReturnType<typeof createWorkspaceHel
 export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
  const { name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass } = ctx;
  {
-        // Handle mcp__serverId__toolName calls
-        if (name.startsWith('mcp__')) {
-          const parts = name.split('__');
-          if (parts.length >= 3) {
-            const serverId = parts[1];
-            const toolName = parts.slice(2).join('__');
-            try {
-              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
-              const text = mcpResult.content
-                .map((c: any) => c.text || c.data || '')
-                .join('\n')
-                .trim();
-              return { name, args, result: text || '(empty result)', error: !!mcpResult.isError };
-            } catch (mcpErr: any) {
-              return { name, args, result: `MCP error (${serverId}/${toolName}): ${mcpErr.message}`, error: true };
-            }
-          }
-        }
-
         if (name === 'edit_proposal') {
           const fail = (result: string) => ({ name, args, result, error: true });
           const id = String(args.proposal_id || '').trim();

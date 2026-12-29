@@ -1,5 +1,7 @@
 import { buildRealtimeVoiceAgentTools } from './realtime';
 import { getMCPManager } from '../../../mcp-manager';
+import { firstMcpPicture } from '../../../mcp-tool-result';
+import { broadcastVoiceScreenshotPreview } from './decision';
 import {
   router as tasksRouter,
   initTasksRouter,
@@ -324,6 +326,8 @@ export async function executeVoicePrometheusTools(sessionId: string, args: Recor
       run.catch(() => {});
       return voiceToolResult(true, `${toolName} is still running (it may be waiting for approval in the Prometheus app). It will keep going in the background.`, { pending: true });
     }
+    // The client reads the preview under the name of the function the voice model called.
+    broadcastVoiceScreenshotPreview(sessionId, 'media_analysis', args?.bypassSurfaceCheck === true ? toolName : 'prometheus_tools', await firstMcpPicture(outcome).catch(() => null));
     const resultText = typeof outcome.result === 'string' ? outcome.result : JSON.stringify(outcome.result ?? '');
     return voiceToolResult(!outcome.error, outcome.error ? `${toolName} failed.` : `${toolName} done.`, {
       tool: toolName,

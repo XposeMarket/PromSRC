@@ -73,6 +73,7 @@ import { desktopWait, desktopScreenshotWithHistory, desktopGetActiveMonitorIndex
 import { desktopBackgroundReleaseSession } from '../../../desktop-background';
 import { executeXaiImageVisionSummary } from '../../../tools/handlers/xai-handlers.js';
 import { executeWebFetch } from '../../../../tools/web';
+import { appendMcpPictures } from '../../../mcp-tool-result';
 import { resolvePrimaryModelCapabilities, buildVisionImagePart, type ModelCapabilities } from '../../../vision-chat';
 import { createTask, loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal, mutatePlan } from '../../../tasks/task-store';
 import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirrorSessionChatEvent } from '../../../tasks/task-run-mirror';
@@ -3253,6 +3254,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     toolResult: ToolResult,
     decision: PostActionObservationDecision,
   ): Promise<void> => {
+    if (await appendMcpPictures(toolName, toolResult, currentModelCapabilities.hasVision, messages, sendSSE)) return;
     if ((toolName === 'memory' && toolArgs.action === 'open') || MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       await maybeAppendVisionScreenshotForTool(toolName, toolResult, toolArgs);
       return;
