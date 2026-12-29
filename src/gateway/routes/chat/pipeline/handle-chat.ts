@@ -67,6 +67,7 @@ import { getSkillRoutingReport } from '../../../../runtime/skill-routing-resolve
 import { buildAttachmentRuntimeContext, appendAttachmentContextToMessage, normalizeRuntimeVisionAttachments } from '../../../chat/attachment-context';
 import { getResourceStore, redactResourceText, type ResourceContextResult } from '../../../resources/resource-store';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
+import { takeBrowserObservationScreenshot } from '../../../chat/browser-screenshot';
 import { browserSnapshotDelta, formatBrowserInteractionContextBlock, browserVisionScreenshot, getBrowserSessionInfo, getBrowserAdvisorPacket, type BrowserAdvisorPacket, type BrowserObserveMode, resolveBrowserObserveMode } from '../../../browser-tools';
 import { desktopWait, desktopScreenshotWithHistory, desktopGetActiveMonitorIndex, getDesktopAdvisorPacket } from '../../../desktop-tools';
 import { desktopBackgroundReleaseSession } from '../../../desktop-background';
@@ -3095,19 +3096,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     }
 
     if (effectiveMode === 'screenshot') {
-      // Full vision screenshot
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-      if (visionMessage) {
-        messages.push(visionMessage);
-        sendSSE('info', { message: `Vision screenshot injected (browser) after ${toolName}.` });
-      } else {
-        sendSSE('info', { message: `Vision screenshot unavailable (browser) after ${toolName}.` });
-      }
-      if (preview) {
-        sendSSE('vision_injected', { source: 'browser', tool: toolName, preview, injected: !!visionMessage });
-      }
+      await appendBrowserVisionObservation(toolName, 'browser observation', toolResult ?? {});
     }
   };
 
@@ -3236,20 +3225,13 @@ Do not produce prose. Use the canonical thread tool now.` });
   const appendBrowserVisionObservation = async (
     toolName: string,
     reason: string,
-    options?: { reuseExisting?: boolean },
+    result: Parameters<typeof takeBrowserObservationScreenshot>[2],
   ): Promise<void> => {
-    let preview = options?.reuseExisting
-      ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser')
-      : undefined;
-    let visionMessage = options?.reuseExisting
-      ? buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision)
+    const frame = await takeBrowserObservationScreenshot(sessionId, toolName, result, browserVisionScreenshot);
+    const preview = frame ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser', frame) : undefined;
+    const visionMessage = frame
+      ? buildVisionScreenshotMessage(sessionId, frame, currentModelCapabilities.hasVision)
       : null;
-
-    if (!visionMessage && !preview) {
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser') || preview;
-      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-    }
 
     if (visionMessage) {
       messages.push(visionMessage);
@@ -3289,11 +3271,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       return;
     }
     if (decision.mode === 'screenshot') {
-      await appendBrowserVisionObservation(
-        toolName,
-        decision.reason,
-        { reuseExisting: toolName === 'browser_vision_screenshot' },
-      );
+      await appendBrowserVisionObservation(toolName, decision.reason, toolResult);
     }
   };
 

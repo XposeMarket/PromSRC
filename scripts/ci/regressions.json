@@ -1101,6 +1101,11 @@
       "seconds": 3
     },
     {
+      "name": "Verify browser screenshot identity across tab changes, failed captures and tool delivery",
+      "run": "npx tsx src/gateway/browser/screenshot-identity.regression.ts",
+      "seconds": 4
+    },
+    {
       "name": "Verify in-app browser tabs sleep and close by plan, ad blocking is third-party only, and settings and run-end cleanup reach the desktop app",
       "run": ["node scripts/test-native-browser-memory.cjs", "npx tsx src/gateway/browser/inhouse-memory.regression.ts"],
       "seconds": 2
