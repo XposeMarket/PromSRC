@@ -73,7 +73,7 @@ for (const ids of [['a','p1'],['p1'],[]]) {
   assert.ok(makeRows(['gw_a::p1'])(p).includes('[gw_a::p1]'));
 }
 assert.deepEqual(project.sessions, [{id:'p1'},{id:'p2'}]);
-const helpers = 'web-ui/src/mobile/mobile-drawer-projects.js';
+const helpers = 'web-ui/src/mobile/mobile-drawer-order.js';
 const payload = new Function(`${extractFunction(helpers, 'projectOrderPayload')}; return projectOrderPayload;`)();
 const apply = new Function(`${extractFunction(helpers, 'applyProjectOrder')}; return applyProjectOrder;`)();
 const parse = id => { const [gatewayId,targetId] = id.split('::'); return { gatewayId,targetId }; };
