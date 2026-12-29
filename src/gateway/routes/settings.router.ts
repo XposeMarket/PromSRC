@@ -2073,7 +2073,9 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     sessionId: previousSessionId,
     message: rebuild ? 'Full rebuild + restart initiated.' : 'Quick restart initiated.',
   });
-  setTimeout(async () => {
+  // The response has been ended above. Start on the next turn once Node has
+  // flushed it, with the old deadline as a fallback for a stalled client.
+  const restart = async () => {
     try {
       const restartContext = {
         reason: 'manual' as const,
@@ -2096,7 +2098,18 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     } catch (e) {
       console.error('[lifecycle] restart error:', e);
     }
-  }, 300);
+  };
+  let started = false;
+  const launch = () => {
+    if (started) return;
+    started = true;
+    clearTimeout(deadline);
+    res.off('finish', launch);
+    setImmediate(restart);
+  };
+  const deadline = setTimeout(launch, 300);
+  if (res.writableFinished) launch();
+  else res.once('finish', launch);
 });
 
 // ─── Memory API (stub) ───────────────────────────────────────────────────────────

@@ -4515,10 +4515,12 @@ function toggleTheme() {
 // Boot sequence — deferred to wait for ES modules to load
 window.addEventListener('DOMContentLoaded', () => {
   if (document.body.classList.contains('pm-mobile-active') && !window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled) return;
+  let modulesReady = Boolean(window.__PROM_DESKTOP_MODULES_READY);
   Promise.resolve(window.__PROM_DESKTOP_MODULES_READY || true).catch((err) => {
+    modulesReady = false;
     console.warn('[boot] desktop module preload failed:', err);
   }).finally(() => {
-    // Delay to ensure all <script type="module"> have executed and registered window.* exports
+    // Modules have settled. Keep the legacy grace only for missing exports.
     setTimeout(() => {
     const isRenderWorker = window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled === true;
     if (typeof applyTheme === 'function') applyTheme(getInitialTheme());
@@ -4552,7 +4554,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker) window.useAgentMode = true;
     if (typeof canvasInitDrop === 'function') canvasInitDrop();
     if (typeof chatFileUploadInit === 'function') chatFileUploadInit();
-    }, 200);
+    }, modulesReady && typeof window.connectWS === 'function' ? 0 : 200);
   });
 });
 // --- Integrations Tab ---------------------------------------------------------
