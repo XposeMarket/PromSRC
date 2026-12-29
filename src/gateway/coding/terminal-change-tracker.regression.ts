@@ -1,3 +1,4 @@
+import { restoreWorkspaceSnapshot } from '../../workspace-history';
 import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
@@ -192,6 +193,49 @@ function runFingerprintCacheCase(): void {
     assert.equal(changed(result, 'stable.txt'), undefined, 'untouched file is not reported');
     assert.equal(result.workspaceChanges.length, 1, 'only the rewritten file changed');
     assert.ok(elapsed < 2000, `cached baseline+finalize over 402 files should be fast, took ${elapsed} ms`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Simulate an invalidated watch generation followed by a settled one.
+function runRescannedSnapshotCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-rescan-'));
+  try {
+    write(root, 'project/job.js', 'old');
+    write(root, 'sibling.txt', 'outside');
+    const input = { workspacePath: root, cwd: path.join(root, 'project'), command: 'node job.js' };
+    const first = createTerminalWorkspaceTracker(input, { gitRoot: null })!;
+    assert.equal(first.finalize().workspaceChanges.length, 0);
+    const after = first.finalCapture!;
+    const snapshot = after.snapshotCandidate!;
+    assert.ok(snapshot);
+    const next = () => createTerminalWorkspaceTracker(input, { gitRoot: null, baseline: after })!;
+    const id = (tracker: typeof first) => Array.from(tracker.baselineCapture.files.values())[0].baselineId;
+    const second = next();
+    assert.equal(id(second), snapshot.id);
+    write(root, 'sibling.txt', 'changed');
+    write(root, 'project/added.txt', 'new');
+    const result = second.finalize();
+    assert.equal(changed(result, 'sibling.txt')?.status, 'modified');
+    assert.equal(changed(result, 'project/added.txt')?.status, 'added');
+    assert.equal(second.finalCapture?.snapshotCandidate, undefined);
+    assert.ok(restoreWorkspaceSnapshot(root, snapshot.id).ok);
+    assert.equal(fs.readFileSync(path.join(root, 'sibling.txt'), 'utf8'), 'outside');
+    assert.ok(!fs.existsSync(path.join(root, 'project/added.txt')));
+
+    after.truncated = true;
+    assert.notEqual(id(next()), snapshot.id);
+    after.truncated = false;
+    const saved = path.join(snapshot.contentPath!, 'sibling.txt');
+    const extra = path.join(snapshot.contentPath!, 'extra.txt');
+    fs.writeFileSync(extra, 'unexpected');
+    assert.notEqual(id(next()), snapshot.id);
+    fs.unlinkSync(extra);
+    fs.writeFileSync(saved, 'damaged');
+    assert.notEqual(id(next()), snapshot.id);
+    fs.unlinkSync(saved);
+    assert.notEqual(id(next()), snapshot.id);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -575,6 +619,7 @@ async function main(): Promise<void> {
   runGitWorkspaceCase();
   runOutOfWorkspaceRepoCase();
   runNonGitWorkspaceCase();
+  runRescannedSnapshotCase();
   runFingerprintCacheCase();
   runBoundedCommandHintCase();
   runTruncatedWalkPhantomCase();

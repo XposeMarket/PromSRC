@@ -65,6 +65,7 @@ interface PendingChange {
 
 interface FileMapCapture {
   files: Map<string, FileFingerprint>;
+  snapshotCandidate?: WorkspaceSnapshotRecord;
   truncated: boolean;
 }
 
@@ -357,6 +358,25 @@ function isUnderRoots(relativePath: string, roots: string[]): boolean {
 
 /** The whole-workspace baseline snapshot a watcher-verified unchanged capture already points at, if it still exists. */
 function reusableRootSnapshot(capture: FileMapCapture, workspacePath: string): WorkspaceSnapshotRecord | null {
+  // A burst of history writes can overflow the Windows watcher. The resulting
+  // full rescan has fresh fingerprints but no snapshot references. Validate
+  // the saved bytes only if a later begin actually reuses this generation.
+  const candidate = capture.snapshotCandidate;
+  if (candidate && !candidate.capped && !capture.truncated && candidate.fileCount === capture.files.size &&
+      candidate.kind === 'directory' && compareKey(candidate.targetPath) === compareKey(workspacePath) &&
+      candidate.manifestPath && fs.existsSync(candidate.manifestPath)) {
+    if (!candidate.contentPath) return null;
+    // Use the same bounded walk on the payload. Reject missing, extra,
+    // renamed or unreadable files and never rely on a partial/stat hash.
+    const saved = captureDirectoryFiles(candidate.contentPath);
+    if (saved.truncated || saved.files.size !== capture.files.size) return null;
+    for (const file of capture.files.values()) {
+      const copy = saved.files.get(compareKey(path.join(candidate.contentPath, file.relativePath)));
+      if (!file.fingerprint.startsWith('full:') || copy?.relativePath !== file.relativePath ||
+          copy.fingerprint !== file.fingerprint) return null;
+    }
+    return candidate;
+  }
   let shared: WorkspaceSnapshotRecord | null = null;
   for (const file of capture.files.values()) {
     const snapshot = file.baselineSnapshot;
@@ -942,6 +962,15 @@ export class TerminalWorkspaceTracker {
     for (const [key, file] of removed.entries()) {
       if (pairedRemoved.has(key)) continue;
       add(file, undefined, 'deleted');
+    }
+
+    // Never skip the after-walk. Keep only a candidate for a complete,
+    // unchanged directory without separately snapshotted managed files.
+    if (!options.unchanged && this.baselineSnapshot && !changes.size && !this.baseline.truncated &&
+        !after.truncated && this.baseline.files.size === after.files.size &&
+        Array.from(this.baseline.files.values()).every(file => file.baselineSnapshot === this.baselineSnapshot &&
+          after.files.get(compareKey(file.absolutePath))?.relativePath === file.relativePath)) {
+      after.snapshotCandidate = this.baselineSnapshot;
     }
 
     const snapshots = [
