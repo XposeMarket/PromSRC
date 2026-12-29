@@ -684,6 +684,15 @@ export class ProcessSupervisor {
     child.once('exit', (code, signal) => {
       timing.exited();
       if (record.mode === 'foreground') settleAfterExit(code, signal);
+      else if (!settled && !forcedReason) {
+        const launcherExit = { code, signal, durationMs: Date.now() - Date.parse(startedAt) };
+        // Give normal pipe closure priority. Continuous descendant output must not extend this deadline.
+        setTimeout(() => {
+          if (settled || forcedReason) return;
+          updateRecord({ launcherExit });
+          for (const notify of this.launcherObservers.get(runId) ?? []) notify(launcherExit);
+        }, 500).unref();
+      }
     });
     child.on('error', (err) => {
       stderrCapture.append(String(err?.message || err));
@@ -1079,6 +1088,27 @@ export class ProcessSupervisor {
     const entry = { at: nowIso(), text: String(text || '').slice(0, 500), offset: run.record.stdoutBytes };
     run.record.agentInputs = [...(run.record.agentInputs || []), entry].slice(-50);
     this.persistAndBroadcast(run.record, 'process_run_agent_input', { input: entry });
+  }
+
+  private readonly launcherObservers = new Map<string, Set<(exit: NonNullable<ProcessRunRecord['launcherExit']>) => void>>();
+
+  /** Interactive waits can return early without completing the supervised run or its exit wakes. */
+  observeCommand(runId: string, complete: (value: ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> } | null) => void, fail: (error: unknown) => void): () => void {
+    const record = this.get(runId);
+    if (record?.state === 'running' && record.launcherExit) {
+      complete({ launcher: record.launcherExit });
+      return () => {};
+    }
+    const listeners = this.launcherObservers.get(runId) ?? new Set();
+    const notify = (launcher: NonNullable<ProcessRunRecord['launcherExit']>) => complete({ launcher });
+    listeners.add(notify);
+    this.launcherObservers.set(runId, listeners);
+    const stop = this.observeExit(runId, complete, fail);
+    return () => {
+      stop();
+      listeners.delete(notify);
+      if (!listeners.size) this.launcherObservers.delete(runId);
+    };
   }
 
   private readonly completionObservers = new CompletionObservers<ProcessRunExit>();

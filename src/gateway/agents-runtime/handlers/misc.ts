@@ -13,7 +13,7 @@ import { agentProcessAccessError, filterRunsForAgent } from './../../process/use
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
 import { onRuntimeSteerQueued } from './../../live-runtime-registry';
-import type { ProcessRunExit } from './../../process/types';
+import type { ProcessRunExit, ProcessRunRecord } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
 import { executeAgentBuilderTool } from './../agent-builder-integration';
@@ -1497,6 +1497,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const portOwner = await probeListeningSocket(Number(args.port));
           return { name, args, result: JSON.stringify({
             process: run,
+            ...(run.state === 'exited' && run.durationMs != null ? { summary: `Finished in ${(run.durationMs / 1000).toFixed(1)}s` }
+              : run.launcherExit ? { summary: 'Launcher exited. Output pipes remain open under supervision.' } : {}),
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
@@ -1528,10 +1530,12 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
         }
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
-        const observation = await boundedProcessWait<ProcessRunExit>({
+        const observation = await boundedProcessWait<ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> }>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
-          subscribe: (complete, fail) => supervisor.observeExit(runId, complete, fail),
+          subscribe: (complete, fail) => args.wait_for === 'supervision'
+            ? supervisor.observeExit(runId, complete, fail)
+            : supervisor.observeCommand(runId, complete, fail),
           interrupt: finished() ? undefined : { subscribe: (stop) => onRuntimeSteerQueued(sessionId, stop) },
           onProgress: (elapsedMs) => deps.sendSSE?.('tool_progress', {
             toolCallId: deps.toolCallId, action: name, name, phase: 'waiting',
@@ -1564,13 +1568,23 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           };
         }
         const exit = observation.value;
+        if ('launcher' in exit) {
+          const { code, signal, durationMs } = exit.launcher;
+          return {
+            name, args, error: code !== 0 || !!signal,
+            result: `Launcher exited in ${(durationMs / 1000).toFixed(1)}s (${signal || 'code ' + code}). Output pipes remain open. Supervision continues for ${runId}. Use wait_for="supervision" to wait for closure.\n${supervisor.log(runId, 4000)}`,
+            extra: { runId, launcherExit: exit.launcher, stillRunning: true },
+          };
+        }
         cancelProcessExitWakes(runId, sessionId);
+        const duration = supervisor.get(runId)?.durationMs;
+        const elapsed = duration == null ? '' : ` Finished in ${(duration / 1000).toFixed(1)}s`;
         const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
           name,
           args,
-          result: `${runId} [${outcome.label}]\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
+          result: `${runId} [${outcome.label}]${elapsed}\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
           error: !outcome.ok,
           extra: {
             runId,
