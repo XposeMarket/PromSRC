@@ -24,8 +24,8 @@ async function main() {
   if (process.platform === 'win32') {
     // Use the indicator only, without sending any desktop input or forcing an exit.
     const probe = spawnSync(process.execPath, ['--import', 'tsx', '-e',
-      "require('./src/gateway/desktop-activity.ts').beforeComputerInput('Browser').then(() => console.log('ack'))"],
-      { timeout: 15000, encoding: 'utf8', windowsHide: true });
+      "require('./desktop-activity').beforeComputerInput('Browser').then(() => console.log('ack'))"],
+      { cwd: __dirname, timeout: 15000, encoding: 'utf8', windowsHide: true });
     assert.ifError(probe.error);
     assert.strictEqual(probe.status, 0, probe.stderr);
     assert.match(probe.stdout, /^ack$/m);
