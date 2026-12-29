@@ -133,7 +133,11 @@ assert.deepEqual(detectStrongToolCategoryIntent('Do not use browser_act or media
 
 // ── 5. tool_search / tool_call reach native category tools ─────────────────────
 (async () => {
-  const catalog = buildToolCatalog({ force: true });
+  invalidateToolCatalog();
+  const coldSummary = summarizeToolCatalog();
+  const catalog = buildToolCatalog();
+  assert.equal(coldSummary, summarizeToolCatalog(catalog), 'cold external summary matches full catalog');
+  assert.equal(summarizeToolCatalog(), coldSummary, 'full cache preserves the summary');
   const native = catalog.filter((entry) => entry.source === 'native');
   assert.ok(native.length > 20, `native category tools are searchable (${native.length})`);
   for (const entry of native) assert.ok(canAutoLoadToolCategory(entry.category), `${entry.name} category ${entry.category} is loadable`);
@@ -157,7 +161,14 @@ assert.deepEqual(detectStrongToolCategoryIntent('Do not use browser_act or media
     assert.equal(isRegisteredToolName(direct), true);
     assert.equal(isRegisteredToolName(direct + '_invented'), false);
     // Exercise real catalog rebuilds, including when initial discovery exceeds the cache TTL.
-    registry.listConnectedConnectorToolDefinitions = () => [{ name: direct, description: 'bulk', parameters: { properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } }];
+    const fixtureDefinitions = () => [{ name: direct, description: 'bulk', parameters: { properties: { ids: { type: 'array', items: { type: 'string' } } }, required: ['ids'] } }];
+    registry.listConnectedConnectorToolDefinitions = fixtureDefinitions;
+    invalidateToolCatalog();
+    assert.ok(summarizeToolCatalog().includes('fixture(1)'), 'summary sees connected fixture');
+    registry.listConnectedConnectorToolDefinitions = () => [];
+    invalidateToolCatalog();
+    assert.ok(!summarizeToolCatalog().includes('fixture(1)'), 'summary drops disconnected fixture');
+    registry.listConnectedConnectorToolDefinitions = fixtureDefinitions;
     invalidateToolCatalog();
     const result = await handleToolSearchTool('tool_search', { query: direct }, execute);
     assert.match(result!.result, /ids:string\[\]/);
