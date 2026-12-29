@@ -41,7 +41,7 @@ function rowHtml(rowId, spawn) {
       <span class="live-turn-tool-icon" aria-hidden="true">${renderProviderLogo(provider, model, 'live-turn-agent-logo')}</span>
       <strong>${escHtml(name)}</strong>
       <span class="live-turn-agent-prompt">- ${escHtml(spawn.prompt.slice(0, 220))}</span>
-      <span class="live-turn-tool-chevron" aria-hidden="true">â€º</span>
+      <span class="live-turn-tool-chevron" aria-hidden="true">›</span>
       <em>${escHtml([label, agentDurationLabel(state.ms)].filter(Boolean).join(' '))}</em>
     </button>
   </div>`;
