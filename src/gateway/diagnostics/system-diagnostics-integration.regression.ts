@@ -23,6 +23,26 @@ const jobs = [
 ];
 const snapshot = (time = now) => systemDiagnosticsTool({ scheduler: { getJobs: () => jobs }, workspacePath: process.env.PROMETHEUS_WORKSPACE_DIR!, configDir, now: () => time, liveSourceRoot: null }, { limit: 1 }).data;
 const result = snapshot();
+assert.equal(result.gateway.sqlite.state, 'healthy', 'the installed binding must actually open a database');
+assert.equal(result.gateway.sqlite.nodeAbi, process.versions.modules);
+const mismatch = systemDiagnosticsTool({
+  scheduler: { getJobs: () => [] }, workspacePath: process.env.PROMETHEUS_WORKSPACE_DIR!, configDir,
+  now: () => now, liveSourceRoot: null,
+  openProbeDatabase: () => { throw new Error('/private/user/path better_sqlite3.node was compiled against a different Node.js version using NODE_MODULE_VERSION 130.'); },
+}, { limit: 1 }).data;
+assert.equal(mismatch.overall.state, 'degraded');
+assert.equal(mismatch.gateway.sqlite.state, 'abi_mismatch');
+assert.equal(mismatch.issues[0].code, 'sqlite_abi_mismatch');
+assert.doesNotMatch(JSON.stringify(mismatch), /private\/user\/path/);
+let closed = false;
+const loadFailure = systemDiagnosticsTool({
+  scheduler: { getJobs: () => [] }, workspacePath: process.env.PROMETHEUS_WORKSPACE_DIR!, configDir,
+  now: () => now, liveSourceRoot: null,
+  openProbeDatabase: () => ({ exec() { throw new Error('not a database'); }, close() { closed = true; } }),
+}).data;
+assert.equal(closed, true);
+assert.equal(loadFailure.gateway.sqlite.state, 'unavailable');
+assert.equal(loadFailure.issues[0].code, 'sqlite_unavailable');
 assert.equal(result.automation.counts.jobs, 4);
 assert.equal(result.automation.counts.unhealthyJobs, 1);
 assert.equal(result.automation.counts.intentionalJobs, 1);

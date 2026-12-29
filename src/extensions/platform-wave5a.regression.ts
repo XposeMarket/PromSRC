@@ -69,6 +69,14 @@ async function main() {
     await assert.rejects(() => registry.executeTool('demo_denied', {}), /permission denied/);
     assert.equal(executions, 1);
   });
+  await test('Apple Messages resolves a compatible cryptography wheel without a local Rust build', () => {
+    const file = path.join(process.cwd(), 'src/extensions/bundled/mcp_presets/mac_messages/prometheus.extension.json');
+    const preset = JSON.parse(fs.readFileSync(file, 'utf8')).mcpPreset;
+    const config = MCPManager.normalizeConfig({ id: 'mac-messages', ...preset });
+    assert.equal(config?.command, 'uvx');
+    // uvx options belong before the package; anything after it reaches the server.
+    assert.deepEqual(config?.args, ['--no-build-package', 'cryptography', 'mac-messages-mcp']);
+  });
   await test('every bundled descriptor still validates', () => {
     const walk = (dir: string) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, entry.name); if (entry.isDirectory()) walk(file); else if (entry.name === 'prometheus.extension.json') parseExtensionDescriptor(JSON.parse(fs.readFileSync(file, 'utf8')), file); } };
     walk(path.join(process.cwd(), 'src/extensions/bundled'));

@@ -70,6 +70,7 @@
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 2 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify process status separates a listening port from a failed health check", "run": "node scripts/test-workspace-process-health.mjs", "needs": ["backend"], "seconds": 4 },
+    { "name": "Verify process status TCP listener records and port validation", "run": "npx tsx src/gateway/process/listening-socket.regression.ts", "seconds": 2 },
     { "name": "Verify foreground typing waits for keystrokes to land and the Prom pointer marks visible background targets", "run": "npx tsx src/gateway/desktop-agent-pointer.regression.ts", "seconds": 2 },
     { "name": "Verify process waits return for new messages and command exits wake their chat", "run": "npx tsx src/gateway/process/exit-wake.regression.ts", "seconds": 10 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
@@ -95,6 +96,7 @@
 
     { "name": "Verify the composer plugin list derives no vault key on the main thread after a restart", "run": "npx tsx src/gateway/chat/plugin-references-cold.regression.ts", "seconds": 4 },
     { "name": "Verify native tool activation and desktop OCR parity", "fixtures": ["web-ui/index.html"], "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
+    { "name": "Verify desktop OCR child cleanup, bounded Mac doctor probe and failure diagnostics", "run": "npx tsx src/gateway/desktop/ocr.regression.ts", "seconds": 3 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 10 },
     { "name": "Verify the desktop plan card never covers the newest chat text", "run": "node scripts/test-desktop-plan-clearance.mjs", "seconds": 7 },
     {
