@@ -16,7 +16,7 @@ const hookSource = path.join(repo, 'dist', 'boot', 'module-pack.js');
 assert.ok(fs.existsSync(hookSource), 'run npm run build:backend first (dist/boot/module-pack.js missing)');
 const { buildModulePack } = require('./build-module-pack.js');
 
-const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'prom-module-pack-'));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prom-module-pack-'))); // macOS: /var is a link
 const dist = path.join(root, 'dist');
 // Fixed whole-second mtime so "same size, same mtime" rewrites are exact.
 const T = 1_700_000_000;
@@ -35,6 +35,7 @@ try {
   write('app/foo/index.js', "module.exports = 'foo-dir';\n");
   const lateFile = write('app/late.js', "module.exports = 'late-v1';\n");
   write('app/resolver.js', "exports.resolve = () => require.resolve('./late'); exports.load = () => require('./late');\n");
+  write('other/lazy.js', "exports.util = () => require('../shared/util');\n");
   write('app/thrower.js', "module.exports = () => { throw new Error('boom'); };\n//# sourceMappingURL=thrower.js.map\n");
   write('app/thrower.js.map', JSON.stringify({ version: 3, file: 'thrower.js', sources: ['thrower.ts'], names: [], mappings: 'AAAA,yBAAyB' }));
   write('app/never.regression.js', "module.exports = 'test file';\n");
@@ -231,6 +232,17 @@ try {
   assert.equal(deleted.out, undefined, 'resolve, delete, direct load: never served from the pack');
   assert.equal(deleted.error, 'ENOENT');
   write('app/late.js', "module.exports = 'late-v1';\n");
+  // A require() inside a function that runs all the time costs no disk access
+  // once its module is loaded, whoever loaded it first.
+  const repeated = runScript([
+    `const util = require(${JSON.stringify(mainPath)}) && require(${JSON.stringify(path.join(dist, 'shared', 'util.js'))});`,
+    `const lazy = require(${JSON.stringify(path.join(dist, 'other', 'lazy.js'))});`,
+    `const same = lazy.util() === util;`,
+    `let stats = 0; const stat = fs.statSync; fs.statSync = (...args) => { stats++; return stat(...args); };`,
+    `for (let i = 0; i < 100; i++) lazy.util();`,
+    `out = { same, stats };`,
+  ].join('\n'));
+  assert.deepEqual(repeated.out, { same: true, stats: 0 }, 'repeated lazy requires never stat');
   // A require.cache eviction re-checks the file too.
   write('app/late.js', "module.exports = 'late-v1';\n");
   const evicted = runScript([
