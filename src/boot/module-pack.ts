@@ -39,7 +39,9 @@
  * read on later boots). V8 itself only checks a cache against the source length,
  * so every cache entry records the content digest of the source it came from and
  * is used only for a source with that digest. V8 still rejects a cache from
- * another Node version or flag set, and rejected entries are rebuilt. With
+ * another Node version or flag set, and rejected entries are rebuilt. Modules
+ * that use import() are never code-cached: Node 20 loses the import() loader of
+ * a script compiled from cached data (ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING). With
  * source maps enabled (--enable-source-maps) modules compile through
  * module._compile so stack traces keep their TypeScript locations.
  *
@@ -229,6 +231,9 @@ const sourceMapFlag = process.execArgv.includes('--enable-source-maps')
   || /(^|\s)--enable-source-maps(\s|$)/.test(process.env.NODE_OPTIONS || '');
 /** Source-mapped stacks need Node's own compile (module._compile), not vm.Script. */
 const sourceMapsEnabled = (): boolean => sourceMapFlag || (process as any).sourceMapsEnabled === true;
+
+/** import() in code or in a new Function() string. A match in a comment only costs that module its cache. */
+const USES_DYNAMIC_IMPORT = /\bimport\s*\(/;
 
 function install(): void {
   if (process.env.PROMETHEUS_MODULE_PACK === '0') { stats.reason = 'disabled by PROMETHEUS_MODULE_PACK=0'; return; }
@@ -435,7 +440,7 @@ function install(): void {
     }
     stats.packedLoads++;
     const source = bytes.toString('utf8');
-    if (stats.codeCache === 'active' && !sourceMapsEnabled()) return compileWithCodeCache(module, filename, source, entry);
+    if (stats.codeCache === 'active' && !sourceMapsEnabled() && !USES_DYNAMIC_IMPORT.test(source)) return compileWithCodeCache(module, filename, source, entry);
     return module._compile(source, filename);
   };
 
