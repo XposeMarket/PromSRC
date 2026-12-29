@@ -77,6 +77,7 @@
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 5 },
     { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 6 },
+    { "name": "Verify a memory lookup reads the question and project text once, not once per memory", "run": "npx tsx src/gateway/memory-index/memory-atoms-query-once.regression.ts", "seconds": 1 },
     { "name": "Verify a replacement supervisor keeps a live predecessor command and recovers abandoned ones", "run": "npx tsx src/gateway/process/store-handoff.regression.ts", "seconds": 1 },
     { "name": "Verify terminal commands across a gateway handoff: owner generation, recycled PID, late command, disk exit, bounded waits, no control transfer, owner exit", "run": "node --import tsx src/gateway/process/owner-handoff.regression.ts", "seconds": 2 },
     { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 3 },
