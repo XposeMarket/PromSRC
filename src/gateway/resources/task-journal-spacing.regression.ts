@@ -46,7 +46,10 @@ async function main(): Promise<void> {
     // A reader gets the newest line without waiting.
     step('a'); clock.tick(1); step('a'); clock.tick(1);
     const id = store.debugState().resources.find((r: any) => r.locator?.taskId === 'a').id;
+    step('b'); clock.tick(1);
+    syncs = [];
     const text = store.getThreadResourceContent('thread_a', id).text || '';
+    assert.deepEqual(syncs, ['a:running'], 'reading one journal does not flush other running tasks');
     assert.ok(text.includes(`a step ${journal.a.length - 1}`), 'content read includes the waiting line');
 
     // A status change is immediate and leaves nothing older queued behind it.
