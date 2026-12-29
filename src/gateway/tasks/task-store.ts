@@ -459,6 +459,45 @@ let taskIndexWriteCounter = 0;
 let taskSessionIndexCache: Map<string, string> | null = null;
 let taskSessionLookupRevision = 0;
 
+// The index holds every task (10.7 MB for 3,700 of them), and a running task
+// saves on each tool step only to move its own lastProgressAt. That change is
+// in memory at once and in the task's own file, so its index write can wait
+// and be shared; every other change is still written immediately.
+const TASK_INDEX_PROGRESS_WRITE_MS = 5_000;
+let taskIndexProgressTimer: NodeJS.Timeout | null = null;
+// Identity of the index file this process last loaded or wrote. '' = unknown.
+let taskIndexFileStamp = '';
+
+function readTaskIndexFileStamp(target: string): string {
+  try {
+    const stat = fs.statSync(target, { bigint: true });
+    return [target, stat.ino, stat.size, stat.mtimeNs].join('|');
+  } catch {
+    return '';
+  }
+}
+
+function cancelTaskIndexProgressWrite(): void {
+  if (taskIndexProgressTimer) clearTimeout(taskIndexProgressTimer);
+  taskIndexProgressTimer = null;
+}
+
+function scheduleTaskIndexProgressWrite(): void {
+  if (taskIndexProgressTimer) return;
+  taskIndexProgressTimer = setTimeout(() => {
+    taskIndexProgressTimer = null;
+    try {
+      // Another gateway wrote the index since (warm handoff): a late progress
+      // time must not replace its changes. The next real change writes as before.
+      if (!taskIndexCache || !taskIndexFileStamp || readTaskIndexFileStamp(indexFilePath()) !== taskIndexFileStamp) return;
+      writeIndexFile(taskIndexCache);
+    } catch (error: any) {
+      console.warn('[Tasks] Progress time not saved to the task index yet:', error?.code || error?.message || error);
+    }
+  }, TASK_INDEX_PROGRESS_WRITE_MS);
+  taskIndexProgressTimer.unref?.();
+}
+
 /**
  * Forget the cached index so the next read reloads from disk. A draining
  * previous gateway (warm handoff) keeps writing task files and the index for
@@ -466,7 +505,9 @@ let taskSessionLookupRevision = 0;
  * not serve or rewrite a stale copy.
  */
 export function invalidateTaskIndexCaches(): void {
+  cancelTaskIndexProgressWrite();
   taskIndexCache = null;
+  taskIndexFileStamp = '';
   taskSessionIndexCache = null;
   taskSessionLookupRevision += 1;
 }
@@ -703,6 +744,8 @@ function loadIndex(): TaskIndex {
     return taskIndexCache;
   }
   try {
+    // Stamp before reading: a write in between only makes the stamp stale.
+    taskIndexFileStamp = readTaskIndexFileStamp(p);
     const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as unknown;
 
     // Backward compatibility: older builds persisted the index as string[].
@@ -742,10 +785,14 @@ function loadIndex(): TaskIndex {
 }
 
 function saveIndex(index: TaskIndex): void {
-  index.updatedAt = Date.now();
   taskIndexCache = index;
   taskSessionIndexCache = null;
   taskSessionLookupRevision += 1;
+  writeIndexFile(index);
+}
+
+function writeIndexFile(index: TaskIndex): void {
+  index.updatedAt = Date.now();
   const target = indexFilePath();
   const dir = path.dirname(target);
   const payload = JSON.stringify(index, null, 2);
@@ -757,7 +804,12 @@ function saveIndex(index: TaskIndex): void {
     );
     try {
       fs.writeFileSync(tmp, payload, 'utf-8');
+      // Stamp our own temp file: rename keeps its identity, and a stat of the
+      // target afterwards could describe another gateway's newer file.
+      const stamp = readTaskIndexFileStamp(tmp);
       fs.renameSync(tmp, target);
+      taskIndexFileStamp = stamp && `${target}${stamp.slice(tmp.length)}`;
+      cancelTaskIndexProgressWrite(); // this write already carries it
       return;
     } catch (err: any) {
       lastError = err;
@@ -912,8 +964,18 @@ function buildTaskSummary(task: TaskRecord): TaskSummary {
 
 function upsertTaskSummary(task: TaskRecord): void {
   const idx = loadIndex();
-  if (!idx.ids.includes(task.id)) idx.ids.push(task.id);
-  idx.summaries[task.id] = buildTaskSummary(task);
+  const known = idx.ids.includes(task.id);
+  if (!known) idx.ids.push(task.id);
+  const previous = idx.summaries[task.id];
+  const next = buildTaskSummary(task);
+  idx.summaries[task.id] = next;
+  if (known && previous && taskIndexFileStamp && next.status === 'running'
+    && JSON.stringify({ ...previous, lastProgressAt: 0 }) === JSON.stringify({ ...next, lastProgressAt: 0 })) {
+    taskSessionIndexCache = null;
+    taskSessionLookupRevision += 1;
+    scheduleTaskIndexProgressWrite();
+    return;
+  }
   saveIndex(idx);
 }
 
