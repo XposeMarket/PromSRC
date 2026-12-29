@@ -229,7 +229,10 @@ export class ComputerHome {
   get lifetime(): AbortSignal { return this.over.signal; }
 
   private async ask(card: ApprovalCard, signal: AbortSignal = new AbortController().signal): Promise<boolean> {
-    return await this.options.requestApproval(card, AbortSignal.any([signal, this.over.signal])) && !this.over.signal.aborted;
+    this.stillMine();
+    const yes = await this.options.requestApproval(card, AbortSignal.any([signal, this.over.signal]));
+    this.stillMine();
+    return yes && !this.over.signal.aborted;
   }
 
   private save(): Promise<void> {
@@ -281,7 +284,7 @@ export class ComputerHome {
 
   /** Exact id or unique name. Never falls back to another computer. */
   find(wanted: string, ending = false): Device {
-    if (this.handedOver && !ending) throw new ComputerError('restarting', HANDED_OVER);
+    if (!ending) this.stillMine();
     const text = String(wanted || '').trim();
     const active = [...this.devices.values()].filter((device) => !device.removedAt);
     if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => device.name).join(', ') || 'none have joined yet'}.`);
@@ -429,7 +432,7 @@ export class ComputerHome {
    * approves that computer's own key by comparing the check code on both screens.
    */
   createJoin(input: { chatId: string; name?: string; endpoint: string; deviceKey?: string }): Join {
-    if (this.handedOver) throw new ComputerError('restarting', HANDED_OVER);
+    this.stillMine();
     const now = Date.now();
     for (const [id, join] of this.joins) if (join.expiresAt <= now) this.joins.delete(id);
     if (this.joins.size >= 5) throw new ComputerError('too_many', 'There are already 5 open join codes. Wait for one to expire.');
@@ -700,12 +703,16 @@ export class ComputerHome {
       this.finishing.add(job.id);
       const dir = path.join(this.options.resultsDir, job.id);
       try {
-        // Rebuilt from scratch if an earlier attempt was cut off.
-        await fs.promises.rm(dir, { recursive: true, force: true });
-        await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
-        if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
-        await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
-        await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
+        // Its receipt is written last. With the same one there, this result is whole, and someone may be using it: a restarted Home gets it twice.
+        const whole = await fs.promises.readFile(path.join(dir, 'receipt.json'), 'utf8').then((text) => { const saved = JSON.parse(text); return saved.jobDigest === job.digest && canonicalJson(saved.receipt) === canonicalJson(receipt); }).catch(() => false);
+        if (!whole) {
+          // Rebuilt from scratch if an earlier attempt was cut off.
+          await fs.promises.rm(dir, { recursive: true, force: true });
+          await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
+          if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+          await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
+          await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
+        }
       } catch (error) {
         console.warn('[computers] could not save a job result:', error instanceof Error ? error.message : error);
         throw error;
@@ -769,13 +776,20 @@ export class ComputerHome {
     if (this.handedOver || this.closed) return;
     this.handedOver = true;
     this.joins.clear();
+    // Closes every open card, and nothing new gets one.
+    this.over.abort(new ComputerError('restarting', HANDED_OVER));
     this.endPending((item) => !item.bringing, HANDED_OVER);
     for (const id of this.devices.keys()) this.desk.end(id);
-    for (let i = 0; i < 60 && [...this.jobs.values()].some((job) => ['awaiting_approval', 'waiting', 'copying'].includes(job.state)); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    const unsent = (): Job[] => [...this.jobs.values()].filter((job) => ['awaiting_approval', 'waiting', 'copying'].includes(job.state));
+    for (let i = 0; i < 40 && unsent().length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    // A copy may still wait for an answer from there. Its command was never sent, and its line closes below.
+    for (const job of unsent()) this.settle(job, { state: 'finished', notRun: HANDED_OVER });
     for (let last: Promise<void> | null = null; last !== this.saving;) { last = this.saving; await last.catch(() => { /* reported to its caller */ }); }
     this.retired = true;
     this.letGo();
   }
+
+  private stillMine(): void { if (this.handedOver) throw new ComputerError('restarting', HANDED_OVER); }
 
   private letGo(): void {
     if (!this.handedOver || !this.retired) return;
@@ -1133,6 +1147,7 @@ export class ComputerHome {
         ...this.trustFacts(device),
       ],
     }, input.signal);
+    this.stillMine();
     if (!approved || this.devices.get(device.id)?.removedAt) return null;
     const { grant, replaced } = this.workflows.add({ kind: workflow.kind, callerId: workflow.id, callerLabel: clip(workflow.label, 120), callerDigest: workflow.digest, deviceId: device.id, deviceName: device.name, projectId: project.id, projectLabel: project.label, commands, maxMinutes: input.minutes });
     await Promise.all(replaced.map((id) => this.endWorkflow(id)));
@@ -1148,6 +1163,7 @@ export class ComputerHome {
 
   /** Takes effect at once, also for work still waiting or copying, and stops what it is running. */
   async revokeWorkflow(id: string): Promise<Workflow> {
+    this.stillMine();
     const grant = this.workflows.find(id);
     this.workflows.remove((item) => item.id === grant.id);
     await this.save();
@@ -1236,9 +1252,9 @@ export class ComputerHome {
         }
       } finally { over?.(); }
       // Claims its place in the same step as the check above, so two jobs cannot both think it is free.
+      permit.check();
       job.state = project ? 'copying' : 'sending';
       const { instanceId } = connection.device.descriptor;
-      permit.check();
       let revision = '';
       if (project && source) {
         const link = connection;
@@ -1256,6 +1272,7 @@ export class ComputerHome {
         job.ranDigest = revision;
         if (this.online(device.id) !== connection) return notRun(`The connection to ${device.name} dropped before the command was sent.`);
       }
+      permit.check();
       const spec: JobSpec = {
         v: 1, jobId: job.id, deviceId: device.id, instanceId, sessionId: request.chatId, command, purpose: job.purpose, maxRuntimeMs, capabilities: ['files', 'terminal'], source: label,
         files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, light: light || undefined,
