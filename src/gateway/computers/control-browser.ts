@@ -68,7 +68,21 @@ const FOCUS = `(() => {
     else return el?.type === 'password' ? 'password' : 'other';
   }
 })()`;
-const HAS_PASSWORD = `(function look(doc) { return !!doc.querySelector('input[type=password]') || [...doc.querySelectorAll('iframe,frame')].some((f) => { try { return f.contentDocument ? look(f.contentDocument) : false; } catch { return false; } }); })(document)`;
+const HAS_PASSWORD = `(function look(doc) { return !!doc.querySelector('input[type=password]') || [...doc.querySelectorAll('*')].some((el) => { if (el.shadowRoot && look(el.shadowRoot)) return true; if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') return false; try { return el.contentDocument ? look(el.contentDocument) : false; } catch { return false; } }); })(document)`;
+/** Finds where the cursor is and puts the text there in one step, so the page cannot move the cursor in between. */
+const INSERT = `((text, replace) => {
+  let el = document.activeElement;
+  for (;;) {
+    if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    else if (el?.tagName === 'IFRAME' || el?.tagName === 'FRAME') { let inner; try { inner = el.contentDocument; } catch { /* another site */ } if (!inner) return 'unknown'; el = inner.activeElement; }
+    else break;
+  }
+  if (!el || el.type === 'password') return el ? 'password' : 'none';
+  if (replace) { if (el.select) el.select(); else el.ownerDocument.execCommand('selectAll'); }
+  let now = el.getRootNode().activeElement;
+  if (now !== el) return 'moved';
+  return el.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text) ? 'done' : 'none';
+})`;
 
 const KEYS: Record<string, [string, number, string?]> = {
   enter: ['Enter', 13, '\r'], tab: ['Tab', 9], escape: ['Escape', 27], backspace: ['Backspace', 8], delete: ['Delete', 46], space: [' ', 32, ' '], up: ['ArrowUp', 38], down: ['ArrowDown', 40], left: ['ArrowLeft', 37], right: ['ArrowRight', 39],
@@ -89,6 +103,7 @@ export class Browser {
   private size = { width: 1280, height: 800 };
   private closed = false;
   private readonly profile: string;
+  private ending: Promise<void> | null = null;
 
   constructor(dir: string) { this.profile = path.join(dir, `browser-${crypto.randomUUID()}`); }
 
@@ -99,11 +114,15 @@ export class Browser {
     for (const name of names) void fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => { /* next time */ });
   }
 
-  /** For good. A new session gets a new browser. */
-  close(): void {
+  /** For good. A new session gets a new browser. Resolves when the program is gone and its profile deleted, or after a few seconds. */
+  close(): Promise<void> {
     this.closed = true;
+    const { child } = this;
     this.stop();
-    void fs.promises.rm(this.profile, { recursive: true, force: true }).catch(() => { /* again once it has ended */ });
+    return this.ending ||= (async () => {
+      if (child && child.exitCode === null && child.signalCode === null) await Promise.race([new Promise((resolve) => child.once('exit', resolve)), pause(4_000)]);
+      await fs.promises.rm(this.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => { /* removed at the next start */ });
+    })();
   }
 
   private stop(): void {
@@ -113,10 +132,6 @@ export class Browser {
     for (const waiting of this.open.values()) waiting.reject(new ComputerError('failed', 'The browser was closed.'));
     this.open.clear();
     if (!child) return;
-    const profile = this.profile;
-    const gone = (): void => { if (this.closed) void fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => { /* removed at the next start */ }); };
-    if (child.exitCode !== null || child.signalCode !== null) { gone(); return; }
-    child.once('exit', gone);
     // The pipe closing ends it by itself. This is for one that does not listen.
     (child.stdio[3] as NodeJS.WritableStream | null)?.end();
     setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
@@ -294,8 +309,11 @@ export class Browser {
       if (params.ref !== undefined || params.x !== undefined) await this.click(params, still);
       await this.notSecret();
       still();
-      if (params.replace === true) await this.evaluate(`(() => { const el = document.activeElement; if (el?.select) el.select(); else document.execCommand('selectAll'); })()`);
-      if (text) await this.send('Input.insertText', { text });
+      const put = text || params.replace === true ? await this.evaluate(`${INSERT}(${JSON.stringify(text)}, ${params.replace === true})`) : 'done';
+      if (put === 'password' || put === 'unknown') await this.notSecret();
+      if (put === 'moved') throw new ComputerError('stale', 'The page moved the cursor to another field, so nothing was typed. Look again.');
+      // A page that draws its own text has nothing to put it in, and takes it as keys.
+      if (put !== 'done' && text) { await this.notSecret(); still(); await this.send('Input.insertText', { text }); }
       if (params.submit === true) await this.key('enter', still);
     } else if (params.do === 'key') await this.key(params.keys, still, Number(params.hold_ms) || 0);
     else if (params.do === 'scroll') await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(params.x) ? params.x : this.size.width / 2, y: Number.isFinite(params.y) ? params.y : this.size.height / 2, deltaX: 0, deltaY: (Number(params.amount) || 3) * 100 });
@@ -303,6 +321,7 @@ export class Browser {
       if (await this.evaluate(HAS_PASSWORD)) throw new ComputerError('password_field', 'This page has a password field, so no script is run on it. Use browser_click and browser_type.');
       still();
       const value = await this.evaluate(String(params.script || ''));
+      if (await this.evaluate(HAS_PASSWORD)) throw new ComputerError('password_field', 'The page has a password field now, so the answer of the script is not given.');
       result = (typeof value === 'string' ? value : JSON.stringify(value) ?? 'undefined').slice(0, 20_000);
     } else throw new ComputerError('bad_request', 'That browser action does not exist.');
     await pause(500);

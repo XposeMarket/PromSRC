@@ -16,10 +16,9 @@ import { jobEnv } from './processes';
 import { ComputerError, sha256 } from './protocol';
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-/** Someone who touched the mouse or keyboard this recently is using the computer. */
-const PERSON_MS = 2_500;
-/** How exact the system's own clock for the last input is. */
-const TICK_MS = 40;
+/** Nothing is clicked or typed until the mouse and keyboard have been still for this long, whoever used them. */
+const STILL_MS = 2_000;
+const CHUNK = 100;
 const number = (value: unknown, what: string): number => {
   if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 100_000) throw new ComputerError('bad_request', `Give a number for ${what}.`);
   return Math.round(value);
@@ -93,7 +92,7 @@ async function macIdle(): Promise<number> {
 }
 
 /** What tests put in place of the real computer. */
-export type Parts = { platform: string; locked: () => Promise<boolean | null>; helper: (file: string) => ScreenHelper; idle: (helper: ScreenHelper) => Promise<number>; notify: boolean };
+export type Parts = { platform: string; locked: () => Promise<boolean | null>; helper: (file: string) => ScreenHelper; idle: (helper: ScreenHelper) => Promise<number>; notify: boolean; stillMs: number };
 
 export class Control {
   private session = '';
@@ -105,20 +104,18 @@ export class Control {
   private browser: Browser | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private waiting = 0;
-  /** The system's time of the last input right after this program's own. Anything later was a person. */
-  private mark = 0;
-  private usedAt = 0;
+  private closing: Promise<unknown> = Promise.resolve();
   private readonly parts: Parts;
   private readonly windows: boolean;
 
   constructor(private readonly dir: string, private readonly log: (line: string) => void, parts: Partial<Parts> = {}) {
-    this.parts = { platform: process.platform, locked: screenLocked, helper: (file) => new Helper(file), idle: async (helper) => (this.windows ? Number((await helper.call('user_input_state')).idleMs) : macIdle()), notify: true, ...parts };
+    this.parts = { platform: process.platform, locked: screenLocked, helper: (file) => new Helper(file), idle: async (helper) => (this.windows ? Number((await helper.call('user_input_state')).idleMs) : macIdle()), notify: true, stillMs: STILL_MS, ...parts };
     this.windows = this.parts.platform === 'win32';
     Browser.clean(dir);
   }
 
-  /** In use, or used a moment ago. */
-  get active(): boolean { return this.waiting > 0 || (this.session !== '' && Date.now() - this.usedAt < 120_000); }
+  /** Someone has this screen. Home ends the session when it is no longer used. */
+  get active(): boolean { return this.waiting > 0 || this.session !== ''; }
 
   /** One at a time: two requests must never click at once. Ending does not wait for its turn. */
   perform(kind: string, params: any, alive: () => void): Promise<unknown> {
@@ -136,7 +133,6 @@ export class Control {
     const still = (): void => { if (signal.aborted) throw gone(); alive(); };
     const work = async (): Promise<unknown> => {
       still();
-      this.usedAt = Date.now();
       try {
         if (kind === 'control.helper') { await this.install(params); return {}; }
         if (kind === 'control.browser') return await (this.browser ||= new Browser(this.dir)).perform(params, still);
@@ -146,7 +142,7 @@ export class Control {
         // What stopping it broke on the way is not worth telling.
         if (signal.aborted) throw gone();
         throw error;
-      } finally { this.usedAt = Date.now(); }
+      }
     };
     this.waiting += 1;
     const next = this.queue.then(work).finally(() => { this.waiting -= 1; });
@@ -166,12 +162,12 @@ export class Control {
     this.over.abort();
     this.helper?.process.close();
     this.helper = null;
-    this.browser?.close();
+    if (this.browser) this.closing = Promise.all([this.closing, this.browser.close()]);
     this.browser = null;
   }
 
-  /** For good, when this program stops or is replaced. */
-  shutDown(): void { this.shut = true; this.end(); }
+  /** For good, when this program stops or is replaced. Resolves when nothing it opened is left, or after a few seconds. */
+  async shutDown(): Promise<void> { this.shut = true; this.end(); await Promise.race([this.closing, pause(8_000)]); }
 
   // ---- the native helper ---------------------------------------------------
 
@@ -232,21 +228,19 @@ export class Control {
     return { image: data.toString('base64'), mime: 'image/png', bounds: shot.bounds, windows, window: chosen ? { id: chosen.id, bounds: chosen.bounds } : undefined };
   }
 
-  /** Refuses unless it is certain that the screen is open and nobody is using it. */
+  /**
+   * Refuses unless it is certain that the screen is open and nobody is using it.
+   * The system does not say whether a person or a program made the last input. So
+   * this waits until the last one is old enough, and any new one meanwhile is a person's.
+   */
   private async free(helper: ScreenHelper): Promise<void> {
     const locked = await this.parts.locked();
     if (locked) throw new ComputerError('locked', 'The screen is locked, so nothing can be done on it. Someone has to unlock it there. The browser actions still work.');
-    const idle = await this.parts.idle(helper).catch(() => NaN);
+    const { stillMs } = this.parts;
+    let idle = await this.parts.idle(helper).catch(() => NaN);
+    if (idle < stillMs) { await pause(stillMs - Math.max(0, idle) + 30); idle = await this.parts.idle(helper).catch(() => NaN); }
     if (locked === null || !Number.isFinite(idle)) throw new ComputerError('unsure', 'It could not be told whether someone is using that computer, so nothing was done.');
-    if (idle < PERSON_MS && Date.now() - idle > this.mark + TICK_MS) throw new ComputerError('person_active', 'Someone is using the mouse or keyboard there right now, so nothing was done. Wait a little, or ask them.');
-  }
-
-  /** Does one thing and remembers when, so that anything after it counts as a person. */
-  private async own(helper: ScreenHelper, act: () => Promise<unknown>): Promise<void> {
-    try { await act(); } finally {
-      const idle = await this.parts.idle(helper).catch(() => NaN);
-      if (Number.isFinite(idle)) this.mark = Math.max(this.mark, Date.now() - idle);
-    }
+    if (idle < stillMs) throw new ComputerError('person_active', 'Someone is using the mouse or keyboard there right now, so nothing was done. Wait a little, or ask them.');
   }
 
   private async tell(who: string): Promise<void> {
@@ -267,14 +261,18 @@ export class Control {
     if (params.do === 'see') return this.look(helper, params.window);
     // The picture was of one window. Someone may have moved it or put another in front since.
     if (params.from) {
-      const now = (await this.context(helper)).find((item) => item.id === Number(params.from.id));
+      const all = await this.context(helper);
+      const now = all.find((item) => item.id === Number(params.from.id));
       const same = now && (Object.keys(now.bounds) as Array<keyof Bounds>).every((side) => now.bounds[side] === Number(params.from.bounds?.[side]));
       if (!same || !now.active) throw new ComputerError('stale', 'That window moved or is not in front any more, so nothing was clicked. Use focus with its number, then look again.');
+      // Front to back, so the first one at that point is the one that would be hit.
+      const inside = ({ bounds }: Window, x: unknown, y: unknown): boolean => Number(x) >= bounds.left && Number(x) < bounds.left + bounds.width && Number(y) >= bounds.top && Number(y) < bounds.top + bounds.height;
+      if (all.find((item) => inside(item, params.x, params.y))?.id !== now.id) throw new ComputerError('stale', 'Another window covers that place, so nothing was clicked. Look at the whole screen.');
     }
     const before = params.do === 'open' ? (await this.context(helper)).map((item) => item.id) : [];
     await this.free(helper);
     still();
-    await this.own(helper, () => this.act(helper, params));
+    await this.act(helper, params, still);
     if (params.do === 'open') await this.bringNew(helper, before, still); else await pause(450);
     still();
     return this.look(helper);
@@ -290,13 +288,13 @@ export class Control {
       // The person may have come back while it was starting. Then it stays where it is.
       try { await this.free(helper); } catch { return; }
       still();
-      if (!window.active) await this.own(helper, () => helper.call(this.windows ? 'focus_window' : 'focusWindow', { handle: window.id })).catch(() => { /* the picture shows where it is */ });
+      if (!window.active) await helper.call(this.windows ? 'focus_window' : 'focusWindow', { handle: window.id }).catch(() => { /* the picture shows where it is */ });
       await pause(700);
       return;
     }
   }
 
-  private async act(helper: ScreenHelper, params: any): Promise<void> {
+  private async act(helper: ScreenHelper, params: any, still: () => void): Promise<void> {
     const at = (): { x: number; y: number } => ({ x: number(params.x, 'x'), y: number(params.y, 'y') });
     const button = ['left', 'right', 'middle'].includes(params.button) ? params.button : 'left';
     if (params.do === 'click') {
@@ -305,8 +303,16 @@ export class Control {
       await helper.call('click', { ...at(), button, repeat, modifiers: [], overlay: 1 });
     } else if (params.do === 'type') {
       const text = String(params.text ?? '');
-      if (!text || text.length > 20_000) throw new ComputerError('bad_request', 'Give between 1 and 20,000 characters to type.');
-      await helper.call(this.windows ? 'type_text' : 'typeText', this.windows ? { textBase64: Buffer.from(text, 'utf8').toString('base64') } : { text });
+      if (!text || text.length > 5_000) throw new ComputerError('bad_request', 'Give between 1 and 5,000 characters to type.');
+      // In short pieces, so stopping it, or a person moving the mouse, ends long text on the way.
+      const place = async (): Promise<string> => (this.windows ? JSON.stringify((await helper.call('user_input_state')).cursor ?? '') : '');
+      const start = await place(), all = [...text];
+      for (let at = 0; at < all.length; at += CHUNK) {
+        still();
+        if (at && await place() !== start) throw new ComputerError('person_active', `Someone moved the mouse there, so typing stopped after ${at} characters.`);
+        const piece = all.slice(at, at + CHUNK).join('');
+        await helper.call(this.windows ? 'type_text' : 'typeText', this.windows ? { textBase64: Buffer.from(piece, 'utf8').toString('base64') } : { text: piece });
+      }
     } else if (params.do === 'key') {
       const { key, modifiers } = parseKeys(params.keys);
       if (this.windows) await helper.call('press_key', { key, ctrl: modifiers.includes('ctrl') || modifiers.includes('cmd') ? 1 : 0, shift: modifiers.includes('shift') ? 1 : 0, alt: modifiers.includes('alt') ? 1 : 0 });

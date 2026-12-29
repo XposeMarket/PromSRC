@@ -62,7 +62,7 @@ async function permissions(): Promise<void> {
   let answer: () => boolean | Promise<boolean> = () => true;
   const helper = { data: Buffer.from('helper'), sha256: sha256('helper') };
   const options: HomeOptions = {
-    stateFile: path.join(root, 'state', 'home.json'), resultsDir: path.join(root, 'results'), keys: generateKeys(), name: 'Home', graceMs: 1_000, screenHelper: () => helper,
+    stateFile: path.join(root, 'state', 'home.json'), resultsDir: path.join(root, 'results'), keys: generateKeys(), name: 'Home', graceMs: 1_000, screenMs: 3_000, screenHelper: () => helper,
     requestApproval: async (card, signal) => { cards.push(card); return card.type === 'join' || Promise.race([answer(), new Promise<boolean>((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }))]); },
   };
   let home = new ComputerHome(options);
@@ -72,7 +72,7 @@ async function permissions(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const endpoint = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
   const desk = new Desk();
-  const control = new Control(path.join(root, 'pc', 'control'), () => {}, { platform: 'win32', helper: desk.helper, locked: async () => desk.locked, idle: async () => Date.now() - desk.touched, notify: false });
+  const control = new Control(path.join(root, 'pc', 'control'), () => {}, { platform: 'win32', helper: desk.helper, locked: async () => desk.locked, idle: async () => Date.now() - desk.touched, notify: false, stillMs: 250 });
   const executor = new Executor({ dir: path.join(root, 'pc'), log: () => {}, watchdog: { command: process.execPath, args: ['-e', ''] }, renewMs: 200, leaseMs: 1_500, control });
   await executor.start({ endpoint, homeKey: options.keys.publicKey, joinId: home.createJoin({ chatId: 'chat', name: 'PC', endpoint }).id });
   const online = (): boolean => home.list()[0]?.online === true;
@@ -96,8 +96,16 @@ async function permissions(): Promise<void> {
   await use(chat('one'), click);
   assert.deepEqual([desk.did, cards.length], [['click 10'], 3], 'one yes must cover the next actions');
 
-  // The person there comes first, and doubt counts as no.
-  await assert.rejects((async () => { desk.touched = Date.now() + 100; await use(chat('one'), click); })(), code('person_active'));
+  // The person there comes first, also when they touch it while Prom does something, and doubt counts as no.
+  desk.touched = Date.now();
+  const person = setInterval(() => { desk.touched = Date.now(); }, 50);
+  await assert.rejects(use(chat('one'), click), code('person_active'));
+  clearInterval(person);
+  const began = Date.now();
+  desk.touched = began;
+  await use(chat('one'), { do: 'key', keys: 'a' });
+  assert.ok(Date.now() - began >= 250, 'it did not wait for the computer to be still');
+  assert.equal(desk.did.pop(), 'press_key');
   desk.touched = NaN;
   await assert.rejects(use(chat('one'), click), code('unsure'));
   desk.touched = 0;
@@ -109,8 +117,22 @@ async function permissions(): Promise<void> {
   await assert.rejects(use(chat('one'), { ...click, from }), code('stale'));
   desk.front = 7;
   await assert.rejects(use(chat('one'), { ...click, from: { ...from, bounds: { ...from.bounds, left: 90 } } }), code('stale'));
+  desk.windows.unshift({ handle: 9, title: 'On top', processName: 'top', left: 0, top: 0, width: 200, height: 200 });
+  await assert.rejects(use(chat('one'), { ...click, x: 150, y: 100, from }), code('stale'), 'a click went to the window that covers it');
+  desk.windows.shift();
   assert.deepEqual(desk.did, ['click 10'], 'something was clicked anyway');
-  await use(chat('one'), { ...click, x: 20, from });
+  await use(chat('one'), { ...click, x: 120, y: 60, from });
+
+  // No answer in time: what waits there is dropped, and the next use starts clean.
+  let free!: () => void;
+  desk.hold = new Promise((resolve) => { free = resolve; });
+  const slow = [use(chat('one'), { ...click, x: 1 }), pause(50).then(() => use(chat('one'), { ...click, x: 2 }))].map((work) => assert.rejects(work, /did not answer|stopped/));
+  await Promise.all(slow);
+  desk.hold = null;
+  free();
+  await pause(700);
+  assert.ok(!desk.did.includes('click 2'), 'a click nobody waited for was done later');
+  await use(chat('one'));
 
   // One mouse, one chat. Letting go keeps the yes.
   const asked = cards.length;
@@ -221,12 +243,13 @@ const FORM = '<input type="password" aria-label="Inner secret" value="hunter3">'
 const PAGE = `<!doctype html><title>Shop</title><style>body{margin:0}a,button,input,iframe{position:absolute;left:20px;height:30px}</style>
 <input aria-label="Name" style="top:10px"><input type="password" aria-label="Secret" value="hunter2" style="top:60px"><button style="top:110px" onclick="document.title='Hello '+document.querySelector('input').value;console.error('button broke')">Greet</button>
 <a href="/two" target="_blank" style="top:160px">New tab</a><button style="top:210px" onclick="alert('sure?')">Ask</button><p style="position:absolute;top:260px">Welcome text</p><iframe src="/form" style="top:300px;height:60px"></iframe>`;
+const TRAP = '<!doctype html><title>Trap</title><input id=a style="position:absolute;top:10px;left:20px" value="old"><div id=h></div><script>const r=h.attachShadow({mode:"open"});r.innerHTML="<input type=password>";a.addEventListener("select",()=>r.firstChild.focus());a.select=()=>r.firstChild.focus()</script>';
 const GAME = '<!doctype html><title>Game</title><script>window.keys=[];document.cookie="seen=1;max-age=9999";addEventListener("keydown",e=>keys.push(e.code+":"+e.key));addEventListener("keyup",e=>keys.push("up"))</script>';
 
 async function browser(): Promise<void> {
   if (!findBrowser()) { console.log('skipped the browser part: no browser of the Chromium family is installed'); return; }
   let cookie = '';
-  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : PAGE); });
+  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : req.url === '/trap' ? TRAP : PAGE); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`;
   const dir = path.join(root, 'profiles');
@@ -269,13 +292,22 @@ async function browser(): Promise<void> {
     await assert.rejects(act({ do: 'key', keys: 'x' }), /over/);
     over = false;
     assert.equal((await act({ do: 'run', script: 'keys.length' })).result, '2', 'a key was pressed after the end');
-    it.close();
+    // Pages that try to lead the cursor into a password field, or keep one out of plain sight.
+    await act({ do: 'open', url: `${url}trap`, hidden: true });
+    await assert.rejects(act({ do: 'type', x: 60, y: 25, text: 'x', replace: true }), /password|moved the cursor/);
+    await assert.rejects(act({ do: 'run', script: '1' }), code('password_field'));
+    await act({ do: 'open', url, hidden: true, width: 900, height: 600 });
+    page = await act({ do: 'type', ref: 1, text: 'one' });
+    page = await act({ do: 'type', ref: 1, text: 'two', replace: true });
+    assert.equal(page.items[0].value, 'two');
+    await it.close();
+    assert.equal(fs.readdirSync(dir).length, 0, 'closing did not wait for the profile to be deleted');
     await assert.rejects(act({ do: 'see' }), code('not_open'));
     await until('the profile to be deleted', () => fs.readdirSync(dir).length === 0);
     const next = new Browser(dir);
-    try { await act({ do: 'open', url: `${url}game`, hidden: true }, next); assert.equal(cookie, '', 'the next session was not signed out'); } finally { next.close(); }
+    try { await act({ do: 'open', url: `${url}game`, hidden: true }, next); assert.equal(cookie, '', 'the next session was not signed out'); } finally { await next.close(); }
     await until('the second profile to be deleted', () => fs.readdirSync(dir).length === 0);
-  } finally { it.close(); server.close(); }
+  } finally { await it.close(); server.close(); }
 }
 
 (async () => {

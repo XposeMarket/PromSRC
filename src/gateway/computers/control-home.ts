@@ -67,7 +67,7 @@ export class ControlDesk {
   }
 
   /** Two chats must never move one mouse. */
-  take(owner: string, chatId: string, label: string, device: Target): { session: string; done: () => void; check: () => void } {
+  take(owner: string, chatId: string, label: string, device: Target): { session: string; done: () => void; check: () => void; drop: () => void } {
     const now = this.holders.get(device.id);
     if (now && now.owner !== owner) throw new ComputerError('screen_busy', `${now.label} is using the screen of ${device.name}. It is free again when that is done, or 10 minutes after the last use.`);
     const mine: Holder = now || { owner, chatId, label, session: crypto.randomUUID(), since: Date.now(), busy: 0 };
@@ -77,6 +77,8 @@ export class ControlDesk {
     return {
       session: mine.session,
       check: () => { if (this.holders.get(device.id) !== mine) throw new ComputerError('ended', `The use of the screen of ${device.name} was stopped.`); },
+      // Only this session, never one that started since.
+      drop: () => { if (this.holders.get(device.id) === mine) this.letGo(device.id); },
       done: () => {
         mine.busy -= 1;
         if (mine.busy || this.holders.get(device.id) !== mine) return;

@@ -93,6 +93,7 @@ export type HomeOptions = {
   /** Tests shorten these. */
   graceMs?: number;
   accessMs?: number;
+  screenMs?: number;
 };
 
 export type JobRequest = {
@@ -848,17 +849,16 @@ export class ComputerHome {
       const held = this.desk.take(owner, caller.chatId, caller.kind === 'chat' ? 'A chat' : caller.label, device);
       const check = (): void => { standing(); allowed!(); held.check(); };
       // Stopping the turn stops what it is doing there, also what already waits in line there.
-      const stop = (): void => { this.desk.letGo(device.id, owner); };
-      signal.addEventListener('abort', stop, { once: true });
+      signal.addEventListener('abort', held.drop, { once: true });
       try {
         check();
         this.options.audit?.('computer_screen_used', { computer: device.name, id: device.id, chatId: caller.chatId, action: `${surface} ${String(params.do)}` });
         const helper = surface === 'screen' ? this.options.screenHelper?.(device.descriptor) || null : null;
         const who = caller.kind === 'chat' ? 'A Prometheus chat' : caller.label;
-        const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256, session: held.session }, { timeoutMs: 90_000, check });
+        const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256, session: held.session }, { timeoutMs: this.options.screenMs ?? 90_000, check });
         const answer = await send().catch(async (error) => {
-          // It ended the session there by itself. Holding on to it here would refuse everything that follows.
-          if (error?.code === 'ended') this.desk.letGo(device.id, owner);
+          // Ended there by itself, or no answer in time: what still waits there must not be done later, when nobody expects it.
+          if (error?.code === 'ended' || error?.code === 'no_answer') held.drop();
           if (!helper || error?.code !== 'need_helper') { standing(); throw error; }
           await reach().requests.ask('control.helper', { sha256: helper.sha256, data: helper.data.toString('base64'), session: held.session }, { timeoutMs: 120_000, check });
           return send();
@@ -866,7 +866,7 @@ export class ComputerHome {
         this.options.progress?.(caller.chatId);
         check();
         return await input.deliver(answer, check);
-      } finally { signal.removeEventListener('abort', stop); held.done(); }
+      } finally { signal.removeEventListener('abort', held.drop); held.done(); }
     } finally { item.done(); }
   }
 

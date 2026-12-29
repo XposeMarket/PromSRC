@@ -653,10 +653,11 @@ export class Executor {
   /** Orderly stop: ends the running job, records what happened, then disconnects. */
   async close(detail = 'Prometheus was stopped on that computer.'): Promise<void> {
     if (this.ended) return;
-    this.control.shutDown();
+    const control = this.control.shutDown();
     const running = [...this.jobs.values()];
     for (const job of running) this.stopJob(job, 'cancelled', detail);
     await Promise.race([Promise.all(running.map((job) => job.done)), new Promise((resolve) => setTimeout(resolve, 15_000))]);
+    await control;
     this.ended = true;
     for (const timer of this.timers) clearInterval(timer);
     this.timers.clear();
