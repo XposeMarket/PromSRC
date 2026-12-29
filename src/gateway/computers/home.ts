@@ -60,7 +60,9 @@ export type ProjectRef = { root: string; label: string; include?: string[]; excl
 type SavedProject = { root: string; label: string; include?: string[]; exclude?: string[] };
 type Join = { id: string; chatId: string; name: string; endpoint: string; expiresAt: number; claimedBy?: string;
   /** The one key this code is for, already approved by the owner's phone that read it from that computer. */
-  deviceKey?: string };
+  deviceKey?: string;
+  /** The name on the owner's approval card, while that card is open. */
+  asking?: string };
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offered?: boolean; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
@@ -278,6 +280,11 @@ export class ComputerHome {
   }
   /** Codes a computer can still join with. */
   openJoins(): string[] { const now = Date.now(); return [...this.joins.values()].filter((join) => join.expiresAt > now && !join.claimedBy).map((join) => join.id); }
+  /** Computers whose approval card is open now. Names only: never the join code or the check code, which the owner compares. */
+  waitingJoins(): Array<{ name: string; expiresAt: number }> {
+    const now = Date.now();
+    return [...this.joins.values()].flatMap((join) => (join.asking && join.expiresAt > now ? [{ name: join.asking, expiresAt: join.expiresAt }] : []));
+  }
   get homeKey(): string { return this.options.keys.publicKey; }
   get name(): string { return this.options.name; }
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
@@ -528,7 +535,9 @@ export class ComputerHome {
     // The card closes when the code expires, so a late yes cannot use it.
     const expired = AbortSignal.timeout(Math.max(1, join.expiresAt - Date.now()));
     // The handshake proved it holds this key, and the owner gave Home this key for it.
-    const approved = join.deviceKey === transcript.deviceKey || await this.ask({
+    const known = join.deviceKey === transcript.deviceKey;
+    if (!known) join.asking = name;
+    const approved = known || await this.ask({
       type: 'join', chatId: join.chatId, title: `Let ${name} run jobs?`,
       summary: `Approve only if ${name} shows the same check code: ${code}`,
       detail: code,
@@ -538,7 +547,7 @@ export class ComputerHome {
         'Jobs run as the person signed in on that computer, with their access. They are not sandboxed.',
         'Prometheus keeps its program on that computer up to date from this one.',
       ],
-    }, AbortSignal.any([gone, expired]));
+    }, AbortSignal.any([gone, expired])).finally(() => { join.asking = undefined; });
     if (!approved || gone.aborted || join.expiresAt <= Date.now() || this.joins.get(join.id) !== join || join.claimedBy !== id) {
       // Declined codes are spent. A dropped connection may try again until the code expires.
       if (!gone.aborted) this.joins.delete(join.id);

@@ -91,8 +91,11 @@ async function waitFor(home: ComputerHome, sessionId: string, id: string, second
 async function overview(home: ComputerHome, sessionId: string): Promise<string> {
   const computers = home.list();
   if (home.handedOver) return `${HANDED_OVER}${computers.flatMap((device) => device.running.map((job) => `\n${device.name} is still running job ${job.id}. Use action "status" to follow it.`)).join('')}`;
-  if (!computers.length) return 'No other computer has joined yet. Use action "add" to get the line to paste there.';
   const chat = callerFor(sessionId).kind === 'chat';
+  const asking = chat ? home.waitingJoins().map((join) => `"${join.name}" asks to join and waits for the owner, for at most ${minutes(join.expiresAt - Date.now())} more. Only the owner can approve it, after comparing the check code on both screens.`) : [];
+  const codes = chat ? home.openJoins().length : 0;
+  if (codes) asking.push(`${plural(codes, 'join code')} not used yet: no computer has connected with ${codes === 1 ? 'it' : 'them'}.`);
+  if (!computers.length) return asking.length ? ['No other computer has joined yet.', ...asking].join('\n') : 'No other computer has joined yet. Use action "add" to get the line to paste there.';
   const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
   const lines = await Promise.all(computers.map(async (device) => {
     const projects = await home.projectsOn(device.id).catch(() => []);
@@ -104,7 +107,7 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   }));
   const rules = home.listRules().map((rule) => describeRule(rule, (id) => home.deviceName(id)));
   const workflows = home.workflows.list().map(({ grant, uses, lastUsedAt }) => `  ${grant.id.slice(0, 8)}: ${grant.kind} "${grant.callerLabel}" on ${grant.deviceName} in ${grant.projectLabel}, ${grant.commands.length ? plural(grant.commands.length, 'command') : 'any command'}, up to ${grant.maxMinutes} min, used ${plural(uses, 'time')}${lastUsedAt ? `, last ${new Date(lastUsedAt).toISOString()}` : ''}`);
-  return [...lines, rules.length ? `Rules: ${rules.join('; ')}.` : 'No placement rules. Work runs on this computer unless you name another one.', ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
+  return [...lines, ...asking, rules.length ? `Rules: ${rules.join('; ')}.` : 'No placement rules. Work runs on this computer unless you name another one.', ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
 }
 
 const turnSignal = (ctx: CapabilityExecutionContext): AbortSignal | undefined => (ctx.deps as any)?.abortSignal?.signal;
