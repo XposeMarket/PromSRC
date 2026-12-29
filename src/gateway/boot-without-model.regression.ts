@@ -12,6 +12,7 @@ async function main(): Promise<void> {
   const lifecycle: typeof import('./lifecycle') = require('./lifecycle');
   const helpers: typeof import('./chat/chat-helpers') = require('./chat/chat-helpers');
   const { hookBus }: typeof import('./hooks') = require('./hooks');
+  const { getSession }: typeof import('./session') = require('./session');
   const sid = 'mobile_test_boot';
   let modelTurns = 0;
   const resumed: string[][] = [];
@@ -25,6 +26,8 @@ async function main(): Promise<void> {
   // Nothing is connected in this empty data folder. A model check that times out at startup looks the same.
   await hookBus.fire({ type: 'gateway:startup', workspacePath: root });
   assert.equal(goals.snapshotMainChatGoal(sid)?.restartCheckpoint?.phase, 'boot_finalized', 'the restart was not finished');
+  const notice = getSession(sid).history.find((message) => message.messageKind === 'restart_status');
+  assert.equal(notice?.content, 'Gateway restart completed successfully.', 'a plain restart claimed that changes were deployed');
   assert.deepEqual(resumed, [[sid]], 'the Goal was not handed back to its runner exactly once');
   assert.equal(lifecycle.readRestartContext(), null);
   assert.equal(modelTurns, 0, 'a missing model was called');

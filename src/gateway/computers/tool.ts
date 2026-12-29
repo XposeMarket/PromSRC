@@ -82,8 +82,8 @@ async function report(home: ComputerHome, job: Job, workspacePath: string): Prom
 }
 
 /** Tells the stall guard of this chat that the wait has an end. */
-async function waitFor(home: ComputerHome, sessionId: string, id: string, seconds: number): Promise<Job> {
-  const wait = openToolWait(sessionId);
+async function waitFor(home: ComputerHome, sessionId: string, id: string, seconds: number, signal?: AbortSignal): Promise<Job> {
+  const wait = openToolWait(sessionId, signal);
   wait.until(seconds * 1000);
   try { return await home.wait(id, seconds * 1000); } finally { wait.close(); }
 }
@@ -106,6 +106,8 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   return [...lines, rules.length ? `Rules: ${rules.join('; ')}.` : 'No placement rules. Work runs on this computer unless you name another one.', ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
 }
 
+const turnSignal = (ctx: CapabilityExecutionContext): AbortSignal | undefined => (ctx.deps as any)?.abortSignal?.signal;
+
 export async function executeComputerOps(ctx: CapabilityExecutionContext): Promise<string> {
   const args = ctx.args || {};
   const action = String(args.action || '').trim().toLowerCase();
@@ -113,7 +115,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'list') return overview(home, ctx.sessionId);
 
   const caller = callerFor(ctx.sessionId);
-  const signal = (ctx.deps as any)?.abortSignal?.signal as AbortSignal | undefined;
+  const signal = turnSignal(ctx);
   const strings = (value: unknown): string[] | undefined => (Array.isArray(value) && value.length ? value.map(String) : undefined);
   const label = (dir: string): string => path.relative(ctx.workspacePath, dir).replace(/\\/g, '/') || path.basename(dir);
   const inWorkspace = (value: unknown): string => (value ? resolveAllowedProjectDirectory(path.resolve(ctx.workspacePath, String(value))) || '' : '');
@@ -142,7 +144,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     const found = action === 'cancel' ? await home.cancel(args.job_id) : known;
     if (!found) throw new ComputerError('not_found', 'No such job.');
     const seconds = Math.min(900, Math.max(0, Number(args.wait_seconds ?? (action === 'cancel' ? 20 : 0)) || 0));
-    return report(home, await waitFor(home, ctx.sessionId, found.id, seconds), ctx.workspacePath);
+    return report(home, await waitFor(home, ctx.sessionId, found.id, seconds, signal), ctx.workspacePath);
   }
   if (action === 'copy') {
     const target = place();
@@ -243,7 +245,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   signal?.addEventListener('abort', stop, { once: true });
   try {
     const seconds = Math.min(900, Math.max(0, Number(args.wait_seconds ?? 120) || 0));
-    const latest = await waitFor(home, ctx.sessionId, job.id, seconds);
+    const latest = await waitFor(home, ctx.sessionId, job.id, seconds, signal);
     const text = await report(home, latest, ctx.workspacePath);
     return ['finished', 'unknown'].includes(latest.state) ? text : `${text}\n\nStill going. Use action "status" with job_id ${job.id} and wait_seconds to follow it.`;
   } finally { signal?.removeEventListener('abort', stop); }
@@ -255,7 +257,7 @@ export const computerCapabilityExecutor: CapabilityExecutor = {
   async execute(ctx): Promise<ToolResult> {
     const { name, args } = ctx;
     // Open for the whole call, so progress reported by Home reaches the stall guard of this chat.
-    const wait = openToolWait(ctx.sessionId);
+    const wait = openToolWait(ctx.sessionId, turnSignal(ctx));
     try {
       if (!computersEnabled()) throw new ComputerError('disabled', 'Using other computers is turned off.');
       return { name, args, result: await executeComputerOps(ctx), error: false };

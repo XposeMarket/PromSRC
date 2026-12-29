@@ -78,7 +78,7 @@ export type HomeOptions = {
   requestApproval: (card: ApprovalCard, signal: AbortSignal) => Promise<boolean>;
   audit?: (event: string, details: Record<string, unknown>) => void;
   /** Something moved for this chat: the owner answered, or file data arrived or left. */
-  progress?: (chatId: string) => void;
+  progress?: (chatId: string, waitMs?: number) => void;
   onOutput?: (job: Job, text: string) => void;
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
@@ -1025,7 +1025,8 @@ export class ComputerHome {
     const minutes = request.maxMinutes ?? 10;
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > most) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${most}.`);
     const light = request.light === true;
-    const waitMs = Math.min(4 * 60 * 60_000, Math.max(0, request.waitMs || 0));
+    // A chat has the owner in it, and is stopped when it stays silent for longer than this.
+    const waitMs = Math.min((caller.kind === 'chat' ? 30 : 240) * 60_000, Math.max(0, request.waitMs || 0));
     const free = (): Connection | null => { try { return this.ready(device, light); } catch (error) { if (waitMs > 0 && error instanceof ComputerError && error.code === 'busy') return null; throw error; } };
     free();
     if (request.project) this.needsProjects(device);
@@ -1080,12 +1081,11 @@ export class ComputerHome {
       job.approvedAt = Date.now();
 
       let connection = free();
+      if (!connection) this.options.progress?.(job.chatId, waitMs);
       for (const until = mono() + waitMs; !connection; connection = free()) {
         permit.check();
         if (mono() >= until) return notRun(`${device.name} stayed busy for the whole wait.`);
         job.state = 'waiting';
-        // Still wanted, still allowed, and it ends after waitMs.
-        this.options.progress?.(job.chatId);
         await new Promise((resolve) => setTimeout(resolve, 1_000));
       }
       // Claims its place in the same step as the check above, so two jobs cannot both think it is free.

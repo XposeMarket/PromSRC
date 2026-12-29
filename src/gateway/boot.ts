@@ -636,7 +636,8 @@ export async function runBootMd(
       if (goalOwnedRestart) {
         const devEdit = target.devEdit;
         const restartSummary = restartCtx.summary || devEdit?.summary || '';
-        finalText = `Gateway restart completed successfully. ${restartSummary}${/changes are live/i.test(restartSummary) ? '' : ' Approved dev changes are live.'}`;
+        const appliedEdit = Boolean(devEdit || restartCtx.affectedFiles?.length) && !/changes are live/i.test(restartSummary);
+        finalText = ['Gateway restart completed successfully.', restartSummary, appliedEdit ? 'Approved dev changes are live.' : ''].filter(Boolean).join(' ');
         if (devEdit) {
           markDevSourceEditContinuationComplete({
             id: devEdit.id,

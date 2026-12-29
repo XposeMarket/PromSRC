@@ -39,7 +39,7 @@ const COMPUTER_OPS_TOOL = {
         task: { type: 'string', enum: [...TASKS], description: 'Kind of work. play is running a game or app on screen, media is recording, rendering or encoding, apple needs a Mac.' },
         bring_back: list('For run with project: files or folders to bring back when it ends, for example dist or shots/end.png. They go to computer-jobs/<job>/files.'),
         light: { type: 'boolean', description: `For run: true for a local server or quick check that may run beside others. Heavy work runs one at a time; at most ${LIMITS.jobs} jobs in all.` },
-        wait_for_turn_minutes: { type: 'number', description: 'For run: wait this long if the computer is busy. Default 0, max 240.' },
+        wait_for_turn_minutes: { type: 'number', description: 'For run: wait this long if the computer is busy. Default 0, max 30 in a chat, 240 for schedules and agents.' },
         paths: list('For bring: files or folders in the project there. For run with folder: only send these.'),
         into_project: { type: 'boolean', description: 'For bring: put the files into the project here. A file changed here since is never replaced; both versions are kept.' },
         on_conflict: { type: 'string', enum: ['stop', 'home', 'computer'], description: 'When a file changed on both computers. stop (default) copies nothing and names them. computer is only for "copy".' },

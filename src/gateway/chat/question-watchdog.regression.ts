@@ -40,7 +40,7 @@ function watch(steps: Array<{ at: number; card?: boolean; moved?: boolean; waits
       const time = start + at * minute;
       const step = steps.find((item) => item.at === at);
       if (step?.card !== undefined) card = step.card;
-      if (step?.moved) policy.noteToolProgress('session', time);
+      if (step?.moved) policy.noteToolProgress('session', 0, time);
       if (step?.waits !== undefined) tool.until(step.waits * minute, time);
       if (step?.closed) tool.close();
       reconcile(time);
@@ -59,8 +59,16 @@ function watch(steps: Array<{ at: number; card?: boolean; moved?: boolean; waits
   assert.deepEqual(watch([{ at: 0, waits: 15 }, { at: 40 }]), [[17, 'semantic_progress_stall']], 'a wait that outlives its end must be stopped');
   assert.deepEqual(watch([{ at: 0, waits: 600 }, { at: 60 }]), [[32, 'semantic_progress_stall']], 'a wait has a longest length');
   assert.deepEqual(watch([{ at: 0, waits: 15 }, { at: 1, closed: true }, { at: 30 }]), [[10.5, 'semantic_progress_stall']], 'a finished tool protected its chat');
-  policy.noteToolProgress('session', now);
+  policy.noteToolProgress('session', 0, now);
   assert.deepEqual(policy.toolWaitState('session', now), { progressAt: 0, waiting: false }, 'progress without a running tool counts for nothing');
+  const turn = new AbortController();
+  policy.openToolWait('session', turn.signal).until(15 * 60_000, now);
+  policy.noteToolProgress('session', 4 * 60 * 60_000, now);
+  assert.deepEqual([31, 33].map((minutes) => policy.toolWaitState('session', now + minutes * 60_000).waiting), [true, false], 'a long wait for a busy computer has the same longest length');
+  turn.abort();
+  assert.deepEqual(policy.toolWaitState('session', now), { progressAt: 0, waiting: false }, 'a stopped turn still protected its chat');
+  policy.openToolWait('session', turn.signal).until(15 * 60_000, now);
+  assert.equal(policy.toolWaitState('session', now).waiting, false, 'a wait opened after the stop counted');
 }
 {
   let draining = false;
@@ -99,6 +107,9 @@ assert.deepEqual(scenario({ waits: [{ name: 'request_browser_login', startedAt: 
 assert.deepEqual(scenario({ waits: [], approval: 'waiting' }), [], 'a turn waiting on an approval card is not aborted');
 assert.deepEqual(scenario({ waits: [], approval: 'orphaned' }), ['max_age_exceeded'], 'an approval nothing waits on does not keep the turn alive');
 assert.deepEqual(scenario({ abortRequestedAt: now - 1 }), [], 'explicit abort branch is not suppressed');
+// What a stopped turn leaves for the next one to read must name the same cause as the visible message.
+const saved = fs.readFileSync(path.resolve('src/gateway/routes/chat/pipeline/interactive-turn.ts'), 'utf8');
+assert.match(saved, /userCancelled \? '\[Interrupted by user\]' : `\[Stopped by the gateway, not by the user\] \$\{abortCause\}`/);
 const provenance = loadFunction('src/gateway/routes/chat/pipeline/restart-continuity.ts', 'describeRestartProvenance', { Date });
 for (const reason of ['semantic_progress_stall', 'max_age_exceeded']) {
   const text = provenance({ checkpoint: { toolName: 'ask_prometheus_questions' }, interruptReason: reason, interruptedAt: Date.now() - 1000 });
