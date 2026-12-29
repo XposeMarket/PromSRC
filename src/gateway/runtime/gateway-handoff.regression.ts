@@ -704,6 +704,39 @@ async function main(): Promise<void> {
     }
   }
 
+  // ── Two restarts in a row: the gateway in the middle passes a waiting Goal on and never resumes it itself ─
+  {
+    const bridge = await import('./gateway-handoff-bridge');
+    const firstPid = 7373;
+    bridge.setHandoffPidAliveCheckForTest((pid) => pid === firstPid);
+    const first = new GatewayHandoffHost({
+      stateDir, hostPid: firstPid, reason: 'first', socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, firstPid),
+      listRunningRuntimes: () => [], onControl: () => ({ ok: true }), log: () => undefined,
+    });
+    await first.start();
+    await bridge.adoptGatewayHandoffHostsAtBoot();
+    first.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId: 'goal-chain', fromPid: firstPid });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const middle = await bridge.beginGatewayHandoffHost({ reason: 'second' });
+    const passedOn: string[] = [];
+    const next = new GatewayHandoffClient({
+      manifest: { version: 1, hostPid: process.pid, processStartedAt: 1, socketPath: middle.socketPath, startedAt: 1, reason: 'x', runtimeIds: [] },
+      adapter: { ...unusedAdapter(), broadcast: (data: any) => { if (data.event === 'handed_over') passedOn.push(data.sessionId); } },
+    });
+    assert.ok(await next.connect());
+    await waitFor(() => passedOn.length > 0, 2_000, 'the next gateway hears about the Goal');
+    assert.deepEqual(passedOn, ['goal-chain']);
+    const here: string[][] = [];
+    bridge.setGoalHandoverHandler((ids) => here.push(ids));
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    assert.deepEqual(here, [], 'startup that ends late in the middle one does not resume it too');
+    next.close();
+    middle.stop();
+    first.stop();
+    bridge.setGoalHandoverHandler(null);
+    bridge.setHandoffPidAliveCheckForTest(null);
+  }
+
   finished = true;
   console.log('gateway handoff regression: ok');
   try { await (await import('../gateway-progress-lease')).flushRuntimeProgressLease(); } catch {}

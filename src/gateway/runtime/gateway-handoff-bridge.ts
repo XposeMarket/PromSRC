@@ -116,6 +116,8 @@ export function setGoalHandoverHandler(handler: ((sessionIds: string[]) => void)
 }
 
 function takeOverGoals(sessionIds: string[]): void {
+  // Passed on to the next gateway when this one began to drain. Only that one resumes them.
+  if (isGatewayDraining()) return;
   for (const id of sessionIds) if (id) waitingGoalSessions.add(id);
   if (!goalHandoverHandler || !waitingGoalSessions.size) return;
   const ids = Array.from(waitingGoalSessions);
@@ -704,7 +706,10 @@ export function activateGatewayHandoffHost(host: GatewayHandoffHost): void {
   const { snapshotMainChatGoal } = require('../main-chat-goals') as typeof import('../main-chat-goals');
   for (const sessionId of new Set([...waitingGoalSessions, ...Array.from(hostGoalSessions.values()).flatMap((known) => [...known])])) {
     host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId, goal: snapshotMainChatGoal(sessionId) });
+    evictSessionFromCache(sessionId);
   }
+  waitingGoalSessions.clear();
+  hostGoalSessions.clear();
 }
 
 /** Undo a prepared host that was never activated: close its socket, remove its manifest. Touches no globals. */
