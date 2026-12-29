@@ -885,21 +885,24 @@ export class TerminalWorkspaceTracker {
    * barrier) that no non-excluded file under the scope changed since begin.
    */
   finalize(options: { unchanged?: boolean } = {}): TerminalWorkspaceChangeResult {
-    if (this.finalized) {
+    // The watcher already confirmed the same capture. Comparing it with
+    // itself cannot produce changes or undo references.
+    if (this.finalized || options.unchanged) {
+      const truncated = !this.finalized && this.baseline.truncated;
+      this.finalized = true;
       return {
         ...(this.runId ? { runId: this.runId } : {}),
         workspacePath: this.workspacePath,
         workspaceChanges: [],
         workspaceSnapshots: [],
         workspaceChangeSource: 'terminal',
+        ...(truncated ? { truncated: true } : {}),
       };
     }
     this.finalized = true;
     const headContents = new Map<string, Buffer>();
     let after: FileMapCapture;
-    if (options.unchanged) {
-      after = this.baseline;
-    } else if (this.gitRoot) {
+    if (this.gitRoot) {
       const { paths: afterStatus, head: headNow } = gitWorkspaceState(this.gitRoot);
       const candidates = new Set<string>([
         ...this.baselineStatus,
@@ -917,7 +920,7 @@ export class TerminalWorkspaceTracker {
         : [];
       after = captureDirectoryFiles(this.workspacePath, '', [...this.commandPathHints, ...managedKnown], this.managedRoots);
     }
-    if (!options.unchanged) this.afterCapture = after;
+    this.afterCapture = after;
     // Pair and order everything, but never spawn Git to preview discarded rows.
     const changes = new Map<string, PendingChange>();
     const add = (before: FileFingerprint | undefined, after: FileFingerprint | undefined, status: TerminalWorkspaceChangeStatus, oldPath?: string) => {
@@ -993,9 +996,9 @@ export class TerminalWorkspaceTracker {
       add(file, undefined, 'deleted');
     }
 
-    // Never skip the after-walk. Keep only a candidate for a complete,
+    // After a fresh walk, keep only a candidate for a complete,
     // unchanged directory without separately snapshotted managed files.
-    if (!options.unchanged && this.baselineSnapshot && !changes.size && !this.baseline.truncated &&
+    if (this.baselineSnapshot && !changes.size && !this.baseline.truncated &&
         !after.truncated && this.baseline.files.size === after.files.size &&
         Array.from(this.baseline.files.values()).every(file => file.baselineSnapshot === this.baselineSnapshot &&
           after.files.get(compareKey(file.absolutePath))?.relativePath === file.relativePath)) {

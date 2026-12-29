@@ -219,9 +219,18 @@ function runInvalidatedSnapshotCase(): void {
     // An unchanged finalize caches the original baseline instead of an after-walk.
     const unchanged = createTerminalWorkspaceTracker(input, { gitRoot: null, previous: first.baselineCapture })!;
     assert.equal(id(unchanged), snapshot.id);
-    unchanged.finalize({ unchanged: true });
+    const empty = {
+      workspacePath: unchanged.workspacePath, workspaceChanges: [], workspaceSnapshots: [], workspaceChangeSource: 'terminal',
+    };
+    assert.deepEqual(unchanged.finalize({ unchanged: true }), empty);
+    assert.equal(unchanged.finalCapture, null);
+    const capped = createTerminalWorkspaceTracker({ ...input, runId: 'capped' }, { gitRoot: null })!;
+    capped.baselineCapture.truncated = true;
+    assert.deepEqual(capped.finalize({ unchanged: true }), { ...empty, runId: 'capped', truncated: true });
+    assert.deepEqual(capped.finalize(), { ...empty, runId: 'capped' });
     write(root, 'sibling.txt', 'changed');
     fs.unlinkSync(path.join(root, 'project/job.js'));
+    assert.deepEqual(unchanged.finalize(), empty);
     const changes = second.finalize();
     assert.equal(changed(changes, 'sibling.txt')?.status, 'modified');
     assert.equal(changed(changes, 'project/job.js')?.status, 'deleted');
