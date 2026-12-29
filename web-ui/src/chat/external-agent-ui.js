@@ -102,8 +102,13 @@ export function resetAgentComputer() {
   st.loadedAt = 0;
   st.agents = [];
   st.folders.clear();
-  setAgentChoice(st.choice.id, '');
-  return loadExternalAgents(true);
+  // Keep the agent only once the new computer confirms it has it.
+  const { computer, choice: { id } } = st;
+  setAgentChoice('prometheus');
+  return loadExternalAgents(true).then((agents) => {
+    if (computer === st.computer && st.choice.id === 'prometheus' && selectableAgents().some((agent) => agent.id === id)) setAgentChoice(id);
+    return agents;
+  });
 }
 
 /** Agents you can START a new chat with. Contacts (OpenAI Dots) have one ongoing chat each, opened from the sidebar. */

@@ -269,10 +269,11 @@ router.get('/api/external-agents/:id/folders', async (req, res) => {
       const found = await Promise.all(items.map((item) => isFolderOrFile(folderOf(item), true)));
       return items.filter((_item, index) => found[index]);
     };
-    const pickable = (await present(
-      harnessGroups.filter((group) => group.path && isPickableAgentFolder(group.path, { workspacePath, exists })).slice(0, 400),
-      (group) => group.path as string,
-    )).slice(0, 200);
+    const named = harnessGroups.filter((group) => group.path && isPickableAgentFolder(group.path, { workspacePath, exists }));
+    const pickable: typeof named = [];
+    for (let at = 0; at < named.length && pickable.length < 200; at += 100) {
+      pickable.push(...await present(named.slice(at, at + 100), (group) => group.path as string));
+    }
     const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string; fromAgent: boolean }> =
       pickable
         .map((group) => ({ path: group.path as string, label: group.label, chatCount: group.chatCount, updatedAt: group.updatedAt, fromAgent: true }));

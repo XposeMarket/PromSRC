@@ -138,9 +138,10 @@ async function main(): Promise<void> {
   assert.equal(ui.agentComputerChanged(), false);
   assert.deepEqual(ui.selectableAgents(), [], 'the old computer\'s agents are gone before the new ones arrive');
   delete (globalThis as any).window;
-  assert.deepEqual(ui.getAgentChoice(), { id: 'codex', cwd: '' }, 'the old folder is dropped at once');
+  assert.deepEqual(ui.getAgentChoice(), { id: 'prometheus', cwd: '' }, 'the old agent and folder are dropped at once');
   waiting[1]({ agents: [{ id: 'codex', name: 'New', selectable: true }] });
   await newAgents;
+  assert.deepEqual(ui.getAgentChoice(), { id: 'codex', cwd: '' }, 'an agent the new computer also has stays selected');
   waiting[0]({ agents: [{ id: 'hermes', name: 'Old', selectable: true }] });
   await oldAgents;
   assert.deepEqual(ui.selectableAgents().map((agent: any) => agent.name), ['New'], 'a late answer cannot restore the old computer');
