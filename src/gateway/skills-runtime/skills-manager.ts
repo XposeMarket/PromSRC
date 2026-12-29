@@ -19,6 +19,7 @@ import {
   getSkillOverlayPath,
   readOptionalSkillManifest,
   getSkillProvenancePath,
+  listExportResources,
   loadSkillPackage,
   normalizeSkillRelativePathForWrite,
   readSkillResourceText,
@@ -1430,7 +1431,8 @@ export class SkillsManager {
     return updated;
   }
 
-  async exportBundle(id: string, outputPath?: string): Promise<{ path: string; bytes: number }> {
+  /** A relative outputPath resolves from baseDir; callers pass the workspace. */
+  async exportBundle(id: string, outputPath?: string, baseDir = ''): Promise<{ path: string; bytes: number }> {
     const skill = this.get(id);
     if (!skill) throw new Error(`Skill "${id}" not found`);
     // Never export a bundle whose triggerPolicy is present-but-invalid (fail-closed).
@@ -1463,11 +1465,14 @@ export class SkillsManager {
     const overlay = skill.overlayPath && readOptionalSkillManifest(skill.overlayPath);
     if (overlay) {
       const native = readOptionalSkillManifest(path.join(root, 'skill.json'));
-      zip.file(`${skill.id}/skill.json`, JSON.stringify({ ...native, ...overlay }, null, 2) + '\n');
+      const merged: Record<string, unknown> = { ...native, ...overlay };
+      // An overlay written before files were added lists only the older ones.
+      if (Array.isArray(merged.resources)) merged.resources = listExportResources(root, native, overlay);
+      zip.file(`${skill.id}/skill.json`, JSON.stringify(merged, null, 2) + '\n');
     }
     const buffer: Buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     const out = outputPath
-      ? path.resolve(outputPath)
+      ? path.resolve(baseDir, outputPath)
       : path.join(this.skillsDir, 'exports', `${skill.id}.skill.zip`);
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, buffer);

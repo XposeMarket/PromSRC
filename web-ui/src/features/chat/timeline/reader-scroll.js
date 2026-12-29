@@ -47,6 +47,9 @@ function createReaderScroll(scroller) {
     follows() {
       const current = gap();
       if (current <= AT_BOTTOM_PX) following = true;
+      // A paint can run before the scroll event, even after a busy frame has
+      // outlasted the gesture timer. Do not overwrite an upward move first.
+      else if (Number(scroller.scrollTop || 0) < lastTop) following = false;
       // The page grew outside a stream paint, e.g. the reader opened a drawer.
       else if (current > settledGap + 24) following = false;
       return following;

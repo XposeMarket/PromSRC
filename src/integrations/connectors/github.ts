@@ -50,24 +50,6 @@ export class GitHubConnector extends OAuthConnector {
     return tokens;
   }
 
-  // GitHub returns tokens in application/x-www-form-urlencoded unless Accept: application/json.
-  // Must be public to match the base class signature.
-  public async handleCallback(code: string, state: string): Promise<any> {
-    const origFetch = global.fetch;
-    const patchedFetch = async (url: string | URL, init?: RequestInit) => {
-      if (String(url).includes('github.com/login/oauth/access_token')) {
-        init = { ...init, headers: { ...(init?.headers as any), Accept: 'application/json' } };
-      }
-      return origFetch(url as any, init);
-    };
-    (global as any).fetch = patchedFetch;
-    try {
-      return await super.handleCallback(code, state);
-    } finally {
-      global.fetch = origFetch;
-    }
-  }
-
   /** Revoke the GitHub OAuth App grant before clearing the local vault token.
    * A missing/invalid provider app is surfaced to the canonical adapter, while
    * the orchestrator still clears the local session on disconnect. */

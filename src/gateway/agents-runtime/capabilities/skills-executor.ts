@@ -420,7 +420,7 @@ export function formatCompactSkillList(skills: any[], args: any): string {
       ? 'No strong matches. Returning weak candidates; try a shorter query or call skill_read on the most plausible candidate.'
       : `${installedCount - availableSkills.length ? `${installedCount - availableSkills.length} unavailable, quarantined, disabled, or deprecated skill(s) omitted. ` : ''}Compact skill discovery. Natural task queries are matched across structured prompt signals, id/name/description/triggers/categories/requiredTools. Call skill_read(id) for one relevant skill.`,
     skills: rows,
-  }, null, 2);
+  });
 }
 
 export const skillsCapabilityExecutor: CapabilityExecutor = {
@@ -784,7 +784,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         const skillId = String(args.id || args.skill_id || '').trim();
         if (!skillId) return { name, args, result: 'skill_export_bundle: id is required', error: true };
         try {
-          const exported = await deps.skillsManager.exportBundle(skillId, args.outputPath ? String(args.outputPath) : undefined);
+          const exported = await deps.skillsManager.exportBundle(skillId, args.outputPath ? String(args.outputPath) : undefined, ctx.workspacePath);
           return {
             name, args,
             result: `Exported skill "${skillId}" to ${exported.path} (${exported.bytes} bytes).`,

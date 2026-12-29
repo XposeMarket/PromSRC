@@ -24,6 +24,7 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { executeTool } from '../execute-tool-again';
+import { DEV_SOURCE_PATCHSET_OPS, WORKSPACE_PATCHSET_OPS, unusablePatchsetOps } from '../patchset-ops';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
 import { devServerProcesses } from '../tool-call-support';
 import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
@@ -139,6 +140,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const patchResults: Array<{ filename: string; op: string; ok: boolean; result?: string; error?: string }> = [];
         const patchSnapshots: Array<ReturnType<typeof snapshotPreMutation>> = [];
         const patchEvidenceFiles: CodeEvidenceFile[] = [];
+        // An edit that can never run is refused before the first one is applied.
+        const unusable = unusablePatchsetOps(patchEdits, WORKSPACE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `No files changed: ${unusable}`, error: true };
         for (const edit of patchEdits) {
           const pFilename = edit?.filename ?? edit?.path ?? edit?.file ?? args.filename ?? args.path ?? args.file;
           const pOp = normalizeWorkspacePatchOp(edit?.op ?? edit?.action ?? edit?.type ?? inferWorkspacePatchOp(edit));
@@ -148,11 +152,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             continue;
           }
           try {
-            const supportedPatchOps = new Set(['find_replace', 'replace_lines', 'insert_after', 'delete_lines', 'write_file', 'create_file', 'rename_file']);
-            if (!supportedPatchOps.has(pOp)) {
-              patchResults.push({ filename: String(pFilename), op: pOp, ok: false, error: `Unsupported patchset op: ${pOp}` });
-              continue;
-            }
             const resolvedPOp = pOp;
             const r = await executeTool(resolvedPOp, { filename: pFilename, old_path: pFilename, ...edit }, workspacePath, deps, sessionId);
             const snapshots = [
@@ -561,6 +560,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const normalizedPatchsetArgs = normalizeDevSourcePatchsetArgs(args);
         const edits = Array.isArray(normalizedPatchsetArgs.edits) ? normalizedPatchsetArgs.edits : [];
         if (!edits.length) return { name, args, result: 'ERROR: edits[] is required.', error: true };
+        const unusable = unusablePatchsetOps(edits, DEV_SOURCE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `ERROR: No files changed: ${unusable}`, error: true };
         const projectRoot = resolveProjectRootForSourceAccess();
         const results: string[] = [];
         const touched = new Set<string>();
@@ -1490,6 +1491,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               health = { healthy: false, url: healthUrl, latency_ms: Date.now() - started, error: String(error?.cause?.message || error?.message || error) };
             }
           }
+          // With only a port, "/" is a guess: a WebSocket server answers 426 and an API 404.
+          // Any reply shows the service is listening; only a given health_url can judge its health.
+          const answeredGuess = !String(args.health_url || '').trim() && Number(health?.status) > 0 && Number(health.status) < 500;
           let portOwner: any = null;
           if (process.platform === 'win32' && Number(args.port) > 0) {
             try {
@@ -1520,7 +1524,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
-            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
+            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : answeredGuess ? 'running_and_listening' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
           }, null, 2), error: false };
         }
         return { name, args, result: JSON.stringify({ runs: filterRunsForAgent(supervisor.list(Number(args.limit || 20)), sessionId) }, null, 2), error: false };

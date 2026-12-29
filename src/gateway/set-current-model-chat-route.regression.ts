@@ -33,6 +33,14 @@ try {
   const otherProvider = routes.switchCurrentChatModel('prefs', {providerId:'ollama',model:'local'});
   assert.equal(otherProvider.accountId,undefined);
   assert.equal(otherProvider.reasoningEffort,undefined);
+
+  // An effort asked for with the model applies to this chat only, and a wrong one changes nothing.
+  const asked = routes.switchCurrentChatModel('prefs', {providerId:'openai_codex',model:'gpt-6.3-astra',reasoningEffort:'low'});
+  assert.equal(asked.reasoningEffort,'low');
+  assert.equal(session.getChatModelRoute('prefs')?.reasoningEffort,'low');
+  assert.throws(() => routes.switchCurrentChatModel('prefs', {providerId:'openai_codex',model:'gpt-6.3-astra',reasoningEffort:'enormous'}), /"enormous" is not supported/);
+  assert.equal(session.getChatModelRoute('prefs')?.reasoningEffort,'low');
+  assert.equal(session.getChatModelRoute('second'), undefined);
   console.log('Same-provider preferences preserved; account and effort do not cross providers');
 } finally {
   factory.setProviderOverrideForTesting(null);

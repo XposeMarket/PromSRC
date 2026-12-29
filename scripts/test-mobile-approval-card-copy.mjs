@@ -72,6 +72,12 @@ const command = mobileApprovalCardCopy({ status: 'pending', toolName: 'run_comma
 assert.equal(command.riskText, '4/10 · commit');
 assert.equal(command.eyebrow, 'Needs your OK · risk 4/10');
 
+// Another computer: a yes for the whole chat is never called "one time"; joining still is.
+const computer = (type) => mobileApprovalCardCopy({ status: 'pending', approvalKind: 'remote_computer', oneShot: true, riskScore: 7, remoteComputer: { type, title: 'Let this chat use Mac?' } });
+assert.equal(computer('chat').eyebrow, 'Needs your OK · for this chat · risk 7/10');
+assert.equal(computer('chat').approveLabel, 'Approve');
+assert.equal(computer('join').eyebrow, 'Needs your OK · one time · risk 7/10');
+
 // dev_apply_live, risk 9: never slides, keeps its own labels.
 const live = mobileApprovalCardCopy({ status: 'pending', approvalKind: 'dev_apply_live', riskScore: 9 });
 assert.equal(live.confirmMode, 'tap');

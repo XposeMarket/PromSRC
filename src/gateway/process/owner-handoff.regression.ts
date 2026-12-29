@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(root, 'owner-exit'), '1');
     assert.equal(await childExit, 0, childErr);
     const retired = await replacement.wait(c, { timeoutMs: 20_000 });
-    assert.equal(retired?.reason, 'spawn_error', 'abandoned command retired after its gateway exits');
+    assert.equal(retired?.reason, 'gateway_exit', 'abandoned command retired after its gateway exits');
     assert.equal(replacement.get(c)?.state, 'exited');
     assert.equal(replacement.isCarried(c), false);
     await new Promise(r => setTimeout(r, 150));

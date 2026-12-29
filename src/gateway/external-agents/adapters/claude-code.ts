@@ -197,6 +197,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     let runtime: any;
     let text = '';
     let resultText = '';
+    let emptyResultTimer: ReturnType<typeof setTimeout> | undefined;
     let model: string | undefined;
     let failed = false;
     let completed = false;
@@ -272,6 +273,10 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         if (input.signal.aborted) break;
         if (message.session_id && message.session_id !== sessionId) throw new Error('Claude Code returned a different session identity.');
         if (message.type === 'system' && message.subtype === 'init') { model = message.model; input.emit({ type: 'state', phase: 'running' }); }
+        if (emptyResultTimer && (message.type === 'assistant' || message.type === 'stream_event')) {
+          clearTimeout(emptyResultTimer);
+          emptyResultTimer = undefined;
+        }
         if (message.type === 'stream_event') {
           const event = message.event;
           if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') { text += event.delta.text; input.emit({ type: 'text_delta', text: event.delta.text }); }
@@ -296,8 +301,17 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
           input.emit({ type: 'item_completed', itemId: block.tool_use_id, kind: 'other', ok: !block.is_error, summary: block.is_error ? 'Tool failed' : 'Done', output: toolResultText(block.content) });
         }
         if (message.type === 'result') {
-          completed = true; failed = message.is_error || message.subtype !== 'success';
-          if (typeof message.result === 'string') resultText = message.result;
+          failed = message.is_error || message.subtype !== 'success';
+          if (typeof message.result === 'string' && message.result.trim()) resultText = message.result;
+          // A resumed CLI can finish a queued notification before answering the prompt.
+          // Keep reading the same query, never resubmit, and bound a genuinely silent stream.
+          if (!failed && !resultText.trim() && !text.trim()) {
+            errorText = 'Claude Code returned no reply. Check the session before retrying.';
+            if (!input.upstreamSessionId) break;
+            emptyResultTimer ??= setTimeout(close, 30000);
+            continue;
+          }
+          completed = true;
           upstreamMissing = failed && !!input.upstreamSessionId && /session.*(?:not found|does not exist)|no conversation/i.test((message.errors || []).map(String).join(' '));
           errorText = failed ? 'Claude Code could not complete this turn. Check its session and account status.' : '';
           break;
@@ -307,6 +321,6 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     } catch (error: any) {
       const missing = !!input.upstreamSessionId && /session.*(?:not found|does not exist)|no conversation/i.test(String(error?.message));
       return { upstreamSessionId: sessionId, status: input.signal.aborted ? 'interrupted' : 'failed', finalText: resultText || text, error: missing ? 'Claude Code could not find the original session.' : 'Claude Code could not complete the turn. Check its installation and account status.', ...(missing ? { upstreamMissing: true } : {}) };
-    } finally { input.signal.removeEventListener('abort', stop); close(); this.active.delete(input.sessionId); }
+    } finally { clearTimeout(emptyResultTimer); input.signal.removeEventListener('abort', stop); close(); this.active.delete(input.sessionId); }
   }
 }

@@ -22,15 +22,20 @@ export function flushStreamingRenderFor(sessionId, renderFn) {
   else if (typeof renderFn === 'function') { try { renderFn(); } catch {} }
 }
 
+// Only the reply being written moves. Finished replies can repeat a trace group's
+// id, and their two labels then swapped back and forth on every streamed word.
 export function markLiveStreamMotionAfterRender(sessionId) {
   const key = String(sessionId || window.activeChatSessionId || 'chat');
+  const live = Array.from(document.querySelectorAll('[data-live-stream-body]')).filter((node) => node.dataset.liveStreamBody === key);
+  if (!live.length) return;
+  const inLive = (selector) => live.flatMap((body) => Array.from(body.querySelectorAll(selector)));
   const seenBySession = window.__pmLiveStreamEntryIdsBySession || (window.__pmLiveStreamEntryIdsBySession = {});
   const seen = seenBySession[key] || (seenBySession[key] = new Set());
   const summaryKeysBySession = window.__pmLiveTraceSummaryKeysBySession || (window.__pmLiveTraceSummaryKeysBySession = {});
   const summaryKeys = summaryKeysBySession[key] || (summaryKeysBySession[key] = {});
   const summaryLabelsBySession = window.__pmLiveTraceSummaryLabelsBySession || (window.__pmLiveTraceSummaryLabelsBySession = {});
   const summaryLabels = summaryLabelsBySession[key] || (summaryLabelsBySession[key] = {});
-  document.querySelectorAll('[data-live-entry-id]').forEach((node) => {
+  inLive('[data-live-entry-id]').forEach((node) => {
     const id = String(node.getAttribute('data-live-entry-id') || '').trim();
     if (!id) return;
     if (!seen.has(id)) {
@@ -38,7 +43,7 @@ export function markLiveStreamMotionAfterRender(sessionId) {
       node.classList.add('live-stream-enter');
     }
   });
-  document.querySelectorAll('.live-turn-tool-summary strong[data-live-trace-summary-key]').forEach((node) => {
+  inLive('.live-turn-tool-summary strong[data-live-trace-summary-key]').forEach((node) => {
     const groupKey = node.closest('details.live-turn-tool-group')?.getAttribute('data-live-trace-group') || '';
     const labelKey = String(node.getAttribute('data-live-trace-summary-key') || '').trim();
     if (!groupKey || !labelKey) return;

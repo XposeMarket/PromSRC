@@ -608,6 +608,13 @@ export function listProjects(): Project[] {
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+// Validate a reference without upgrading context or opening a project workspace.
+export function projectExists(id: string): boolean {
+  // A confined-path failure must not break unrelated scheduler broadcasts.
+  try { return isSafeStorageId(id) && !!loadProjectFromDisk(id); }
+  catch { return false; }
+}
+
 export function getProject(id: string): Project | null {
   const project = loadProjectFromDisk(id);
   return project ? ensureProjectContextV2(project) : null;

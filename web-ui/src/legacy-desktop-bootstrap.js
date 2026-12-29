@@ -4307,7 +4307,7 @@ async function reconcileStaleWorkingSessions() {
   if (!candidates.length || document.hidden) { _staleWorkingMisses.clear(); return; }
   let active;
   try {
-    const res = await fetch('/api/mobile/chat/runs', { cache: 'no-store' });
+    const res = await fetch('/api/mobile/chat/runs?view=ids', { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
     if (!Array.isArray(data?.activeSessionIds)) return;
@@ -4491,28 +4491,6 @@ function toggleTheme() {
 //   deleteSchedule, toggleSchedulePause, runScheduleNow
 
 // Boot sequence — deferred to wait for ES modules to load
-window.setupChatMessageScrollbarFade = window.setupChatMessageScrollbarFade || function setupChatMessageScrollbarFadeFallback() {
-  const messages = document.getElementById('chat-messages');
-  if (!messages || messages.dataset.scrollbarFadeBound === '1') return;
-  messages.dataset.scrollbarFadeBound = '1';
-  let fadeTimer = null;
-  const hideSoon = (delay = 560) => {
-    if (fadeTimer) clearTimeout(fadeTimer);
-    fadeTimer = setTimeout(() => {
-      messages.classList.remove('chat-scroller-active');
-      fadeTimer = null;
-    }, delay);
-  };
-  const reveal = () => {
-    messages.classList.add('chat-scroller-active');
-    hideSoon();
-  };
-  messages.addEventListener('scroll', reveal, { passive: true });
-  messages.addEventListener('wheel', reveal, { passive: true });
-  messages.addEventListener('touchmove', reveal, { passive: true });
-  messages.addEventListener('pointerdown', reveal);
-};
-
 window.addEventListener('DOMContentLoaded', () => {
   if (document.body.classList.contains('pm-mobile-active') && !window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled) return;
   Promise.resolve(window.__PROM_DESKTOP_MODULES_READY || true).catch((err) => {
@@ -4552,7 +4530,6 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker) window.useAgentMode = true;
     if (typeof canvasInitDrop === 'function') canvasInitDrop();
     if (typeof chatFileUploadInit === 'function') chatFileUploadInit();
-    if (typeof setupChatMessageScrollbarFade === 'function') setupChatMessageScrollbarFade();
     }, 200);
   });
 });

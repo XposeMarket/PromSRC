@@ -132,7 +132,9 @@ async function apiRequest(path, opts = {}) {
       });
       if (!r.ok) {
         const body = await r.text().catch(() => '');
-        throw new Error(`API ${r.status}: ${getApiErrorMessage(body)}`);
+        const failure = new Error(`API ${r.status}: ${getApiErrorMessage(body)}`);
+        try { failure.code = JSON.parse(body)?.code; } catch { /* not JSON */ }
+        throw failure;
       }
       return r.json();
     } catch (err) {

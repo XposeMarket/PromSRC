@@ -6,6 +6,16 @@ and how to reproduce it locally. Paths and scripts named here are checked by
 
 Completed native chat turns write one JSON row under the configured trace directory in `summaries/turns.jsonl`. Search for a trace or session ID across the active file and its four rotations. Each file holds up to 2 MiB. The row includes the terminal outcome, elapsed time, model and tool call counts and summed durations, tool errors, context admission wait, explicit wait-tool time and chat-loop recovery retries. Parallel durations can overlap. Wait-tool time is part of tool time. Detailed spans retain their separate daily limit.
 
+## Local build timing
+
+Run `npm run build` for the standard build. Set `PROM_BUILD_TIMINGS=1` to print compiler diagnostics.
+For an experimental local build, run `npm run build -- --ts7 "<absolute TypeScript package directory>"`
+with a trusted, separately installed TypeScript 7.1.2 package (the directory containing its package.json).
+The same flag works with `npm run build:backend`. This keeps type checking, declarations, maps,
+asset copying and module packing. It uses bundler resolution with CommonJS output because TS7
+removed node10 resolution. Compiler output can differ. Use the standard build for release and CI.
+Changing compilers can cause a full rebuild.
+
 ## What CI enforces
 
 Every pull request and every push to `main` runs
@@ -94,14 +104,24 @@ npm run test:ci -- --related src/gateway/session.ts,web-ui/index.html
 ```
 
 `--plan-related` reads the same paths as `--related` and exits before running any
-setup or test. Its `regressions` and `setups` follow execution order. `unmatchedFiles`
+setup or test. It lists selected regressions and setups before scheduling. `unmatchedFiles`
 lists normalized paths in sorted order, including files the heuristic deliberately
 ignores. An empty selection means the selector found no matching regression.
 
 `scripts/pr-finish.ps1` runs `check:file-budgets` and `--related` on the PR's changed
 files before the push (gates `file-budgets` and `ci-related`), so a budget breach or a
 sibling test that the change breaks fails locally instead of as a red required `verify`
-check. It is a superset heuristic, not a dependency graph: CI still decides over the whole list.
+check. The local selector uses filenames and source references. An entry's
+optional `related` array adds exact repository paths for indirect dependencies.
+Use `fixtures` only for exact paths mentioned as sample data. It suppresses text matches
+for that entry only. Direct test changes and explicit dependencies take priority.
+Neither field removes a check from hosted CI.
+
+The standalone related runner uses at most three workers by default, depending on
+memory and CPU count. Use `--jobs 1` for a serial reproduction. The Windows gate warns
+about changed test scripts without direct registration. An exact spec command
+already confirmed by a passing group runs once. Missing evidence falls back to
+direct execution. A failed group still blocks the push.
 
 Each shard publishes its per-regression timings as a "Regression timings"
 annotation (plus a table in the job summary). When the shards drift out of

@@ -111,7 +111,7 @@
  * Root aliases support generated visuals/root probes; body aliases re-resolve
  * page-local gold chrome overrides on Settings and other non-chat routes.
  */
-:root:has(body.pm-mobile-active),
+:root:has(> body.pm-mobile-active),
 body.pm-mobile-active {
   --t-bg: var(--pm-bg);
   --t-sidebar: var(--sidebar-bg, var(--pm-bg));

@@ -239,7 +239,7 @@ class PolicyEngine {
     return {
       tier,
       riskScore: tier === 'commit' ? 10 : tier === 'propose' ? 5 : 0,
-      reason: capabilities.known ? capabilityTierReason(tier) : UNKNOWN_TOOL_REASON,
+      reason: capabilities.reason || (capabilities.known ? capabilityTierReason(tier) : UNKNOWN_TOOL_REASON),
       affectedSystems: [],
       matchedRule: null,
       capabilities,

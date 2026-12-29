@@ -403,6 +403,9 @@ function renderMain() {
   const rows = [
     skRow({ label: 'Model', control: `<div class="sk-main-pick">${modelControl}</div>` }),
     skRow({ label: 'Reasoning', desc: 'Higher thinks longer before answering', control: choices.length > 1 ? skSegmented({ name: 'main-reasoning', options: choices, value: reasoning, label: 'Reasoning' }) : '<span class="sk-muted">Set by the model</span>' }),
+    p === 'openai_codex' && /^gpt-\d+(?:\.\d+)?-astra(?:-|$)/i.test(m)
+      ? skRow({ label: 'Low verbosity', desc: 'Shorter Astra responses across chats. Reasoning effort stays the same.', control: skSwitch({ checked: $('settings-astra-low-verbosity')?.checked !== false, label: 'Low verbosity', attrs: 'data-astra-concise' }) })
+      : '',
     skRow({ label: 'Fast mode', desc: fast ? 'Quicker replies. Uses your allowance faster.' : 'Not offered for this model', control: skSwitch({ checked: fast && main.speed === 'fast', disabled: !fast, label: 'Fast mode', attrs: 'data-main-fast' }) }),
     renderMemoryRows(),
   ];
@@ -742,6 +745,15 @@ function onSeg(event) {
 function onSwitch(event) {
   const el = event.target;
   if (el.matches('[data-bg-compact]')) return changePreparation('backgroundCompaction', event.detail.checked);
+  if (el.matches('[data-astra-concise]')) {
+    const box = $('settings-astra-low-verbosity');
+    if (!box) return;
+    if (!fieldOriginals.has(box.id)) fieldOriginals.set(box.id, box.checked);
+    box.checked = event.detail.checked;
+    tracker.track('astra-concise', 'Low verbosity', fieldOriginals.get(box.id), box.checked);
+    deps.onChange?.();
+    return;
+  }
   if (el.matches('[data-main-fast]')) { writeFast(defFor('main'), event.detail.checked); return; }
   const goal = el.getAttribute('data-goal-toggle');
   if (goal) {

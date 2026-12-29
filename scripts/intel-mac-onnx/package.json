@@ -1,0 +1,15 @@
+{
+  "name": "prometheus-intel-mac-onnx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Intel macOS only: matched ONNX Runtime packages with a prebuilt darwin-x64 CPU provider",
+  "os": ["darwin"],
+  "cpu": ["x64"],
+  "overrides": {
+    "adm-zip": "0.6.1"
+  },
+  "dependencies": {
+    "onnxruntime-common": "1.23.2",
+    "onnxruntime-node": "1.23.2"
+  }
+}

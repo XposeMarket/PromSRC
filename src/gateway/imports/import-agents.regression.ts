@@ -6,7 +6,7 @@ import path from 'node:path';
 // Fixture-only regression for the Agents & imports page. Never touches a real
 // user's agent folders: every path is under a temp root.
 async function main(): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-import-agents-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'prometheus-import-agents-'));
   const data = path.join(root, 'data');
   const workspace = path.join(data, 'workspace');
   fs.mkdirSync(workspace, { recursive: true });

@@ -20,6 +20,7 @@ import {
 } from './mobile-gateway-catalog.js';
 
 import { openPcRename } from './mobile-pc-rename.js';
+import { mountMobileComputers } from './mobile-computers.js';
 
 function _timeAgo(value) {
   const stamp = Number(value || 0);
@@ -98,6 +99,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
         <div class="pm-gateway-filter-actions"><button type="button" class="pm-btn ghost" id="pm-gateway-filter-all" aria-pressed="true">All</button><div id="pm-gateway-filter-options" class="pm-gateway-filter-options"></div></div>
       </section>
       <section aria-labelledby="pm-gateway-list-title"><div class="pm-gateway-section-head"><h2 id="pm-gateway-list-title">Connected gateways</h2><button type="button" class="pm-btn ghost" id="pm-gateway-refresh">Refresh</button></div><div id="pm-gateway-list" class="pm-gateway-list"><div class="pm-gateway-empty">Loading gateway status…</div></div></section>
+      <div id="pm-computers" class="pm-computers"></div>
     </main>`;
   wireHeaderActions(page, { onLeft: () => navigate?.('#mobile/chat') });
 
@@ -167,13 +169,16 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
 
   page.querySelector('#pm-gateway-device-add')?.addEventListener('click', () => navigate?.('#mobile/pair/add'));
   page.querySelector('#pm-gateway-scan')?.addEventListener('click', () => _openPairingScanner(navigate));
-  page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { await refreshGatewayStatuses(); renderList(); });
+  page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { void computers.rescan(); await refreshGatewayStatuses(); renderList(); });
   filterAll?.addEventListener('click', () => { setGatewayFilter(entries.map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
   const unsubscribe = onGatewayCatalogChanged(detail => {
     if (detail?.type === 'gateway_identity_migrated' && detail.fromGatewayIds.includes(editingId)) editingId = detail.gateway.gatewayId;
+    const paired = entries.map((entry) => entry.gatewayId).join();
     renderList(); renderFilter();
+    if (entries.map((entry) => entry.gatewayId).join() !== paired) void computers.rescan();
   });
-  page._pmCleanup = () => { unsubscribe(); closeEditor?.(); };
+  const computers = mountMobileComputers(page.querySelector('#pm-computers'));
+  page._pmCleanup = () => { unsubscribe(); closeEditor?.(); computers.stop(); };
   renderFilter();
   renderList();
   refreshGatewayStatuses().then(() => { renderList(); }).catch(() => { renderList(); });
