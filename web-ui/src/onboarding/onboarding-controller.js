@@ -65,6 +65,7 @@ async function runFlow(opts = {}) {
   if (!status) return { ran: false, reason: 'status_unavailable' };
 
   const userId = status.userId;
+  let sessionId = status.record?.meetAndGreet?.sessionId ?? null;
   let devProfile;
   let current = opts.devTest ? 'model' : status.nextStep;
   if (!current || current === 'done') return { ran: false, reason: 'already_done' };
@@ -79,12 +80,13 @@ async function runFlow(opts = {}) {
         if (opts.devTest && reason !== 'connected') { current = 'tutorial'; continue; }
       }
       else if (current === 'meet') {
-        const profile = await showMeetPanel({ ...opts, userId });
+        const profile = await showMeetPanel({ ...opts, userId, sessionId });
         if (opts.devTest) devProfile = profile;
       }
       else if (current === 'memory_confirm') {
-        const profile = opts.devTest ? devProfile : readMeetDraft(userId);
-        await showMemoryConfirm(profile || {}, { devTest: !!opts.devTest });
+        const profile = opts.devTest ? devProfile : readMeetDraft(userId, sessionId);
+        const choice = await showMemoryConfirm(profile, { devTest: !!opts.devTest, userId, sessionId });
+        if (choice === 'restart') { current = 'meet'; continue; }
         if (!opts.devTest) clearMeetDraft();
       }
       else if (current === 'tutorial')       await runTutorial(opts);
@@ -95,6 +97,7 @@ async function runFlow(opts = {}) {
       } else {
         const next = await fetchJson('/api/onboarding/status?surface=' + surface(), undefined, 2, 200);
         if (!next?.nextStep || next.userId !== userId || next.nextStep === current) throw new Error('Could not confirm setup progress.');
+        sessionId = next.record?.meetAndGreet?.sessionId ?? null;
         current = next.nextStep;
       }
     }

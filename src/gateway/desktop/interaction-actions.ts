@@ -13,7 +13,7 @@ import fs from 'fs';
 
 import path from 'path';
 
-import { execFile } from 'child_process';
+import { execFile, type ExecFileException } from 'child_process';
 
 import { promisify } from 'util';
 
@@ -980,26 +980,49 @@ export async function verifyDesktopAction(options: {
 export let lastOcrDiagnostic: { status: string; stage: string; error?: string; at: number } | null = null;
 
 
-export async function runOcr(imagePath: string, timeoutOverrideMs?: number): Promise<{ text: string; confidence: number } | null> {
+function ocrErrorMessage(reason: string, stderr?: string): string {
+  const detail = String(stderr || '').trim().replace(/\s+/g, ' ');
+  return (detail ? `${reason}; stderr: ${detail}` : reason).slice(0, 2000);
+}
+
+export function ocrChildFailure(cause: unknown, timeoutMs: number) {
+  const error = cause as ExecFileException;
+  const timedOut = error?.code === 'ETIMEDOUT' || (error?.killed && error?.code == null);
+  const exited = error?.signal || typeof error?.code === 'number';
+  const stage = timedOut ? 'timeout' : exited ? 'child_exit' : 'spawn';
+  // execFile's message on exit includes the entire node -e script. Lead with
+  // the actual cause: doctor shows only the first line, and stderr can be noisy.
+  let reason = timedOut ? `OCR timed out after ${timeoutMs} ms`
+    : error?.signal ? `OCR child terminated by ${error.signal}`
+    : typeof error?.code === 'number' ? `OCR child exited with code ${error.code}`
+    : String(error?.message || cause).split(/\r?\n/)[0];
+  const result = parseJsonMaybe(error?.stdout || '');
+  if (result?.ok === false && result.error) reason += `: ${result.error}`;
+  return { status: 'child_process_error', stage, error: ocrErrorMessage(reason, error?.stderr), at: Date.now() };
+}
+
+
+export async function runOcr(
+  imagePath: string,
+  timeoutOverrideMs?: number,
+  rectangle?: { left: number; top: number; width: number; height: number },
+): Promise<{ text: string; confidence: number } | null> {
+  const timeoutMs = clampInt(timeoutOverrideMs ?? process.env.PROMETHEUS_OCR_TIMEOUT_MS, 1000, 120000, 15000);
   try {
     const ocrEnabled = String(process.env.PROMETHEUS_DESKTOP_OCR || '1').trim() !== '0';
     if (!ocrEnabled) {
       lastOcrDiagnostic = { status: 'disabled', stage: 'configuration', at: Date.now() };
       return null;
     }
-    const timeoutMs = timeoutOverrideMs == null
-      ? clampInt(process.env.PROMETHEUS_OCR_TIMEOUT_MS, 1000, 120000, 15000)
-      : clampInt(timeoutOverrideMs, 1000, 120000, 15000);
     const ocrCacheDir = path.join(
       process.env.PROMETHEUS_DATA_DIR ? path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus') : path.join(process.cwd(), '.prometheus'),
       'ocr-cache'
     );
     fs.mkdirSync(ocrCacheDir, { recursive: true });
-    let tesseractEntry = '';
-    try { tesseractEntry = pathToFileURL(require.resolve('tesseract.js')).href; } catch { /* child reports module_api */ }
-    const { stdout } = await execFileAsync(
+    const tesseractEntry = pathToFileURL(require.resolve('tesseract.js')).href;
+    const { stdout, stderr } = await execFileAsync(
       process.execPath,
-      ['-e', OCR_CHILD_SCRIPT, imagePath, tesseractEntry],
+      ['-e', OCR_CHILD_SCRIPT, path.resolve(imagePath), tesseractEntry, ...(rectangle ? [JSON.stringify(rectangle)] : [])],
       {
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
@@ -1007,12 +1030,15 @@ export async function runOcr(imagePath: string, timeoutOverrideMs?: number): Pro
         cwd: ocrCacheDir,
       },
     );
-    const parsed = parseJsonMaybe(String(stdout || '').trim()) || {};
-    if (parsed?.ok === false) {
-      lastOcrDiagnostic = { status: 'runtime_error', stage: String(parsed.stage || 'unknown'), error: String(parsed.error || 'unknown OCR worker error').slice(0, 2000), at: Date.now() };
+    const parsed = parseJsonMaybe(stdout);
+    if (parsed?.ok !== true || typeof parsed.text !== 'string') {
+      lastOcrDiagnostic = {
+        status: 'runtime_error', stage: String(parsed?.stage || 'child_output'), at: Date.now(),
+        error: ocrErrorMessage(String(parsed?.error || 'invalid OCR child response'), stderr),
+      };
       return null;
     }
-    const text = String(parsed?.text || '').trim();
+    const text = parsed.text.trim();
     const confidence = Number(parsed?.confidence || 0) || 0;
     if (!text) {
       lastOcrDiagnostic = { status: 'available_no_text', stage: String(parsed.stage || 'recognize'), at: Date.now() };
@@ -1020,8 +1046,8 @@ export async function runOcr(imagePath: string, timeoutOverrideMs?: number): Pro
     }
     lastOcrDiagnostic = { status: 'available', stage: String(parsed.stage || 'recognize'), at: Date.now() };
     return { text: text.slice(0, 16000), confidence };
-  } catch (error: any) {
-    lastOcrDiagnostic = { status: 'child_process_error', stage: 'spawn_or_timeout', error: String(error?.stderr || error?.message || error).slice(0, 2000), at: Date.now() };
+  } catch (error) {
+    lastOcrDiagnostic = ocrChildFailure(error, timeoutMs);
     return null;
   }
 }

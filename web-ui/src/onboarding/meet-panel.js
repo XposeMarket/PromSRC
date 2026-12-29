@@ -8,22 +8,27 @@ const COMPLETE_RE = /\[ONBOARDING_COMPLETE\]\s*([\s\S]*?)\s*\[\/ONBOARDING_COMPL
 
 const draftKey = 'prom.onboarding.meet.profile';
 const draftUserId = userId => userId || 'local';
-export function readMeetDraft(userId) {
+export function readMeetDraft(userId, sessionId) {
   let draft = window.__promOnboardingProfile;
   if (!draft) {
     try { draft = JSON.parse(sessionStorage.getItem(draftKey)); } catch { return null; }
   }
-  return draft?.userId === draftUserId(userId) ? draft.profile : null;
+  if (draft?.userId !== draftUserId(userId) || (sessionId !== undefined && draft.sessionId !== sessionId)) return null;
+  return draft.profile;
 }
 export function clearMeetDraft() {
   delete window.__promOnboardingProfile;
   try { sessionStorage.removeItem(draftKey); } catch {}
 }
 
-export function showMeetPanel({devTest = false, userId} = {}) {
-  async function complete() {
+export function showMeetPanel({devTest = false, userId = 'local', sessionId = null} = {}) {
+  const post = (step, body) => fetch(`/api/onboarding/meet/${step}`, {
+    method: 'POST', signal: AbortSignal.timeout(20000), headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, ...body }),
+  });
+  async function complete(skipped = false) {
     if (devTest) return;
-    const r = await fetch('/api/onboarding/meet/complete', { method: 'POST', signal: AbortSignal.timeout(20000) });
+    const r = await post('complete', { sessionId, skipped });
     if (!r.ok) throw new Error('Could not save the introduction.');
   }
   return new Promise((resolve, reject) => {
@@ -80,7 +85,7 @@ export function showMeetPanel({devTest = false, userId} = {}) {
 
     skipBtn.addEventListener('click', async () => {
       startBtn.disabled = skipBtn.disabled = true;
-      try { await complete(); } catch {
+      try { await complete(true); } catch {
         skipBtn.textContent = 'Could not save. Retry skip';
         startBtn.disabled = skipBtn.disabled = false;
         return;
@@ -89,7 +94,7 @@ export function showMeetPanel({devTest = false, userId} = {}) {
       resolve(null);
     });
 
-    let pending = !devTest && readMeetDraft(userId);
+    let pending = !devTest && readMeetDraft(userId, sessionId);
     function offerSave() {
       root.style.display = '';
       root.querySelector('.prom-onb-title').textContent = 'Your introduction is ready';
@@ -109,12 +114,13 @@ export function showMeetPanel({devTest = false, userId} = {}) {
       if (pending) return saveProfile();
       startBtn.disabled = skipBtn.disabled = true;
       startBtn.textContent = 'Setting up…';
-      let sessionId;
       try {
-        const r = await fetch('/api/onboarding/meet/start', { method: 'POST', signal: AbortSignal.timeout(20000) });
-        if (!r.ok) throw new Error('meet/start failed: ' + r.status);
-        const data = await r.json();
-        sessionId = data.sessionId;
+        if (devTest) sessionId = `onboarding_test_${Date.now()}`;
+        else {
+          const r = await post('start');
+          if (!r.ok) throw new Error('meet/start failed: ' + r.status);
+          sessionId = (await r.json()).sessionId;
+        }
       } catch (e) {
         console.warn('[onboarding] could not start meet:', e);
         startBtn.disabled = skipBtn.disabled = false;
@@ -126,7 +132,7 @@ export function showMeetPanel({devTest = false, userId} = {}) {
         pending = await driveMeetSession(sessionId);
         if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new Error('The interview did not return a profile.');
         if (!devTest) {
-          const draft = { userId: draftUserId(userId), profile: pending };
+          const draft = { userId: draftUserId(userId), sessionId, profile: pending };
           window.__promOnboardingProfile = draft;
           try { sessionStorage.setItem(draftKey, JSON.stringify(draft)); } catch {}
         }

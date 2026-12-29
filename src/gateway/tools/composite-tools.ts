@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { mergeMcpPictures } from '../mcp-tool-result';
 
 type ParamDef = { type: string; description: string; required?: boolean };
 type ExecuteToolFn = (name: string, args: any, ...rest: any[]) => Promise<{ result: string; error: boolean; [key: string]: any }>;
@@ -558,7 +559,7 @@ export async function handleCompositeTool(
   args: any,
   executeToolFn: ExecuteToolFn,
   ...passthru: any[]
-): Promise<{ name: string; args: any; result: string; error: boolean } | null> {
+): Promise<{ name: string; args: any; result: string; error: boolean; data?: unknown } | null> {
   try {
     if (name === 'create_composite') {
       const cName = normalizeCompositeName(args.name);
@@ -623,8 +624,14 @@ export async function handleCompositeTool(
     }
 
     if (loadComposites().has(name)) {
-      const compositeResult = await executeCompositeDetailed(name, args, executeToolFn, ...passthru);
-      return { name, args, result: compositeResult.result, error: compositeResult.error };
+      const stepResults: any[] = [];
+      const runStep: ExecuteToolFn = async (...call) => {
+        const stepResult = await executeToolFn(...call);
+        stepResults.push(stepResult);
+        return stepResult;
+      };
+      const compositeResult = await executeCompositeDetailed(name, args, runStep, ...passthru);
+      return { name, args, result: compositeResult.result, error: compositeResult.error, ...mergeMcpPictures(stepResults) };
     }
   } catch (err: any) {
     return { name, args, result: `Composite error: ${err?.message || String(err)}`, error: true };

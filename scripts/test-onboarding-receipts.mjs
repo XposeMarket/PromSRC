@@ -41,7 +41,7 @@ for (const status of [{userId:'A'}, {}]) {
   await new Promise(resolve=>setImmediate(resolve));
   context.window.chatSessions[0].history.push({role:'assistant',content:'[ONBOARDING_COMPLETE]{"name":"Ada"}[/ONBOARDING_COMPLETE]'});
   poll(); await started;
-  const expected = {userId:userId ?? 'local', profile:{name:'Ada'}};
+  const expected = {userId:userId ?? 'local', sessionId:'meet', profile:{name:'Ada'}};
   assert.deepEqual(JSON.parse(draft.get('prom.onboarding.meet.profile') ?? 'null'), expected, 'persist interview after failed save');
   assert.equal(context.window.__promOnboardingProfile?.profile.name,'Ada');
   assert.equal(context.readMeetDraft('B'),null,'do not offer another user the in-memory draft');
@@ -53,10 +53,53 @@ for (const status of [{userId:'A'}, {}]) {
   completeOk = true;
   await buttons['[data-start]'].click();
   assert.equal((await interview).name,'Ada');
-  const resumed=context.showMeetPanel({userId});
+  assert.equal(context.readMeetDraft(userId,'another'),null,'a new interview cannot inherit an old draft');
+  const resumed=context.showMeetPanel({userId,sessionId:'meet'});
   await buttons['[data-start]'].click();
   assert.equal((await resumed).name,'Ada');
-  assert.deepEqual(requests, ['start','complete','complete','complete'].map(step=>[`/api/onboarding/meet/${step}`, 'POST', undefined]));
+  assert.deepEqual(requests, ['start','complete','complete','complete'].map(step=>[`/api/onboarding/meet/${step}`, 'POST', JSON.stringify({userId:userId ?? 'local', ...(step==='start'?{}:{sessionId:'meet',skipped:false})})]));
   context.clearMeetDraft(); assert.equal(draft.size,0);
 }
 console.log('Meet: failed completion preserves named and local profiles; retry and reload do not restart interview');
+
+const requests = [];
+const identity = { userId: 'A', sessionId: 'meet' };
+let receipt = {};
+context.fetch = async (url, init) => {
+  const body = JSON.parse(init.body);
+  requests.push(body);
+  return { ok: true, json: async () => body.dryRun
+    ? { plans: ['USER.md','MEMORY.md'].map(path => ({ path, changed: true, proposedContent: 'Ada' })) }
+    : { userId: 'A', ...receipt } };
+};
+const dev = context.showMeetPanel({ devTest: true });
+const devStart = buttons['[data-start]'].click();
+context.window.chatSessions[0].history.push({role:'assistant',content:'[ONBOARDING_COMPLETE]{"name":"Test"}[/ONBOARDING_COMPLETE]'});
+poll(); await devStart; assert.equal((await dev).name, 'Test');
+assert.equal(requests.length, 0); assert.equal(draft.size, 0);
+vm.runInContext(fs.readFileSync('web-ui/src/onboarding/memory-confirm.js','utf8').replaceAll('export function','function'),context);
+root.querySelector = key => buttons[key] = {
+  style:{}, querySelectorAll:()=>[], querySelector:()=>({ checked:true }),
+  addEventListener(_,fn){this.click=fn;},
+};
+const save = () => buttons['[data-save]'].click();
+const lost = context.showMemoryConfirm(null, identity);
+assert.equal(buttons['[data-save]'].textContent, 'Start again');
+await save(); assert.equal(await lost, 'restart'); assert.equal(requests.length, 0);
+const skip = context.showMemoryConfirm(null, identity);
+await buttons['[data-skip]'].click();
+assert.equal(buttons['[data-error]'].style.display, 'block', 'missing receipt is not a skip');
+receipt = { skipped:true, written:[] };
+await buttons['[data-skip]'].click(); assert.equal(await skip, 'skipped');
+assert.deepEqual(requests.pop(), { ...identity, approvedPaths: [] });
+const choice = context.showMemoryConfirm({ name:'Ada' }, identity);
+await new Promise(resolve=>setImmediate(resolve));
+for (const written of [[], ['USER.md'], ['USER.md', 'OTHER.md']]) {
+  receipt = { written }; await save();
+  assert.equal(buttons['[data-save]'].disabled, false, 'incomplete receipt allows retry');
+}
+receipt = { written:['USER.md','MEMORY.md'] }; await save(); assert.equal(await choice, 'saved');
+const test = context.showMemoryConfirm({ name:'Test' }, { devTest:true });
+await new Promise(resolve=>setImmediate(resolve)); await save();
+assert.equal(await test, 'dev_test_no_write'); assert.equal(requests.at(-1).dryRun, true);
+console.log('Memory: lost draft, restart, explicit skip, incomplete save, retry and dev isolation passed');

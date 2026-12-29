@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey, normalizePastedSecret } from '../auth/api-key-normalize.js';
-import { mergeProviderAccountMaps, pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
+import { mergeProviderAccountMaps, pickFreeAccountId, resolveAnthropicKeyTarget, resolveAnthropicReadAccount, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
 import { clearTokens, isConnected as anthropicIsConnected, loadTokens, saveTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
-import { pasteAnthropicKey, type AnthropicKeyPasteDeps } from './routes/anthropic-key-route.js';
+import { anthropicSignIn, disconnectAnthropic, pasteAnthropicKey, type AnthropicKeyPasteDeps } from './routes/anthropic-key-route.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
 import { readPageSource } from '../../scripts/lib/page-source.cjs';
@@ -207,7 +207,9 @@ async function openAIKeyCheckCases(): Promise<void> {
     'bulk Save normalizes pasted keys before the vault migration',
   );
   // The setup-token route body lives in anthropic-key-route.ts.
-  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/setup-token', async \(req, res\) => \{\r?\n  const reply = await pasteAnthropicKey\(req\.body, \{/, 'setup-token route delegates to pasteAnthropicKey');
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/setup-token', async \(req, res\) => \{\r?\n  const reply = await pasteAnthropicKey\(req\.body, anthropicKeyDeps\(\)\)/, 'setup-token route delegates to pasteAnthropicKey');
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/cli\/start'[^]{0,200}?= anthropicSignIn\([^]{0,200}?startAnthropicCliConnect\(CONFIG_DIR_PATH, accountId, save\)/, 'CLI handoff saves to the account chosen at the start');
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/disconnect', \(req, res\) => \{\r?\n  disconnectAnthropic\(/, 'disconnect clears what sign-in wrote');
   assert.match(router, /storeSetupToken: anthropicStoreSetupToken,/, 'route passes the lazily required anthropic-oauth helpers');
   const keyRoute = fs.readFileSync(path.join(root, 'src/gateway/routes/anthropic-key-route.ts'), 'utf8');
   assert.match(keyRoute, /pickFreeAccountId\(deps\.slugAccountId\('anthropic'/, 'new Anthropic account id avoids live and removed ids');
@@ -330,6 +332,68 @@ async function legacyConnectCases(): Promise<void> {
     };
     return { deps, config: () => raw, changed: () => changed };
   };
+
+  // A saved accounts map writes ONE slot. A provider-wide status check and
+  // the catalog previously read the empty legacy slot even after a real sign-in.
+  const scopedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-scoped-status-'));
+  try {
+    const t = legacyDeps(scopedDir);
+    const cfg = t.config().llm.providers.anthropic;
+    cfg.accounts = { other: { id: 'other' }, default: { id: 'default' } };
+    cfg.defaultAccountId = 'default';
+    const reply = await pasteAnthropicKey({ token: OAT, accountId: 'default' }, t.deps);
+    assert.equal(reply.body.success, true);
+    const connected = (id?: string) => anthropicIsConnected(scopedDir, resolveAnthropicReadAccount(cfg, id));
+    assert.equal(loadTokens(scopedDir), null, 'no extra legacy copy');
+    assert.equal(connected(), true);
+    assert.equal(connected(' default '), true);
+    assert.equal(connected('other'), false);
+    assert.equal(connected('missing'), false);
+    cfg.defaultAccountId = 'other';
+    assert.equal(connected(), false, 'never silently switch to a different account');
+    assert.equal(connected('default'), true);
+    cfg.defaultAccountId = 'constructor';
+    assert.equal(resolveAnthropicReadAccount(cfg), 'other', 'ignore inherited properties when resolving a stale default');
+    assert.equal(resolveAnthropicReadAccount({}), undefined);
+    assert.equal(resolveAnthropicReadAccount({}, 'default'), 'default');
+  } finally {
+    fs.rmSync(scopedDir, { recursive: true, force: true });
+  }
+
+  // Browser approval takes minutes: the credential goes to the account that was the default at the start.
+  const signInDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-sign-in-'));
+  try {
+    const t = legacyDeps(signInDir);
+    const cfg = t.config().llm.providers.anthropic;
+    const stored = (id?: string) => loadTokens(signInDir, id)?.access_token;
+    cfg.accounts = { a: { id: 'a' }, b: { id: 'b' } };
+    cfg.defaultAccountId = 'a';
+    const signIn = anthropicSignIn('', t.deps);
+    assert.equal(signIn.accountId, 'a');
+    cfg.defaultAccountId = 'b';
+    assert.equal(await signIn.save(OAT), true);
+    assert.deepEqual([stored('a'), stored('b'), stored()], [OAT, undefined, undefined], 'a new default does not redirect the sign-in');
+    assert.equal(t.changed(), 1);
+    disconnectAnthropic('', t.deps);
+    assert.equal(stored('a'), OAT, 'disconnecting the default leaves other accounts signed in');
+    disconnectAnthropic('a', t.deps);
+    assert.equal(stored('a'), undefined);
+    const late = anthropicSignIn('a', t.deps);
+    delete cfg.accounts.a;
+    cfg.removed_account_ids = ['a'];
+    assert.equal(await late.save(OAT), false);
+    assert.deepEqual([stored('a'), stored('b')], [undefined, undefined], 'a removed account gets nothing, and nobody else does');
+    // Before an accounts list exists, "default" has two copies. Signing out takes both.
+    for (const id of ['', 'default']) {
+      const legacy = legacyDeps(signInDir);
+      assert.equal(await anthropicSignIn(id, legacy.deps).save(OAT), true);
+      assert.deepEqual([stored('default'), stored()], [OAT, OAT]);
+      disconnectAnthropic(id, legacy.deps);
+      assert.deepEqual([stored('default'), stored()], [undefined, undefined], 'signed out everywhere');
+    }
+  } finally {
+    fs.rmSync(signInDir, { recursive: true, force: true });
+  }
 
   // Setup-token via Connect: readable from the "default" slot (status connected).
   let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-connect-'));
