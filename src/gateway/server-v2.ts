@@ -41,6 +41,7 @@ import { getVault } from '../security/vault';
 import { vaultWarmupWorkers } from './vault-warmup';
 import { getOllamaClient } from '../agents/ollama-client';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getWorkspace, setWorkspace, clearHistory, flushAllSessions, flushPendingSessionWrites, flushPendingChatAuditWrites, getChatAuditPersistenceStatus, getSessionPersistenceStatus, getSessionCacheStatus } from './session';
+import { stopAuditMaterializer } from './audit/materializer';
 import { stopAutoSettleScheduler } from './auto-settle';
 import { getPrometheusQuestionQueue } from './prometheus-questions';
 import { sessionExists, getSessionExternalAgent } from './session';
@@ -1309,6 +1310,7 @@ setShutdownHooks({
     try { internalWatchRunner.stop(); } catch {}
     try { heartbeatRunner.stop(); } catch {}
     try { brainRunner.suspendScheduling(); } catch {}
+    try { stopAuditMaterializer(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
     try { releaseExternalAgentsForHandoff(); } catch {}
