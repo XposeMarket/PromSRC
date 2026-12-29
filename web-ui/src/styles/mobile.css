@@ -15571,7 +15571,7 @@ body.pm-mobile-active.pm-chat-voice-active .pm-chat-voice-inline .pm-voice-mode-
   --pm-bg: #000;
   --pm-bg-soft: #000;
 }
-:root[data-skin="p1"]:has(body.pm-mobile-active),
+:root[data-skin="p1"]:has(> body.pm-mobile-active),
 :root[data-skin="p1"] body.pm-mobile-active,
 :root[data-skin="p1"] body.pm-mobile-active::before,
 :root[data-skin="p1"] body.pm-mobile-active #mobile-root,
@@ -18201,14 +18201,14 @@ body.pm-mobile-active.pm-chat-voice-active .pm-tabbar-haptic-gesture-surface {
 /* Mobile chat scrolling stays native and fully usable, but the browser rail
    itself is visual noise over the liquid-glass UI. Hide it for the drawer,
    the chat thread, and document-scroll mode without disabling overflow. */
-html:has(body.pm-mobile-active),
+html:has(> body.pm-mobile-active),
 body.pm-mobile-active,
 body.pm-mobile-active .pm-drawer-scroll,
 body.pm-mobile-active .pm-body {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-html:has(body.pm-mobile-active)::-webkit-scrollbar,
+html:has(> body.pm-mobile-active)::-webkit-scrollbar,
 body.pm-mobile-active::-webkit-scrollbar,
 body.pm-mobile-active .pm-drawer-scroll::-webkit-scrollbar,
 body.pm-mobile-active .pm-body::-webkit-scrollbar {
