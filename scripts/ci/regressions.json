@@ -239,6 +239,7 @@
       "run": "npm run -s test:gateway-guardrails",
       "seconds": 6
     },
+    { "name": "Verify compact skill discovery and detailed lookup", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-list-format.regression.ts", "seconds": 6 },
     {
       "name": "Verify public skill bundle (visibility tags, no owner-specific content)",
       "run": "npm run test:public-skills && node --import tsx scripts/test-source-first-run.mjs",
