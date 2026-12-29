@@ -212,8 +212,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['joining needs the owner, and both screens show one code', async () => {
     const bench = await new Bench().start();
     let shown = '';
-    bench.answer = async (card) => { assert.equal(card.type, 'join'); assert.equal(bench.home.list().length, 0, 'joined before approval'); shown = card.detail; await pause(100); return true; };
+    let asking: Array<{ name: string; expiresAt: number }> = [];
+    const card0 = () => bench.cards[0];
+    bench.answer = async (card) => { assert.equal(card.type, 'join'); assert.equal(bench.home.list().length, 0, 'joined before approval'); shown = card.detail; asking = bench.home.waitingJoins(); await pause(100); return true; };
     const { lines, dir } = await bench.add();
+    assert.equal(asking.length, 1, 'the computer waiting for the owner was not listed');
+    assert.ok(card0().title.includes(asking[0].name), 'the list and the card name different computers');
+    assert.deepEqual(Object.keys(asking[0]).sort(), ['expiresAt', 'name'], 'the list carries more than a name');
+    assert.deepEqual(bench.home.waitingJoins(), [], 'an answered request is still listed');
     assert.ok(lines.join('\n').includes(`Check code: ${shown}`), 'the codes differ');
     assert.ok(!fs.readFileSync(bench.options.stateFile, 'utf8').includes(bench.options.keys.privateKey));
     if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'identity.json')).mode & 0o077, 0, 'others can read the key');
