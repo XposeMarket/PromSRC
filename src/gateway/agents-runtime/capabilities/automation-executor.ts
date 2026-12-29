@@ -675,6 +675,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
             name: nameValue,
             prompt: instructionPrompt || undefined,
             kind: jobKind,
+            project_id: args.project_id,
             command: jobKind === 'script' ? command : undefined,
             precheck: args.precheck,
             misfire_policy: misfirePolicy,
@@ -820,6 +821,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           if (!existingJob) return { name, args, result: `Job not found: ${jobId}`, error: true };
           const schedule = (args.schedule && typeof args.schedule === 'object') ? args.schedule : {};
           const patch: Record<string, any> = {};
+          if (args.project_id !== undefined) patch.project_id = args.project_id;
           if (args.precheck !== undefined) patch.precheck = args.precheck;
           if (args.kind !== undefined) {
             const jobKind = String(args.kind || '').trim().toLowerCase();
@@ -993,6 +995,9 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
             return { name, args, result: `schedule_job(update) rejected: ${err?.message || err}`, error: true };
           }
           if (!updated) return { name, args, result: `Job not found: ${jobId}`, error: true };
+          if (updated.kind === 'script' && 'project_id' in patch) {
+            return { name, args, result: JSON.stringify({ success: true, action, job: summarizeCronJob(updated) }), error: false };
+          }
           if (String(updated.team_id || '').trim()) {
             return {
               name,

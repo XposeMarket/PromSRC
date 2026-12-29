@@ -4,7 +4,7 @@ import { checkScheduleReasoning, scheduleReasoningFits } from './schedule-reason
 import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../../config/config';
-import { getNextRun, type CronJob } from './cron-scheduler';
+import { getNextRun, normalizeScriptProject, type CronJob } from './cron-scheduler';
 import {
   loadRunLog,
   loadScheduleMemory,
@@ -121,6 +121,7 @@ function summarizeJob(job: CronJob): Record<string, any> {
   return {
     id: job.id,
     name: job.name,
+    ...(job.kind === 'script' ? { project_id: job.project_id ?? null } : {}),
     type: job.type,
     status: job.status,
     enabled: job.enabled !== false,
@@ -584,6 +585,10 @@ export function scheduleJobPatchTool(scheduler: SchedulerLike, args: any): Sched
   if (action !== 'preview' && action !== 'apply') return { success: false, error: 'schedule_job_patch action must be preview or apply' };
 
   const { patch, errors } = buildSchedulePatch(args);
+  if (args.project_id !== undefined) {
+    try { patch.project_id = normalizeScriptProject(args.project_id, job.kind); }
+    catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
+  }
   if (errors.length) return { success: false, error: errors.join(' ') };
   // Same reasoning rule as updateJob, applied here so the preview shows it: a new level must fit the
   // job's resulting model, and a model change drops a stored level the new model does not offer.
@@ -614,6 +619,9 @@ export function scheduleJobPatchTool(scheduler: SchedulerLike, args: any): Sched
   }
   let updated = scheduler.updateJob(job.id, patch as Partial<CronJob>);
   if (!updated) return { success: false, error: `Job not found: ${job.id}` };
+  if (updated.kind === 'script' && 'project_id' in patch) {
+    return { success: true, message: `Applied ${changes.length} change(s) to script schedule.`, data: { job: summarizeJob(updated), changes } };
+  }
   if (String((updated as any).team_id || '').trim()) {
     return {
       success: true,
