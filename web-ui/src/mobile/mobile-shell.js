@@ -13,7 +13,7 @@ const loadShareModule = () => shareModulePromise ||= import('../share-file-cache
 import { bindMobileThemePicker } from './mobile-theme-picker.js';
 let drawerMorphModule;
 const loadDrawerMorph = () => drawerMorphModule ||= import('./mobile-drawer-search-morph.js').catch(error => { drawerMorphModule = null; throw error; });
-import { projectView, drawerProjectPeer } from './mobile-drawer-projects.js';
+import { projectView, drawerProjectPeer, projectOrderPayload, applyProjectOrder } from './mobile-drawer-projects.js';
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
 import { mobileGatewayFetch, loadMobilePinnedSessions, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
@@ -4880,13 +4880,18 @@ function _finishDrawerSessionReorder() {
   pmHaptic(10);
   _dropDrawerSessionLift();
   if (!moved) return;
-  const save = lift.group
-    ? import('./mobile-drawer-order.js').then(m => m.saveProjectOrder(lift, ids, _drawerRequest, _projectSnapshots))
-    : _persistDrawerSessionOrder(lift.kind, ids);
+  const save = lift.group ? _persistDrawerProjectOrder(lift, ids) : _persistDrawerSessionOrder(lift.kind, ids);
   save.catch(err => {
     if (lift.group) _renderDrawerSessions({ ..._drawerCallbacks, preserveScroll: true }).catch(() => {});
     window.pmToast?.(err?.message || 'Could not save order', 'error');
   });
+}
+
+async function _persistDrawerProjectOrder(lift, ids) {
+  const { gateway, projectId } = lift.group.dataset;
+  const order = projectOrderPayload(ids, lift.kind === 'project-chats' ? projectId : null, gateway, parseTargetNamespacedId);
+  await _drawerRequest(gateway)('/api/projects/reorder', { method: 'POST', body: JSON.stringify(order) });
+  applyProjectOrder(_projectSnapshots.get(gateway), order);
 }
 
 async function _persistDrawerSessionOrder(kind, ids) {
@@ -4917,8 +4922,25 @@ async function _persistDrawerSessionOrder(kind, ids) {
     const reordered = _sortSessionsByIds(state.sessions.filter((session) => positions.has(String(session?.id || ''))), ids);
     slots.forEach((slot, index) => { state.sessions[slot] = reordered[index]; });
   }
-  const { saveSessionOrder } = await import('./mobile-drawer-order.js');
-  await saveSessionOrder(ids);
+  // POST only the dragged section's ids. Pinned rows live in their own pinnedOnly section,
+  // and the server treats every posted id as moved, so untouched pins must not ride along.
+  const groups = new Map();
+  ids.forEach((id) => {
+    const parsed = parseTargetNamespacedId(id);
+    const key = parsed ? parsed.gatewayId : '';
+    if (!groups.has(key)) groups.set(key, []);
+    const list = groups.get(key);
+    const targetId = parsed?.targetId || id;
+    if (!list.includes(targetId)) list.push(targetId);
+  });
+  for (const [gatewayId, sessionIds] of groups.entries()) {
+    const options = { method: 'POST', body: JSON.stringify({ sessionIds, channel: 'mobile', state: 'all' }) };
+    if (!gatewayId) await mobileGatewayFetch('/api/sessions/reorder', options);
+    else {
+      const target = getGateway(gatewayId);
+      if (target?.execution?.enabled === true) await gatewayFetchJson(target, '/api/sessions/reorder', options);
+    }
+  }
 }
 
 function _installSessLiftGlobalHandlers() {
