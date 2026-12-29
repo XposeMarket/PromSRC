@@ -1520,14 +1520,14 @@ export function getAgentTeamScheduleTools(): any[] {
           type: 'object',
           required: [],
           properties: {
-            limit: { type: 'number', description: 'Max jobs/tasks/managed threads/watches/events per section. Default 25.' },
+            limit: { type: 'number', description: 'Max rows per section, including agents and teams. Default 25. Agent/team counts include all matches.' },
             include_done: { type: 'boolean', description: 'Include completed/cancelled internal watches, not just active watches.' },
             depth: { type: 'string', enum: ['summary', 'full'], description: 'summary (default) caps produced output/results for a compact snapshot; full returns untruncated output for reading actual work product.' },
             agent_id: { type: 'string', description: 'Optional: focus the snapshot on a single agent (its jobs, tasks, recent runs, last output). Omits the teams section.' },
             include: {
               type: 'array',
               items: { type: 'string', enum: ['agents', 'teams', 'outputs'] },
-              description: 'Optional: narrow which extra sections to compute. Default is all. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
+              description: 'Optional: request extra sections. Default is none. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
             },
           },
         },

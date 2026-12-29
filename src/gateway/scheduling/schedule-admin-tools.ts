@@ -833,7 +833,7 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
   const includeRaw = Array.isArray(args?.include)
     ? args.include.map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean)
     : [];
-  // Default: every section on. `include` narrows to the requested sections.
+  // Extra joins are opt-in; an agent filter or output request needs the agent view.
   const wants = (section: string): boolean => includeRaw.includes(section);
   const withOutputs = wants('outputs');
 
@@ -884,9 +884,11 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
 
   // ── Agent-centric joined view: roster ⨝ jobs ⨝ tasks ⨝ recent output ──────
   let agents: Array<Record<string, any>> | undefined;
-  if (wants('agents')) {
+  let agentCount: number | undefined;
+  if (wants('agents') || agentFilter || withOutputs) {
     const roster = getAgents().filter((a: any) => !agentFilter || a.id === agentFilter);
-    agents = roster.map((a: any) => {
+    agentCount = roster.length;
+    agents = roster.slice(0, limit).map((a: any) => {
       const agentJobs = allJobs.filter((j) => String(j.subagent_id || '') === a.id);
       const agentJobIds = new Set(agentJobs.map((j) => j.id));
       const agentTasks = allTasks.filter(
@@ -925,9 +927,12 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
 
   // ── Team-centric joined view: team ⨝ members ⨝ jobs ⨝ recent tasks ────────
   let teams: Array<Record<string, any>> | undefined;
+  let teamCount: number | undefined;
   if (wants('teams') && !agentFilter) {
     const roster = getAgents();
-    teams = listManagedTeams().map((t: any) => {
+    const allTeams = listManagedTeams();
+    teamCount = allTeams.length;
+    teams = allTeams.slice(0, limit).map((t: any) => {
       const memberIds: string[] = Array.isArray(t.subagentIds) ? t.subagentIds : [];
       const members = memberIds.map((id) => {
         const a = roster.find((r: any) => r.id === id);
@@ -960,8 +965,8 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
       acc[status] = (acc[status] || 0) + 1;
       return acc;
     }, {}),
-    agents: agents ? agents.length : undefined,
-    teams: teams ? teams.length : undefined,
+    agents: agentCount,
+    teams: teamCount,
     watches: watches.length,
     managedThreads: managedThreads.length,
     events: events.length,
