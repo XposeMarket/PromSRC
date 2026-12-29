@@ -190,6 +190,33 @@ export function isApprovalWaitInFlight(
 }
 
 
+/**
+ * Tools that can take long and can tell real work from silence, such as copying
+ * a project to another computer. Progress means something actually moved. A wait
+ * always has a fixed end. With neither, the stall limit applies as usual.
+ */
+type ToolWait = { progressAt: number; endsAt: number };
+const toolWaits = new Map<string, Set<ToolWait>>();
+
+export function openToolWait(sessionId: string): { until: (ms: number, now?: number) => void; close: () => void } {
+  const wait: ToolWait = { progressAt: 0, endsAt: 0 };
+  const open = toolWaits.get(sessionId) || new Set<ToolWait>();
+  toolWaits.set(sessionId, open.add(wait));
+  return {
+    until: (ms, now = Date.now()) => { wait.endsAt = now + Math.min(Math.max(0, ms), BLOCKING_WAIT_CAP_MS) + BLOCKING_WAIT_GRACE_MS; },
+    close: () => { open.delete(wait); if (!open.size && toolWaits.get(sessionId) === open) toolWaits.delete(sessionId); },
+  };
+}
+
+export function noteToolProgress(sessionId: string, now = Date.now()): void {
+  for (const wait of toolWaits.get(sessionId) || []) wait.progressAt = now;
+}
+
+export function toolWaitState(sessionId: string, now = Date.now()): { progressAt: number; waiting: boolean } {
+  const open = [...toolWaits.get(sessionId) || []];
+  return { progressAt: Math.max(0, ...open.map((wait) => wait.progressAt)), waiting: open.some((wait) => wait.endsAt > now) };
+}
+
 /** Track all parallel calls by id, falling back to the runtime's name/step envelope. */
 export function updateBlockingWaits(waits: BlockingWait[], event: string, data: any, at: number): BlockingWait[] {
   const name = String(data?.action || data?.name || data?.toolName || '');

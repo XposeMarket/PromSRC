@@ -596,9 +596,12 @@ hookBus.register('gateway:startup', async ({ workspacePath }) => {
   const startupSnapshot = explicitQuickRestart || !modelReady ? '' : buildBootStartupSnapshot(workspacePath);
   startupProfileMark(`BOOT snapshot build complete (${startupSnapshot.length} chars)`);
   let bootResult: Awaited<ReturnType<typeof runBootMd>> | undefined;
-  if (modelReady) try {
+  // A restart still has to be finished without a model, or the chats and Goals
+  // it interrupted stay stopped. Only its written summary needs one.
+  if (modelReady || pendingRestartContext) try {
     startupProfileMark('runBootMd begin');
     bootResult = await runBootMd(workspacePath, async (message, sessionId, sendSSE, callerContext) => {
+      if (!modelReady) throw new Error('No model was connected at startup.');
       const bootContext = [
         '[BOOT STARTUP TURN]',
         'CONTEXT: Internal startup BOOT.md turn. All data has been pre-fetched and is in the snapshot below.',

@@ -77,6 +77,8 @@ export type HomeOptions = {
   /** Resolves true only for an approval that carried owner proof. */
   requestApproval: (card: ApprovalCard, signal: AbortSignal) => Promise<boolean>;
   audit?: (event: string, details: Record<string, unknown>) => void;
+  /** Something moved for this chat: the owner answered, or file data arrived or left. */
+  progress?: (chatId: string) => void;
   onOutput?: (job: Job, text: string) => void;
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
@@ -861,6 +863,7 @@ export class ComputerHome {
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
     if (!approved) { if (signal.aborted) standing(); return null; }
+    this.options.progress?.(caller.chatId);
     // The computer may have dropped, restarted or been removed while the card was open.
     standing();
     const same = (): void => {
@@ -917,7 +920,7 @@ export class ComputerHome {
       facts: force ? ['It may replace files that changed only there, or remove many. Those go to that project\'s trash folder there for 14 days.'] : [],
     }, async (connection, project, check) => {
       const { root, index, omitted, bytes } = await indexProject(project.root, project.cache, project);
-      const result = await copyToComputer(connection.requests.forComputer(), { id: project.id, name: project.label, root, index }, { onConflict: input.onConflict, allowDeletes: input.allowDeletes, check });
+      const result = await copyToComputer(connection.requests.forComputer(), { id: project.id, name: project.label, root, index }, { onConflict: input.onConflict, allowDeletes: input.allowDeletes, check, progress: () => this.options.progress?.(input.caller.chatId) });
       this.options.audit?.('computer_project_copied', { computer: connection.device.name, id: connection.device.id, chatId: input.caller.chatId, project: project.label, written: result.written, deleted: result.deleted, bytes: result.sentBytes });
       return { ...result, left: omitted, bytes };
     });
@@ -933,7 +936,7 @@ export class ComputerHome {
       const dir = path.join(this.options.resultsDir, `from-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${crypto.randomBytes(2).toString('hex')}`);
       await fs.promises.mkdir(dir, { recursive: true });
       const result = await bringBack(connection.requests.forComputer(), { id: project.id }, input.paths, {
-        dir, check, project: input.intoProject ? {
+        dir, check, progress: () => this.options.progress?.(input.caller.chatId), project: input.intoProject ? {
           root: project.pinned, cache: project.cache, conflictDir: path.join(dir, 'conflicts'),
           // A file is moved to the backup in one step, which only works on the same disk.
           backupDir: (await pinRoot(dir)).id.split(':')[0] === project.pinned.id.split(':')[0] ? path.join(dir, 'replaced') : path.join(project.root, '.prometheus', 'replaced-by-computer'),
@@ -1081,6 +1084,8 @@ export class ComputerHome {
         permit.check();
         if (mono() >= until) return notRun(`${device.name} stayed busy for the whole wait.`);
         job.state = 'waiting';
+        // Still wanted, still allowed, and it ends after waitMs.
+        this.options.progress?.(job.chatId);
         await new Promise((resolve) => setTimeout(resolve, 1_000));
       }
       // Claims its place in the same step as the check above, so two jobs cannot both think it is free.
@@ -1096,7 +1101,7 @@ export class ComputerHome {
           permit.check();
           return copyToComputer(link.requests.forComputer(), { id: project.id, name: label, root: source.root, index: source.index }, {
             onConflict: request.onConflict, forJob: true, allowDeletes: request.allowDeletes, check: permit.check,
-            progress: (sent, total) => { job.progress = `copied ${megabytes(sent)} of ${megabytes(total)}`; },
+            progress: (sent, total) => { job.progress = `copied ${megabytes(sent)} of ${megabytes(total)}`; this.options.progress?.(job.chatId); },
           });
         });
         job.copy = copy;

@@ -134,6 +134,26 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(tooManyDeletes(planCopy(index({}), many, many), many), true);
   }],
 
+  ['a chat hears when the owner answers and when file data moves, and nothing else', async () => {
+    const bench = new Bench();
+    const heard: string[] = [];
+    bench.options.progress = (id) => { heard.push(id); };
+    await bench.start();
+    try {
+      const pc = await bench.add();
+      heard.length = 0;
+      const dir = folder({ 'a.txt': 'a', 'b.txt': 'b' });
+      await bench.copy(dir);
+      assert.equal(heard.length, 3, 'one answer and two files');
+      assert.deepEqual([...new Set(heard)], ['chat']);
+      await bench.copy(dir);
+      assert.equal(heard.length, 3, 'a copy that moved nothing counted as progress');
+      put(there(pc), 'a.txt', 'changed there');
+      await bench.home.bringFiles({ caller: chat(), computer: 'PC', project: { root: dir, label: 'p' }, paths: ['a.txt'] });
+      assert.equal(heard.length, 4, 'a file that came back did not count');
+    } finally { await bench.stop(); }
+  }],
+
   ['a project index follows git, keeps secrets out and trusts nothing from the other side', async () => {
     const dir = folder({ 'src/a.js': 'a', 'dist/out.js': 'built', 'art/big.png': 'art', '.gitignore': 'dist\nart\n', '.env': 'KEY=1', 'node_modules/x/i.js': 'x', '.prometheus/state.json': '{}' });
     execFileSync('git', ['init', '-q', dir]);
