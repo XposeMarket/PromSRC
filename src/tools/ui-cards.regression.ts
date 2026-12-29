@@ -90,6 +90,23 @@ assert.deepEqual(reduceInteractiveCard('flashcards', fc, fs, 'fc-missed').order,
 assert.ok(renderInteractiveCard('quiz', 'x', '{not json', {}).includes("Couldn't render quiz"));
 assert.ok(renderInteractiveCard('poll', 'x', '{"question":"q","options":["only"]}', {}).includes("Couldn't render poll"));
 assert.ok(renderInteractiveCard('followups', 'x', '- one\n- two', {}).includes('data-prompt="one"'), 'followups accept a plain list');
+{
+  const render = (questions: unknown, items: unknown = ['Map it']) => renderInteractiveCard('followups', 'x', JSON.stringify({ questions, items }), {});
+  const one = { text: 'Route?', choices: ['Scenic', 'Fast'] };
+  const group = { text: 'When?', choices: [{ label: 'Now', reply: 'Leave now.' }, { label: 'Later', reply: 'Leave later.' }] };
+  assert.match(render([one]), /pc-questions.*hidden/);
+  assert.ok(!render([one], ['Scenic']).includes('data-prompt='));
+  assert.match(render([group, group], null), /pc-questions/);
+  assert.ok(!render([{ ...one, text: '<img src=x>' }]).includes('<img'));
+  for (const invalid of [[group], [one, null], [one, group], [{ ...one, choices: ['Same', ' same '] }],
+    [{ ...one, choices: ['OK', '/goal run'] }], [{ ...one, text: 'x'.repeat(241) }], Array(6).fill(group)]) {
+    const html = render(invalid);
+    assert.ok(!html.includes('pc-questions') && html.includes('data-prompt="Map it"'));
+  }
+  assert.equal(renderInteractiveCard('followups', 'x', '{"questions":', {}), '');
+  assert.equal(extractCardFences('```followups\n' + JSON.stringify({ questions: [one] }), 'CARD').cards.length, 0);
+}
+
 assert.ok(renderInteractiveCard('writing', 'x', 'Plain text draft', {}).includes('Plain text draft'), 'writing accepts plain text');
 {
   const html = renderInteractiveCard('writing', 'm', JSON.stringify({ kind: 'Post', text: 'clip below', media: ['captures/a.png', { path: 'captures/b.mp4', caption: 'before' }, 'docs/notes.pdf', 'javascript:alert(1)'] }), {});
