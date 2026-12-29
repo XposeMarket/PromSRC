@@ -34,6 +34,7 @@ export interface ProcessAgentInput {
 }
 
 export interface ProcessRunRecord {
+  launcherExit?: { code: number | null; signal: string | null; durationMs: number };
   runId: string;
   sessionId?: string;
   toolCallId?: string;

@@ -76,6 +76,14 @@ setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, '
     fs.writeFileSync(serverScript, serverSource);
     fs.rmSync(survived);
     const supervised = await supervisor.spawn({ ...launch, mode: 'background' });
+    const early = await new Promise<any>((resolve, reject) => {
+      const stop = supervisor.observeCommand(supervised.runId, value => { stop(); resolve(value); }, reject);
+    });
+    assert.equal(early.launcher.code, 0);
+    assert.equal(supervisor.get(supervised.runId)?.state, 'running');
+    let repeated = false;
+    supervisor.observeCommand(supervised.runId, value => { repeated = !!value && 'launcher' in value; }, assert.fail)();
+    assert.ok(repeated, 'a later wait sees the launcher exit immediately');
     const supervisedExit = await supervised.wait();
     assert.match(supervisedExit.stdout, /after settle/, 'a supervised run still follows the server until it ends');
     assert.equal(supervisedExit.reason, 'exit');

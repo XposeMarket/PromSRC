@@ -138,6 +138,7 @@ export function getFileWebMemoryTools(): any[] {
             yield_time_ms: { type: 'number', minimum: 1000, maximum: 300000, description: 'Captured run: wait for exit (default 30000 ms), else return runId. For tests allow expected duration + margin. timeout_ms separately limits lifetime.' },
             timeoutMs: { type: 'number', description: 'Legacy camelCase timeout alias.' },
             noOutputTimeoutMs: { type: 'number' },
+            wait_for: { type: 'string', enum: ['launcher', 'supervision'], description: 'Blocking wait normally returns when the launcher exits even if output pipes stay open. Use supervision for final logs and workspace changes.' },
             wake_on_exit: { type: 'boolean', description: 'start/wait in a main chat: return now and wake this chat when the command exits, so you can end your turn. For long jobs, not servers or watchers.' },
             title: { type: 'string' },
             stdin: { type: 'boolean' },
