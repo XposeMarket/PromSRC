@@ -79,6 +79,25 @@ export function renderBackgroundAgentWorkflowAvatar(identity) {
   return renderAgentPet(identity?.agentId || identity?.name || 'agent', { size: 20, state: identity?.status === 'running' ? 'working' : 'idle' });
 }
 
+// While no resumed answer exists, a checkpoint may be the only row carrying
+// this turn's trace. Show the event, not the recovery instructions, background
+// receipts or tool output. Never rewrite durable history or a resumed answer
+// that inherited checkpoint metadata during reconciliation.
+function desktopRestartNotice(msg) {
+  if (msg?.role !== 'assistant' && msg?.role !== 'ai') return '';
+  const text = String(msg.content || '').trimStart();
+  if (/^\[Interrupted by gateway restart\](?:\r?\nRuntime:|\s*$)/i.test(text)) {
+    return 'A gateway restart interrupted this turn. Progress was saved.';
+  }
+  const planned = /^\[Hot restart checkpoint: planned by this chat\]\r?\n([^\r\n]*)/i.exec(text);
+  if (!planned) return '';
+  if (/^Gateway (?:process restarted|restart successful)\b/i.test(planned[1])) return 'Gateway restarted.';
+  if (/^Gateway restart initiated\b/i.test(planned[1]) || msg.messageKind === 'restart_checkpoint') {
+    return 'Planned gateway restart. Progress was saved.';
+  }
+  return '';
+}
+
 export function renderVisibleChatHistoryHtml(history = [], options = {}) {
   const sourceEntries = Array.isArray(options.entries)
     ? options.entries
@@ -105,7 +124,8 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const isWorkerHandoff = isUser && isVoiceAgentWorkerHandoffMessage(msg);
     const workflowLabel = workflowTransitionLabel(msg);
     const isEditingThisUserMessage = !options.readonly && isUser && window.editingUserMessageIndex === originalIndex;
-    const userContentHtml = isEditingThisUserMessage
+    const restartNotice = desktopRestartNotice(msg);
+    const userContentHtml = !isUser ? '' : isEditingThisUserMessage
       ? renderUserEditComposer(msg, originalIndex)
       : (isGoalMsg
         ? renderGoalContinuationMessage(msg)
@@ -133,9 +153,10 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       && !String(msg.content || '').trim()
       && !(msg.processEntries?.length || msg.liveTraceEntries?.length || msg.toolCalls?.length || msg.steps?.length || msg.attachments?.length)) return '';
     const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
-    const assistantContentHtml = !isUser
-      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : ''}`
-      : userContentHtml;
+    const assistantBody = restartNotice
+      ? `<div class="unified-live-progress" data-restart-notice>${escHtml(restartNotice)}</div>`
+      : (!isUser && msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : '');
+    const assistantContentHtml = isUser ? userContentHtml : `${assistantApprovalHtml}${assistantQuestionHtml}${assistantBody}`;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })
       : (!isUser ? (renderCapturedChatSteerTrace(msg) || renderCompletedAssistantTraceDrawer(msg)) : '');
@@ -160,7 +181,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       ? `<div class="msg-role">${channelTag}</div>`
       : '';
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
-    const actionsHtml = options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
+    const actionsHtml = restartNotice || options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
     <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
