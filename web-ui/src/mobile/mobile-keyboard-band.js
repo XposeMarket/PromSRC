@@ -34,6 +34,25 @@ export function rememberKeyboardInset(width, inset, storage = globalThis.localSt
   try { storage.setItem(KEYBOARD_INSET_KEY, JSON.stringify(insets)); } catch {}
 }
 
+let steadyInset = 0;
+let steadyTimer = 0;
+/** Remember a height once it has held for 300ms, so animation steps are not saved. 0 cancels. */
+export function rememberSteadyKeyboardInset(width, inset, storage = globalThis.localStorage) {
+  if (inset === steadyInset) return;
+  steadyInset = inset;
+  clearTimeout(steadyTimer);
+  if (inset) steadyTimer = setTimeout(() => rememberKeyboardInset(width, inset, storage), 300);
+}
+
+/**
+ * Whether `inset` is the open keyboard and not a step of its animation. While the
+ * native picker is open (`held`) nothing is measured; just after focus, a height
+ * below the expected one is the keyboard still rising.
+ */
+export function isKeyboardMeasured({ inset, expected = 0, held = false, awaiting = false, sinceFocus = Infinity }) {
+  return inset > 90 && !held && !(awaiting && sinceFocus < 500 && inset < expected);
+}
+
 // iOS momentum scrolling and late offsetTop updates land after the last scroll
 // event. Returns a trigger that re-runs `step` every frame for `ms` after the
 // latest call; `step` returns false to stop early.

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  canReviveRecoveryTurn, currentSteerIndex, foldDuplicateLiveRows, resolveRecoverySteer, reviveRecoveryTurn, uncoveredJournal,
+  canReviveRecoveryTurn, currentSteerIndex, foldDuplicateLiveRows, hasLiveContent, isAdoptedRunCurrent, resolveRecoverySteer, reviveRecoveryTurn, uncoveredJournal,
 } from '../web-ui/src/mobile/mobile-restart-continuity.js';
 
 const cid = 'sess_abc_req1';
@@ -72,7 +72,7 @@ assert.equal(canReviveRecoveryTurn([user, cachedReply], cachedReply, 'stuck_othe
   const thread = [resume, ack, copy(), richer, keep];
   assert.equal(foldDuplicateLiveRows(thread, keep, (target, source) => merged.push(source)), 2);
   assert.deepEqual(thread, [resume, ack, keep], 'one live row is left, the finished reply stays');
-  assert.deepEqual(merged, [richer], 'only a copy with more activity is merged');
+  assert.equal(merged.length, 2, 'every copy is merged before it is removed, whatever its size');
   for (const other of [
     { ...copy(), _clientRequestId: 'other' }, { ...copy(), questionRequest: { id: 'q' } },
     { ...copy(), messageKind: 'delivery' }, { ...copy(), _voiceWorkerLocalTurn: true },
@@ -85,19 +85,43 @@ assert.equal(canReviveRecoveryTurn([user, cachedReply], cachedReply, 'stuck_othe
 
   // The run journal and the stream replay carry the same tool calls.
   const call = (id, type = 'tool') => ({ type, extra: { toolCallId: id } });
-  const frame = (id) => ({ type: 'tool_call', data: { toolCallId: id } });
-  const note = { type: 'info', extra: {} };
-  const journal = [call('a'), call('a', 'result'), note, call('b'), note, call('c')];
+  const frame = (id, seq, type = 'tool_call') => ({ seq, type, data: { toolCallId: id } });
+  const note = (text) => ({ type: 'think', content: text, extra: {} });
+  const journal = [note('start'), call('a'), call('a', 'result'), note('mid'), call('b'), note('late')];
+  const full = [frame('a', 1), frame('a', 2, 'tool_result'), frame('b', 3)];
   assert.deepEqual(uncoveredJournal(journal, {}, []), journal, 'without a replay the whole journal is used');
-  assert.deepEqual(uncoveredJournal(journal, {}, [frame('a'), frame('b'), frame('c')]), [], 'a full replay needs no journal');
-  assert.deepEqual(uncoveredJournal(journal, {}, [frame('b'), frame('c')]), journal.slice(0, 2), 'activity before the replay starts is kept');
-  assert.deepEqual(uncoveredJournal(journal, { liveTraceEntries: [{ activity: { callId: 'a' } }, call('b')] }, [frame('c')]), [], 'a painted row plus the missed frames covers it');
-  assert.deepEqual(uncoveredJournal(journal, {}, [frame('z')]), journal, 'activity from before a restart is kept in full');
+  assert.deepEqual(uncoveredJournal(journal, {}, full), [], 'a full replay needs no journal');
+  assert.deepEqual(uncoveredJournal(journal, {}, [frame('b', 40)]), journal.slice(0, 4), 'a replay that starts at b keeps everything before it');
+  assert.deepEqual(uncoveredJournal(journal, {}, [frame('z', 1)]), journal, 'activity from before a restart is kept in full');
+  const painted = { liveTraceEntries: [call('a')] };
+  assert.deepEqual(uncoveredJournal([call('a'), call('a', 'result'), note('mid')], painted, []), [call('a', 'result'), note('mid')], 'a painted call does not cover its result or what followed');
+
+  // The next Goal turn runs, but no row of it has arrived yet.
+  const doneSteer = [{ ...steer('a'), workflowStreamId: 's1' }, reply('a', { ...ended, _pmFinalReceived: true })];
+  assert.equal(currentSteerIndex(doneSteer, { streamId: 's2' }), -1, 'another stream is another turn');
+  assert.equal(currentSteerIndex([steer('a'), reply('a', ended)], { startedAt: 20 }), -1, 'a reply that ended before the run started is not its row');
+  assert.equal(currentSteerIndex(doneSteer, { streamId: 's1', startedAt: 1 }), 0, 'the same run keeps its steer');
+  assert.equal(currentSteerIndex([{ ...steer('a'), workflowStreamId: 's1' }, reply('a')], { streamId: 's2' }), 0, 'an unfinished steered reply survives a restart');
+
+  const foreign = [user, frozenSource, steer('a')];
+  assert.equal(resolveRecoverySteer(foreign, 'other_request'), null);
+  assert.equal(foreign.length, 3, 'a request that does not own the steer adds no row');
+
+  assert.equal(hasLiveContent({ streaming: true, body: { text: '' }, liveTraceEntries: [1] }), true);
+  assert.equal(hasLiveContent({ streaming: true, body: { text: '' }, liveTraceEntries: [] }), false);
+
+  // Recovery awaits the replay; the turn may end and another one start meanwhile.
+  const goalRun = { clientRequestId: '', runtimeId: 'r1', streamId: 's1' };
+  assert.equal(isAdoptedRunCurrent(goalRun, { ...goalRun }), true);
+  assert.equal(isAdoptedRunCurrent(goalRun, { clientRequestId: 'new', runtimeId: 'r2' }), false, 'a new message replaced the Goal turn');
+  assert.equal(isAdoptedRunCurrent(goalRun, { clientRequestId: '', runtimeId: 'r2' }), false, 'the next Goal turn replaced it');
+  assert.equal(isAdoptedRunCurrent(goalRun, { clientRequestId: '', streamId: 's2' }), false);
+  assert.equal(isAdoptedRunCurrent({ clientRequestId: 'q', runtimeId: 'r1' }, { clientRequestId: 'q', runtimeId: 'r2' }), true, 'a restart keeps the request');
 
   const page = readFileSync(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), 'utf8');
   assert.match(page, /status\?\.active \? resolveRecoverySteer\(activeThread/, 'recovery must scope steers to the running turn');
   assert.match(page, /_mergeMobileAssistantTurnDetails,[^}]*\} from '\.\/chat\/history\/merge\.js'/, 'the fold needs its merge helper; recovery swallows a missing import');
-  assert.match(page, /foldDuplicateLiveRows\(activeThread, aiTurn/, 'recovery must fold saved duplicate live rows');
+  assert.match(page, /foldDuplicateLiveRows\(activeThread, aiTurn[^\n]*\n\s*const hasLocalLiveHistory = hasLiveContent\(aiTurn\)/, 'the folded row must count as local history, or the replay resets it');
   assert.match(page, /activeRunKind !== 'main_chat_goal'\s*\|\| \(!!status\?\.stream\?\.streamId/, 'a /goal acknowledgement must not close the running Goal turn');
 }
 

@@ -583,7 +583,7 @@ const initialHydrationStart = pages.indexOf('gatewayExecutionRefresh.then(fetchM
 const initialHydrationOwnerGuard = pages.indexOf('if (!isMobileRecoveryOwner()) return;', initialHydrationStart);
 assert.ok(initialHydrationStart >= 0 && initialHydrationOwnerGuard > initialHydrationStart, 'initial session hydration must be owned by the current page recovery instance');
 assert.match(pages, /function scheduleMobileRunRecovery\([\s\S]{0,260}if \(!isMobileRecoveryOwner\(\)\) return;/, 'a stale page recovery must not replace the current page timer');
-assert.match(pages, /let startingWasBusy = startingRun\.busy === true \|\| !!remembered/, 'recovery must detect a new run that started while an older recovery request was awaiting');
+assert.match(pages, /const startingWasBusy = startingRun\.busy === true \|\| !!remembered/, 'recovery must detect a new run that started while an older recovery request was awaiting');
 assert.match(pages, /function _adoptMobileActiveRunState/, 'a tab observing another tab must adopt the server run identity before replay');
 assert.match(pages, /const rememberedBusyRun = _readMobileActiveRun\(busySessionId\)/, 'composer admission must honor an active run remembered by another tab');
 assert.match(pages, /const enqueueDurably = async \(sid, sessionBusy = locallyBusy\)/, 'durable enqueue must default to local busy state while accepting server-discovered busy state');

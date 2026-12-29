@@ -20,6 +20,29 @@ assert.match(src, /import \{[^}]*resolveKeyboardBandTop, settleLoop \} from '\.\
   data.set('pm_mobile_keyboard_inset_v1', 'broken');
   assert.equal(rememberedKeyboardInset(390, 844, storage), 0);
 }
+{
+  const { rememberSteadyKeyboardInset, rememberedKeyboardInset } = await import('../web-ui/src/mobile/mobile-keyboard-band.js');
+  const data = new Map();
+  const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  rememberSteadyKeyboardInset(390, 336, storage);
+  await wait(350);
+  rememberSteadyKeyboardInset(390, 180, storage);
+  await wait(50);
+  rememberSteadyKeyboardInset(390, 0, storage);
+  await wait(350);
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 336, 'a step of the closing animation is not saved');
+}
+{
+  const { isKeyboardMeasured } = await import('../web-ui/src/mobile/mobile-keyboard-band.js');
+  const base = { expected: 336 };
+  assert.equal(isKeyboardMeasured({ ...base, inset: 336 }), true);
+  assert.equal(isKeyboardMeasured({ ...base, inset: 60 }), false, 'a URL bar is not a keyboard');
+  assert.equal(isKeyboardMeasured({ ...base, inset: 180, held: true }), false, 'a closing step under the picker is not a new height');
+  assert.equal(isKeyboardMeasured({ ...base, inset: 180, awaiting: true, sinceFocus: 200 }), false, 'still rising');
+  assert.equal(isKeyboardMeasured({ ...base, inset: 260, awaiting: true, sinceFocus: 600 }), true, 'a shorter keyboard is accepted');
+  assert.equal(isKeyboardMeasured({ ...base, inset: 260 }), true, 'an open keyboard may shrink');
+}
 // The native photo picker closes the keyboard for a moment. Nothing may drop the
 // composer to the tab bar until the picker returns.
 for (const guard of [

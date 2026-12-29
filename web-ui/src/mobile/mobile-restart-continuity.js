@@ -460,7 +460,7 @@ export function collapseEmptyLiveRows(thread, keep) {
  * earlier turn stays in the chat forever; treating it as the live boundary made
  * recovery pick that old finished reply and add a new live row on every refresh.
  */
-export function currentSteerIndex(thread) {
+export function currentSteerIndex(thread, run = {}) {
   const list = Array.isArray(thread) ? thread : [];
   const index = list.findLastIndex(isChatSteerUser);
   if (index < 0 || list.slice(index + 1).some((row) => row?.role === 'user')) return -1;
@@ -472,16 +472,36 @@ export function currentSteerIndex(thread) {
   // later live row is the next turn.
   const finished = !!reply && reply.streaming !== true
     && (reply._pmFinalReceived === true || (!!rowText(reply) && Number(reply.workEndedAt || 0) > 0));
-  return finished && list.slice(replyIndex + 1).some((row) => row?.role === 'ai'
+  if (!finished) return index;
+  // That turn may have no row yet, so the run's own identity decides first.
+  const steerStream = String(list[index].workflowStreamId || '');
+  if (run.streamId && steerStream && run.streamId !== steerStream) return -1;
+  if (run.startedAt > 0 && reply.workEndedAt > 0 && reply.workEndedAt <= run.startedAt) return -1;
+  return list.slice(replyIndex + 1).some((row) => row?.role === 'ai'
     && row.streaming === true && !isEmptyLiveRow(row)) ? -1 : index;
+}
+
+/** Whether a row already shows text or activity. */
+export function hasLiveContent(row) {
+  return row?.streaming === true && !!(rowText(row) || row.processEntries?.length || row.liveTraceEntries?.length);
+}
+
+/**
+ * Whether the chat still runs the turn a recovery adopted. A request id is the
+ * same across a gateway restart; a Goal turn has none, so its runtime or stream
+ * identifies it. An empty `current` means the turn ended, not that it changed.
+ */
+export function isAdoptedRunCurrent(adopted, current) {
+  if (current.clientRequestId) return current.clientRequestId === adopted.clientRequestId;
+  return ['runtimeId', 'streamId'].every((key) => !adopted[key] || !current[key] || adopted[key] === current[key]);
 }
 
 /**
  * The steer split recovery must resume: `{ steer, source, reply }`, or null when
  * the running turn was not steered. Adds the reply row if the steer has none yet.
  */
-export function resolveRecoverySteer(thread, clientRequestId = '') {
-  const index = currentSteerIndex(thread);
+export function resolveRecoverySteer(thread, clientRequestId = '', run = {}) {
+  const index = currentSteerIndex(thread, run);
   if (index < 0) return null;
   const steer = thread[index];
   const groupId = String(steer.workflowGroupId || '');
@@ -490,6 +510,8 @@ export function resolveRecoverySteer(thread, clientRequestId = '') {
   const source = thread.slice(0, index).findLast((row) => inGroup(row, 'before_interruption'));
   const after = thread.slice(index + 1);
   let reply = after.find((row) => inGroup(row, 'interruption_response'));
+  const owner = String(source?._clientRequestId || reply?._clientRequestId || '').trim();
+  if (clientRequestId && owner && owner !== clientRequestId) return null;
   if (!reply && !after.some((row) => row?.role === 'ai' && row.streaming !== true && rowText(row))) {
     const at = Number(steer.timestamp || Date.now()) || Date.now();
     reply = {
@@ -503,9 +525,7 @@ export function resolveRecoverySteer(thread, clientRequestId = '') {
     };
     thread.splice(index + 1, 0, reply);
   }
-  const owner = String(source?._clientRequestId || reply?._clientRequestId || '').trim();
-  if (!reply || (clientRequestId && owner && owner !== clientRequestId)) return null;
-  return { steer, source, reply };
+  return reply ? { steer, source, reply } : null;
 }
 
 const toolCallIdOf = (entry) => {
@@ -513,28 +533,45 @@ const toolCallIdOf = (entry) => {
   return String(data.toolCallId || data.tool_call_id || data.callId || entry?.activity?.callId || '').trim();
 };
 
+// A call and its result share an id but are separate events.
+const toolEventKeyOf = (entry) => {
+  const id = toolCallIdOf(entry);
+  const kind = /^(?:tool|skill|tool_call)$/.test(entry?.type) ? 'call'
+    : /^(?:result|error|tool_result)$/.test(entry?.type) ? 'result' : '';
+  return id && kind ? `${kind}|${id}` : '';
+};
+
 /**
  * Journal entries that neither the painted row nor the coming replay has. The
- * run's journal and its stream record the same tool calls; adding both listed
- * each call twice. What is left is activity from before the replay starts, such
- * as work done before a gateway restart.
+ * run's journal and its stream record the same activity; adding both listed each
+ * call twice. Tool events match by call and kind. Narration has no id, so it is
+ * covered only when the tool events on both sides of it are.
  */
 export function uncoveredJournal(journal, row, events) {
-  const known = new Set([...(row?.liveTraceEntries || []), ...(row?.processEntries || []), ...(events || [])]
-    .map(toolCallIdOf).filter(Boolean));
-  if (!journal.some((entry) => known.has(toolCallIdOf(entry)))) return journal;
-  return journal.slice(0, 1 + journal.findLastIndex((entry) => {
-    const id = toolCallIdOf(entry);
-    return !!id && !known.has(id);
-  }));
+  const replay = events || [];
+  const keySet = (list) => new Set(list.map(toolEventKeyOf).filter(Boolean));
+  const painted = keySet([...(row?.liveTraceEntries || []), ...(row?.processEntries || [])]);
+  const known = new Set([...painted, ...keySet(replay)]);
+  const keys = journal.map(toolEventKeyOf);
+  // Edges of the journal. What came before its first tool event is covered if the
+  // row shows that event or the replay starts at the start; what came last is
+  // covered if the replay has any frames.
+  let before = painted.has(keys.find(Boolean)) || Number(replay[0]?.seq) === 1;
+  if (!keys.some((key) => known.has(key))) return journal;
+  return journal.filter((entry, i) => {
+    if (keys[i]) {
+      before = known.has(keys[i]);
+      return !before;
+    }
+    const next = keys.slice(i + 1).find(Boolean);
+    return !(before && (next ? known.has(next) : replay.length > 0));
+  });
 }
-
-const traceSize = (row) => (row?.liveTraceEntries?.length || 0) + (row?.processEntries?.length || 0);
 
 /**
  * A chat runs one turn at a time, so a second live row after the last prompt is
  * a copy of `keep`. Removes those copies, including ones an older build already
- * saved in the phone's cache. `merge` runs only when the copy has more activity.
+ * saved in the phone's cache. `merge(keep, copy)` keeps anything only a copy has.
  */
 export function foldDuplicateLiveRows(thread, keep, merge) {
   if (!Array.isArray(thread) || keep?.streaming !== true || keep.workflowPart || !thread.includes(keep)) return 0;
@@ -552,7 +589,7 @@ export function foldDuplicateLiveRows(thread, keep, merge) {
     const text = rowText(row);
     const keepText = rowText(keep);
     if (text && keepText && !text.startsWith(keepText) && !keepText.startsWith(text)) continue;
-    if (traceSize(row) > traceSize(keep) || text.length > keepText.length) merge?.(keep, row);
+    merge(keep, row);
     thread.splice(i, 1);
     removed += 1;
   }
