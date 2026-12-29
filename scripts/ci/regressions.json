@@ -790,7 +790,7 @@
     {
       "name": "Verify mobile request deadlines and shared WebSocket reconnect backoff",
       "run": "node scripts/test-mobile-connection-budget.mjs",
-      "fixtures": ["web-ui/src/ws.js", "web-ui/src/mobile/mobile-api.js", "src/gateway/routes/settings.router.ts"],
+      "fixtures": ["web-ui/src/ws.js", "web-ui/src/mobile/mobile-api.js", "src/gateway/routes/settings.router.ts", "src/gateway/routes/restart-response.ts"],
       "seconds": 1
     },
     {

@@ -79,18 +79,20 @@ for (const [opened,code,expected] of [[false,1006,2000],[true,1008,2000],[true,1
 }
 
 // A normal flush should win over the fallback. A late flush must not cause a second restart.
-const settings=fs.readFileSync('src/gateway/routes/settings.router.ts','utf8');
-const begin=settings.indexOf('  let started = false;',settings.indexOf('const restart = async () => {'));
-const launchSource=settings.slice(begin,settings.indexOf('\n});',begin));
-for(const state of ['finished','pending','stalled']){
-  let starts=0, finish, timeout;
-  const res={writableFinished:state==='finished',once:(name,fn)=>{finish=fn},off:()=>{}};
-  vm.runInNewContext(launchSource,{res,restart:()=>starts++,setImmediate:fn=>fn(),
-    setTimeout:(fn,ms)=>{assert.equal(ms,300);timeout=fn;return 1},clearTimeout(){}});
-  assert.equal(starts,state==='finished'?1:0);
-  if(state==='pending') finish();
-  if(state!=='stalled') assert.equal(starts,1);
-  timeout();
-  finish?.();
-  assert.equal(starts,1);
+const { EventEmitter } = await import('node:events');
+const { require: loadTs } = await import('tsx/cjs/api');
+const { restartAfterResponse } = loadTs('../src/gateway/routes/restart-response.ts', import.meta.url);
+for (const state of ['finished', 'pending', 'stalled']) {
+  let starts = 0;
+  const res = Object.assign(new EventEmitter(), { writableFinished: state === 'finished' });
+  restartAfterResponse(res, () => starts++, state === 'stalled' ? 1 : 1000);
+  if (state === 'pending') res.emit('finish');
+  assert.equal(starts, 0, 'restart waits until the next turn');
+  if (state === 'stalled') await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 1);
+  res.emit('finish');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 1);
+  assert.equal(res.listenerCount('finish'), 0);
 }
