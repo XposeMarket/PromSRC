@@ -4,7 +4,6 @@ import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
 import { timeAgo } from '../utils.js';
 const isCanvasMarkdown = ext => ext === 'md' || ext === 'markdown';
-import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
 let shareModulePromise;
 const loadShareModule = () => shareModulePromise ||= import('../share-file-cache.js').then(m => {
@@ -13,11 +12,14 @@ const loadShareModule = () => shareModulePromise ||= import('../share-file-cache
 import { bindMobileThemePicker } from './mobile-theme-picker.js';
 let drawerMorphModule;
 const loadDrawerMorph = () => drawerMorphModule ||= import('./mobile-drawer-search-morph.js').catch(error => { drawerMorphModule = null; throw error; });
-import { projectView } from './mobile-drawer-projects.js';
+import { projectView, drawerProjectPeer, projectOrderPayload, applyProjectOrder } from './mobile-drawer-projects.js';
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
 import { mobileGatewayFetch, loadMobilePinnedSessions, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
-import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } from '../chat/project-folder-field.js';
+async function loadProjectFields() {
+  try { return await import('../chat/project-folder-field.js'); }
+  catch { window.pmToast?.('Could not load project settings. Try again.', 'error'); }
+}
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
@@ -43,7 +45,6 @@ initMobileStatusBarTheme();
 // clients that pinned chats before server-backed pinning was wired up.
 const PM_PINNED_SESSIONS_KEY = 'pm_mobile_pinned_sessions';
 const PM_PINNED_SESSIONS_MIGRATED_KEY = 'pm_mobile_pinned_sessions_server_migrated_v1';
-const PM_PINNED_PROJECTS_KEY = 'pm_mobile_pinned_projects';
 let _pinnedSessionMigrationPromise = null;
 let _drawerPinnedSessions = null;
 let _drawerProjects = [];
@@ -80,50 +81,18 @@ function _savePinnedSessionIds(ids) {
   try { localStorage.setItem(PM_PINNED_SESSIONS_KEY, JSON.stringify(ids)); } catch {}
 }
 
-function _getPinnedProjectIds() {
-  try {
-    const raw = localStorage.getItem(PM_PINNED_PROJECTS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-  } catch { return []; }
-}
-
 function _isProjectPinned(project) {
-  const id = String(project?.id || project || '');
-  return !!id && (Number(project?.pinnedAt || 0) > 0 || _getPinnedProjectIds().includes(id));
-}
-
-function _setLocalProjectPinned(projectId, pinned) {
-  const id = String(projectId || '');
-  if (!id) return;
-  const ids = _getPinnedProjectIds();
-  const index = ids.indexOf(id);
-  if (pinned && index < 0) ids.unshift(id);
-  if (!pinned && index >= 0) ids.splice(index, 1);
-  try { localStorage.setItem(PM_PINNED_PROJECTS_KEY, JSON.stringify(ids)); } catch {}
+  return Number(project?.pinnedAt || 0) > 0;
 }
 
 async function _toggleProjectPin(project) {
-  const id = String(project?.id || '');
-  if (!id) return false;
-  const wasPinned = _isProjectPinned(project);
-  const nextPinned = !wasPinned;
-  _setLocalProjectPinned(id, nextPinned);
-  project.pinnedAt = nextPinned ? Date.now() : null;
-  try {
-    const result = await _projectRequest(id, {
-      method: 'PATCH',
-      body: JSON.stringify({ pinned: nextPinned }),
-    });
-    const updated = result?.project || result;
-    project.pinnedAt = Number(updated?.pinnedAt || 0) || null;
-    _setLocalProjectPinned(id, !!project.pinnedAt);
-    return !!project.pinnedAt;
-  } catch (err) {
-    project.pinnedAt = wasPinned ? Date.now() : null;
-    _setLocalProjectPinned(id, wasPinned);
-    throw err;
-  }
+  if (!project?.id) return false;
+  const result = await _projectRequest(project.id, {
+    method: 'PATCH',
+    body: JSON.stringify({ pinned: !_isProjectPinned(project) }),
+  });
+  project.pinnedAt = Number((result?.project || result)?.pinnedAt || 0) || null;
+  return _isProjectPinned(project);
 }
 
 async function _loadDrawerProjects(request = mobileGatewayFetch) {
@@ -2307,9 +2276,9 @@ function _wireDrawerLongPress(callbacks) {
       }
       var rowRect = _sessionRowUnit(sessionBtn).getBoundingClientRect();
       var anchor = { x: _sessLongStartX, y: _sessLongStartY, rect: rowRect };
-      // Sessions float above the blur. Projects keep the plain menu.
-      var lift = _sessLongTargetType === 'session' ? _liftDrawerSessionRow(sessionBtn) : null;
+      var lift = _liftDrawerSessionRow(sessionBtn);
       if (lift) {
+        lift.mouse = e.pointerType === 'mouse';
         lift.downX = _sessLongStartX;
         lift.downY = _sessLongStartY;
       } else {
@@ -2784,7 +2753,7 @@ function _projectButtonHtml(project) {
     const state = _sessionStateMeta(child);
     if (state.activeRun) { working = state; break; }
   }
-  return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}">
+  return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}" data-gateway="${escapeHtml(project.gatewayId || '')}">
     <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
       <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}${computer}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
     </div>
@@ -3197,7 +3166,11 @@ function _openSessionRenameSheet(sessionId, currentTitle, callbacks, itemType = 
 // Project Instructions + linked folder (mobile parity with the desktop project card).
 // Also opened from the project card in the Sources sheet (mobile-sources-panel.js).
 window.__pmOpenProjectSettings = function(project) { _openProjectSettingsSheet(project); };
-function _openProjectSettingsSheet(project) {
+async function _openProjectSettingsSheet(project) {
+  const scope = _currentProjectScope();
+  const fields = await loadProjectFields();
+  if (!fields || scope !== _currentProjectScope()) return;
+  const { projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } = fields;
   _closeSessionSheetImmediate();
   var scrim = document.createElement('div');
   scrim.id = 'pm-sess-sheet-scrim';
@@ -3265,7 +3238,9 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
   const target = _drawerTarget(sessionId);
   const scope = _currentProjectScope();
-  const projects = await _loadDrawerProjects(target.request);
+  const [projects, fields] = await Promise.all([_loadDrawerProjects(target.request), loadProjectFields()]);
+  if (!fields) return;
+  const { mountMoveNewProjectForm } = fields;
   if (scope !== _currentProjectScope()) return;
   if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 
@@ -3423,7 +3398,6 @@ function _openSessionDeleteConfirmSheet(sessionId, sessionTitle, callbacks, item
       }
       pmHaptic(14);
       if (isProjectDelete) {
-        _setLocalProjectPinned(sessionId, false);
         _drawerExpandedProjectIds.delete(sessionId);
       } else {
         _setLocalPinned(sessionId, false);
@@ -4401,8 +4375,16 @@ function initCanvasZoom(root, options = {}) {
   if (!viewport || !content) return;
   const photo = content.querySelector('img'), save = document.getElementById('pm-canvas-save');
   if (photo && save) {
-    root.__pmCanvasZoomCleanup = installGalleryTouch(viewport, photo, save).dispose;
-    content.remove();
+    // Keep the original image usable while the optional zoom controls load.
+    let cancelled = false;
+    root.__pmCanvasZoomCleanup = () => { cancelled = true; };
+    import('../cards/gallery-touch.js').then(({ installGalleryTouch }) => {
+      if (cancelled || !root.contains(photo) || !save.isConnected) return;
+      root.__pmCanvasZoomCleanup = installGalleryTouch(viewport, photo, save).dispose;
+      content.remove();
+    }).catch(() => {
+      if (!cancelled) window.pmToast?.('Photo zoom unavailable', 'error');
+    });
     return;
   }
   if (options.enabled === false) {
@@ -4735,18 +4717,15 @@ function _sessionRowUnit(row) {
   return parent?.classList?.contains('pm-haptic-host') ? parent : row;
 }
 
-function _liftSiblings(lift) {
-  return Array.from(lift.container?.children || []).filter((el) => (
-    el !== lift.unit && (el.matches?.('[data-session-id]') || !!el.querySelector?.(':scope > [data-session-id]'))
-  ));
+function _liftPeers(lift) {
+  return Array.from(lift.container.children).filter(el => lift.kind === 'projects'
+    ? drawerProjectPeer(lift.unit, el)
+    : el.matches('[data-session-id]') || el.querySelector(':scope > [data-session-id]'));
 }
 
 function _liftOrderIds(lift) {
-  return Array.from(lift.container?.children || [])
-    .map((el) => (el.matches?.('[data-session-id]') ? el : el.querySelector?.(':scope > [data-session-id]')))
-    .filter(Boolean)
-    .map((el) => String(el.getAttribute('data-session-id') || ''))
-    .filter(Boolean);
+  return _liftPeers(lift).map(el => lift.kind === 'projects' ? el.dataset.projectId
+    : el.dataset.sessionId || el.querySelector(':scope > [data-session-id]').dataset.sessionId);
 }
 
 // Float a copy of the held row above the blurred scrim. The real row stays in
@@ -4754,27 +4733,31 @@ function _liftOrderIds(lift) {
 function _liftDrawerSessionRow(row) {
   _dropDrawerSessionLift({ immediate: true });
   if (!row?.isConnected || !_drawerEl) return null;
-  const unit = _sessionRowUnit(row);
+  const header = row.hasAttribute('data-project-toggle');
+  const group = row.closest('.pm-project-group');
+  const handle = _sessionRowUnit(row);
+  const unit = header ? group : handle;
   const container = unit.parentElement;
-  const rect = unit.getBoundingClientRect();
+  const rect = handle.getBoundingClientRect();
   if (!container || !rect.height) return null;
   const layer = document.createElement('div');
   layer.className = 'pm-drawer pm-sess-lift-layer open';
   layer.setAttribute('aria-hidden', 'true');
   const inner = document.createElement('div');
   inner.className = String(container.className || '') + ' pm-sess-lift-inner';
-  const clone = unit.cloneNode(true);
+  const clone = handle.cloneNode(true);
   clone.removeAttribute('id');
   clone.classList.add('pm-sess-lift-clone');
   clone.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;margin:0;box-sizing:border-box;`;
   inner.appendChild(clone);
   layer.appendChild(inner);
   document.body.appendChild(layer);
-  unit.classList.add('pm-sess-lift-source');
-  const kind = container.closest('.pm-drawer-pinned-content') ? 'pinned'
+  handle.classList.add('pm-sess-lift-source');
+  const kind = header ? 'projects' : group ? 'project-chats'
+    : container.closest('.pm-drawer-pinned-content') ? 'pinned'
     : (container.id === 'pm-mobile-session-list' && !_isDrawerPriorityMode() && _drawerSessionView !== 'settled' ? 'sessions' : '');
   const lift = {
-    row, unit, container, layer, clone, kind,
+    row, unit, handle, group, container, layer, clone, kind,
     height: rect.height,
     cloneTop: rect.top,
     reorderable: false,
@@ -4790,7 +4773,7 @@ function _liftDrawerSessionRow(row) {
     initialOrder: [],
   };
   lift.initialOrder = _liftOrderIds(lift);
-  lift.reorderable = !!kind && _liftSiblings(lift).length > 0;
+  lift.reorderable = !!kind && lift.initialOrder.length > 1;
   _sessLift = lift;
   requestAnimationFrame(() => clone.classList.add('is-lifted'));
   clone.addEventListener('pointerdown', (event) => {
@@ -4798,6 +4781,7 @@ function _liftDrawerSessionRow(row) {
     event.preventDefault();
     lift.pointerDown = true;
     lift.fromClone = true;
+    lift.mouse = event.pointerType === 'mouse';
     lift.downX = event.clientX;
     lift.downY = event.clientY;
     clearTimeout(lift.holdTimer);
@@ -4820,11 +4804,12 @@ function _dropDrawerSessionLift({ immediate = false } = {}) {
   if (lift.scrollRaf) cancelAnimationFrame(lift.scrollRaf);
   document.documentElement.classList.remove('pm-session-reordering');
   const finish = () => {
-    lift.unit.classList.remove('pm-sess-lift-source');
+    lift.handle.classList.remove('pm-sess-lift-source');
     lift.layer.remove();
   };
-  if (immediate || !lift.unit.isConnected) { finish(); return; }
-  const rect = lift.unit.getBoundingClientRect();
+  if (lift.children) lift.children.style.removeProperty('display');
+  if (immediate || !lift.unit.isConnected || matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
+  const rect = lift.handle.getBoundingClientRect();
   lift.clone.style.transition = 'top .2s cubic-bezier(.22,.74,.22,1), left .2s ease, transform .2s ease, box-shadow .2s ease';
   lift.clone.style.top = rect.top + 'px';
   lift.clone.style.left = rect.left + 'px';
@@ -4841,7 +4826,11 @@ function _beginDrawerSessionReorder(clientY) {
   }
   lift.reordering = true;
   lift.lastY = clientY;
-  lift.grabOffset = clientY - lift.cloneTop;
+  lift.grabOffset = lift.downY - lift.cloneTop;
+  if (lift.kind === 'projects') {
+    lift.children = lift.unit.querySelector('.pm-project-chat-list');
+    if (lift.children) lift.children.style.display = 'none';
+  }
   _closeSessionSheet({ keepLift: true });
   document.documentElement.classList.add('pm-session-reordering');
   lift.clone.classList.add('is-reordering');
@@ -4869,7 +4858,7 @@ function _reflowLiftPlaceholder() {
   const lift = _sessLift;
   if (!lift?.reordering) return;
   const center = lift.cloneTop + lift.height / 2;
-  const siblings = _liftSiblings(lift);
+  const siblings = _liftPeers(lift).filter(el => el !== lift.unit);
   if (!siblings.length) return;
   let before = null;
   for (const sibling of siblings) {
@@ -4906,9 +4895,19 @@ function _finishDrawerSessionReorder() {
   const moved = ids.join('\n') !== lift.initialOrder.join('\n');
   pmHaptic(10);
   _dropDrawerSessionLift();
-  if (moved) _persistDrawerSessionOrder(lift.kind, ids).catch((err) => {
-    try { window.pmToast?.(err?.message || 'Could not save chat order', 'error'); } catch {}
+  if (!moved) return;
+  const save = lift.group ? _persistDrawerProjectOrder(lift, ids) : _persistDrawerSessionOrder(lift.kind, ids);
+  save.catch(err => {
+    if (lift.group) _renderDrawerSessions({ ..._drawerCallbacks, preserveScroll: true }).catch(() => {});
+    window.pmToast?.(err?.message || 'Could not save order', 'error');
   });
+}
+
+async function _persistDrawerProjectOrder(lift, ids) {
+  const { gateway, projectId } = lift.group.dataset;
+  const order = projectOrderPayload(ids, lift.kind === 'project-chats' ? projectId : null, gateway, parseTargetNamespacedId);
+  await _drawerRequest(gateway)('/api/projects/reorder', { method: 'POST', body: JSON.stringify(order) });
+  applyProjectOrder(_projectSnapshots.get(gateway), order);
 }
 
 async function _persistDrawerSessionOrder(kind, ids) {
@@ -4987,15 +4986,21 @@ function _installSessLiftGlobalHandlers() {
   };
   document.addEventListener('touchmove', (event) => {
     const t = event.touches?.[0];
-    if (t) onMove(t.clientX, t.clientY, event);
+    if (t && !_sessLift?.mouse) onMove(t.clientX, t.clientY, event);
   }, { capture: true, passive: false });
-  document.addEventListener('touchend', onUp, { capture: true, passive: true });
-  document.addEventListener('touchcancel', onUp, { capture: true, passive: true });
+  document.addEventListener('touchend', () => { if (!_sessLift?.mouse) onUp(); }, { capture: true, passive: true });
+  document.addEventListener('touchcancel', () => {
+    if (_sessLift?.mouse) return;
+    if (!_sessLift?.group) return onUp();
+    _closeSessionSheetImmediate();
+    _renderDrawerSessions({ ..._drawerCallbacks, preserveScroll: true }).catch(() => {});
+  }, { capture: true, passive: true });
   document.addEventListener('pointermove', (event) => {
-    if (event.pointerType === 'mouse') onMove(event.clientX, event.clientY, event);
+    // WebKit may emit a mouse hover at the old pointer position during touch auto-scroll.
+    if (_sessLift?.mouse && event.pointerType === 'mouse') onMove(event.clientX, event.clientY, event);
   }, true);
   document.addEventListener('pointerup', (event) => {
-    if (event.pointerType === 'mouse') onUp();
+    if (_sessLift?.mouse && event.pointerType === 'mouse') onUp();
   }, true);
 }
 

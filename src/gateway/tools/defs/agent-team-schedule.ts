@@ -1374,7 +1374,7 @@ export function getAgentTeamScheduleTools(): any[] {
           'CONTEXT ISOLATION: a target chat never sees this conversation. Every handoff prompt must be self-contained: the request, agreed plan and decisions, verified findings vs hypotheses, evidence paths or exact errors, files/workspace, constraints and approvals, and completion checks. Never say "the above"; never include credentials or unrelated private history. ' +
           'CREATE: use exactly one launch_mode: ping (notify this chat when the target turn finishes), forget (no notification), or supervise (a hidden supervisor loop reviews the target until verified complete or blocked). Creation only queues the target turn; a real result exists only after read/status, a ping update or a terminal supervision update. create_many launches several independent chats. A new chat follows the Main Chat route unless provider_id/model/reasoning_effort/account_id is given (then that chat gets its own sticky route). ' +
           'SETTLED chats stay listed by default (filter with state); reopen returns one to the active view without changing history. Use steer instead of send while the target is running. ' +
-          'PROJECTS: list_projects, create_project, move_to_project (leaves its previous project), remove_from_project. All reversible; they never delete a chat or project. ' +
+          'PROJECTS: list_projects, reorder_projects (only when the user explicitly requests reordering; ordered_ids within one pin group, or chat IDs with project_id), create_project, move_to_project (leaves its previous project), remove_from_project. All reversible; they never delete a chat or project. ' +
           'revise_/pause_/resume_supervision keep the same owner and target. supervision_wait is internal to the hidden supervisor.',
         parameters: {
           type: 'object',
@@ -1382,10 +1382,11 @@ export function getAgentTeamScheduleTools(): any[] {
           properties: {
             action: {
               type: 'string',
-              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project'],
+              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project', 'reorder_projects'],
             },
             session_id: { type: 'string', description: 'Target chat id (must exist for move_to_project/remove_from_project).' },
-            project_id: { type: 'string', description: 'move_to_project: exact project id (from list_projects). Give project_id or project_name, not both.' },
+            ordered_ids: { type: 'array', items: { type: 'string' }, description: 'reorder_projects: at least two project IDs in top-first order, or chat IDs with project_id. Pinned projects stay first. No membership changes.' },
+            project_id: { type: 'string', description: 'Exact ID from list_projects. Required to reorder chats. For move_to_project give project_id or project_name, not both.' },
             project_name: { type: 'string', description: 'move_to_project: exact name, case-insensitive; fails if missing or ambiguous (then use project_id).' },
             supervision_id: { type: 'string', description: 'Supervision id for review decisions, supervised send/steer, unfollow, revise, pause, or resume.' },
             review_event_id: { type: 'string', description: 'Exact pending event id for an active-supervision review decision.' },

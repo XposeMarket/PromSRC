@@ -31,23 +31,7 @@ let _pendingProjectName = '';
 let _pendingProjectWorkspacePath = '';
 
 function projectPinned(project) {
-  return Number(project?.pinnedAt || 0) > 0 || localProjectPins().includes(String(project?.id || ''));
-}
-
-function localProjectPins() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem('prometheus_pinned_projects') || '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch { return []; }
-}
-
-function setLocalProjectPin(projectId, pinned) {
-  const ids = localProjectPins();
-  const id = String(projectId || '');
-  const index = ids.indexOf(id);
-  if (pinned && index < 0) ids.unshift(id);
-  if (!pinned && index >= 0) ids.splice(index, 1);
-  localStorage.setItem('prometheus_pinned_projects', JSON.stringify(ids));
+  return Number(project?.pinnedAt || 0) > 0;
 }
 
 function renderProjectStarIcon(filled) {
@@ -158,6 +142,14 @@ async function loadProjects() {
   }
 }
 
+window.reorderProjectSidebar = async function(ids, projectId) {
+  await api('/api/projects/reorder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, projectId }),
+  });
+  await loadProjects();
+};
+
 function projectImportedLogo(project) {
   const binding = project?.externalImport;
   if (!binding) return '';
@@ -169,7 +161,7 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   const id = escHtmlLocal(project.id);
   const importedLogo = projectImportedLogo(project);
   const importedClass = importedLogo ? ' imported-project' : '';
-  const children = !isOpen ? '' : (project.sessions || []).slice().sort((a, b) => projectSessionLastActivity(b) - projectSessionLastActivity(a)).map((session) => {
+  const children = !isOpen ? '' : (project.sessions || []).map((session) => {
     const cached = byId.get(String(session?.id || ''));
     // The project API is a snapshot. Prefer the live local session object so
     // working/unread/preview metadata changes appear in the sidebar without a
@@ -181,7 +173,7 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   }).join('');
   const folder = '<span class="project-chat-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></span>';
   return `<div class="project-chat-group${isOpen ? ' open' : ''}${pinned ? ' pinned-project' : ''}" data-project-chat-group="${id}">
-    <div class="job-item chat-session-item project-chat-row${importedClass}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row">
+    <div class="job-item chat-session-item project-chat-row${importedClass}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()">
       <span class="project-chat-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
       <button class="project-chat-new-btn" type="button" data-project-row-action="new-session" data-project-id="${id}" title="New chat in project" aria-label="New chat in project">+</button>
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
@@ -193,14 +185,12 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
 
 window.renderProjectChatRows = function({ pinned = false, query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  const pins = new Set(localProjectPins());
   const groups = _projects.filter(project => !q || projectMatchesFilter(project, q)).map(project => {
     const id = String(project.id);
-    const isPinned = Number(project.pinnedAt || 0) > 0 || pins.has(id);
+    const isPinned = projectPinned(project);
     const projectTimestamp = projectLastActivity(project);
-    return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp,
-      order: isPinned ? Number(project.pinnedAt || 0) : projectTimestamp };
-  }).filter(group => !pinned || group.pinned).sort((a, b) => b.order - a.order);
+    return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp };
+  }).filter(group => !pinned || group.pinned).sort((a, b) => Number(b.pinned) - Number(a.pinned));
   // One request across expanded groups. Fetching from each closed row made each
   // response redraw the sidebar just to start the next hidden project's request.
   const visible = groups.flatMap(group => group.isOpen ? group.project.sessions || [] : []);
@@ -500,23 +490,19 @@ window.toggleProjectPin = async function(projectId, event) {
   event?.stopPropagation?.();
   const project = _projects.find((item) => String(item?.id || '') === String(projectId || ''));
   if (!project) return;
-  const wasPinned = projectPinned(project);
-  const nextPinned = !wasPinned;
-  setLocalProjectPin(project.id, nextPinned);
+  const previous = project.pinnedAt;
+  const nextPinned = !projectPinned(project);
   project.pinnedAt = nextPinned ? Date.now() : undefined;
   window.renderSessionsList?.();
   try {
-    const updated = await api(`/api/projects/${encodeURIComponent(project.id)}`, {
+    await api(`/api/projects/${encodeURIComponent(project.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinned: nextPinned }),
     });
-    project.pinnedAt = Number(updated?.pinnedAt || 0) || undefined;
-    setLocalProjectPin(project.id, !!project.pinnedAt);
-    window.renderSessionsList?.();
+    await loadProjects();
   } catch (error) {
-    project.pinnedAt = wasPinned ? Date.now() : undefined;
-    setLocalProjectPin(project.id, wasPinned);
+    project.pinnedAt = previous;
     window.renderSessionsList?.();
     showToast(error?.message || 'Could not update project pin', 'error');
   }

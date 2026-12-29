@@ -24,6 +24,8 @@ import {
   findProjectBySessionId,
   getProject,
   listProjects,
+  listSidebarProjects,
+  reorderProjectSidebar,
   resolveAllowedProjectDirectory,
   type Project,
 } from '../projects/project-store';
@@ -889,7 +891,7 @@ export async function executePrometheusThreadOps(
     // limit caps the chats listed per project; sessionCount always reports the full count.
     const perProject = Math.max(1, Math.min(200, Math.floor(Number(args?.limit)) || 20));
     let truncated = 0;
-    const projects = listProjects().map((project) => {
+    const projects = listSidebarProjects().map((project) => {
       const more = Math.max(0, project.sessions.length - perProject);
       if (more) truncated++;
       return {
@@ -907,6 +909,13 @@ export async function executePrometheusThreadOps(
       sessionsPerProjectLimit: perProject,
       ...(truncated ? { note: `${truncated} project(s) have more chats than shown (see moreSessions). Pass a larger limit (max 200) to list more chats per project.` } : {}),
     };
+  }
+
+  if (action === 'reorder_projects') {
+    if (args.project_name !== undefined || !reorderProjectSidebar(args.ordered_ids, args.project_id)) {
+      throw new Error('Give distinct project IDs, or project_id and distinct chat IDs from that project.');
+    }
+    return { reordered: args.ordered_ids.length };
   }
 
   if (action === 'create_project') {
