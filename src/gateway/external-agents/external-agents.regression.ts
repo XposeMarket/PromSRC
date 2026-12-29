@@ -593,6 +593,59 @@ async function main(): Promise<void> {
       assert.strictEqual(mapCodexServerRequest('item/tool/call', {}), null);
     }
 
+    // ── restart handover: idle processes close now, a running turn finishes first ──
+    {
+      const old = makeAdapter('ready');
+      const turn = (sessionId: string, text: string) => old.runTurn({
+        sessionId, cwd: workspace, text, signal: new AbortController().signal,
+        emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
+      });
+      await turn('h1', 'hello');
+      const [warm] = old.processIds();
+      assert.ok(pidAlive(warm), 'one idle process stays warm without a handover');
+      const long = turn('h2', 'LONG one');
+      const other = turn('h3', 'hello');
+      await waitFor(() => old.processIds().length === 2);
+      await other;
+      old.releaseForHandoff();
+      const busy = old.processIds();
+      assert.strictEqual(busy.length, 1, 'only the busy process is left');
+      assert.strictEqual((await long).status, 'completed', 'the running turn finishes');
+      await waitFor(() => old.processIds().length === 0 && !pidAlive(warm) && !pidAlive(busy[0]), 6000);
+      // A status or model question in progress still gets its answer; its process closes right after.
+      const gone = async (agent: any, pids: number[]) => waitFor(() => agent.processIds().length === 0 && pids.every((pid) => !pidAlive(pid)), 6000);
+      const seen: number[] = [];
+      const ask = async (agent: any) => {
+        const asked = agent.listModels({ cwd: workspace });
+        const poll = setInterval(() => seen.push(...agent.processIds()), 1);
+        try { assert.strictEqual((await asked).models.length, 2); } finally { clearInterval(poll); }
+      };
+      await ask(old); // asked after the handover
+      await gone(old, seen);
+      const starting = makeAdapter('ready');
+      const early = ask(starting);
+      starting.releaseForHandoff(); // its process is still starting
+      await early;
+      await gone(starting, seen);
+      const answering = makeAdapter('ready');
+      await answering.verify();
+      const inUse = answering.processIds();
+      const during = ask(answering);
+      answering.releaseForHandoff();
+      assert.deepStrictEqual(answering.processIds(), inUse, 'a process answering a question is not ended');
+      await during;
+      await gone(answering, [...seen, ...inUse]);
+      // An agent first used after the handover knows about it too.
+      const registry = await import('./registry');
+      registry.setExternalAgentAdapterForTests(null);
+      registry.releaseExternalAgentsForHandoff();
+      assert.strictEqual((registry.getExternalAgentAdapter('codex') as any).handedOver, true);
+      registry.setExternalAgentAdapterForTests(null);
+      const registrySource = fs.readFileSync(path.join(__dirname, '..', 'server-v2.ts'), 'utf8');
+      const hook = registrySource.slice(registrySource.indexOf('stopSchedulersForHandoff: () => {'));
+      assert.ok(hook.slice(0, hook.indexOf('return handOverComputers()')).includes('releaseExternalAgentsForHandoff()'), 'the handover calls it');
+    }
+
     // ── shutdown kills the child: no orphan ──
     {
       const live = makeAdapter('ready');

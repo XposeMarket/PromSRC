@@ -196,7 +196,7 @@ import { router as onboardingRouter } from './routes/onboarding.router';
 import { router as migrationRouter } from './routes/migration.router';
 import { router as importsRouter } from './routes/imports.router';
 import { router as externalAgentsRouter } from './routes/external-agents.router';
-import { shutdownExternalAgents } from './external-agents/registry';
+import { releaseExternalAgentsForHandoff, shutdownExternalAgents } from './external-agents/registry';
 import { router as processesRouter } from './routes/processes.router';
 import { router as processHygieneRouter } from './routes/process-hygiene.router';
 import { router as codingRouter } from './routes/coding.router';
@@ -1307,6 +1307,7 @@ setShutdownHooks({
     try { brainRunner.suspendScheduling(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
+    try { releaseExternalAgentsForHandoff(); } catch {}
     // Awaited: the replacement reads the same records when it starts.
     return handOverComputers();
   },
