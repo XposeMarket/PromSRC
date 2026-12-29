@@ -47,11 +47,10 @@ assert.match(router, /buildDurableToolStreamTrace\(sessionId\)/, 'completed turn
 assert.match(streamStore, /buildDurableChatTraceFromFrames\(stream\.events/, 'gateway history must use the shared durable trace adapter');
 assert.match(router, /liveTraceEntries: durableToolStreamTrace/, 'completed assistant history must include the durable screenshot trace');
 assert.match(router, /const executedToolName = String\(toolResult\?\.name \|\| toolName/, 'unified browser and desktop wrappers must use their executed screenshot identity');
-assert.match(analysisPreview, /function buildMediaAnalysisPreviewPayloads\([\s\S]*?\['analyze_image', 'analyze_video', 'video_analyze_imported_video'\]/, 'image and video analysis tools must build visual preview payloads');
 assert.match(router, /analysisPreviews\.forEach\([\s\S]{0,500}?source: 'media_analysis'/, 'analysis visuals must emit after their tool result through the shared vision stream');
 assert.match(router, /supportsDirectMediaObservation: currentModelCapabilities\.hasVision/, 'only a vision-capable continuation may opt into direct media inspection');
 assert.match(router, /await buildDirectMediaObservationMessage\(toolName,[\s\S]{0,160}?messages\.push\(observation\)/, 'prepared visuals must reach the model continuation, not just the UI');
-assert.match(router, /const appendObservationArtifacts[\s\S]{0,500}?\['analyze_image', 'analyze_video', 'video_analyze_imported_video'\][\s\S]{0,150}?maybeAppendVisionScreenshotForTool/, 'main tool results must run media injection even when browser observation policy selects none');
+assert.match(router, /const appendObservationArtifacts[\s\S]{0,500}?MEDIA_OBSERVATION_TOOLS\.has\(toolName\)[\s\S]{0,150}?maybeAppendVisionScreenshotForTool/, 'main tool results must run media injection even when browser observation policy selects none');
 assert.match(analysisPreview, /contact_sheets[\s\S]{0,500}?sample_frames/, 'video previews must prefer contact sheets and fall back to sampled frames');
 assert.match(analysisPreview, /\/api\/canvas\/inline\?path=/, 'analysis previews must use bounded same-origin media URLs instead of embedding large sheets in stream history');
 assert.match(mediaExecutor, /case 'analyze_image':[\s\S]{0,900}?data: toolResult\.success === true \? toolResult\.data : undefined/, 'the active image capability must preserve preview data');
@@ -78,6 +77,22 @@ assert.match(mobileRuntime, /stablePreviews[\s\S]{0,900}?data-pm-live-vision-pre
 // A replay-only preview can be skipped when the next direct frame advances the mobile cursor.
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
+const { buildMediaAnalysisPreviewPayloads } = require('../src/gateway/media-analysis-preview.ts');
+const visualResult = { data: { visual_inputs: [{ path: 'frames/detail 1.png' }] } };
+for (const [tool, kind] of [
+  ['analyze_image', 'analyzed_image'],
+  ['computer_screen', 'analyzed_image'],
+  ['analyze_video', 'sample_frame'],
+  ['video_analyze_imported_video', 'sample_frame'],
+]) {
+  const previews = buildMediaAnalysisPreviewPayloads(tool, visualResult);
+  assert.equal(previews.length, 1, tool);
+  assert.equal(previews[0].artifactKind, kind, tool);
+  assert.equal(previews[0].dataUrl, '/api/canvas/inline?path=frames%2Fdetail%201.png', tool);
+  assert.deepEqual(buildMediaAnalysisPreviewPayloads(tool, { ...visualResult, error: true }), [], tool);
+}
+assert.deepEqual(buildMediaAnalysisPreviewPayloads('unrelated_tool', visualResult), []);
+
 const { createMainChatStreamStore } = require('../src/gateway/chat/main-chat-stream-store.ts');
 const broadcasts = [];
 const store = createMainChatStreamStore({ broadcastWS: event => broadcasts.push(event), listLiveRuntimes: () => [] });
