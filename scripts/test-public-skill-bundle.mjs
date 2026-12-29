@@ -127,5 +127,40 @@ console.log(`Public skill bundle regression passed: ${shipped.length} public ski
     assert.deepEqual(fs.readFileSync(path.join(output, 'windows.ps1')), utf16);
     assert.deepEqual(fs.readFileSync(path.join(output, 'legacy.py')), legacy);
     assert.equal(fs.readFileSync(path.join(output, '.gitignore'), 'utf8'), 'cache/\n');
+
+    // A build that fails or is stopped partway never costs a shipped skill.
+    const bundle = path.dirname(output);
+    const build = (...flags) => execFileSync(process.execPath, [...flags, 'scripts/prepare-public-build.js', '--skills-only'], { cwd: fixture, stdio: 'pipe', env: { ...process.env, TEMP: fixture, TMP: fixture, TMPDIR: fixture } });
+    const shippedText = () => Object.fromEntries(fs.readdirSync(bundle).sort().map((id) => [id, fs.readFileSync(path.join(bundle, id, 'SKILL.md'), 'utf8')]));
+    const write = (id, text) => {
+      const dir = path.join(fixture, 'workspace/skills', id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'skill.json'), `{"id":"${id}","visibility":"public"}\n`);
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), text);
+    };
+    for (const id of ['alpha', 'sample', 'zeta']) write(id, 'one\n');
+    build();
+    const before = { alpha: 'one\n', sample: 'one\n', zeta: 'one\n' };
+    assert.deepEqual(shippedText(), before);
+
+    write('alpha', 'Ask Raul first.\n');
+    assert.throws(() => build(), /owner-specific/);
+    assert.deepEqual(shippedText(), before, 'a failed build changed the shipped skills');
+
+    for (const id of ['alpha', 'sample', 'zeta']) write(id, 'two\n');
+    const stop = path.join(fixture, 'stop.cjs');
+    fs.writeFileSync(stop, `const fs = require('fs'); const rename = fs.renameSync;
+fs.renameSync = (from, to) => { rename(from, to); if (/bundled-skills/.test(to)) process.exit(7); };\n`);
+    assert.throws(() => build('--require', stop), (error) => error.status === 7);
+    const partway = shippedText();
+    assert.deepEqual(Object.keys(partway), ['alpha', 'sample', 'zeta'], 'a stopped build lost shipped skills');
+    assert.equal(Object.values(partway).filter((text) => text === 'two\n').length, 1, 'the build was not stopped partway');
+
+    // The next full build finishes the job and drops skills and files that no longer ship.
+    fs.rmSync(path.join(fixture, 'workspace/skills/zeta'), { recursive: true });
+    fs.writeFileSync(path.join(output, 'old.md'), 'old\n');
+    build();
+    assert.deepEqual(shippedText(), { alpha: 'two\n', sample: 'two\n' });
+    assert(!fs.existsSync(path.join(output, 'old.md')), 'a file that no longer ships was kept');
   } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
 }

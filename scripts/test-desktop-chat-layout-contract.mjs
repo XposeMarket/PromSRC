@@ -55,25 +55,6 @@ if (themes !== generatedThemes) throw new Error('themes.css source/generated cop
 if (performance !== generatedPerformance) throw new Error('performance.js source/generated copies are out of sync');
 if (sourceContext !== generatedSourceContext) throw new Error('source-panel-context source/generated copies are out of sync');
 
-const minimizedCenter = sourceBase.match(/body:not\(\.pm-mobile-active\)\.sources-minimized-open \.workspace > \.center-col\s*\{([\s\S]*?)\}/)?.[1] || '';
-if (!/margin-right:\s*0\s*;?/.test(minimizedCenter)) {
-  throw new Error('minimized Sources must remain a floating overlay without shifting the center column');
-}
-if (/--sources-minimized-layout-reserve:/.test(sourceBase)) {
-  throw new Error('minimized Sources must not reserve a background drawer footprint');
-}
-
-const minimizedRightPanel = sourceBase.match(/body:not\(\.pm-mobile-active\)\.sources-minimized-open #right-panel\s*\{([\s\S]*?)\}/)?.[1] || '';
-if (!/width:\s*0\s*!important/.test(minimizedRightPanel)
-  || !/min-width:\s*0\s*!important/.test(minimizedRightPanel)
-  || !/flex-basis:\s*0\s*!important/.test(minimizedRightPanel)
-  || !/transition:\s*none\s*!important/.test(minimizedRightPanel)) {
-  throw new Error('minimized Sources must not reopen or reserve the full right drawer');
-}
-if (!/\.sources-minimized-panel\s*\{[\s\S]*?position:\s*fixed/.test(sourceComponents)) {
-  throw new Error('minimized Sources card should remain the compact fixed surface');
-}
-
 if (!/--chat-content-max-width:\s*860px/.test(sourceComponents)) {
   throw new Error('shared desktop chat max-width token is missing');
 }
@@ -107,23 +88,17 @@ if (!/panel\.style\.position\s*=\s*'fixed'/.test(toggleCanvasFullscreen)
 }
 
 const toggleSources = extractFunction(sourceChat, 'function toggleSources(', 'function openChatResourceFile');
-if (!/sourcePanelMiniItems\('all'\)\.length\s*===\s*0/.test(toggleSources)
-  || !/showSourcesMinimizedPanel\(\)/.test(toggleSources)) {
-  throw new Error('empty Sources toggle must stay on the compact minimized surface');
-}
 if (!/openFullSourcePanel\(\)/.test(toggleSources)) {
   throw new Error('Sources toggle must preserve the intentional full-panel path');
 }
 
-const minimizedOpen = extractFunction(sourceChat, 'function showSourcesMinimizedPanel()', 'function hideSourcesMinimizedPanel');
-if (!/syncSourcesMinimizedLayout\(true\)/.test(minimizedOpen)
-  || /toggleRightPanel\(|setRightPanelWidth\(/.test(minimizedOpen)) {
-  throw new Error('minimized Sources opener must not open or resize the right drawer');
-}
-
 // The panel-icon button in the Sources header opens the docked right-side Canvas
-// (files/browser). It used to minimize Sources into the floating peek.
+// (files/browser).
 const indexHtml = read('web-ui/index.html');
+// One Sources surface: the floating card overlapped chat text in small windows.
+if (/sources-minimized/.test(indexHtml + sourceBase + sourceComponents + themes + sourceChat)) {
+  throw new Error('Sources has one panel; do not bring back the minimized card');
+}
 const topbarHtml = indexHtml.match(/<div id="right-panel-topbar"[\s\S]*?<\/div>\s*<!--/)?.[0] || '';
 const openCanvasBtn = topbarHtml.match(/<button id="right-panel-open-canvas"[^>]*>/)?.[0] || '';
 if (!openCanvasBtn || !/onclick="toggleCanvas\(true\)"/.test(openCanvasBtn)) {
@@ -132,15 +107,6 @@ if (!openCanvasBtn || !/onclick="toggleCanvas\(true\)"/.test(openCanvasBtn)) {
 if (/source/i.test(openCanvasBtn.replace(/class="[^"]*"/, ''))) {
   throw new Error('Canvas opener id/label must not contain "source" or the split-chat Sources picker intercepts it');
 }
-if (/showSourcesMinimizedPanel|Minimize sources/.test(topbarHtml)) {
-  throw new Error('Sources header must not offer a minimize-to-peek button');
-}
-
-const miniItems = extractFunction(sourceChat, 'function sourcePanelMiniItems(', 'function toggleSourcePanelMiniFilter');
-if (!/data\.recent/.test(miniItems) || !/data\.gitItems/.test(miniItems)) {
-  throw new Error('populated Sources state must continue to use minimized source items');
-}
-
 // Intent activation is exercised behaviorally by
 // test-chat-optional-ownership.mjs. This ownership check ensures the desktop
 // entry cannot bypass the lightweight intent module and eagerly load a full

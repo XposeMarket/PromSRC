@@ -9,6 +9,7 @@ import {
 import { preferFullBackgroundPrompt } from '../../../features/chat/core/background-full-prompts.js';
 import { appendBackgroundAgentEvent, chatPerformanceRuntime, persistBackgroundAgentWork } from '../runtime.js';
 import { rememberBackgroundAgentSteer, renderBackgroundAgentDetail, renderBackgroundSpawnDock } from './detail.js';
+import { scheduleAgentRowSync } from './agent-rows.js';
 import { formatToolCallForLog, formatToolProgressForLog, formatToolResultForLog } from '../stream/process-log.js';
 import { renderChecklistItemsHTML } from '../progress-panel.js';
 import { renderSourcePanel, sourcePanelEnvironmentIsVisible } from '../sources/source-panel.js';
@@ -496,6 +497,7 @@ function renderBackgroundAgentUi() {
   const detailId = String(window.backgroundAgentDetailId || '').trim();
   if (detailId) renderBackgroundAgentDetail();
   renderBackgroundSpawnDock();
+  scheduleAgentRowSync();
   if (typeof renderSourcePanel === 'function' && sourcePanelEnvironmentIsVisible()) renderSourcePanel();
 }
 

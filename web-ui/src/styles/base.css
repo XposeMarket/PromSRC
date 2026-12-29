@@ -944,26 +944,6 @@ body.right-canvas-open .page-title {
   transition: margin-right .24s ease;
 }
 
-/* The minimized Sources surface is a floating peek. It must not become a
-   second layout column or expose a background drawer behind the compact card. */
-body:not(.pm-mobile-active).sources-minimized-open .workspace > .center-col {
-  margin-right: 0;
-}
-body:not(.pm-mobile-active).sources-minimized-open #right-panel {
-  width: 0 !important;
-  min-width: 0 !important;
-  max-width: 0 !important;
-  flex-basis: 0 !important;
-  border-left-color: transparent !important;
-  overflow: hidden !important;
-  transition: none !important;
-}
-body:not(.pm-mobile-active).sources-minimized-open #right-panel > * {
-  visibility: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
 body.immersive-center-hidden .center-col {
   display: none;
 }
@@ -1446,10 +1426,6 @@ body.electron-shell:not(.pm-mobile-active) .workspace,
 body.electron-shell:not(.pm-mobile-active) .right-panel {
   height: calc(100vh - var(--window-chrome-height));
   max-height: calc(100vh - var(--window-chrome-height));
-}
-
-body.electron-shell:not(.pm-mobile-active) .sources-minimized-panel {
-  top: calc(var(--window-chrome-height) + 14px);
 }
 
 body.electron-shell:not(.pm-mobile-active) .sidebar-edge-reveal {
