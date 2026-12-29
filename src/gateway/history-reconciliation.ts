@@ -197,15 +197,22 @@ function matchingCanonicalAssistant(existing: any[], incoming: any): any | null 
 function sameAssistantReply(candidate: any, serverMessage: any): boolean {
   const isAssistant = (m: any) => m?.role === 'assistant' || m?.role === 'ai';
   if (!isAssistant(candidate) || !isAssistant(serverMessage)) return false;
-  const norm = (m: any) => String(m?.content || '').replace(/\s+/g, ' ').trim();
-  const text = norm(serverMessage);
-  if (!text || text !== norm(candidate)) return false;
+  // Callers compare every reply with every other one, so the full texts are read last:
+  // doing it first froze the gateway for a second on long chats, and once for two minutes.
   const a = String(candidate?.clientRequestId || candidate?._clientRequestId || '').trim();
   const b = String(serverMessage?.clientRequestId || serverMessage?._clientRequestId || '').trim();
   if (a && b && a !== b) return false;
   const ta = Number(candidate?.timestamp || 0) || 0;
   const tb = Number(serverMessage?.timestamp || 0) || 0;
-  return !ta || !tb || Math.abs(ta - tb) < 30 * 60_000;
+  if (ta && tb && Math.abs(ta - tb) >= 30 * 60_000) return false;
+  const left = String(serverMessage?.content || '');
+  const right = String(candidate?.content || '');
+  const norm = (text: string) => text.replace(/\s+/g, ' ').trim();
+  // Each start is a prefix of its full normalized text, so equal texts always pass this.
+  const leftStart = norm(left.trimStart().slice(0, 200));
+  const rightStart = norm(right.trimStart().slice(0, 200));
+  if (!leftStart || !(leftStart.startsWith(rightStart) || rightStart.startsWith(leftStart))) return false;
+  return left === right || norm(left) === norm(right);
 }
 
 const DAMAGED_COPY_MIN_CHARS = 200;
