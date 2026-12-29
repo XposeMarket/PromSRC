@@ -7,7 +7,7 @@
 // spawning `notepad.exe` only when PROM_BG_LIVE=1.
 import assert from 'assert';
 import { getWin32DesktopHelperClient } from './desktop-platform-win32-helper';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import {
   normalizeDesktopDispatch,
   defaultDesktopDispatch,
@@ -21,6 +21,15 @@ import {
 import { withChromiumAccessibilityArgs, CHROMIUM_UIA_MIN_DEPTH } from './desktop-tools';
 
 async function main() {
+  if (process.platform === 'win32') {
+    // Use the indicator only, without sending any desktop input or forcing an exit.
+    const probe = spawnSync(process.execPath, ['--import', 'tsx', '-e',
+      "require('./src/gateway/desktop-activity.ts').beforeComputerInput('Browser').then(() => console.log('ack'))"],
+      { timeout: 15000, encoding: 'utf8', windowsHide: true });
+    assert.ifError(probe.error);
+    assert.strictEqual(probe.status, 0, probe.stderr);
+    assert.match(probe.stdout, /^ack$/m);
+  }
   assert.strictEqual(normalizeDesktopDispatch('background'), 'background');
   assert.strictEqual(normalizeDesktopDispatch('FG'), 'foreground');
   assert.strictEqual(normalizeDesktopDispatch(''), undefined);
