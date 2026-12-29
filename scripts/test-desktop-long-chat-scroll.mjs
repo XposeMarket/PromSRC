@@ -104,15 +104,22 @@ try {
   assert.deepEqual(log, { nodes: 0, kept: true });
 
   // Expanding far past the normal window, from the top as a reader does, turns skipping back on.
+  // A programmatic scroll alone can be reversed by an outstanding follow-tail paint.
+  await pane.hover();
+  await page.mouse.wheel(0, -1300);
+  await page.waitForFunction(() => window.chatMessagesUserScrolledUp === true);
   for (let i = 0; i < 30 && await rows.count() <= 125; i++) {
     await pane.evaluate(p => { p.scrollTop = 0; });
-    await page.waitForTimeout(60);
+    await page.waitForFunction(() => document.getElementById('chat-messages').scrollTop <= 1);
     await page.evaluate(() => window.showEarlierDesktopTimeline());
   }
   assert.ok(await rows.count() > 120, `expanded to ${await rows.count()} rows`);
   // Stay above the end: arriving there returns to the normal window.
-  await pane.evaluate(p => { p.scrollTop = p.scrollHeight - p.clientHeight - 200; });
-  await page.waitForTimeout(400);
+  await pane.evaluate(p => { p.scrollTop = (p.scrollHeight - p.clientHeight) / 2; });
+  const deadline = Date.now() + 5000;
+  while (await skippedBodies() <= 10 && Date.now() < deadline) {
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
   const skipped = await skippedBodies();
   assert.ok(skipped > 10, `offscreen message contents should be skipped, saw ${skipped}`);
   await page.evaluate(async () => {
