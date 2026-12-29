@@ -136,7 +136,15 @@ async function permissions(): Promise<void> {
   desk.on = () => { desk.cursor += 1; };
   await assert.rejects(use(chat('one'), { do: 'type', text: 'x'.repeat(250) }), code('person_active'));
   assert.equal(desk.did.pop(), 'type_text');
+  // From one dialog to another. Dialogs are not in the list of windows.
+  desk.front = 70;
+  desk.on = () => { desk.front = 71; };
+  await assert.rejects(use(chat('one'), { do: 'type', text: 'x'.repeat(250) }), code('person_active'));
+  assert.equal(desk.did.pop(), 'type_text');
   desk.on = null;
+  desk.front = 0;
+  await assert.rejects(use(chat('one'), { do: 'type', text: 'x'.repeat(250) }), code('unsure'));
+  desk.front = 7;
   desk.windows.unshift({ handle: 9, title: 'On top', processName: 'top', left: 0, top: 0, width: 200, height: 200 });
   await assert.rejects(use(chat('one'), { ...click, x: 150, y: 100, from }), code('stale'), 'a click went to the window that covers it');
   desk.windows.shift();
@@ -280,12 +288,13 @@ const PAGE = `<!doctype html><title>Shop</title><style>body{margin:0}a,button,in
 <a href="/two" target="_blank" style="top:160px">New tab</a><button style="top:210px" onclick="alert('sure?')">Ask</button><p style="position:absolute;top:260px">Welcome text</p><iframe src="/form" style="top:300px;height:60px"></iframe>`;
 const TRAP = '<!doctype html><title>Trap</title><input id=a style="position:absolute;top:10px;left:20px" value="old"><div id=h></div><script>const r=h.attachShadow({mode:"open"});r.innerHTML="<input type=password>";a.addEventListener("select",()=>r.firstChild.focus());a.select=()=>r.firstChild.focus()</script>';
 const TURN = '<!doctype html><title>Turn</title><input id=a style="position:absolute;top:10px;left:20px" value="old"><script>a.select=()=>{a.type="password"}</script>';
+const HOP = '<!doctype html><title>Hop</title><form onsubmit="document.title=\'Sent one\';return false"><input id=a style="position:absolute;top:10px;left:20px"></form><form onsubmit="document.title=\'Sent other\';return false"><input id=b style="position:absolute;top:60px;left:20px"></form><script>a.addEventListener("input",()=>{if(a.value!=="stay")b.focus()})</script>';
 const GAME = '<!doctype html><title>Game</title><script>window.keys=[];document.cookie="seen=1;max-age=9999";addEventListener("keydown",e=>keys.push(e.code+":"+e.key));addEventListener("keyup",e=>keys.push("up"))</script>';
 
 async function browser(): Promise<void> {
   if (!findBrowser()) { console.log('skipped the browser part: no browser of the Chromium family is installed'); return; }
   let cookie = '';
-  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : req.url === '/trap' ? TRAP : req.url === '/turn' ? TURN : PAGE); });
+  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : req.url === '/trap' ? TRAP : req.url === '/turn' ? TURN : req.url === '/hop' ? HOP : PAGE); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`;
   const dir = path.join(root, 'profiles');
@@ -334,6 +343,11 @@ async function browser(): Promise<void> {
     await assert.rejects(act({ do: 'run', script: '1' }), code('password_field'));
     await act({ do: 'open', url: `${url}turn`, hidden: true });
     await assert.rejects(act({ do: 'type', x: 60, y: 25, text: 'x', replace: true }), code('password_field'));
+    // Enter is only for the field that was typed in.
+    await act({ do: 'open', url: `${url}hop`, hidden: true });
+    await assert.rejects(act({ do: 'type', x: 60, y: 25, text: 'go', submit: true }), code('stale'));
+    assert.equal((await act({ do: 'see' })).title, 'Hop', 'Enter went to another form');
+    assert.equal((await act({ do: 'type', x: 60, y: 25, text: 'stay', replace: true, submit: true })).title, 'Sent one');
     await act({ do: 'open', url: `${url}game`, hidden: true });
     await assert.rejects(act({ do: 'type', text: 'x' }), code('no_field'));
     await act({ do: 'open', url, hidden: true, width: 900, height: 600 });

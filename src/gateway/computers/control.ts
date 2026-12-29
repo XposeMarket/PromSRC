@@ -306,8 +306,13 @@ export class Control {
       const text = String(params.text ?? '');
       if (!text || text.length > 5_000) throw new ComputerError('bad_request', 'Give between 1 and 5,000 characters to type.');
       // In short pieces, so stopping it, another window coming to the front, or a person moving the mouse ends long text on the way.
-      const place = async (): Promise<string> => JSON.stringify([(await this.context(helper)).find((item) => item.active)?.id, this.windows ? (await helper.call('user_input_state')).cursor : null]);
-      const start = await place(), all = [...text];
+      // The system's own answer for the window in front: dialogs are not in the list of windows.
+      const place = async (): Promise<string> => {
+        const front = Number((await helper.call(this.windows ? 'desktop_context' : 'gatherContext', { includeWindows: 0 })).activeWindow?.handle) || 0;
+        if (!front) throw new ComputerError('unsure', 'It could not be told which window is in front, so typing stopped. Look again.');
+        return JSON.stringify([front, this.windows ? (await helper.call('user_input_state')).cursor : null]);
+      };
+      const all = [...text], start = all.length > CHUNK ? await place() : '';
       for (let at = 0; at < all.length; at += CHUNK) {
         still();
         if (at && await place() !== start) throw new ComputerError('person_active', `Someone moved the mouse there or another window came to the front, so typing stopped after ${at} characters.`);

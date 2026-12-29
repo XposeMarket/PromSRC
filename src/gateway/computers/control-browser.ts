@@ -85,8 +85,12 @@ const INSERT = `((text, replace) => {
   if (el.type === 'password') return 'password';
   const done = el.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text);
   if (el.type === 'password') { el.value = ''; return 'password'; }
-  return done ? 'done' : 'none';
+  if (!done) return 'none';
+  Object.defineProperty(window, '__promField', { value: el, configurable: true, enumerable: false });
+  return 'done';
 })`;
+/** Whether the cursor is still in the field the text went into. Many pages move it on by themselves after typing. */
+const STAYED = `(() => { let el = document.activeElement; for (;;) { if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement; else if (el?.tagName === 'IFRAME' || el?.tagName === 'FRAME') { try { el = el.contentDocument.activeElement; } catch { return false; } } else return !!el && el === window.__promField && el.type !== 'password'; } })()`;
 
 const KEYS: Record<string, [string, number, string?]> = {
   enter: ['Enter', 13, '\r'], tab: ['Tab', 9], escape: ['Escape', 27], backspace: ['Backspace', 8], delete: ['Delete', 46], space: [' ', 32, ' '], up: ['ArrowUp', 38], down: ['ArrowDown', 40], left: ['ArrowLeft', 37], right: ['ArrowRight', 39],
@@ -319,7 +323,10 @@ export class Browser {
       if (put === 'password' || put === 'unknown') throw new ComputerError('password_field', 'The page put the cursor in a password field, so nothing was typed. The owner signs in themselves, in that browser window on that computer.');
       if (put === 'moved') throw new ComputerError('stale', 'The page moved the cursor to another field, so nothing was typed. Look again.');
       if (put !== 'done') throw new ComputerError('no_field', 'Nothing that takes text is selected. Click a field first, or press single keys with browser_key.');
-      if (params.submit === true) await this.key('enter', still);
+      if (params.submit === true) {
+        if ((text || params.replace === true) && !await this.evaluate(STAYED)) throw new ComputerError('stale', 'The text was typed, but then the page moved the cursor somewhere else, so Enter was not pressed. Look again.');
+        await this.key('enter', still);
+      }
     } else if (params.do === 'key') await this.key(params.keys, still, Number(params.hold_ms) || 0);
     else if (params.do === 'scroll') await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(params.x) ? params.x : this.size.width / 2, y: Number.isFinite(params.y) ? params.y : this.size.height / 2, deltaX: 0, deltaY: (Number(params.amount) || 3) * 100 });
     else if (params.do === 'run') {
