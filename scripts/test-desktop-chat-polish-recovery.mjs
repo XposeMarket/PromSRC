@@ -123,5 +123,27 @@ try {
   await page.evaluate(source=>{window.eval(`const liveTraceRenderedMarkup = new WeakMap();\n${source}`);},['getLiveTraceDisclosureKey','captureLiveTraceDisclosureState','restoreLiveTraceDisclosureState','syncLiveTraceNodeAttributes','directLiveTraceChild','reconcileLiveTraceChildren','patchLiveTraceEntries','patchLiveTraceGroup','patchLiveTraceTimelineNode'].map(n=>extract(chat,n)).join('\n'));
   const mutations=await page.evaluate(()=>{const root=document.querySelector('#timeline');root.innerHTML='<div data-live-trace-group="stable"><details open><summary>Tool</summary><pre data-command-terminal-output>output</pre></details></div>';const current=root.firstElementChild,next=current.cloneNode(true);patchLiveTraceTimelineNode(current,next);current.querySelector('details').open=false;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,childList:true,characterData:true});for(let i=0;i<50;i++)patchLiveTraceTimelineNode(current,next);const n=observer.takeRecords().length;observer.disconnect();return {n,open:current.querySelector('details').open};});
   assert.equal(mutations.n,0,'unchanged trace generates zero DOM mutations');assert.equal(mutations.open,false,'reader disclosure choice survives');
+  // Generate a fresh key on every paint, just as the real renderer does.
+  const lazy = await page.evaluate(source => {
+    window.eval(`const LAZY_TRACE_BODY_MAX=6000, lazyTraceBodies=new Map(); let lazyTraceBodySeq=0;
+      function renderLiveTraceList(rows) { return '<div class="live-turn-trace"><span>'+rows[0].text+'</span></div>'; }
+      ${source}\nwindow.lazyCount=()=>lazyTraceBodies.size;`);
+    const root=document.querySelector('#timeline');
+    function stage(text) {
+      const group=document.createElement('details'); group.className='live-turn-tool-group'; group.dataset.liveTraceGroup='same';
+      group.innerHTML=`<summary>Same summary</summary><div class="live-turn-tool-body" data-lazy-trace="${rememberLazyTraceBody([{text}])}"></div>`;
+      return group;
+    }
+    const older=stage('other chat'), current=stage('original'); root.replaceChildren(older,current);
+    patchLiveTraceTimelineNode(current,stage('warm'));
+    const observer=new MutationObserver(()=>{}); observer.observe(root,{subtree:true,attributes:true,childList:true,characterData:true});
+    for(let i=0;i<250;i++) patchLiveTraceTimelineNode(current,stage('changed '+i));
+    const n=observer.takeRecords().length; observer.disconnect(); const slots=lazyCount();
+    hydrateLazyTraceBody(older.lastElementChild); current.open=true; hydrateLazyTraceBody(current.lastElementChild);
+    const last=current.lastElementChild.textContent;
+    patchLiveTraceTimelineNode(current,stage('open update'));
+    return {n,slots,last,older:older.lastElementChild.textContent,open:current.open,updated:current.lastElementChild.textContent,remaining:lazyCount()};
+  },['rememberLazyTraceBody','reuseLazyTraceBody','hydrateLazyTraceBody','getLiveTraceNodeKey'].map(n=>extract(chat,n)).join('\n'));
+  assert.deepEqual(lazy,{n:0,slots:2,last:'changed 249',older:'other chat',open:true,updated:'open update',remaining:0});
   console.log('PASS desktop repair: local reasoning paints, private visibility, effort close/error, cold-cursor recovery, replay batching, compact provider cards, transparent picker, no secret button, stable disclosure DOM');
 } finally {await browser.close();}

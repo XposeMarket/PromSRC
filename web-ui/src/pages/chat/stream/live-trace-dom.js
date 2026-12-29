@@ -6,7 +6,7 @@ import { desktopStreamRenderScheduler } from '../runtime.js';
 import { getSideChatSession, isSessionVisibleInChatSurface, renderSideChatPaneHtml } from '../session/side-chat.js';
 import { getSessionStreamState, isSessionThinking } from './stream-state.js';
 import { renderChatMessages } from '../messages/timeline.js';
-import { hydrateLazyTraceBody } from './live-trace.js';
+import { hydrateLazyTraceBody, reuseLazyTraceBody } from './live-trace.js';
 import { renderSessionThinkingBodyHtml, renderSessionThinkingHtml } from '../messages/history-view.js';
 import { getRuntimePlanItems } from '../progress-panel.js';
 
@@ -193,7 +193,8 @@ function patchLiveTraceGroup(currentGroup, nextGroup) {
   const nextBody = directLiveTraceChild(nextGroup, (node) => node.classList.contains('live-turn-tool-body'));
   if (currentBody && nextBody?.hasAttribute('data-lazy-trace')) {
     if (!wasOpen) {
-      currentBody.setAttribute('data-lazy-trace', nextBody.getAttribute('data-lazy-trace'));
+      const key = nextBody.getAttribute('data-lazy-trace');
+      if (currentBody.getAttribute('data-lazy-trace') !== key) currentBody.setAttribute('data-lazy-trace', key);
       if (currentBody.firstChild) currentBody.replaceChildren();
       return true;
     }
@@ -218,6 +219,10 @@ function patchLiveTraceGroup(currentGroup, nextGroup) {
 const liveTraceRenderedMarkup = new WeakMap();
 function patchLiveTraceTimelineNode(currentNode, nextNode) {
   if (!currentNode || !nextNode) return false;
+  if (currentNode.matches('details.live-turn-tool-group') && !currentNode.open) {
+    const body = node => node.classList.contains('live-turn-tool-body');
+    reuseLazyTraceBody(directLiveTraceChild(currentNode, body), directLiveTraceChild(nextNode, body));
+  }
   // Compare generated templates, not user-mutated disclosure DOM. Stable groups
   // need no writes, scroll reads, re-hydration, or loss of selection.
   const markup = nextNode.outerHTML;
