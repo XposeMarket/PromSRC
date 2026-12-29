@@ -275,7 +275,7 @@ router.get('/api/external-agents/:id/folders', async (req, res) => {
       pickable.push(...await present(named.slice(at, at + 100), (group) => group.path as string));
     }
     const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string; fromAgent: boolean }> =
-      pickable
+      pickable.slice(0, 200)
         .map((group) => ({ path: group.path as string, label: group.label, chatCount: group.chatCount, updatedAt: group.updatedAt, fromAgent: true }));
     // One project, any agent: linked Prometheus projects are always returned, so one picked
     // before the agent keeps its folder. `fromAgent: false` keeps those the harness does not
