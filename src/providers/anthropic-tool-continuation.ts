@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatMessage, ProviderReplay } from './LLMProvider';
-import { historyImageKeepFromEnv, isRuntimeImageMessage, pruneHistoryImages, PRUNED_IMAGE_TEXT } from './history-image-prune';
+import { historyImageKeepFromEnv, isRuntimeImageMessage, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
 
 /** Stale screenshots (count, base64 chars) tolerated in the stored prefix before it is rewritten. */
 export const CONTINUATION_STALE_IMAGE_SLACK = 8;
@@ -151,27 +151,30 @@ function storedImages(rounds: ProviderReplay[]) {
  * replay input), so a long browser or design turn grew to tens of MB, passed the
  * worker message limit and ran on the gateway's own event loop instead.
  *
- * The worker builds the same request from the trimmed copy: chat images go
- * through the same pruning rule every adapter applies, and a stored image keeps
- * its place and size, so the stale-image cutoff lands on the same spot. The
- * caller's messages are never edited. */
+ * The worker builds the same request from the trimmed copy: an image left out
+ * keeps its place and size, so the adapter's pruning rule and the stale-image
+ * cutoff both land on the same spots. The caller's messages are never edited. */
 export function trimMessagesForModelWorker(messages: ChatMessage[]): ChatMessage[] {
-  const pruned = pruneHistoryImages(messages).messages;
+  const trimmed = trimPrunedImages(messages);
   // Rounds are only replayed on the route that served the newest tool round.
-  const newest = pruned.filter(message => message.tool_calls?.length).at(-1)?.providerReplay;
-  const rounds = newest?.anthropic ? continuationRounds(pruned, newest.model, newest.provider, newest.account) : [];
-  const { stored, cutoffAfter } = storedImages(rounds);
+  const newest = trimmed.filter(message => message.tool_calls?.length).at(-1)?.providerReplay;
+  const rounds = newest?.anthropic ? continuationRounds(trimmed, newest.model, newest.provider, newest.account) : [];
+  // One block object may sit in two places. JSON gives the worker separate copies,
+  // so separate them before blocks are matched by identity.
+  const separate = (block: any): any => ({ ...block, ...(Array.isArray(block?.content) ? { content: block.content.map(separate) } : {}) });
+  const own = rounds.map(round => ({ ...round, anthropic: { ...round.anthropic!, input: round.anthropic!.input.map(separate) } }));
+  const { stored, cutoffAfter } = storedImages(own);
   let left = cutoffAfter(rounds.length);
   const inputs = new Map<ProviderReplay, any[]>();
   for (const [index, round] of rounds.entries()) {
-    inputs.set(round, round.anthropic!.input.map((message, at) => {
+    inputs.set(round, own[index].anthropic.input.map((message, at) => {
       const images = stored[index][at];
       const stale = new Map(images.slice(0, Math.max(0, left)).map(image => [image.block, { type: 'image', trimmedBytes: image.bytes }]));
       left -= images.length;
       return replaceBlocks(message, stale);
     }));
   }
-  return pruned.map(message => {
+  return trimmed.map(message => {
     const replay = message.providerReplay;
     if (!replay?.anthropic) return message;
     return { ...message, providerReplay: { ...replay, anthropic: { ...replay.anthropic, input: inputs.get(replay) ?? [] } } };

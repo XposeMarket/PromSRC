@@ -19,6 +19,7 @@ import {
 import { currentTrace } from '../gateway/observability/turn-trace';
 import { trimMessagesForModelWorker } from '../providers/anthropic-tool-continuation';
 import { pruneHistoryImages } from '../providers/history-image-prune';
+import { isChatGPTWebModel } from '../providers/chatgpt-web/chatgpt-web-models';
 import type { LLMProvider } from '../providers/LLMProvider';
 import type { ModelStreamEvent } from '../providers/LLMProvider';
 export type { LLMProvider };
@@ -156,7 +157,8 @@ export class OllamaClient {
       providerId: identity.providerId,
       accountId: identity.accountId,
       model,
-      messages: trimMessagesForModelWorker(messages),
+      // ChatGPT's web route uploads images itself, without the pruning rule.
+      messages: isChatGPTWebModel(model) ? messages : trimMessagesForModelWorker(messages),
       options: {
         sessionId,
         temperature: options?.temperature,

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { CONTINUATION_STALE_IMAGE_SLACK, staleImageCutoff, trimMessagesForModelWorker } from './anthropic-tool-continuation';
-import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, pruneHistoryImages, PRUNED_IMAGE_TEXT } from './history-image-prune';
+import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, pruneHistoryImages, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
 import type { ChatMessage } from './LLMProvider';
 
 // A real 1x1 PNG: the adapter drops image data it cannot decode.
@@ -30,11 +30,13 @@ async function chatFullAndTrimmed(adapter: AnthropicAdapter, body: () => any, me
   return { result, images: count(trimmed, '"data":"') + count(trimmed, 'data:image/') };
 }
 
-/** Pruning twice (once before the worker, once in its adapter) is the same as pruning once. */
-function prunedOnceOrTwice() {
+/** An adapter prunes a trimmed copy exactly as it would prune the original, whatever
+ * the order of text and images and however often one image object is reused. */
+function trimmedHistoryPrunesTheSame() {
   let state = 7;
   const pick = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
   const texts = ['[SYSTEM: Browser screenshot]', '[MEDIA_DIRECT_OBSERVATION] shots', '[BUG_REPORT] look', 'please compare', 'Do not finalize yet'];
+  let trimmedImages = 0;
   const large = 'x'.repeat(5 * 1024 * 1024); // three of these pass the per-request byte limit
   for (let run = 0; run < 1000; run += 1) {
     const messages: any[] = Array.from({ length: 2 + pick(16) }, () => {
@@ -43,15 +45,44 @@ function prunedOnceOrTwice() {
       const images = Array.from({ length: [0, 1, 1, 3, 10][pick(5)] }, () => ({
         type: 'image_url', image_url: { url: pick(12) ? 'x'.repeat(10 + pick(50)) : large },
       }));
-      return { role, content: images.length ? [{ type: 'text', text: texts[pick(5)] }, ...images] : texts[pick(5)] };
+      if (!images.length) return { role, content: texts[pick(5)] };
+      const parts: any[] = pick(4) ? images : [{ type: 'tool_result', tool_use_id: 'a', content: images }, images[0]];
+      parts.splice(pick(parts.length + 1), 0, { type: 'text', text: texts[pick(5)] });
+      return { role, content: parts };
     });
-    const once = pruneHistoryImages(messages).messages;
-    assert.deepEqual(pruneHistoryImages(once).messages, once, `history ${run}`);
+    const expected = pruneHistoryImages(messages);
+    const trimmed = trimPrunedImages(messages);
+    assert.deepEqual(pruneHistoryImages(trimmed), expected, `history ${run}`);
+    trimmedImages += expected.prunedImages;
+    assert.equal(count(trimmed, '"trimmedBytes"'), expected.prunedImages, `history ${run}: every unsent image is left out`);
   }
+  assert.ok(trimmedImages > 1000, 'the histories exercise pruning');
+
+  // Found in review: a note placed before the runtime tag hid it on a second pruning pass.
+  const image = { type: 'image_url', image_url: { url: 'x' } };
+  const tag = { type: 'text', text: '[MEDIA_DIRECT_OBSERVATION]' };
+  const history: any[] = [
+    { role: 'user', content: [image] }, { role: 'user', content: [image, tag] },
+    { role: 'assistant', content: 'next' }, { role: 'user', content: [tag, image, image] },
+  ];
+  assert.deepEqual(pruneHistoryImages(trimPrunedImages(history)), pruneHistoryImages(history));
+
+  // Found in review: one image object used as an attachment and in a tool result.
+  const block = (data: string) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data } });
+  const shared = block('shared');
+  const [message] = trimMessagesForModelWorker([{
+    role: 'assistant', content: '', tool_calls: [{ id: 'b' }],
+    providerReplay: { model: 'm', provider: 'anthropic', account: 'a', blocks: [], anthropic: { base: {}, input: [
+      { role: 'user', content: [shared, { type: 'tool_result', tool_use_id: 'a', content: [shared, block('2'), block('3')] }] },
+    ] } },
+  }] as any);
+  const content = message.providerReplay!.anthropic!.input[0].content;
+  assert.deepEqual(content[0], shared, 'the attachment stays whole');
+  assert.deepEqual(content[1].content[0], { type: 'image', trimmedBytes: 'shared'.length });
 }
 
 async function main() {
-  prunedOnceOrTwice();
+  trimmedHistoryPrunesTheSame();
   // The adapter reads its image policy from the environment; pin the defaults for this fixture.
   Object.assign(process.env, {
     PROMETHEUS_HISTORY_IMAGE_KEEP: '2', PROMETHEUS_HISTORY_IMAGE_MAX_AGE: '4',

@@ -41,6 +41,7 @@ export const FIRST_VIEW_OVERSIZE = '[image not shown: larger than the 12 MiB per
  * not rejected merely for being unfamiliar.
  */
 export function imageWireBytes(part: any): number {
+  if (typeof part?.trimmedBytes === 'number') return part.trimmedBytes;
   const value = part?.image_url?.url ?? part?.image_url ?? part?.source?.data ?? part?.source?.url;
   if (typeof value === 'string' && value) return Buffer.byteLength(value);
   try { return Buffer.byteLength(JSON.stringify(part) ?? ''); } catch { return FIRST_VIEW_BYTES + 1; }
@@ -189,6 +190,23 @@ function visitImages(content: unknown, replace: (part: any) => string | undefine
     return part;
   });
   return { content: changed ? out : content, changed };
+}
+
+/**
+ * Swap every image `pruneHistoryImages` would replace for a placeholder of the
+ * same kind and size. Pruning the result makes the same decisions as pruning the
+ * original, because places, sizes and message texts are all unchanged.
+ */
+export function trimPrunedImages(messages: ChatMessage[]): ChatMessage[] {
+  const pruned = pruneHistoryImages(messages).messages;
+  const trim = (before: any[], after: any[]): any[] => before.map((part, i) => {
+    if (part === after[i]) return part;
+    if (isImagePart(part)) return { type: part.type, trimmedBytes: imageWireBytes(part) };
+    return { ...part, content: trim(part.content, after[i].content) };
+  });
+  return messages.map((message, i) => pruned[i].content === message.content
+    ? message
+    : { ...message, content: trim(message.content as any, pruned[i].content as any) as any });
 }
 
 export interface HistoryImagePruneResult {
