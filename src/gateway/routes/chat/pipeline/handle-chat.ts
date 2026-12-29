@@ -12,6 +12,7 @@ import { getOrchestrationConfig } from '../.././chat/shared';
 import { compactVoiceDispatchTitle } from '../.././chat/voice/dispatch';
 import { createVoiceNarrator, buildChatSteerContextBlock } from '../.././chat/voice/narrator';
 import { summarizeUnlockedToolCategories } from '../.././chat/voice/context';
+import { turnAwaitsRestart } from '../../../runtime/gateway-restart-queue';
 import { MEDIA_OBSERVATION_TOOLS, buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
 import path from 'path';
 import fs from 'fs';
@@ -1257,6 +1258,8 @@ export async function handleChatUntraced(
   let setupFinalizationGuard = 0;
   const MAX_SETUP_FINALIZATION_GUARD = 3;
   let planFinalizationGuard = 0;
+  // The queued restart waits for this turn, so an open plan step must not keep the turn going.
+  let awaitsQueuedRestart = false;
   const MAX_PLAN_FINALIZATION_GUARD = 4;
   let writeNoteFinalizationGuard = 0;
   const MAX_WRITE_NOTE_FINALIZATION_GUARD = 1;
@@ -4627,7 +4630,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
       const manualPlanHasOpenSteps =
-        !goalLifecycleClosed && progressState.manualStepAdvance
+        !goalLifecycleClosed && !awaitsQueuedRestart && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
       const shouldForceBrowserRetry =
@@ -6248,6 +6251,8 @@ Do not produce prose. Use the canonical thread tool now.` });
       trackFileOpMutation(toolName, toolArgs, toolResult, 'primary');
       if (!toolResult.error) roundHadProgress = true;
       markProgressStepResult(!toolResult.error, toolName);
+
+      if (toolName === 'gateway_restart') awaitsQueuedRestart = turnAwaitsRestart(toolResult) ?? awaitsQueuedRestart;
 
       if (toolName === 'request_dev_source_edit' && !toolResult.error) {
         seedDevSourceEditProgressPlan(toolResult);

@@ -19,6 +19,8 @@ import {
   readPendingWakeups,
   maxQuietWaitMs,
   restartFollowUpCovers,
+  chatAwaitsQueuedRestart,
+  turnAwaitsRestart,
 } from './gateway-restart-queue';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-queue-'));
@@ -381,6 +383,25 @@ async function runnerScenario(): Promise<void> {
   assert.ok(readPendingGatewayRestart(), 'replacement restart still queued');
   clearPendingGatewayRestart();
 }
+
+// A chat waits only for a restart it asked for, that can still run here, and not for ever.
+clearPendingGatewayRestart();
+assert.equal(chatAwaitsQueuedRestart('chat_w'), false);
+const awaited = queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_w', reason: 'w', requestedAt: 1 } }).pending;
+assert.equal(chatAwaitsQueuedRestart('chat_w'), true);
+assert.equal(chatAwaitsQueuedRestart('chat_other'), false, 'other chats keep working');
+assert.equal(chatAwaitsQueuedRestart('chat_w', awaited.createdAt + 60_000, 60_000), false, 'bounded');
+assert.equal(chatAwaitsQueuedRestart('chat_w', awaited.createdAt + 24 * 3_600_000, 0), false, 'bounded without a carry deadline too');
+fs.writeFileSync(file, JSON.stringify({ ...awaited, lastError: 'spawn failed' }));
+setGatewayRestartQueueStateDir(() => dir);
+assert.equal(chatAwaitsQueuedRestart('chat_w'), false, 'a failed attempt lets the Goal go on');
+clearPendingGatewayRestart();
+assert.equal(chatAwaitsQueuedRestart('chat_w'), false);
+
+assert.equal(turnAwaitsRestart({ data: { restart_queued: true } }), true);
+assert.equal(turnAwaitsRestart({ args: { action: 'cancel' } }), false);
+assert.equal(turnAwaitsRestart({ args: { action: 'cancel' }, error: true }), undefined, 'a failed cancel changes nothing');
+assert.equal(turnAwaitsRestart({ args: { action: 'status' } }), undefined);
 
 runnerScenario().then(() => {
   fs.rmSync(dir, { recursive: true, force: true });

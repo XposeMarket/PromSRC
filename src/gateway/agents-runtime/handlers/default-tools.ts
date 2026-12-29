@@ -1558,11 +1558,12 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 name, args,
                 result: 'Restart queued on the new gateway; this turn is finishing on the previous process. It runs automatically, and this chat then gets one follow-up turn. Do NOT set timers or poll for this. End your turn now.',
                 error: false,
+                data: { restart_queued: true },
               };
             }
             if (args.force !== true && otherTurns.length) {
               const { pending, merged } = restartQueue.queueGatewayRestart({ ctx, requester });
-              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false };
+              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false, data: { restart_queued: true } };
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.

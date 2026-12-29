@@ -1,5 +1,6 @@
 import { flushSession, getSession, getSessionExternalAgent } from '../../../session';
 import { isInternalBackgroundResult } from '../../../history-reconciliation';
+import { chatAwaitsQueuedRestart } from '../../../runtime/gateway-restart-queue';
 import { mainChatTurnCoordinator } from '../../../chat/turn-coordinator';
 import { getPrometheusQuestionQueue } from '../../../prometheus-questions';
 import { getApprovalQueue } from '../../../verification-flow';
@@ -311,6 +312,11 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           broadcastMainChatGoalState(sid, 'summarized', { goal: summarized });
         }
         await delayMs(350);
+        if (chatAwaitsQueuedRestart(sid)) {
+          broadcastMainChatGoalState(sid, 'waiting_for_restart', { message: 'Waiting for the queued gateway restart. The Goal continues after it.' });
+          while (chatAwaitsQueuedRestart(sid) && snapshotMainChatGoal(sid)?.status === 'active'
+            && !hasNewInput(sid, turnStartedAt) && !mainChatTurnCoordinator.isActive(sid)) await delayMs(1_000);
+        }
         if (hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
       }
     } finally {

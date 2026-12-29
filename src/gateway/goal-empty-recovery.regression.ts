@@ -108,6 +108,28 @@ async function main() {
   assert.equal(goals.snapshotMainChatGoal(sid)?.pausedReason, 'no_measurable_progress');
   assert.equal(goals.handleMainChatGoalCommand(sid, '/goal resume').goal?.consecutiveNoProgressTurns, 0);
   const registry = require('./live-runtime-registry');
+  // A Goal that queued a restart lets it run instead of starting the turn the restart would wait for.
+  reset();
+  const restartQueue: typeof import('./runtime/gateway-restart-queue') = require('./runtime/gateway-restart-queue');
+  const { otherActiveRestartRuntimes } = require('./runtime/gateway-restart-guard');
+  const { handleDefaultTool } = require('./agents-runtime/handlers/default-tools');
+  const other = registry.registerLiveRuntime({ kind: 'main_chat', sessionId: 'other_chat', label: 'Other chat', abortSignal: { aborted: false } });
+  assert.equal(otherActiveRestartRuntimes(registry.listLiveRuntimes(), sid).length, 1, 'the tool must queue here, never restart');
+  let waits = 0;
+  const held = await run(async n => {
+    if (n === 1) {
+      const queued = await handleDefaultTool({ name: 'gateway_restart', args: { reason: 'Load the new build' }, workspacePath: root, deps: {}, sessionId: sid, __dirname });
+      assert.equal(queued.error, false, queued.result);
+      assert.equal(restartQueue.turnAwaitsRestart(queued), true, 'the open plan must not hold this turn');
+      return progress;
+    }
+    goals.handleMainChatGoalCommand(sid, '/goal done');
+    return progress;
+  }, () => { if (restartQueue.chatAwaitsQueuedRestart(sid) && ++waits === 4) restartQueue.clearPendingGatewayRestart(); });
+  registry.finishLiveRuntime(other);
+  assert.deepEqual(held.delays, [350, 1000, 1000, 1000]);
+  assert.ok(held.events.some(({ event }) => event === 'waiting_for_restart'));
+  assert.equal(held.prompts.length, 2, 'goes on once the restart is off');
   for (const reason of ['semantic_progress_stall', 'max_age_exceeded', 'operator_abort', 'provider_failure']) {
     reset();
     const result = await run(n => {

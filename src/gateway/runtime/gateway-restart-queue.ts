@@ -312,6 +312,25 @@ export function evaluateQueuedRestart(input: {
   return { blockers, quietSince, fire: input.now - quietSince >= input.quietMs };
 }
 
+/**
+ * True while a restart this chat asked for is about to run here, so its Goal should not start
+ * another turn: that turn would be what the restart waits for. Bounded by the same wait after
+ * which the restart carries running turns, and over as soon as an attempt fails.
+ */
+export function chatAwaitsQueuedRestart(sessionId: string, now: number = Date.now(), quietWaitMs: number = maxQuietWaitMs()): boolean {
+  const pending = readPendingGatewayRestart();
+  if (!pending || pending.lastError || !isPendingRestartOwnedByThisProcess(pending)) return false;
+  if (!pending.requesters.some((entry) => entry.sessionId === sessionId)) return false;
+  return now - (pending.adoptedAt || pending.createdAt) < (quietWaitMs || DEFAULT_MAX_QUIET_WAIT_MS);
+}
+
+/** What a gateway_restart result means for the turn that called it: true/false once known, else undefined. */
+export function turnAwaitsRestart(result: { name?: string; args?: any; error?: boolean; data?: any }): boolean | undefined {
+  if (result?.error) return undefined;
+  if (result?.data?.restart_queued === true) return true;
+  return String(result?.args?.action || '').trim().toLowerCase() === 'cancel' ? false : undefined;
+}
+
 export function queuedRestartMessage(pending: PendingGatewayRestart, blockers: RestartRuntime[], merged: boolean): string {
   return [
     `Restart queued (${pending.id}${merged ? ', merged into the already-queued restart' : ''}).`,

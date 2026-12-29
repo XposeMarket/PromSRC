@@ -779,6 +779,11 @@
       "seconds": 7
     },
     {
+      "name": "Verify Goal recovery, backoff and waiting for a queued restart",
+      "run": "npx tsx src/gateway/goal-empty-recovery.regression.ts",
+      "seconds": 6
+    },
+    {
       "name": "Verify gateway progress lease persistence",
       "run": "npm run test:gateway-progress-lease",
       "seconds": 1
