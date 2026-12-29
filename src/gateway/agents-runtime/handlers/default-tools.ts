@@ -53,11 +53,9 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             const toolName = parts.slice(2).join('__');
             try {
               const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
-              const text = mcpResult.content
-                .map((c: any) => c.text || c.data || '')
-                .join('\n')
-                .trim();
-              return { name, args, result: text || '(empty result)', error: !!mcpResult.isError };
+              const { renderMcpResultContent } = await import('../../mcp-result-content.js');
+              const { text, data } = await renderMcpResultContent(mcpResult.content, workspacePath);
+              return { name, args, result: text || '(empty result)', error: !!mcpResult.isError, ...(data ? { data } : {}) };
             } catch (mcpErr: any) {
               return { name, args, result: `MCP error (${serverId}/${toolName}): ${mcpErr.message}`, error: true };
             }

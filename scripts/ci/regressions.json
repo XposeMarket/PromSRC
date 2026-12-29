@@ -318,6 +318,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify pictures and files in MCP tool results reach the model",
+      "run": "npx tsx src/gateway/mcp-result-content.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify thread handoff regression",
       "run": "npm run test:thread-handoff",
       "seconds": 1

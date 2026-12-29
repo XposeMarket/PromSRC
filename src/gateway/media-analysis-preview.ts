@@ -4,6 +4,13 @@ import { normalizeVisionImageBuffer } from './chat/vision-image-normalize';
 
 /** Tools whose pictures the model looks at directly. */
 export const MEDIA_OBSERVATION_TOOLS: ReadonlySet<string> = new Set(['analyze_image', 'analyze_video', 'video_analyze_imported_video', 'computer_screen']);
+const isMcpTool = (toolName: string): boolean => toolName.startsWith('mcp__');
+/** Also true for an MCP tool that returned pictures (see mcp-result-content.ts). */
+export function isMediaObservation(toolName: string, toolResult?: { data?: any }): boolean {
+  return MEDIA_OBSERVATION_TOOLS.has(toolName) || (isMcpTool(toolName) && toolResult?.data?.observation_mode === 'direct');
+}
+/** Tools that return whole pictures, not samples of a video. */
+export const returnsStillImages = (toolName: string): boolean => toolName === 'analyze_image' || toolName === 'computer_screen' || isMcpTool(toolName);
 
 // The model receives image parts; the stream/history keeps only artifact URLs.
 // Call after appending the tool result so provider tool-call pairing stays valid.
@@ -48,7 +55,7 @@ export function buildMediaAnalysisPreviewPayloads(
   toolName: string,
   toolResult?: { error?: boolean; data?: any },
 ): Record<string, any>[] {
-  if (toolResult?.error || !MEDIA_OBSERVATION_TOOLS.has(String(toolName || ''))) return [];
+  if (toolResult?.error || !isMediaObservation(String(toolName || ''), toolResult)) return [];
   const data = toolResult?.data && typeof toolResult.data === 'object' ? toolResult.data : {};
   const previews: Record<string, any>[] = [];
   const seen = new Set<string>();
@@ -74,11 +81,11 @@ export function buildMediaAnalysisPreviewPayloads(
   if (Array.isArray(data.visual_inputs)) {
     data.visual_inputs.slice(0, 12).forEach((visual: any, index: number) => {
       const kind = visual?.artifactKind === 'contact_sheet' ? 'contact_sheet'
-        : toolName === 'analyze_image' || toolName === 'computer_screen' ? 'analyzed_image' : 'sample_frame';
+        : returnsStillImages(toolName) ? 'analyzed_image' : 'sample_frame';
       const name = typeof visual?.source_name === 'string' ? `: ${visual.source_name}` : '';
       const title = kind === 'contact_sheet' ? `Contact sheet ${index + 1}${name}`
         : kind === 'sample_frame' ? `Sample frame ${index + 1}${name}`
-        : path.basename(String(data.file_path || data.rel_path || 'Analyzed image'));
+        : path.basename(String(data.file_path || data.rel_path || visual?.source_name || 'Analyzed image'));
       add(visual?.path || visual?.rel_path, title, kind, true);
     });
     return previews;

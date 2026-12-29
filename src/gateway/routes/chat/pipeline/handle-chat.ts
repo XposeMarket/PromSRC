@@ -12,7 +12,7 @@ import { getOrchestrationConfig } from '../.././chat/shared';
 import { compactVoiceDispatchTitle } from '../.././chat/voice/dispatch';
 import { createVoiceNarrator, buildChatSteerContextBlock } from '../.././chat/voice/narrator';
 import { summarizeUnlockedToolCategories } from '../.././chat/voice/context';
-import { MEDIA_OBSERVATION_TOOLS, buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
+import { isMediaObservation, returnsStillImages, buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -2971,7 +2971,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
       return;
     }
-    if (MEDIA_OBSERVATION_TOOLS.has(toolName)) {
+    if (isMediaObservation(toolName, toolResult)) {
       let injected = toolResult?.data?.observation_mode !== 'direct';
       if (!toolResult?.error && toolResult?.data?.observation_mode === 'direct') {
         try {
@@ -2982,13 +2982,13 @@ Do not produce prose. Use the canonical thread tool now.` });
             injected = true;
           }
         } catch (error: any) {
-          messages.push({ role: 'user', content: `[MEDIA_OBSERVATION_UNAVAILABLE] The image inputs could not be attached: ${String(error?.message || error)}. Do not claim to have inspected them. Retry the analysis or use response_mode="report".` });
+          messages.push({ role: 'user', content: `[MEDIA_OBSERVATION_UNAVAILABLE] The image inputs could not be attached: ${String(error?.message || error)}. Do not claim to have inspected them. ${toolName.startsWith('mcp__') ? 'The pictures are saved at the paths in the tool result; use analyze_image with response_mode="report" to have one described.' : 'Retry the analysis or use response_mode="report".'}` });
           sendSSE('info', { message: 'Media preview is available, but model image attachment failed.' });
         }
       }
       const analysisPreviews = buildMediaAnalysisPreviewPayloads(toolName, toolResult);
       analysisPreviews.forEach((preview, index) => {
-        const isVideo = toolName !== 'analyze_image' && toolName !== 'computer_screen';
+        const isVideo = !returnsStillImages(toolName);
         sendSSE('vision_injected', {
           source: 'media_analysis', tool: toolName, preview,
           previewTitle: String(preview.title || (isVideo ? `Video analysis visual ${index + 1}` : 'Analyzed image')),
@@ -3268,7 +3268,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     toolResult: ToolResult,
     decision: PostActionObservationDecision,
   ): Promise<void> => {
-    if ((toolName === 'memory' && toolArgs.action === 'open') || MEDIA_OBSERVATION_TOOLS.has(toolName)) {
+    if ((toolName === 'memory' && toolArgs.action === 'open') || isMediaObservation(toolName, toolResult)) {
       await maybeAppendVisionScreenshotForTool(toolName, toolResult, toolArgs);
       return;
     }
