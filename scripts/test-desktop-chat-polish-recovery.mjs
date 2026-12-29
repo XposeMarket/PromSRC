@@ -15,6 +15,47 @@ const extract = (source, name) => {
   assert.ok(start >= 0, name);
   return source.slice(start, source.indexOf('\n}', start) + 2);
 };
+// A desktop reconnect can see both checkpoints before a final answer exists.
+// Exercise the real row renderer: no recovery text through Markdown, actions,
+// or user formatting. Keep trace/file evidence and the original stored row.
+{
+  const empty = () => '';
+  const ctx = {
+    window: {}, collapseDuplicateAssistantMessageEntries: entries => entries,
+    isInternalChatMessage: empty, isManualCompactStatusRow: empty, automationTriggerLabel: empty,
+    workflowTransitionLabel: empty, isVoiceAgentWorkerHandoffMessage: empty, renderInlineApprovalRequest: empty,
+    renderInlinePrometheusQuestion: empty, renderCapturedChatSteerTrace: empty, renderAssistantWorkTimer: empty,
+    isManualCompactRow: empty, escHtml: String, renderWorkflowTransitionLabelHtml: empty, renderRichArtifacts: empty,
+    renderProductCarousel: empty, renderAssistantGeneratedImages: empty, renderAssistantGeneratedVideos: empty,
+    renderFilePills: empty, isAgentOwnedChatSession: empty, renderArtifacts: empty, renderReactSteps: empty,
+    renderThreadLinkArtifacts: empty, renderGoalCompletionReport: empty, usagePauseHtml: empty,
+    renderCompletedAssistantTraceDrawer: msg => msg.liveTraceEntries?.[0]?.text || '',
+    renderFileChanges: changes => changes?.label || '', renderMessageActions: () => 'COPY_ACTION',
+    renderAssistantContent: text => `ANSWER:${text}`, renderUserMessageContent: msg => {
+      assert.equal(msg.role, 'user'); return `USER:${msg.content}`;
+    },
+  };
+  vm.runInNewContext(['desktopRestartNotice','renderVisibleChatHistoryHtml'].map(n => extract(chat,n)).join('\n'), ctx);
+  const render = msg => ctx.renderVisibleChatHistoryHtml([], {entries:[{msg, originalIndex:7, key:'turn', signature:'sig'}]});
+  const header = '[Hot restart checkpoint: planned by this chat]';
+  for (const [prefix, expected] of [
+    [`${header}\nGateway Restart Initiated`, 'Planned gateway restart'],
+    [`${header}\r\nGateway process restarted. App clients had not reconnected yet`, 'Gateway restarted.'],
+    [`${header}\nGateway restart successful.`, 'Gateway restarted.'],
+    ['[Interrupted by gateway restart]\nRuntime: Main chat', 'interrupted this turn'],
+  ]) {
+    const content = `${prefix}\nBackground agents spawned by this session: INTERNAL_RECEIPT`;
+    const msg = Object.freeze({role:'assistant', content, liveTraceEntries:[{text:'TRACE_OK'}], fileChanges:{label:'FILES_OK'}});
+    const html = render(msg);
+    assert.ok(html.includes(expected)); assert.match(html,/data-restart-notice/);
+    assert.doesNotMatch(html,/INTERNAL_RECEIPT|COPY_ACTION|ANSWER:|USER:/);
+    assert.match(html,/TRACE_OK/); assert.match(html,/FILES_OK/); assert.equal(msg.content,content);
+  }
+  assert.match(render({role:'user',content:`${header}\nGateway Restart Initiated`}), /USER:.*Hot restart/);
+  assert.match(render({role:'ai',messageKind:'restart_checkpoint',content:'The actual resumed answer'}), /ANSWER:The actual resumed answer/);
+  assert.match(render({role:'assistant',content:`Example: ${header}`}), /ANSWER:Example/);
+}
+
 // Explicitly opening the live group must not eagerly build historical bodies.
 {
   const groups = ['old', 'current'].map(id => ({id,kind:'tools',entries:[{id,type:'tool',activity:{kind:'operation'}}]}));
