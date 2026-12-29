@@ -182,7 +182,8 @@ export async function loadChannelsStatus() {
     const wa = data.whatsapp || {};
     channelsStatusCache = { telegram: tg, discord: dc, whatsapp: wa };
 
-    if (tg.connected && tg.polling) setChannelStatus('tg', 'ok', `Connected as @${tg.username || 'bot'}`);
+    if (tg.pollProblem) setChannelStatus('tg', 'warn', tg.pollProblem.summary);
+    else if (tg.connected && tg.polling) setChannelStatus('tg', 'ok', `Connected as @${tg.username || 'bot'}`);
     else if (tg.hasToken) setChannelStatus('tg', 'warn', 'Token saved, not connected');
     else setChannelStatus('tg', 'off', 'Not configured');
 
