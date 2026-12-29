@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getConfig } from '../../config/config';
 import { normalizeVisionImageBuffer, VISION_TARGET_MAX_BYTES } from './vision-image-normalize';
+import { isVideoAttachment, openVideoAttachments, VIDEO_GUIDANCE, type OpenedVideo } from './video-attachment';
 
 // Document parsers are heavy (xlsx alone builds ~100ms of codepage tables) and are
 // only needed when an attachment of that type is read. Loading them at module
@@ -35,7 +36,10 @@ type AttachmentPreview = {
 
 export type AttachmentRuntimeContext = {
   block: string;
+  /** Images first, then the sheets of any opened video. */
   visionAttachments: RuntimeVisionAttachment[];
+  /** The entries of visionAttachments that came from videos. */
+  videoSheets: RuntimeVisionAttachment[];
   attachmentCount: number;
 };
 
@@ -45,6 +49,16 @@ type AttachmentContextOptions = {
   maxPreviewCharsPerFile?: number;
   maxVisionImages?: number;
   maxVisionBytesPerImage?: number;
+  /**
+   * Sample attached videos into videoSheets. Only for callers that send visionAttachments
+   * with this same message; team chat and task recovery do not reliably do that.
+   */
+  openVideos?: boolean;
+  /** False when the model on this turn cannot view images. */
+  acceptsImages?: boolean;
+  signal?: AbortSignal;
+  /** The chat's own folder, where Telegram saves uploads for a chat linked to a project. */
+  chatWorkspace?: string;
 };
 
 const TEXT_EXTENSIONS = new Set([
@@ -100,10 +114,9 @@ function formatBytes(value: unknown): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function resolveAttachmentPath(rawPath: string): { absPath: string; relPath: string } | null {
+function resolveAttachmentPath(rawPath: string, workspaceRoot = getConfig().getWorkspacePath()): { absPath: string; relPath: string } | null {
   const trimmed = String(rawPath || '').trim();
   if (!trimmed) return null;
-  const workspaceRoot = getConfig().getWorkspacePath();
   const absPath = path.resolve(path.isAbsolute(trimmed) ? trimmed : path.join(workspaceRoot, trimmed));
   const relPath = path.relative(workspaceRoot, absPath).replace(/\\/g, '/');
   if (relPath.startsWith('..') || path.isAbsolute(relPath)) return null;
@@ -228,6 +241,68 @@ async function createVisionAttachmentFromFile(
   return normalizeForVision(await fs.promises.readFile(absPath), mimeType, name, maxVisionBytesPerImage);
 }
 
+function describeAttachment(preview: AttachmentPreview, index: number) {
+  const rawPath = String(preview.workspacePath || preview.path || preview.filePath || '').trim();
+  const resolved = resolveAttachmentPath(rawPath);
+  const name = String(preview.name || (resolved ? path.basename(resolved.absPath) : `attachment-${index + 1}`)).trim();
+  return { rawPath, resolved, name };
+}
+
+export function videoPreviews(rawPreviews: unknown): AttachmentPreview[] {
+  return (Array.isArray(rawPreviews) ? rawPreviews : [])
+    .filter((item, index) => item && typeof item === 'object' && isVideoAttachment({ kind: item.kind, mimeType: item.mimeType, name: describeAttachment(item, index).name }));
+}
+
+/** The real file behind an attachment, or null when it is missing or links to somewhere outside the workspace. */
+async function locateVideo(rawPath: string, chatWorkspace?: string): Promise<{ absPath: string; size: number } | null> {
+  for (const root of [getConfig().getWorkspacePath(), chatWorkspace]) {
+    const resolved = root ? resolveAttachmentPath(rawPath, root) : null;
+    if (!resolved) continue;
+    try {
+      const absPath = await fs.promises.realpath(resolved.absPath);
+      if (!resolveAttachmentPath(absPath, await fs.promises.realpath(root!))) continue;
+      const stat = await fs.promises.stat(absPath);
+      if (stat.isFile()) return { absPath, size: stat.size };
+    } catch { /* Missing or invalid here; the caller reports it as not opened. */ }
+  }
+  return null;
+}
+
+type OpenedVideoPreview = OpenedVideo & { name: string; rawPath: string; size?: number };
+
+/** Opens every attached video. Keyed by its position in `previews`; a video that is not on disk gets a note. */
+async function openVideoPreviews(previews: AttachmentPreview[], options: AttachmentContextOptions): Promise<Map<number, OpenedVideoPreview>> {
+  const videos = previews.flatMap((preview, index) => {
+    const { rawPath, name } = describeAttachment(preview, index);
+    return isVideoAttachment({ kind: preview.kind, mimeType: preview.mimeType, name }) ? [{ index, rawPath, name: name.replace(/\s+/g, ' ').slice(0, 160) }] : [];
+  });
+  const files = await Promise.all(videos.map((video) => locateVideo(video.rawPath, options.chatWorkspace)));
+  const opened = await openVideoAttachments(files.flatMap((file, position) => (file ? [{ name: videos[position].name, absPath: file.absPath }] : [])), options);
+  return new Map(videos.map(({ index, ...video }, position) => {
+    const file = files[position];
+    const result = file ? opened.shift()! : { lines: ['Frames: none, the file is not available. You have not seen this video.'], sheets: [] };
+    return [index, { ...video, size: file?.size, ...result }];
+  }));
+}
+
+/**
+ * Videos of a normal chat turn. Its images are already inlined by the client and its
+ * file paths are already in the message, so only the videos need anything added.
+ */
+export async function buildVideoAttachmentContext(
+  rawPreviews: unknown,
+  options: AttachmentContextOptions = {},
+): Promise<{ block: string; sheets: RuntimeVisionAttachment[] }> {
+  const previews = (Array.isArray(rawPreviews) ? rawPreviews : []).filter((value) => value && typeof value === 'object').slice(0, 8);
+  const videos = await openVideoPreviews(previews, options);
+  if (!videos.size) return { block: '', sheets: [] };
+  const lines = ['[ATTACHED VIDEO]', VIDEO_GUIDANCE];
+  for (const video of videos.values()) {
+    lines.push('', `- ${video.name}`, ...[`Path: ${video.rawPath || 'unknown'}`, `Size: ${formatBytes(video.size)}`, ...video.lines].map((line) => `   ${line}`));
+  }
+  return { block: lines.join('\n'), sheets: [...videos.values()].flatMap((video) => video.sheets) };
+}
+
 export async function buildAttachmentRuntimeContext(
   rawPreviews: unknown,
   options: AttachmentContextOptions = {},
@@ -236,7 +311,8 @@ export async function buildAttachmentRuntimeContext(
     .filter((value) => value && typeof value === 'object')
     .slice(0, Math.max(1, Math.floor(Number(options.maxAttachments) || 8))) as AttachmentPreview[];
 
-  if (!previews.length) return { block: '', visionAttachments: [], attachmentCount: 0 };
+  if (!previews.length) return { block: '', visionAttachments: [], videoSheets: [], attachmentCount: 0 };
+  const videos: Map<number, OpenedVideoPreview> = options.openVideos ? await openVideoPreviews(previews, options) : new Map();
 
   const maxTotalPreviewChars = Math.max(1000, Math.floor(Number(options.maxTotalPreviewChars) || 12000));
   const maxPreviewCharsPerFile = Math.max(500, Math.floor(Number(options.maxPreviewCharsPerFile) || 5000));
@@ -246,15 +322,14 @@ export async function buildAttachmentRuntimeContext(
   const lines: string[] = [
     `[ATTACHMENTS AVAILABLE]`,
     `The user attached ${previews.length} file(s). Use the extracted previews below when enough; use the exact paths with tools for full inspection. For images, vision inputs may be attached to this turn when size allows; otherwise call analyze_image with the path. Do not claim you inspected full contents unless a preview or tool result supports it.`,
+    ...(videos.size ? [VIDEO_GUIDANCE] : []),
   ];
   const visionAttachments: RuntimeVisionAttachment[] = [];
   let remainingPreviewChars = maxTotalPreviewChars;
 
   for (let index = 0; index < previews.length; index += 1) {
     const preview = previews[index];
-    const rawPath = String(preview.workspacePath || preview.path || preview.filePath || '').trim();
-    const resolved = resolveAttachmentPath(rawPath);
-    const name = String(preview.name || (resolved ? path.basename(resolved.absPath) : `attachment-${index + 1}`)).trim();
+    const { rawPath, resolved, name } = describeAttachment(preview, index);
     const ext = String(preview.ext || path.extname(name) || (resolved ? path.extname(resolved.absPath) : '')).toLowerCase();
     const mimeType = normalizeMimeType(resolved?.absPath || name, preview.mimeType);
     const kind = String(preview.kind || (isImageAttachment(mimeType, ext) ? 'image' : 'file')).trim() || 'file';
@@ -274,6 +349,12 @@ export async function buildAttachmentRuntimeContext(
       lines.push(`   Workspace path: ${resolved.relPath}`);
     } else if (rawPath) {
       lines.push(`   Path note: ${rawPath} could not be resolved inside the workspace.`);
+    }
+
+    const video = videos.get(index);
+    if (video) {
+      lines.push(...video.lines.map((line) => `   ${line}`));
+      continue;
     }
 
     if (isImageAttachment(mimeType, ext)) {
@@ -322,9 +403,11 @@ export async function buildAttachmentRuntimeContext(
     }
   }
 
+  const videoSheets = [...videos.values()].flatMap((video) => video.sheets);
   return {
     block: lines.join('\n').trim(),
-    visionAttachments,
+    visionAttachments: [...visionAttachments, ...videoSheets],
+    videoSheets,
     attachmentCount: previews.length,
   };
 }

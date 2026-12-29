@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { patchPathOptions } from './patch-paths.js';
 import { fileReadWindow, describeReadWindow } from './file-read-window.js';
 import path from 'path';
 import fsSync from 'fs';
@@ -1173,6 +1174,7 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
 
   const workspacePath = resolveWorkspaceRoot();
   const targetPaths = extractPatchTargetPaths(patchText);
+  const pathOptions = patchPathOptions(patchText, true);
   const validation = validatePatchPaths(targetPaths, workspacePath);
   if (!validation.ok) return { success: false, error: validation.error };
   const gitRootError = await validateGitApplyRoot(workspacePath);
@@ -1185,7 +1187,7 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
 
   try {
     await fs.writeFile(tempPatchPath, patchText, 'utf-8');
-    const checked = await runGitApply(workspacePath, ['apply', '--check', '--whitespace=nowarn', '--recount', '--verbose', tempPatchPath]);
+    const checked = await runGitApply(workspacePath, ['apply', ...pathOptions, '--check', '--whitespace=nowarn', '--verbose', tempPatchPath]);
     const checkedOutput = [checked.stdout, checked.stderr].filter(Boolean).join('\n');
     const skippedOnCheck = countSkippedPatches(checkedOutput);
     if (skippedOnCheck >= validation.relativePaths.length) {
@@ -1216,7 +1218,7 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
       const absPath = path.resolve(workspacePath, relPath);
       return snapshotBeforeMutation(absPath, 'apply_patch', relPath, workspacePath);
     });
-    const applied = await runGitApply(workspacePath, ['apply', '--whitespace=nowarn', '--recount', '--verbose', tempPatchPath]);
+    const applied = await runGitApply(workspacePath, ['apply', ...pathOptions, '--whitespace=nowarn', '--verbose', tempPatchPath]);
     const rawOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n');
     const skippedOnApply = countSkippedPatches(rawOutput);
     if (skippedOnApply >= validation.relativePaths.length) {

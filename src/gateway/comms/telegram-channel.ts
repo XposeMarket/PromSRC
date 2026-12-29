@@ -1392,7 +1392,7 @@ export class TelegramChannel {
     message: string;
     sendSSE: (event: string, data: any) => void;
     callerContext?: string;
-    attachments?: Array<{ base64: string; mimeType: string; name: string }>;
+    attachments?: Array<{ base64: string; mimeType: string; name: string }>; attachmentPreviews?: any[];
     /** Optional sink for live-stream tokens (used for outbound block chunking). */
     callerOnToken?: (token: string) => void;
     /**
@@ -1438,7 +1438,7 @@ export class TelegramChannel {
             params.callerContext,        // 6. callerContext
             undefined,                   // 7. reasoningOptions
             params.attachments,          // 8. attachments
-            undefined,                   // 9. attachmentPreviews
+            params.attachmentPreviews,   // 9. attachmentPreviews
             undefined,                   // 10. modelOverride
             undefined,                   // 11. flags
             {                            // 12. turnOrigin
@@ -1605,7 +1605,7 @@ export class TelegramChannel {
 	        ? 'CONTEXT: This Telegram request is a desktop status check. First action should be desktop_screen(action:"screenshot") (then desktop advisor flow), not browser tools.'
 	        : '';
       const videoContext = videoAttachment
-	        ? `CONTEXT: A Telegram video attachment for this turn has already been downloaded into the workspace.\nLocal video path: ${videoAttachment.relPath}\nAbsolute path: ${videoAttachment.absPath}\nMime type: ${videoAttachment.mimeType}\nIf the user wants the clip analyzed, call analyze_video on this path before answering. Do not claim to have watched the video unless you actually ran analyze_video.`
+	        ? `CONTEXT: A Telegram video attachment for this turn has already been downloaded into the workspace.\nLocal video path: ${videoAttachment.relPath}\nAbsolute path: ${videoAttachment.absPath}\nMime type: ${videoAttachment.mimeType}`
 	        : '';
       const imageContext = savedImageAttachment
         ? `CONTEXT: A Telegram image attachment for this turn has already been saved into the workspace.\nLocal image path: ${savedImageAttachment.relPath}\nAbsolute path: ${savedImageAttachment.absPath}\nMime type: ${savedImageAttachment.mimeType}\nThe image is also attached as a vision payload, so you can inspect it visually and use this path for file/tool operations.`
@@ -1617,7 +1617,7 @@ export class TelegramChannel {
 		        message: messageForModel,
 		        sendSSE,
 		        callerContext,
-		        attachments: imageAttachment ? [imageAttachment] : undefined,
+		        attachments: imageAttachment ? [imageAttachment] : undefined, attachmentPreviews: videoAttachment ? [{ kind: 'video', name: path.basename(videoAttachment.relPath), mimeType: videoAttachment.mimeType, workspacePath: videoAttachment.absPath }] : undefined,
 		        callerOnToken: (token) => {
 		          accumulatedReply += token;
 		          stream.update(accumulatedReply);

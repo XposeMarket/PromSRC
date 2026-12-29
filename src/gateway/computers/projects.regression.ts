@@ -134,6 +134,26 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(tooManyDeletes(planCopy(index({}), many, many), many), true);
   }],
 
+  ['a chat hears when the owner answers and when file data moves, and nothing else', async () => {
+    const bench = new Bench();
+    const heard: string[] = [];
+    bench.options.progress = (id) => { heard.push(id); };
+    await bench.start();
+    try {
+      const pc = await bench.add();
+      heard.length = 0;
+      const dir = folder({ 'a.txt': 'a', 'b.txt': 'b' });
+      await bench.copy(dir);
+      assert.equal(heard.length, 3, 'one answer and two files');
+      assert.deepEqual([...new Set(heard)], ['chat']);
+      await bench.copy(dir);
+      assert.equal(heard.length, 3, 'a copy that moved nothing counted as progress');
+      put(there(pc), 'a.txt', 'changed there');
+      await bench.home.bringFiles({ caller: chat(), computer: 'PC', project: { root: dir, label: 'p' }, paths: ['a.txt'] });
+      assert.equal(heard.length, 4, 'a file that came back did not count');
+    } finally { await bench.stop(); }
+  }],
+
   ['a project index follows git, keeps secrets out and trusts nothing from the other side', async () => {
     const dir = folder({ 'src/a.js': 'a', 'dist/out.js': 'built', 'art/big.png': 'art', '.gitignore': 'dist\nart\n', '.env': 'KEY=1', 'node_modules/x/i.js': 'x', '.prometheus/state.json': '{}' });
     execFileSync('git', ['init', '-q', dir]);
@@ -517,10 +537,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const during = await start('light2', { light: true });
     assert.match(during.notRun || '', /heavy job is running/, 'files changed under a running heavy job');
     fs.rmSync(path.join(dir, 'new.txt'));
+    const waits: string[] = [];
+    bench.options.waiting = (id, ms) => { waits.push(`${id} ${ms}`); return () => { waits.push('over'); }; };
     const next = start('next', { waitMs: 60_000 });
     await until('it to wait', () => bench.home.recentJobs().some((job) => job.state === 'waiting'));
     put(there(pc), 'stop-heavy', '');
     const waited = await next;
+    assert.deepEqual(waits, ['chat 60000', 'over']);
     await until('its turn', () => /from next/.test(bench.home.liveOutput(waited.id)));
     assert.equal((await bench.home.wait(heavy.id, 10_000)).receipt?.state, 'succeeded');
     await bench.home.cancel(server.id);
@@ -612,6 +635,26 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => { void bench.home.endAccess('chat', 'PC'); return true; };
     await assert.rejects(bench.copy(dir), /Cancelled/);
     assert.equal(bench.home.accessLeft('chat', id), 0);
+    await bench.stop();
+  }],
+
+  ['a program that is still sending results counts as busy', async () => {
+    const bench = await new Bench().start();
+    await bench.add();
+    const executor = bench.executors[0] as any;
+    const { ws } = executor;
+    let slow = false;
+    Object.defineProperty(ws, 'bufferedAmount', { configurable: true, get: () => (slow ? 2 * 1024 * 1024 : 0) });
+    const job = await bench.home.submit({ chatId: 'chat', computer: 'PC', command: `${node} -e "setTimeout(()=>require('fs').writeFileSync('big.bin',Buffer.alloc(3e6,7)),500)"` });
+    await until('it to run', () => job.state === 'running');
+    slow = true;
+    await until('the job to be over there', () => executor.jobs.size === 0);
+    Object.defineProperty(ws, 'bufferedAmount', { configurable: true, get: () => (slow ? 2 * 1024 * 1024 : 0) });
+    await pause(200);
+    assert.deepEqual([executor.results, executor.busy, job.receipt], [1, true, undefined]);
+    slow = false;
+    assert.equal((await bench.home.wait(job.id, 60_000)).receipt?.state, 'succeeded');
+    await until('it to be idle', () => !executor.busy);
     await bench.stop();
   }],
 

@@ -226,6 +226,8 @@ export class ProjectStore {
     return false;
   }
 
+  get receiving(): boolean { return [...this.open.values()].some((project) => project.transfer); }
+
   /** The connection that carried them is gone. Blocks that arrived stay on disk for the next try. */
   abandon(): void { for (const project of this.open.values()) project.transfer = null; }
 

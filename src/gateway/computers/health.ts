@@ -31,6 +31,17 @@ async function readSlow(): Promise<Slow> {
   return { battery: null, locked: null };
 }
 
+/** Read now, not from the last minutes. Null when it cannot be told, and then nothing may be clicked. */
+export async function screenLocked(): Promise<boolean | null> {
+  if (process.platform === 'win32') {
+    const text = await run('tasklist.exe', ['/FI', 'IMAGENAME eq LogonUI.exe', '/NH']);
+    return text === null ? null : /LogonUI\.exe/i.test(text);
+  }
+  if (process.platform !== 'darwin') return null;
+  const text = await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']);
+  return text === null ? null : /"CGSSessionScreenIsLocked"\s*=\s*Yes/.test(text);
+}
+
 /** Free memory as the system counts it. On a Mac, `os.freemem` leaves out memory it would hand over at once. */
 async function freeMemory(): Promise<number> {
   if (process.platform === 'darwin') {

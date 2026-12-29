@@ -14,8 +14,9 @@ import { getVault } from '../../security/vault';
 import { appendAuditEntry } from '../audit-log';
 import { takeOwnerVerification } from '../approval-actions';
 import { ownerSurfaceState } from '../routes/secure-access.router';
+import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
-import { ComputerHome, type ApprovalCard } from './home';
+import { HANDED_OVER, ComputerHome, type ApprovalCard } from './home';
 import { describeRule } from './placement';
 import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
 import { computersEnabled, setPlacementText } from './tool-def';
@@ -58,7 +59,7 @@ function audit(event: string, details: Record<string, unknown>): void {
 }
 
 /** Shows the card and resolves true only for an approval that carried owner proof. */
-export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal): Promise<boolean> {
+export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal, onAsked?: (approvalId: string) => void): Promise<boolean> {
   if (signal.aborted) return false;
   const queue = getApprovalQueue();
   const record = queue.create({
@@ -72,7 +73,9 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   const timer = setTimeout(() => queue.resolve(record.id, false, 'policy:timeout'), APPROVAL_TTL_MS);
   timer.unref();
   try {
-    const answer = await new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
+    const answered = new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
+    onAsked?.(record.id);
+    const answer = await answered;
     broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
     return answer;
   } finally {
@@ -82,14 +85,20 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
 }
 
 let starting: Promise<ComputerHome> | null = null;
+let ending: Promise<void> | null = null;
+let handedOver = false;
 export function getComputerHome(): Promise<ComputerHome> {
   if (!computersEnabled()) return Promise.reject(new ComputerError('disabled', 'Using other computers is turned off.'));
+  // Turned on again while the last one is still closing: both would write the same records.
+  if (ending) return ending.then(getComputerHome);
+  if (handedOver && !starting) return Promise.reject(new ComputerError('restarting', HANDED_OVER));
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
     const home = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
-      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows,
+      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, screenHelper, progress: (chatId) => noteToolProgress(chatId),
+      waiting: (chatId, ms) => { const wait = openToolWait(chatId); wait.until(ms); return wait.close; },
       program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
       onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
     });
@@ -99,14 +108,43 @@ export function getComputerHome(): Promise<ComputerHome> {
   return starting;
 }
 
+const helpers = new Map<string, { data: Buffer; sha256: string } | null>();
+/** Built for Intel and AMD. Elsewhere the Prometheus app installed there brings its own. */
+export function screenHelper({ platform, arch }: { platform: string; arch: string }): { data: Buffer; sha256: string } | null {
+  if (arch !== 'x64' || (platform !== 'win32' && platform !== 'darwin')) return null;
+  const known = helpers.get(platform);
+  if (known !== undefined) return known;
+  const name = platform === 'win32' ? 'prometheus-desktop-helper.exe' : 'prometheus-desktop-helper';
+  let found: { data: Buffer; sha256: string } | null = null;
+  for (const dir of [String((process as any).resourcesPath || ''), path.join(__dirname, '..', '..', '..', 'bin'), path.join(process.cwd(), 'bin')]) {
+    try {
+      const data = dir ? fs.readFileSync(path.join(dir, name)) : Buffer.alloc(0);
+      // The Mac file may be one for Apple chips.
+      if (data.length && (platform === 'win32' || (data.readUInt32LE(0) === 0xfeedfacf && data.readUInt32LE(4) === 0x01000007))) { found = { data, sha256: sha256(data) }; break; }
+    } catch { /* try the next place */ }
+  }
+  helpers.set(platform, found);
+  return found;
+}
+
 let bundle: { text: string; hash: string } | null = null;
-function executorBundle(): { text: string; hash: string } | null {
+export function executorBundle(): { text: string; hash: string } | null {
   if (bundle) return bundle;
   for (const file of [path.join(__dirname, 'executor-bundle.cjs'), path.join(__dirname, '..', '..', '..', 'dist', 'gateway', 'computers', 'executor-bundle.cjs')]) {
     try { const text = fs.readFileSync(file, 'utf8'); bundle = { text, hash: sha256(text) }; return bundle; } catch { /* try the next place */ }
   }
   return null;
 }
+
+/**
+ * The lines to paste on the computer to add. Neither follows redirects: one could
+ * lead anywhere, including off HTTPS. The parentheses matter: through a pipe,
+ * Windows PowerShell runs what came with a redirect before it reports the error.
+ */
+export const joinLines = (join: { id: string; endpoint: string }): { posix: string; windows: string } => ({
+  posix: `curl -fsS ${join.endpoint}/api/computers/join/${join.id} | sh`,
+  windows: `iex (irm -MaximumRedirection 0 -ErrorAction Stop '${join.endpoint}/api/computers/join/${join.id}/windows')`,
+});
 
 /** Wrapped in a function on every system, so a cut-off download runs nothing. */
 export function joinScript(input: { endpoint: string; homeKey: string; joinId: string; bundleHash: string; windows?: boolean }): string {
@@ -221,6 +259,22 @@ export function attachComputers(server: HttpServer): { close: () => void } {
     );
   });
   return { close: () => { for (const client of sockets.clients) client.terminate(); sockets.close(); } };
+}
+
+/** For after the setting was turned off: ends all work and every connection, and keeps the records. */
+export function turnOffComputers(): Promise<void> {
+  ending ||= (async () => {
+    const home = await starting?.catch(() => null);
+    try { await home?.stopAll(); } finally { await home?.close(); }
+  })().finally(() => { starting = null; ending = null; });
+  return ending;
+}
+
+/** Before the new gateway starts, while this one still finishes running turns. The records are its own from then on. */
+export async function handOverComputers(): Promise<void> {
+  handedOver = true;
+  const home = await starting?.catch(() => null);
+  await home?.handOver();
 }
 
 /** Records settle and connections close before the gateway goes down. */

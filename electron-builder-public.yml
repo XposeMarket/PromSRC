@@ -135,6 +135,12 @@ mac:
     NSCameraUsageDescription: Prometheus uses the camera only when you choose to capture or attach an image or video.
 
 win:
+  extraResources:
+    - from: bin
+      to: app/runtime-win
+      filter:
+        - prometheus-activity.exe
+        - prometheus-desktop-helper.exe
   target:
     - target: nsis
       arch:

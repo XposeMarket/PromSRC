@@ -1,3 +1,4 @@
+import { isCurrentBrowserScreenshot } from '../../../browser/state';
 import {
   registerLiveRuntime,
   finishLiveRuntime,
@@ -208,12 +209,23 @@ export function broadcastVoiceAgentToolEvent(sessionId: string, event: 'tool_cal
 // Last voice-agent screenshot preview per session. The realtime-tool HTTP endpoint
 // reads this so the mobile orb can overlay the capture directly from the response it
 // already awaits — independent of the broadcastWS relay reaching the mobile client.
-export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number; eventUrl?: string }>();
+export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number; captureId?: number; eventUrl?: string }>();
+
+// Both the websocket and HTTP response can read this staged copy. The tool
+// name and a short TTL alone cannot distinguish consecutive screenshots.
+function currentVoicePreview(sid: string) {
+  const entry = lastVoiceScreenshotPreview.get(sid);
+  if (entry?.source === 'browser' && (!entry.captureId || !isCurrentBrowserScreenshot(sid, entry.captureId))) {
+    lastVoiceScreenshotPreview.delete(sid);
+    return undefined;
+  }
+  return entry;
+}
 
 export function takeLastVoiceScreenshotPreview(sessionId: string, expectedTool = ''): { dataUrl: string; mimeType: string; width?: number; height?: number; source: string } | null {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
-  const entry = lastVoiceScreenshotPreview.get(sid);
+  const entry = currentVoicePreview(sid);
   if (!entry) return null;
   lastVoiceScreenshotPreview.delete(sid);
   if (expectedTool && entry.tool !== String(expectedTool || '').trim()) return null;
@@ -228,13 +240,14 @@ export function broadcastVoiceScreenshotPreview(
   sessionId: string,
   source: 'browser' | 'desktop' | 'media_analysis',
   tool: string,
-  shot: { base64?: string; mimeType?: string; width?: number; height?: number; eventUrl?: string } | null | undefined,
+  shot: { base64?: string; mimeType?: string; width?: number; height?: number; captureId?: number; eventUrl?: string } | null | undefined,
 ): void {
   const sid = String(sessionId || '').trim();
   const base64 = String(shot?.base64 || '').trim();
   if (!sid || !base64) return;
   const mimeType = String(shot?.mimeType || 'image/png').trim() || 'image/png';
   lastVoiceScreenshotPreview.set(sid, {
+    captureId: shot?.captureId,
     dataUrl: `data:${mimeType};base64,${base64}`,
     mimeType,
     width: Number(shot?.width || 0) || undefined,
@@ -248,7 +261,7 @@ export function broadcastVoiceScreenshotPreview(
 
 export function emitLastVoiceScreenshotPreview(sessionId: string, tool: string): void {
   const sid = String(sessionId || '').trim();
-  const entry = lastVoiceScreenshotPreview.get(sid);
+  const entry = currentVoicePreview(sid);
   const action = String(tool || '').trim();
   if (!sid || !entry || entry.emittedAt || entry.tool !== action || Date.now() - entry.at > 30_000) return;
   entry.emittedAt = Date.now();

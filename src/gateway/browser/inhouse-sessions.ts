@@ -19,7 +19,7 @@ import { broadcastWS } from '../comms/broadcaster';
 
 import { InHouseBrowserSession, BrowserSession, BrowserSessionInfo, BrowserSessionMetadata } from './types.js';
 import { resolveSessionId } from './extraction.js';
-import { inHouseSessions, inHouseProfilePreferences, mainBrowserTargetPreferences, inHouseTargetSessions, inHouseOptOutSessions, sessions } from './state.js';
+import { invalidateBrowserScreenshot, inHouseSessions, inHouseProfilePreferences, mainBrowserTargetPreferences, inHouseTargetSessions, inHouseOptOutSessions, sessions } from './state.js';
 import { normalizeInHouseTabs, normalizeInHouseProfileId, getInHouseSession, SHARED_SUBAGENT_BROWSER_PROFILE, isAgentOwnedBrowserSession, isInHouseBrowserAvailable, callInHouseBrowser } from './inhouse.js';
 import { persistBrowserSessionRecord, getPersistedBrowserSessionRecord, getOrCreateBrowserInteractionState, resolveBrowserInteractionStateId } from './streaming.js';
 import { recordBrowserHistoryResource } from './history.js';
@@ -45,6 +45,9 @@ export function upsertInHouseSession(sessionId: string, state: any = {}): InHous
     createdAt: Number(existing?.createdAt || now),
     updatedAt: now,
   };
+  // Invalidate on transitions, not just on read: A -> B -> A must not revive A.
+  if (existing && (existing.activeTabId !== next.activeTabId || existing.profileId !== next.profileId
+    || existing.url !== next.url || state?.loading === true)) invalidateBrowserScreenshot(resolved);
   inHouseSessions.set(resolved, next);
   persistBrowserSessionRecord({
     sessionId: resolved,

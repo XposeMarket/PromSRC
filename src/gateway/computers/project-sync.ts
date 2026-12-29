@@ -159,7 +159,7 @@ export type BringResult = { saved: string[]; same: number; conflicts: Conflict[]
  * replaced, or the Home project itself, where a file is replaced only while
  * Home's copy is still the one that computer started from.
  */
-export async function bringBack(wire: Wire, project: { id: string }, paths: string[], into: { dir: string; check?: () => void; project?: { root: Root; cache: HashCache; conflictDir: string; backupDir: string } }): Promise<BringResult> {
+export async function bringBack(wire: Wire, project: { id: string }, paths: string[], into: { dir: string; check?: () => void; progress?: () => void; project?: { root: Root; cache: HashCache; conflictDir: string; backupDir: string } }): Promise<BringResult> {
   const check = into.check || (() => { /* nothing can end it early */ });
   const home = into.project?.root.root || '';
   const seen = await wire.op('project.describe', { id: project.id, paths }, { timeoutMs: 30 * 60_000, check });
@@ -203,6 +203,7 @@ export async function bringBack(wire: Wire, project: { id: string }, paths: stri
         try { await out.write(data, 0, data.length, place.at * BLOCK_BYTES); } finally { await out.close(); }
       }
       result.bytes += data.length;
+      into.progress?.();
     }, check);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     for (const [i, { name, entry, root, replace }] of targets.entries()) {

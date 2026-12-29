@@ -1,3 +1,4 @@
+import { restoreWorkspaceSnapshot } from '../../workspace-history';
 import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
@@ -8,6 +9,7 @@ import { collectTurnFileChangesFromProcessEntries } from '../file-change-summary
 import { ProcessSupervisor } from '../process/supervisor';
 import { ProcessRunStore } from '../process/store';
 import { shouldTrackTerminalWorkspaceChanges } from '../terminal-service';
+import { gitStatusArgs, parseGitStatus, parseTerminalStatus } from './git-status';
 import { terminalTrackerPool } from '../process/terminal-workspace-worker-client';
 import { batchDiffs, visitHeadBlobs } from './terminal-git-batch';
 
@@ -192,6 +194,96 @@ function runFingerprintCacheCase(): void {
     assert.equal(changed(result, 'stable.txt'), undefined, 'untouched file is not reported');
     assert.equal(result.workspaceChanges.length, 1, 'only the rewritten file changed');
     assert.ok(elapsed < 2000, `cached baseline+finalize over 402 files should be fast, took ${elapsed} ms`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A watcher change between commands must not make stale file data authoritative.
+function runInvalidatedSnapshotCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-invalidated-'));
+  try {
+    write(root, 'project/job.js', 'old');
+    write(root, 'sibling.txt', 'outside');
+    const input = { workspacePath: root, cwd: path.join(root, 'project'), command: 'node job.js' };
+    const first = createTerminalWorkspaceTracker(input, { gitRoot: null })!;
+    first.finalize();
+    const previous = first.finalCapture!;
+    const snapshot = previous.snapshotCandidate!;
+    const begin = () => createTerminalWorkspaceTracker(input, { gitRoot: null, previous })!;
+    const id = (tracker: typeof first) => Array.from(tracker.baselineCapture.files.values())[0].baselineId;
+    write(root, 'temporary.txt', 'transient');
+    fs.unlinkSync(path.join(root, 'temporary.txt'));
+    const second = begin();
+    assert.equal(id(second), snapshot.id);
+    // An unchanged finalize caches the original baseline instead of an after-walk.
+    const unchanged = createTerminalWorkspaceTracker(input, { gitRoot: null, previous: first.baselineCapture })!;
+    assert.equal(id(unchanged), snapshot.id);
+    unchanged.finalize({ unchanged: true });
+    write(root, 'sibling.txt', 'changed');
+    fs.unlinkSync(path.join(root, 'project/job.js'));
+    const changes = second.finalize();
+    assert.equal(changed(changes, 'sibling.txt')?.status, 'modified');
+    assert.equal(changed(changes, 'project/job.js')?.status, 'deleted');
+    assert.notEqual(id(begin()), snapshot.id);
+    assert.ok(restoreWorkspaceSnapshot(root, snapshot.id).ok);
+    assert.equal(fs.readFileSync(path.join(root, 'project/job.js'), 'utf8'), 'old');
+    assert.equal(fs.readFileSync(path.join(root, 'sibling.txt'), 'utf8'), 'outside');
+    write(root, 'sibling.txt', 'changed');
+    assert.notEqual(id(begin()), snapshot.id);
+    write(root, 'sibling.txt', 'outside');
+    write(root, 'skills/a/SKILL.md', 'managed');
+    assert.notEqual(id(begin()), snapshot.id);
+    fs.unlinkSync(path.join(root, 'skills/a/SKILL.md'));
+    fs.renameSync(path.join(root, 'sibling.txt'), path.join(root, 'different.txt'));
+    assert.notEqual(id(begin()), snapshot.id);
+    fs.renameSync(path.join(root, 'different.txt'), path.join(root, 'sibling.txt'));
+    previous.truncated = true;
+    assert.notEqual(id(begin()), snapshot.id);
+    previous.truncated = false;
+    assert.equal(id(begin()), snapshot.id);
+    fs.writeFileSync(path.join(snapshot.contentPath!, 'sibling.txt'), 'damaged');
+    assert.notEqual(id(begin()), snapshot.id);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+function runRescannedSnapshotCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-rescan-'));
+  try {
+    write(root, 'project/job.js', 'old');
+    write(root, 'sibling.txt', 'outside');
+    const input = { workspacePath: root, cwd: path.join(root, 'project'), command: 'node job.js' };
+    const first = createTerminalWorkspaceTracker(input, { gitRoot: null })!;
+    assert.equal(first.finalize().workspaceChanges.length, 0);
+    const after = first.finalCapture!;
+    const snapshot = after.snapshotCandidate!;
+    assert.ok(snapshot);
+    const next = () => createTerminalWorkspaceTracker(input, { gitRoot: null, baseline: after })!;
+    const id = (tracker: typeof first) => Array.from(tracker.baselineCapture.files.values())[0].baselineId;
+    const second = next();
+    assert.equal(id(second), snapshot.id);
+    write(root, 'sibling.txt', 'changed');
+    write(root, 'project/added.txt', 'new');
+    const result = second.finalize();
+    assert.equal(changed(result, 'sibling.txt')?.status, 'modified');
+    assert.equal(changed(result, 'project/added.txt')?.status, 'added');
+    assert.equal(second.finalCapture?.snapshotCandidate, undefined);
+    assert.ok(restoreWorkspaceSnapshot(root, snapshot.id).ok);
+    assert.equal(fs.readFileSync(path.join(root, 'sibling.txt'), 'utf8'), 'outside');
+    assert.ok(!fs.existsSync(path.join(root, 'project/added.txt')));
+
+    after.truncated = true;
+    assert.notEqual(id(next()), snapshot.id);
+    after.truncated = false;
+    const saved = path.join(snapshot.contentPath!, 'sibling.txt');
+    const extra = path.join(snapshot.contentPath!, 'extra.txt');
+    fs.writeFileSync(extra, 'unexpected');
+    assert.notEqual(id(next()), snapshot.id);
+    fs.unlinkSync(extra);
+    fs.writeFileSync(saved, 'damaged');
+    assert.notEqual(id(next()), snapshot.id);
+    fs.unlinkSync(saved);
+    assert.notEqual(id(next()), snapshot.id);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -518,7 +610,41 @@ async function runFifoWaiters(): Promise<void> {
   await Promise.all(jobs);
 }
 
+function runGitStatusCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-status-'));
+  const status = () => {
+    const current = parseTerminalStatus(git(root, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']));
+    assert.ok(current);
+    assert.deepEqual(current.paths, new Set(parseGitStatus(git(root, gitStatusArgs)).rows.map(row => row.path)));
+    return current.head;
+  };
+  try {
+    git(root, ['init', '-q']);
+    assert.equal(status(), '');
+    write(root, 'old name', 'moved');
+    write(root, 'tracked', 'before');
+    git(root, ['add', '.']);
+    git(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base']);
+    const head = git(root, ['rev-parse', 'HEAD']).trim();
+    git(root, ['checkout', '-q', '--detach', head]);
+    git(root, ['mv', 'old name', 'new name']);
+    write(root, 'tracked', 'after');
+    write(root, 'folder/  spaces.txt', 'untracked');
+    assert.equal(status(), head);
+    const header = '# branch.oid ' + head + '\0';
+    assert.deepEqual(parseTerminalStatus(header + 'u UU N... 100644 100644 100644 100644 a b c a conflict\0')?.paths,
+      new Set(['a conflict']));
+    assert.equal(parseTerminalStatus(header + '2 R. N... 1 1 1 a b R100 dest\0'), null);
+    assert.equal(parseTerminalStatus(header + '? truncated'), null);
+    assert.equal(parseTerminalStatus(header + 'x unknown\0'), null);
+    assert.equal(parseTerminalStatus('? missing head\0'), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
+  runGitStatusCase();
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games\\figure-8-drift\\index.html'; $raw=Get-Content $f -Raw; $script=[regex]::Match($raw,'x').Value; Write-Output $script"), false, 'known read-only PowerShell inspection must not snapshot the workspace');
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games;archive\\index.html'; $raw=Get-Content $f -Raw; Write-Output $raw"), false, 'quoted semicolons must not turn a known read-only PowerShell sequence into a workspace snapshot');
   assert.equal(shouldTrackTerminalWorkspaceChanges('git status --short\nInvoke-Expression $nextCommand; Write-Output done'), true, 'mixed newline and semicolon commands must retain workspace tracking');
@@ -575,6 +701,8 @@ async function main(): Promise<void> {
   runGitWorkspaceCase();
   runOutOfWorkspaceRepoCase();
   runNonGitWorkspaceCase();
+  runRescannedSnapshotCase();
+  runInvalidatedSnapshotCase();
   runFingerprintCacheCase();
   runBoundedCommandHintCase();
   runTruncatedWalkPhantomCase();
