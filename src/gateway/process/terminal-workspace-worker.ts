@@ -56,7 +56,8 @@ async function beginTracker(runId: string, rawInput: Parameters<typeof createTer
   const generation = workspacePath ? await settledGeneration(workspacePath) : null;
   const cached = workspacePath && !gitRoot && generation !== null ? captureCache.get(watchKey(workspacePath)) : undefined;
   const baseline = cached && cached.generation === generation ? cached.capture : undefined;
-  const tracker = createTerminalWorkspaceTracker(input, { gitRoot, baseline });
+  const previous = baseline ? undefined : cached?.capture;
+  const tracker = createTerminalWorkspaceTracker(input, { gitRoot, baseline, previous });
   if (tracker) {
     trackers.set(runId, { tracker, generation });
     if (!tracker.isGit && generation !== null) {

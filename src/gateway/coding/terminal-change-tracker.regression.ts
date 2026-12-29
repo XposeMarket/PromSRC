@@ -199,7 +199,54 @@ function runFingerprintCacheCase(): void {
   }
 }
 
-// Simulate an invalidated watch generation followed by a settled one.
+// A watcher change between commands must not make stale file data authoritative.
+function runInvalidatedSnapshotCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-invalidated-'));
+  try {
+    write(root, 'project/job.js', 'old');
+    write(root, 'sibling.txt', 'outside');
+    const input = { workspacePath: root, cwd: path.join(root, 'project'), command: 'node job.js' };
+    const first = createTerminalWorkspaceTracker(input, { gitRoot: null })!;
+    first.finalize();
+    const previous = first.finalCapture!;
+    const snapshot = previous.snapshotCandidate!;
+    const begin = () => createTerminalWorkspaceTracker(input, { gitRoot: null, previous })!;
+    const id = (tracker: typeof first) => Array.from(tracker.baselineCapture.files.values())[0].baselineId;
+    write(root, 'temporary.txt', 'transient');
+    fs.unlinkSync(path.join(root, 'temporary.txt'));
+    const second = begin();
+    assert.equal(id(second), snapshot.id);
+    // An unchanged finalize caches the original baseline instead of an after-walk.
+    const unchanged = createTerminalWorkspaceTracker(input, { gitRoot: null, previous: first.baselineCapture })!;
+    assert.equal(id(unchanged), snapshot.id);
+    unchanged.finalize({ unchanged: true });
+    write(root, 'sibling.txt', 'changed');
+    fs.unlinkSync(path.join(root, 'project/job.js'));
+    const changes = second.finalize();
+    assert.equal(changed(changes, 'sibling.txt')?.status, 'modified');
+    assert.equal(changed(changes, 'project/job.js')?.status, 'deleted');
+    assert.notEqual(id(begin()), snapshot.id);
+    assert.ok(restoreWorkspaceSnapshot(root, snapshot.id).ok);
+    assert.equal(fs.readFileSync(path.join(root, 'project/job.js'), 'utf8'), 'old');
+    assert.equal(fs.readFileSync(path.join(root, 'sibling.txt'), 'utf8'), 'outside');
+    write(root, 'sibling.txt', 'changed');
+    assert.notEqual(id(begin()), snapshot.id);
+    write(root, 'sibling.txt', 'outside');
+    write(root, 'skills/a/SKILL.md', 'managed');
+    assert.notEqual(id(begin()), snapshot.id);
+    fs.unlinkSync(path.join(root, 'skills/a/SKILL.md'));
+    fs.renameSync(path.join(root, 'sibling.txt'), path.join(root, 'different.txt'));
+    assert.notEqual(id(begin()), snapshot.id);
+    fs.renameSync(path.join(root, 'different.txt'), path.join(root, 'sibling.txt'));
+    previous.truncated = true;
+    assert.notEqual(id(begin()), snapshot.id);
+    previous.truncated = false;
+    assert.equal(id(begin()), snapshot.id);
+    fs.writeFileSync(path.join(snapshot.contentPath!, 'sibling.txt'), 'damaged');
+    assert.notEqual(id(begin()), snapshot.id);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
 function runRescannedSnapshotCase(): void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-rescan-'));
   try {
@@ -655,6 +702,7 @@ async function main(): Promise<void> {
   runOutOfWorkspaceRepoCase();
   runNonGitWorkspaceCase();
   runRescannedSnapshotCase();
+  runInvalidatedSnapshotCase();
   runFingerprintCacheCase();
   runBoundedCommandHintCase();
   runTruncatedWalkPhantomCase();
