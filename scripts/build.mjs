@@ -69,7 +69,10 @@ async function buildWeb() {
   async function series(...steps) {
     for (const args of steps) {
       const result = await run({ label: 'web', script: 'build:web', args });
-      if (result.code) return result;
+      if (result.code) {
+        console.error('[build] Web step failed:', args[0], 'exit', result.code);
+        return result;
+      }
     }
   }
   const orb = await series(['scripts/build-thinking-orb.mjs']);
@@ -83,7 +86,8 @@ async function buildWeb() {
 }
 
 const backendArgs = ['scripts/build-backend.mjs'];
-if (process.argv[2] === '--ts7') {
+if (process.argv.length > 2) {
+  if (process.argv[2] !== '--ts7' || process.argv.length !== 4) throw new Error('Usage: npm run build -- --ts7 <absolute-package-path>');
   if (!standard('build:backend', 'node scripts/build-backend.mjs')) throw new Error('Custom backend scripts require the standard npm build.');
   backendArgs.push(...process.argv.slice(2));
 }

@@ -196,6 +196,7 @@ try {
   // The build pipeline: a failing step leaves no completion stamp and releases the lock.
   const { runBackendBuild, compilerArgs } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-backend.mjs')).href);
   assert.deepEqual(compilerArgs([]), [require.resolve('typescript/bin/tsc')]);
+  assert.throws(() => compilerArgs(['--ts7=bad'], ''), /Local builds only/);
   const native = path.join(root, 'typescript');
   write('typescript/package.json', JSON.stringify({ name: 'typescript', version: '7.1.2' }));
   assert.deepEqual(compilerArgs(['--ts7', native], ''), [path.join(native, 'bin', 'tsc'), '--moduleResolution', 'bundler']);
@@ -238,7 +239,7 @@ try {
     'check-public-web-ui-sync.js', 'check-web-ui-names.mjs', 'test-theme-tokens.mjs', 'test-mobile-theme-tone-parity.mjs'];
   for (const step of steps) write('scripts/' + step, `
     console.log('step:' + '${step}');
-    if (process.env.FAIL_STEP === '${step}') process.exit(7);
+    if (process.env.FAIL_STEP.split(',').includes('${step}')) process.exit(7);
   `);
   write('npm.cjs', "console.log('fallback:' + process.argv.at(-1))");
   const exercise = (overrides, fail = '') => {
@@ -247,7 +248,7 @@ try {
       cwd: root, encoding: 'utf8', env: { ...process.env, npm_execpath: path.join(root, 'npm.cjs'), FAIL_STEP: fail },
     });
     assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
-    return r.stdout;
+    return r.stdout + r.stderr;
   };
   const output = exercise({});
   for (const step of steps) assert.equal(output.split('step:' + step).length, 2, output);
@@ -255,6 +256,12 @@ try {
   assert.ok(output.indexOf('step:prepare-public-build') < output.indexOf('step:check-public-web-ui-sync'));
   assert.doesNotMatch(exercise({}, 'prepare-public-build.js'), /step:check-public-web-ui-sync/);
   assert.match(exercise({}, 'check-web-ui-names.mjs'), /step:check-public-web-ui-sync/);
+  const both = exercise({}, 'prepare-public-build.js,check-web-ui-names.mjs');
+  assert.match(both, /Web step failed: scripts\/prepare-public-build/);
+  assert.match(both, /Web step failed: scripts\/check-web-ui-names/);
+  const invalid = spawnSync(process.execPath, ['scripts/build.mjs', '--ts7=bad'], { cwd: root, encoding: 'utf8' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Usage: npm run build/);
   const hooks = exercise({ 'prebuild:backend': 'custom', 'postsync:web-ui': 'custom' });
   assert.match(hooks, /fallback:build:backend/);
   assert.match(hooks, /fallback:build:web/);

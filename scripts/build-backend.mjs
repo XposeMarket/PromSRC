@@ -19,8 +19,8 @@ const { acquireBuildLock, completeBuild, releaseBuildLock } = require('../electr
 
 // Explicit local opt-in only. CI and releases keep the repository compiler.
 export function compilerArgs(args, ci = process.env.CI) {
-  if (args[0] !== '--ts7') return [require.resolve('typescript/bin/tsc')];
-  if (ci || args.length !== 2 || !path.isAbsolute(args[1])) {
+  if (!args.length) return [require.resolve('typescript/bin/tsc')];
+  if (args[0] !== '--ts7' || ci || args.length !== 2 || !path.isAbsolute(args[1])) {
     throw new Error('Local builds only: --ts7 requires the absolute path to the TypeScript 7.1.2 package directory.');
   }
   const pkg = require(path.join(args[1], 'package.json'));
@@ -29,10 +29,12 @@ export function compilerArgs(args, ci = process.env.CI) {
   return [path.join(args[1], 'bin', 'tsc'), '--moduleResolution', 'bundler'];
 }
 
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
 // Each step runs as `node <script> ...args` with the checkout as cwd, in order.
 export const BACKEND_BUILD_STEPS = [
   ['scripts/prune-dist.js', '--quiet'],
-  [...compilerArgs(process.argv.slice(2)), ...(process.env.PROM_BUILD_TIMINGS === '1' ? ['--diagnostics'] : [])],
+  [...compilerArgs(isMain ? process.argv.slice(2) : []), ...(process.env.PROM_BUILD_TIMINGS === '1' ? ['--diagnostics'] : [])],
   ['scripts/copy-creative-renderers.js'],
   ['scripts/copy-runtime-prompt-assets.js'],
   ['scripts/copy-extension-descriptors.js'],
@@ -76,6 +78,6 @@ export function runBackendBuild(rootDir = repoRoot, steps = BACKEND_BUILD_STEPS)
   return code;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isMain) {
   process.exitCode = runBackendBuild();
 }
