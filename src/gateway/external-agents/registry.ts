@@ -193,7 +193,8 @@ export function registerLiveExternalTurn(id: ExternalAgentId, abort: () => void)
 
 /** Restart handover: idle agent processes close now, busy ones when their turn ends. Running turns are untouched. */
 export function releaseExternalAgentsForHandoff(): void {
-  for (const adapter of adapters.values()) adapter.releaseForHandoff?.();
+  // listExternalAgentAdapters() creates them all, so one first used after the handover knows about it too.
+  for (const adapter of listExternalAgentAdapters()) adapter.releaseForHandoff?.();
 }
 
 /** Gateway exit: cancel every pending request and stop every child process. */

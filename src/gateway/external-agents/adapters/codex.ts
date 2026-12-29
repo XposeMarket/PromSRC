@@ -168,7 +168,9 @@ export class CodexAdapter implements ExternalAgentAdapter {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   /** Turns still in setup (thread/start, thread/resume): no idle shutdown meanwhile. */
   private busy = 0;
-  /** Set on a restart handover: no process outlives its turn here. */
+  /** Status and model questions in progress: they use a process without reserving it. */
+  private questions = 0;
+  /** Set on a restart handover: no process outlives its last turn or question here. */
   private handedOver = false;
   private readonly options: CodexAdapterOptions;
 
@@ -278,7 +280,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
   private release(runtime: Runtime): void {
     runtime.reserved = false;
     if (!this.runtimes.has(runtime)) return;
-    if (runtime.retire || this.handedOver || !runtime.client.alive) return this.close(runtime);
+    if (runtime.retire || !runtime.client.alive) return this.close(runtime);
     // While something else is starting or asking a question, spare processes are left for it.
     if (this.busy > 0) return;
     for (const other of [...this.runtimes]) if (other !== runtime && !other.reserved) this.close(other);
@@ -305,6 +307,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
 
   private scheduleIdle(): void {
     this.clearIdle();
+    this.closeAfterHandoff();
     if (this.activeTurnCount() > 0 || !this.runtimes.size) return;
     const idleMs = this.options.idleMs ?? CODEX_IDLE_SHUTDOWN_MS;
     this.idleTimer = setTimeout(() => { void this.closeIdle(); }, idleMs);
@@ -317,6 +320,12 @@ export class CodexAdapter implements ExternalAgentAdapter {
    */
   releaseForHandoff(): void {
     this.handedOver = true;
+    this.closeAfterHandoff();
+  }
+
+  /** Runs at the handover and again after every turn and question, so a process that was busy or starting closes too. */
+  private closeAfterHandoff(): void {
+    if (!this.handedOver || this.questions > 0) return;
     for (const runtime of [...this.runtimes]) if (!runtime.reserved) this.close(runtime);
   }
 
@@ -564,6 +573,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
       };
     }
     this.busy += 1;
+    this.questions += 1;
     try {
       const client = await this.controlClient();
       const res: any = await client.request('account/read', { refreshToken: false }, this.timeoutMs);
@@ -598,12 +608,14 @@ export class CodexAdapter implements ExternalAgentAdapter {
       };
     } finally {
       this.busy -= 1;
+      this.questions -= 1;
       this.scheduleIdle();
     }
   }
 
   async listModels(context: { cwd: string }) {
     this.busy += 1;
+    this.questions += 1;
     try {
       const client = await this.controlClient();
       const models: Array<{ id: string; label: string; efforts: string[]; isDefault: boolean }> = [];
@@ -616,7 +628,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
       }
       const config = await client.request('config/read', { cwd: context.cwd, includeLayers: false }, this.timeoutMs);
       return { models, ...(typeof config?.config?.model === 'string' ? { currentModel: config.config.model } : {}) };
-    } finally { this.busy -= 1; this.scheduleIdle(); }
+    } finally { this.busy -= 1; this.questions -= 1; this.scheduleIdle(); }
   }
 
   async steerTurn(sessionId: string, message: string): Promise<void> {
