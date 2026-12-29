@@ -9,6 +9,7 @@ import { collectTurnFileChangesFromProcessEntries } from '../file-change-summary
 import { ProcessSupervisor } from '../process/supervisor';
 import { ProcessRunStore } from '../process/store';
 import { shouldTrackTerminalWorkspaceChanges } from '../terminal-service';
+import { gitStatusArgs, parseGitStatus, parseTerminalStatus } from './git-status';
 import { terminalTrackerPool } from '../process/terminal-workspace-worker-client';
 import { batchDiffs, visitHeadBlobs } from './terminal-git-batch';
 
@@ -562,7 +563,41 @@ async function runFifoWaiters(): Promise<void> {
   await Promise.all(jobs);
 }
 
+function runGitStatusCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-status-'));
+  const status = () => {
+    const current = parseTerminalStatus(git(root, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']));
+    assert.ok(current);
+    assert.deepEqual(current.paths, new Set(parseGitStatus(git(root, gitStatusArgs)).rows.map(row => row.path)));
+    return current.head;
+  };
+  try {
+    git(root, ['init', '-q']);
+    assert.equal(status(), '');
+    write(root, 'old name', 'moved');
+    write(root, 'tracked', 'before');
+    git(root, ['add', '.']);
+    git(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base']);
+    const head = git(root, ['rev-parse', 'HEAD']).trim();
+    git(root, ['checkout', '-q', '--detach', head]);
+    git(root, ['mv', 'old name', 'new name']);
+    write(root, 'tracked', 'after');
+    write(root, 'folder/  spaces.txt', 'untracked');
+    assert.equal(status(), head);
+    const header = '# branch.oid ' + head + '\0';
+    assert.deepEqual(parseTerminalStatus(header + 'u UU N... 100644 100644 100644 100644 a b c a conflict\0')?.paths,
+      new Set(['a conflict']));
+    assert.equal(parseTerminalStatus(header + '2 R. N... 1 1 1 a b R100 dest\0'), null);
+    assert.equal(parseTerminalStatus(header + '? truncated'), null);
+    assert.equal(parseTerminalStatus(header + 'x unknown\0'), null);
+    assert.equal(parseTerminalStatus('? missing head\0'), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
+  runGitStatusCase();
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games\\figure-8-drift\\index.html'; $raw=Get-Content $f -Raw; $script=[regex]::Match($raw,'x').Value; Write-Output $script"), false, 'known read-only PowerShell inspection must not snapshot the workspace');
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games;archive\\index.html'; $raw=Get-Content $f -Raw; Write-Output $raw"), false, 'quoted semicolons must not turn a known read-only PowerShell sequence into a workspace snapshot');
   assert.equal(shouldTrackTerminalWorkspaceChanges('git status --short\nInvoke-Expression $nextCommand; Write-Output done'), true, 'mixed newline and semicolon commands must retain workspace tracking');
