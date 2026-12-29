@@ -420,7 +420,7 @@ export function formatCompactSkillList(skills: any[], args: any): string {
       ? 'No strong matches. Returning weak candidates; try a shorter query or call skill_read on the most plausible candidate.'
       : `${installedCount - availableSkills.length ? `${installedCount - availableSkills.length} unavailable, quarantined, disabled, or deprecated skill(s) omitted. ` : ''}Compact skill discovery. Natural task queries are matched across structured prompt signals, id/name/description/triggers/categories/requiredTools. Call skill_read(id) for one relevant skill.`,
     skills: rows,
-  }, null, 2);
+  });
 }
 
 export const skillsCapabilityExecutor: CapabilityExecutor = {
