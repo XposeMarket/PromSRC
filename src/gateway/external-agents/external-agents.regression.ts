@@ -249,8 +249,16 @@ async function main(): Promise<void> {
         emit: (event) => events.push(event), requestUser: async () => ({ optionId: 'cancel' }),
       });
       await waitFor(() => events.some((e) => e.type === 'text_delta'));
+      await assert.rejects(slow.steerTurn('another-session', 'wrong chat'), /No active Codex/);
+      await slow.steerTurn('s2', 'change direction');
+      const steers = readLog().filter(m => m.method === 'turn/steer');
+      assert.strictEqual(steers.length, 1);
+      assert.deepStrictEqual(steers[0].params.input, [{ type: 'text', text: 'change direction', text_elements: [] }]);
+      await assert.rejects(slow.steerTurn('s2', 'REFUSE'), /steer refused/);
+      assert.strictEqual(readLog().filter(m => m.method === 'turn/start').length, 1);
       controller.abort('operator_abort');
       const result = await running;
+      await assert.rejects(slow.steerTurn('s2', 'too late'), /No active Codex/);
       assert.strictEqual(result.status, 'interrupted');
       assert.strictEqual(result.finalText, 'partial answer');
       const interrupt = readLog().find((m) => m.method === 'turn/interrupt');

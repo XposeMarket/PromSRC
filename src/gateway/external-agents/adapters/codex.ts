@@ -74,6 +74,7 @@ interface Runtime {
 }
 
 interface TurnContext {
+  sessionId: string;
   threadId: string;
   /** The process running this turn. */
   runtime: Runtime;
@@ -607,6 +608,19 @@ export class CodexAdapter implements ExternalAgentAdapter {
     } finally { this.busy -= 1; this.scheduleIdle(); }
   }
 
+  async steerTurn(sessionId: string, message: string): Promise<void> {
+    const ctx = [...this.turns.values()].find(turn => turn.sessionId === sessionId);
+    if (!ctx?.turnId || ctx.done || ctx.signal.aborted || ctx.interruptSent) {
+      throw new Error('No active Codex turn ready for steering.');
+    }
+    const expectedTurnId = ctx.turnId;
+    const result = await ctx.runtime.client.request('turn/steer', {
+      threadId: ctx.threadId, expectedTurnId,
+      input: [{ type: 'text', text: message, text_elements: [] }],
+    }, this.timeoutMs);
+    if (result?.turnId !== expectedTurnId) throw new Error('Codex did not confirm the active turn.');
+  }
+
   async runTurn(input: ExternalTurnInput): Promise<ExternalTurnResult> {
     this.busy += 1;
     let threadId = String(input.upstreamSessionId || '').trim();
@@ -700,6 +714,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
       const requestLifetime = new AbortController();
       const onAbort = () => { requestLifetime.abort(); this.interrupt(ctx); };
       const ctx: TurnContext = {
+        sessionId: input.sessionId,
         threadId: boundThreadId,
         runtime: held,
         turnId: '',
