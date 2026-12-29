@@ -15,6 +15,47 @@ const extract = (source, name) => {
   assert.ok(start >= 0, name);
   return source.slice(start, source.indexOf('\n}', start) + 2);
 };
+// A desktop reconnect can see both checkpoints before a final answer exists.
+// Exercise the real row renderer: no recovery text through Markdown, actions,
+// or user formatting. Keep trace/file evidence and the original stored row.
+{
+  const empty = () => '';
+  const ctx = {
+    window: {}, collapseDuplicateAssistantMessageEntries: entries => entries,
+    isInternalChatMessage: empty, isManualCompactStatusRow: empty, automationTriggerLabel: empty,
+    workflowTransitionLabel: empty, isVoiceAgentWorkerHandoffMessage: empty, renderInlineApprovalRequest: empty,
+    renderInlinePrometheusQuestion: empty, renderCapturedChatSteerTrace: empty, renderAssistantWorkTimer: empty,
+    isManualCompactRow: empty, escHtml: String, renderWorkflowTransitionLabelHtml: empty, renderRichArtifacts: empty,
+    renderProductCarousel: empty, renderAssistantGeneratedImages: empty, renderAssistantGeneratedVideos: empty,
+    renderFilePills: empty, isAgentOwnedChatSession: empty, renderArtifacts: empty, renderReactSteps: empty,
+    renderThreadLinkArtifacts: empty, renderGoalCompletionReport: empty, usagePauseHtml: empty,
+    renderCompletedAssistantTraceDrawer: msg => msg.liveTraceEntries?.[0]?.text || '',
+    renderFileChanges: changes => changes?.label || '', renderMessageActions: () => 'COPY_ACTION',
+    renderAssistantContent: text => `ANSWER:${text}`, renderUserMessageContent: msg => {
+      assert.equal(msg.role, 'user'); return `USER:${msg.content}`;
+    },
+  };
+  vm.runInNewContext(['desktopRestartNotice','renderVisibleChatHistoryHtml'].map(n => extract(chat,n)).join('\n'), ctx);
+  const render = msg => ctx.renderVisibleChatHistoryHtml([], {entries:[{msg, originalIndex:7, key:'turn', signature:'sig'}]});
+  const header = '[Hot restart checkpoint: planned by this chat]';
+  for (const [prefix, expected] of [
+    [`${header}\nGateway Restart Initiated`, 'Planned gateway restart'],
+    [`${header}\r\nGateway process restarted. App clients had not reconnected yet`, 'Gateway restarted.'],
+    [`${header}\nGateway restart successful.`, 'Gateway restarted.'],
+    ['[Interrupted by gateway restart]\nRuntime: Main chat', 'interrupted this turn'],
+  ]) {
+    const content = `${prefix}\nBackground agents spawned by this session: INTERNAL_RECEIPT`;
+    const msg = Object.freeze({role:'assistant', content, liveTraceEntries:[{text:'TRACE_OK'}], fileChanges:{label:'FILES_OK'}});
+    const html = render(msg);
+    assert.ok(html.includes(expected)); assert.match(html,/data-restart-notice/);
+    assert.doesNotMatch(html,/INTERNAL_RECEIPT|COPY_ACTION|ANSWER:|USER:/);
+    assert.match(html,/TRACE_OK/); assert.match(html,/FILES_OK/); assert.equal(msg.content,content);
+  }
+  assert.match(render({role:'user',content:`${header}\nGateway Restart Initiated`}), /USER:.*Hot restart/);
+  assert.match(render({role:'ai',messageKind:'restart_checkpoint',content:'The actual resumed answer'}), /ANSWER:The actual resumed answer/);
+  assert.match(render({role:'assistant',content:`Example: ${header}`}), /ANSWER:Example/);
+}
+
 // Explicitly opening the live group must not eagerly build historical bodies.
 {
   const groups = ['old', 'current'].map(id => ({id,kind:'tools',entries:[{id,type:'tool',activity:{kind:'operation'}}]}));
@@ -61,7 +102,7 @@ for (const failure of [false, true]) {
 // A new window with only a saved cursor must request its missing visible prefix.
 for (const hydrated of [false, true]) {
   const urls=[];let renders=0;const frames=[];const state={liveTraceEntries:hydrated?[{text:'old'}]:[]};
-  const ctx={window:{activeChatSessionId:'s',_mainChatStreamActiveIdBySession:{s:'stream'},_sessionThinking:{}},Number,String,Math,
+  const ctx={window:{activeChatSessionId:'s',_mainChatStreamActiveIdBySession:{s:'stream'},_sessionThinking:{}},Number,String,Math,desktopSessionHasLocalSseTurn:()=>false,
     _isMainChatStreamCatchupSessionVisible:()=>true,_loadSessionFromServer:async()=>{},readDesktopActiveChatRun:()=>({streamId:'stream',lastSeq:50}),getMainChatStreamLastSeq:()=>0,
     getSessionStreamState:()=>state,resetMainChatStreamCursor:()=>{},fetchJsonWithTimeout:async u=>{urls.push(u);return {events:[{seq:4,type:'tool_call'},{seq:50,type:'tool_result'},{seq:51,type:'reasoning_summary_delta'}],stream:{streamId:'stream',lastSeq:51}};},
     latestStreamSteer, continuationFrames,
@@ -82,5 +123,27 @@ try {
   await page.evaluate(source=>{window.eval(`const liveTraceRenderedMarkup = new WeakMap();\n${source}`);},['getLiveTraceDisclosureKey','captureLiveTraceDisclosureState','restoreLiveTraceDisclosureState','syncLiveTraceNodeAttributes','directLiveTraceChild','reconcileLiveTraceChildren','patchLiveTraceEntries','patchLiveTraceGroup','patchLiveTraceTimelineNode'].map(n=>extract(chat,n)).join('\n'));
   const mutations=await page.evaluate(()=>{const root=document.querySelector('#timeline');root.innerHTML='<div data-live-trace-group="stable"><details open><summary>Tool</summary><pre data-command-terminal-output>output</pre></details></div>';const current=root.firstElementChild,next=current.cloneNode(true);patchLiveTraceTimelineNode(current,next);current.querySelector('details').open=false;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,childList:true,characterData:true});for(let i=0;i<50;i++)patchLiveTraceTimelineNode(current,next);const n=observer.takeRecords().length;observer.disconnect();return {n,open:current.querySelector('details').open};});
   assert.equal(mutations.n,0,'unchanged trace generates zero DOM mutations');assert.equal(mutations.open,false,'reader disclosure choice survives');
+  // Generate a fresh key on every paint, just as the real renderer does.
+  const lazy = await page.evaluate(source => {
+    window.eval(`const LAZY_TRACE_BODY_MAX=6000, lazyTraceBodies=new Map(); let lazyTraceBodySeq=0;
+      function renderLiveTraceList(rows) { return '<div class="live-turn-trace"><span>'+rows[0].text+'</span></div>'; }
+      ${source}\nwindow.lazyCount=()=>lazyTraceBodies.size;`);
+    const root=document.querySelector('#timeline');
+    function stage(text) {
+      const group=document.createElement('details'); group.className='live-turn-tool-group'; group.dataset.liveTraceGroup='same';
+      group.innerHTML=`<summary>Same summary</summary><div class="live-turn-tool-body" data-lazy-trace="${rememberLazyTraceBody([{text}])}"></div>`;
+      return group;
+    }
+    const older=stage('other chat'), current=stage('original'); root.replaceChildren(older,current);
+    patchLiveTraceTimelineNode(current,stage('warm'));
+    const observer=new MutationObserver(()=>{}); observer.observe(root,{subtree:true,attributes:true,childList:true,characterData:true});
+    for(let i=0;i<250;i++) patchLiveTraceTimelineNode(current,stage('changed '+i));
+    const n=observer.takeRecords().length; observer.disconnect(); const slots=lazyCount();
+    hydrateLazyTraceBody(older.lastElementChild); current.open=true; hydrateLazyTraceBody(current.lastElementChild);
+    const last=current.lastElementChild.textContent;
+    patchLiveTraceTimelineNode(current,stage('open update'));
+    return {n,slots,last,older:older.lastElementChild.textContent,open:current.open,updated:current.lastElementChild.textContent,remaining:lazyCount()};
+  },['rememberLazyTraceBody','reuseLazyTraceBody','hydrateLazyTraceBody','getLiveTraceNodeKey'].map(n=>extract(chat,n)).join('\n'));
+  assert.deepEqual(lazy,{n:0,slots:2,last:'changed 249',older:'other chat',open:true,updated:'open update',remaining:0});
   console.log('PASS desktop repair: local reasoning paints, private visibility, effort close/error, cold-cursor recovery, replay batching, compact provider cards, transparent picker, no secret button, stable disclosure DOM');
 } finally {await browser.close();}

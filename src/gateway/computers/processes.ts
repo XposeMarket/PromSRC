@@ -126,17 +126,28 @@ export async function detectTools(): Promise<Record<string, string>> {
   // On a Mac without Apple's command line tools, git, python3 and swift in
   // /usr/bin are stubs that open an install window, so they are not run there.
   const script = process.platform === 'win32'
-    ? "foreach ($t in 'node','npm','git','python') { $c = Get-Command $t -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { \"$t=$((& $t --version 2>$null | Select-Object -First 1))\" } }"
-    : "clt=1; if [ \"$(uname)\" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then clt=0; fi; for t in node npm git python3 swift xcodebuild; do p=$(command -v $t 2>/dev/null) || continue; case \"$p\" in /usr/bin/*) [ $clt = 1 ] || continue;; esac; if [ $t = xcodebuild ]; then v=$(xcodebuild -version 2>/dev/null | head -n 1); [ -n \"$v\" ] || continue; else v=$($t --version 2>/dev/null | head -n 1); fi; echo \"$t=$v\"; done";
+    ? "foreach ($t in 'node','npm','git','python','ffmpeg') { $c = Get-Command $t -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { \"$t=$((& $t --version 2>$null | Select-Object -First 1))\" } }"
+    : "clt=1; if [ \"$(uname)\" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then clt=0; fi; for t in node npm git python3 ffmpeg swift xcodebuild; do p=$(command -v $t 2>/dev/null) || continue; case \"$p\" in /usr/bin/*) [ $clt = 1 ] || continue;; esac; if [ $t = xcodebuild ]; then v=$(xcodebuild -version 2>/dev/null | head -n 1); [ -n \"$v\" ] || continue; else v=$($t --version 2>/dev/null | head -n 1); fi; echo \"$t=$v\"; done";
   const out = await new Promise<string>((resolve) => {
     execFile(shell, args(script), { env: jobEnv(), cwd: os.homedir(), windowsHide: true, timeout: 30_000 }, (_error, stdout) => resolve(String(stdout || '')));
   });
   const tools: Record<string, string> = {};
   for (const line of out.split(/\r?\n/)) {
-    const match = /^(node|npm|git|python3?|swift|xcodebuild)=(.{0,80})/.exec(line.trim());
-    if (match) tools[match[1]] = match[2].replace(/^(v|git version |Python |Xcode )/, '').trim() || 'installed';
+    const match = /^(node|npm|git|python3?|ffmpeg|swift|xcodebuild)=(.{0,80})/.exec(line.trim());
+    if (match) tools[match[1]] = match[2].replace(/^(v|git version |Python |Xcode |ffmpeg version )/, '').trim() || 'installed';
   }
+  // It does not know --version, so a found one answers with an error or nothing useful.
+  if (tools.ffmpeg) tools.ffmpeg = 'installed';
   return tools;
+}
+
+/** Graphics cards by name. Empty when the system could not say. */
+export async function detectGpu(): Promise<string[]> {
+  const { text } = process.platform === 'win32'
+    ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }'], 30_000)
+    : process.platform === 'darwin' ? await run('/usr/sbin/system_profiler', ['SPDisplaysDataType'], 30_000) : { text: '' };
+  const names = process.platform === 'darwin' ? [...text.matchAll(/Chipset Model: (.+)/g)].map((match) => match[1]) : text.split(/\r?\n/);
+  return names.map((name) => name.trim()).filter(Boolean).slice(0, 4);
 }
 
 export async function osVersion(): Promise<string> {

@@ -333,7 +333,7 @@ async function main() {
   }
   if (paletteSkins.length < 12) fail(`expected the 12-theme pack, found ${paletteSkins.length} palette presets`);
   requireTokens('common :root bridge', blocksForSelectors(tokens, ':root'), '--prom-', bridgeTokens);
-  for (const mobileSelector of [':root:has(body.pm-mobile-active)', 'body.pm-mobile-active']) {
+  for (const mobileSelector of [':root:has(> body.pm-mobile-active)', 'body.pm-mobile-active']) {
     requireTokens(`mobile semantic aliases (${mobileSelector})`, blocksForSelectors(tokens, mobileSelector), '--t-', requiredTokens);
   }
   requireTokens('mobile bridge aliases', blocksForSelectors(tokens, 'body.pm-mobile-active'), '--prom-', bridgeTokens);

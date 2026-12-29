@@ -5,7 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
+const root = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const {
   getPosixListeningPids,
@@ -46,7 +46,8 @@ assert.match(mainSource.slice(relaunchStart, relaunchStart + 1200), /app\.relaun
 assert.match(cliSource, /getInjectedMasterKey\(\)/, 'the supervisor reads the vault key Electron handed it');
 assert.match(cliSource, /launched\.stdin\?\.end\(electronVaultKeyLine\)/, 'the supervisor forwards the vault key to each gateway child');
 assert.match(cliSource, /desktopManaged && code === GATEWAY_APP_RELAUNCH_EXIT_CODE/);
-assert.match(cliSource, /process\.exit\(GATEWAY_APP_RELAUNCH_EXIT_CODE\)/);
+assert.match(cliSource, /desktopManaged && code === GATEWAY_APP_RELAUNCH_EXIT_CODE[\s\S]{0,500}?exitDesktopSupervisor\(GATEWAY_APP_RELAUNCH_EXIT_CODE\)/);
+assert.match(cliSource, /const exitDesktopSupervisor = \(exitCode: number\)[\s\S]{0,400}?exitSupervisorForDesktop\(drainGuard, \{\s*exitCode,[\s\S]{0,900}?exit: \(code\) => process\.exit\(code\)/, 'the desktop drain helper must preserve the requested exit code');
 assert.match(cliSource, /desktopManaged && code === 0\)/, 'a clean desktop gateway shutdown must stop the supervisor');
 assert.match(lifecycleSource, /externallySupervised && !electronManaged && restartCtx\.restartScope === 'supervisor'/,
   'a desktop supervisor is replaced by an app relaunch, never a detached supervisor');
@@ -118,7 +119,5 @@ try {
   console.log('electron gateway restart process-group smoke test: ok');
 } finally {
   try { killGatewayProcessTree(parent); } catch {}
-  for (const pid of getPosixListeningPids(port)) {
-    try { process.kill(pid, 'SIGKILL'); } catch {}
-  }
+  // Never kill an unrelated process that acquired the port after our fixture exited.
 }

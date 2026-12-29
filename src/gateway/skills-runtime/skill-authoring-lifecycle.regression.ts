@@ -171,6 +171,39 @@ async function main() {
     assert.equal(fs.existsSync(out), true);
   });
 
+  await check('exportBundle: stale overlay lists every resource, relative path lands in the workspace', async () => {
+    const dir = path.join(skillsDir, 'export-stale');
+    fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "Export Stale"\ndescription: "d"\n---\n\nBody.\n');
+    fs.writeFileSync(path.join(dir, 'references', 'old.md'), 'old');
+    fs.writeFileSync(path.join(dir, 'references', 'new.md'), 'new');
+    fs.mkdirSync(path.join(dir, 'custom'));
+    fs.writeFileSync(path.join(dir, 'custom', 'added.md'), 'added');
+    // The native manifest is newer: custom/ is outside the folders the loader scans. The id differs from the folder.
+    fs.writeFileSync(path.join(dir, 'skill.json'), JSON.stringify({
+      id: 'export-renamed', resources: [
+        { path: 'references/old.md', type: 'doc', description: 'Native notes' },
+        { path: 'references/new.md', type: 'template', description: 'New notes' },
+        { path: 'custom/added.md', type: 'doc', description: 'Added notes' },
+      ],
+    }));
+    fs.mkdirSync(path.join(skillsDir, '.manifests'), { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, '.manifests', 'export-stale.skill.json'), JSON.stringify({
+      id: 'export-renamed', resources: [{ path: 'references/old.md', type: 'doc', description: 'Old notes' }],
+    }));
+    // The workspace is not always the parent of the skills folder.
+    const workspace = path.join(base, 'workspace');
+    const res = await newManager().exportBundle('export-renamed', 'out/export-stale.zip', workspace);
+    assert.equal(res.path, path.join(workspace, 'out', 'export-stale.zip'));
+    const zip = await require('jszip').loadAsync(fs.readFileSync(res.path));
+    const manifest = JSON.parse(await zip.file('export-renamed/skill.json').async('string'));
+    assert.deepEqual(manifest.resources, [
+      { path: 'custom/added.md', type: 'doc', description: 'Added notes' },
+      { path: 'references/new.md', type: 'template', description: 'New notes' },
+      { path: 'references/old.md', type: 'doc', description: 'Old notes' },
+    ]);
+  });
+
   await check('discovery: exact bare short name finds the available skill (skill_list path)', () => {
     const m = newManager();
     m.createBundle({ id: 'figma', name: 'figma', description: 'Design file helper.', instructions: 'Body.' });

@@ -822,10 +822,23 @@ function rememberLazyTraceBody(entries) {
   }
   return key;
 }
+// Reconcile by the mounted body, not group id: different panes can have the
+// same group id. Keep the latest payload even when the summary never changes.
+export function reuseLazyTraceBody(current, staged) {
+  const key = current?.getAttribute('data-lazy-trace');
+  const incoming = staged?.getAttribute('data-lazy-trace');
+  if (!key || !incoming || key === incoming || !lazyTraceBodies.has(incoming)) return;
+  const entries = lazyTraceBodies.get(incoming);
+  lazyTraceBodies.delete(incoming);
+  lazyTraceBodies.delete(key);
+  lazyTraceBodies.set(key, entries);
+  staged.setAttribute('data-lazy-trace', key);
+}
 export function hydrateLazyTraceBody(body) {
   const key = body?.getAttribute?.('data-lazy-trace');
   if (!key) return;
   const entries = lazyTraceBodies.get(key);
+  lazyTraceBodies.delete(key);
   body.removeAttribute('data-lazy-trace');
   body.innerHTML = entries
     ? renderLiveTraceList(entries)

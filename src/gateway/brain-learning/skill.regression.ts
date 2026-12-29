@@ -7,7 +7,7 @@ import { Journal, lanes } from './journal';
 import { review } from './observe';
 import { Coordinator } from './coordinator';
 import { SkillsManager, rankSkillMatches } from '../skills-runtime/skills-manager';
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'curator-bench-'));
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'curator-bench-'));
 async function main() {
   process.env.PROMETHEUS_DATA_DIR = root;
   process.env.PROMETHEUS_WORKSPACE_DIR = root;

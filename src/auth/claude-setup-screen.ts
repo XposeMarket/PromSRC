@@ -44,9 +44,10 @@ export class ClaudeSetupScreen {
     const lines: string[] = [];
     for (let i = 0; i < buffer.length; i++) {
       const line = buffer.getLine(i)?.translateToString(true).trim();
-      if (line) lines.push(line);
+      // Legacy output uses a blank row to end the credential before status text.
+      lines.push(line || '');
     }
-    return lines.join('\n');
+    return lines.join('\n').trim();
   }
 
   dispose(): void {

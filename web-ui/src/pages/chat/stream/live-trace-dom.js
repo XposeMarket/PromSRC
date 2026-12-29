@@ -6,7 +6,7 @@ import { desktopStreamRenderScheduler } from '../runtime.js';
 import { getSideChatSession, isSessionVisibleInChatSurface, renderSideChatPaneHtml } from '../session/side-chat.js';
 import { getSessionStreamState, isSessionThinking } from './stream-state.js';
 import { renderChatMessages } from '../messages/timeline.js';
-import { hydrateLazyTraceBody } from './live-trace.js';
+import { hydrateLazyTraceBody, reuseLazyTraceBody } from './live-trace.js';
 import { renderSessionThinkingBodyHtml, renderSessionThinkingHtml } from '../messages/history-view.js';
 import { getRuntimePlanItems } from '../progress-panel.js';
 
@@ -22,15 +22,20 @@ export function flushStreamingRenderFor(sessionId, renderFn) {
   else if (typeof renderFn === 'function') { try { renderFn(); } catch {} }
 }
 
+// Only the reply being written moves. Finished replies can repeat a trace group's
+// id, and their two labels then swapped back and forth on every streamed word.
 export function markLiveStreamMotionAfterRender(sessionId) {
   const key = String(sessionId || window.activeChatSessionId || 'chat');
+  const live = Array.from(document.querySelectorAll('[data-live-stream-body]')).filter((node) => node.dataset.liveStreamBody === key);
+  if (!live.length) return;
+  const inLive = (selector) => live.flatMap((body) => Array.from(body.querySelectorAll(selector)));
   const seenBySession = window.__pmLiveStreamEntryIdsBySession || (window.__pmLiveStreamEntryIdsBySession = {});
   const seen = seenBySession[key] || (seenBySession[key] = new Set());
   const summaryKeysBySession = window.__pmLiveTraceSummaryKeysBySession || (window.__pmLiveTraceSummaryKeysBySession = {});
   const summaryKeys = summaryKeysBySession[key] || (summaryKeysBySession[key] = {});
   const summaryLabelsBySession = window.__pmLiveTraceSummaryLabelsBySession || (window.__pmLiveTraceSummaryLabelsBySession = {});
   const summaryLabels = summaryLabelsBySession[key] || (summaryLabelsBySession[key] = {});
-  document.querySelectorAll('[data-live-entry-id]').forEach((node) => {
+  inLive('[data-live-entry-id]').forEach((node) => {
     const id = String(node.getAttribute('data-live-entry-id') || '').trim();
     if (!id) return;
     if (!seen.has(id)) {
@@ -38,7 +43,7 @@ export function markLiveStreamMotionAfterRender(sessionId) {
       node.classList.add('live-stream-enter');
     }
   });
-  document.querySelectorAll('.live-turn-tool-summary strong[data-live-trace-summary-key]').forEach((node) => {
+  inLive('.live-turn-tool-summary strong[data-live-trace-summary-key]').forEach((node) => {
     const groupKey = node.closest('details.live-turn-tool-group')?.getAttribute('data-live-trace-group') || '';
     const labelKey = String(node.getAttribute('data-live-trace-summary-key') || '').trim();
     if (!groupKey || !labelKey) return;
@@ -188,7 +193,8 @@ function patchLiveTraceGroup(currentGroup, nextGroup) {
   const nextBody = directLiveTraceChild(nextGroup, (node) => node.classList.contains('live-turn-tool-body'));
   if (currentBody && nextBody?.hasAttribute('data-lazy-trace')) {
     if (!wasOpen) {
-      currentBody.setAttribute('data-lazy-trace', nextBody.getAttribute('data-lazy-trace'));
+      const key = nextBody.getAttribute('data-lazy-trace');
+      if (currentBody.getAttribute('data-lazy-trace') !== key) currentBody.setAttribute('data-lazy-trace', key);
       if (currentBody.firstChild) currentBody.replaceChildren();
       return true;
     }
@@ -213,6 +219,10 @@ function patchLiveTraceGroup(currentGroup, nextGroup) {
 const liveTraceRenderedMarkup = new WeakMap();
 function patchLiveTraceTimelineNode(currentNode, nextNode) {
   if (!currentNode || !nextNode) return false;
+  if (currentNode.matches('details.live-turn-tool-group') && !currentNode.open) {
+    const body = node => node.classList.contains('live-turn-tool-body');
+    reuseLazyTraceBody(directLiveTraceChild(currentNode, body), directLiveTraceChild(nextNode, body));
+  }
   // Compare generated templates, not user-mutated disclosure DOM. Stable groups
   // need no writes, scroll reads, re-hydration, or loss of selection.
   const markup = nextNode.outerHTML;

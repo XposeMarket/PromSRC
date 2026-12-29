@@ -6,7 +6,7 @@ import { readExecutorSource } from './lib/executor-source.mjs';
 import { createRequire } from 'node:module';
 import { readPageSource } from './lib/page-source.cjs';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
+const root = path.resolve(import.meta.dirname, '..');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-elevated-approval-'));
 process.env.PROMETHEUS_DATA_DIR = dataDir;
 

@@ -113,6 +113,8 @@ async function run() {
     assert.equal(await replay('', title + value + end + '\x1b[2J\x1b[HCancelled'), 'failed', 'erased frames never fall back to raw bytes');
     assert.equal(await replay('', value + '\r\n'), 'connected', 'legacy plain token at clean exit');
     assert.deepEqual(saved, [value, value, value, value]);
+    assert.equal(await replay('', value + '\r\n\r\nDone\r\n'), 'connected');
+    assert.equal(saved.pop(), value, 'a status word after a blank row is not part of the legacy credential');
     start(); emit(prior + redraw); cli.cancelAnthropicCliConnect(); exit({exitCode:0}); await wait(20);
     assert.equal(status().state, 'cancelled'); assert.equal(saved.length, 4);
 

@@ -50,12 +50,14 @@ async function main(): Promise<void> {
   assert.equal(resolveStallSamplingIntervalUs(250_000, 'win32'), 250_000);
   assert.equal(resolveStallSamplingIntervalUs(1000, 'win32', true), 1000, 'explicit opt-in keeps the fast rate');
   assert.equal(resolveStallSamplingIntervalUs(10_000, 'linux'), 10_000);
-  assert.equal(resolveStallSamplingIntervalUs(undefined, 'darwin'), 10_000);
+  assert.equal(resolveStallSamplingIntervalUs(undefined, 'darwin'), 50_000);
   assert.equal(resolveStallSamplingIntervalUs(5, 'linux'), 1000);
   // Rotation follows the sample budget unless set explicitly.
-  assert.equal(resolveStallRotateMs(undefined, 10_000), 60_000, '10ms sampling keeps the 60s window');
-  assert.equal(resolveStallRotateMs(undefined, WINDOWS_MIN_SLEEPING_SAMPLING_US), 750_000, '125ms sampling rotates every 12.5min');
-  assert.equal(resolveStallRotateMs(0, 10_000), 60_000);
+  // Every rotation freezes the main thread, so the default must stay rare.
+  assert.equal(resolveStallRotateMs(undefined, resolveStallSamplingIntervalUs(undefined, 'darwin')), 30 * 60_000, 'default window is 30min');
+  assert.equal(resolveStallRotateMs(undefined, 10_000), 6 * 60_000, '10ms sampling uses the same sample budget');
+  assert.equal(resolveStallRotateMs(undefined, WINDOWS_MIN_SLEEPING_SAMPLING_US), 75 * 60_000, '125ms sampling rotates every 75min');
+  assert.equal(resolveStallRotateMs(0, 10_000), 6 * 60_000);
   assert.equal(resolveStallRotateMs(20_000, WINDOWS_MIN_SLEEPING_SAMPLING_US), 20_000, 'explicit rotation wins');
   assert.equal(resolveStallRotateMs(100, 10_000), 5_000);
   const profiler = new StallProfiler({ samplingIntervalUs: 1000, rotateMs: 60_000, minCaptureGapMs: 0, profileDir: dir, allowWindowsBusyWait: true });

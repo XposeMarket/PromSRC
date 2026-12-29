@@ -11,6 +11,10 @@ module.exports = async function stampWindowsIcon(context) {
     }
     fs.copyFileSync(desktopHelperSource, desktopHelperDestination);
     fs.chmodSync(desktopHelperDestination, 0o755);
+    if (context.arch === require('electron-builder').Arch.x64) {
+      // afterPack runs before signing for both the public app and previews.
+      require('./intel-mac-onnx/runtime.cjs').stage(path.dirname(desktopHelperDestination));
+    }
     console.log(`[stage-macos-helper] Staged ${path.basename(desktopHelperSource)} in app resources`);
     return;
   }

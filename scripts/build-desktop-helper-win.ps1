@@ -30,4 +30,9 @@ if (-not (Test-Path -LiteralPath $binary)) { throw "Desktop helper build complet
 
 New-Item -ItemType Directory -Force -Path $destinationDir | Out-Null
 Copy-Item -LiteralPath $binary -Destination (Join-Path $destinationDir 'prometheus-desktop-helper.exe') -Force
+
+$activity = Join-Path $destinationDir 'prometheus-activity.exe'
+if (Test-Path -LiteralPath $activity) { Remove-Item -LiteralPath $activity }
+& (Join-Path $PSScriptRoot 'desktop-activity.ps1') -OutputAssembly $activity
+
 Write-Host "Built bin\prometheus-desktop-helper.exe"

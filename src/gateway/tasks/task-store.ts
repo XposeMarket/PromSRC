@@ -7,6 +7,7 @@
  * This is the data layer only — no execution logic.
  */
 
+import { taskCreated } from './task-start-hooks';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -1265,6 +1266,7 @@ export function createTask(params: {
 
   saveTask(task);
   addToIndex(id);
+  taskCreated(task);
   return task;
 }
 

@@ -163,6 +163,7 @@ export interface ExternalAgentAdapter {
   /** The agent's own status path (version + its own account check). Never reads tokens, never starts a login. */
   verify(): Promise<ExternalAgentVerifyResult>;
   listModels?(context: { cwd: string; upstreamSessionId?: string }): Promise<ExternalModelCatalog>;
+  steerTurn?(sessionId: string, message: string): Promise<void>;
   runTurn(input: ExternalTurnInput): Promise<ExternalTurnResult>;
   /** Stop every child process this adapter owns. */
   shutdown(): Promise<void>;
