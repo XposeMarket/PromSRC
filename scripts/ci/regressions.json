@@ -1046,6 +1046,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify a patchset with an unsupported operation changes nothing",
+      "run": "npx tsx src/gateway/agents-runtime/patchset-ops.regression.ts",
+      "seconds": 8
+    },
+    {
       "name": "Verify strict-schema placeholder args, workspace_run command preference and screenshot save_path",
       "run": "npx tsx src/gateway/agents-runtime/harness-friction.regression.ts",
       "seconds": 2

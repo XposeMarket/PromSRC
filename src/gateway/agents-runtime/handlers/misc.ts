@@ -24,6 +24,7 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { executeTool } from '../execute-tool-again';
+import { DEV_SOURCE_PATCHSET_OPS, WORKSPACE_PATCHSET_OPS, unusablePatchsetOps } from '../patchset-ops';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
 import { devServerProcesses } from '../tool-call-support';
 import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
@@ -139,6 +140,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const patchResults: Array<{ filename: string; op: string; ok: boolean; result?: string; error?: string }> = [];
         const patchSnapshots: Array<ReturnType<typeof snapshotPreMutation>> = [];
         const patchEvidenceFiles: CodeEvidenceFile[] = [];
+        // An edit that can never run is refused before the first one is applied.
+        const unusable = unusablePatchsetOps(patchEdits, WORKSPACE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `No files changed: ${unusable}`, error: true };
         for (const edit of patchEdits) {
           const pFilename = edit?.filename ?? edit?.path ?? edit?.file ?? args.filename ?? args.path ?? args.file;
           const pOp = normalizeWorkspacePatchOp(edit?.op ?? edit?.action ?? edit?.type ?? inferWorkspacePatchOp(edit));
@@ -148,11 +152,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             continue;
           }
           try {
-            const supportedPatchOps = new Set(['find_replace', 'replace_lines', 'insert_after', 'delete_lines', 'write_file', 'create_file', 'rename_file']);
-            if (!supportedPatchOps.has(pOp)) {
-              patchResults.push({ filename: String(pFilename), op: pOp, ok: false, error: `Unsupported patchset op: ${pOp}` });
-              continue;
-            }
             const resolvedPOp = pOp;
             const r = await executeTool(resolvedPOp, { filename: pFilename, old_path: pFilename, ...edit }, workspacePath, deps, sessionId);
             const snapshots = [
@@ -561,6 +560,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const normalizedPatchsetArgs = normalizeDevSourcePatchsetArgs(args);
         const edits = Array.isArray(normalizedPatchsetArgs.edits) ? normalizedPatchsetArgs.edits : [];
         if (!edits.length) return { name, args, result: 'ERROR: edits[] is required.', error: true };
+        const unusable = unusablePatchsetOps(edits, DEV_SOURCE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `ERROR: No files changed: ${unusable}`, error: true };
         const projectRoot = resolveProjectRootForSourceAccess();
         const results: string[] = [];
         const touched = new Set<string>();
