@@ -210,7 +210,8 @@ try {
 }
 
 async function inventoryRegression() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-scan-'));
+  // Inventory deliberately rejects non-canonical roots, including the macOS /var alias.
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'storage-scan-'));
   try {
     const roots = { workspace: dir, runtime: path.join(dir, '.prometheus'), browser: path.join(dir, 'profiles') };
     const cache = path.join(roots.browser, 'one/Default/Cache');

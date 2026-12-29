@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { patchPathOptions } from '../../../tools/patch-paths';
 import path from 'path';
 import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
@@ -589,10 +590,11 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         if (!patchText.trim()) return { name, args, result: 'patch is required', error: true };
         try {
           const targets = validatePatchTargetPaths(patchText);
+          const apply = ['git', 'apply', ...patchPathOptions(patchText)].join(' ');
           const tmpPath = path.join(getConfig().getConfigDir(), `patch-${Date.now()}-${Math.random().toString(36).slice(2)}.diff`);
           fs.writeFileSync(tmpPath, patchText, 'utf-8');
           try {
-            const check = await deps.runCommandCaptured(`git apply --check --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
+            const check = await deps.runCommandCaptured(`${apply} --check --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
             const checkOutput = [check.stdout, check.stderr].filter(Boolean).join('\n').trim();
             if (check.code !== 0 || check.timedOut) {
               return { name, args, result: `Patch check failed:\n${checkOutput || `exit ${check.code}`}`, error: true };
@@ -604,7 +606,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               const resolved = resolveAllowedWorkspacePath(String(target), { allowEmpty: true });
               return snapshotPreMutation(resolved, 'apply_patch');
             });
-            const applied = await deps.runCommandCaptured(`git apply --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
+            const applied = await deps.runCommandCaptured(`${apply} --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
             const appliedOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n').trim();
             return withWorkspaceSnapshots({ name, args, result: applied.code === 0 ? `Patch applied to ${targets.length} file(s).` : `Patch apply failed:\n${appliedOutput}`, error: applied.code !== 0 }, applied.code === 0 ? snapshots : []);
           } finally {

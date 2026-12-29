@@ -55,6 +55,42 @@ try {
 
   const pack = buildModulePack(root);
   assert.equal(pack.skipped, 1, 'shadow/index.js must stay on disk (Node prefers shadow.json)');
+  // Exercise publication without depending on file sharing modes or wall-clock timing.
+  const rename = fs.renameSync;
+  const temp = `${pack.target}.${process.pid}.tmp`;
+  function publish(code, failures) {
+    let attempts = 0;
+    const error = Object.assign(new Error('rename failed'), { code });
+    fs.renameSync = (from, to) => {
+      assert.equal(from, temp);
+      assert.equal(to, pack.target);
+      if (++attempts <= failures) throw error;
+      return rename(from, to);
+    };
+    try {
+      if (failures === Infinity) {
+        const before = fs.readFileSync(pack.target);
+        assert.throws(() => buildModulePack(root), e => e === error);
+        assert.deepEqual(fs.readFileSync(pack.target), before);
+      } else {
+        buildModulePack(root);
+      }
+      assert.equal(fs.existsSync(temp), false);
+      return attempts;
+    } finally {
+      fs.renameSync = rename;
+    }
+  }
+  assert.equal(publish('EPERM', 0), 1);
+  assert.equal(publish('ENOENT', Infinity), 1);
+  if (process.platform === 'win32') {
+    assert.equal(publish('EPERM', 2), 3);
+    assert.equal(publish('EBUSY', 1), 2);
+    assert.equal(publish('EACCES', 1), 2);
+    assert.equal(publish('EPERM', Infinity), 6);
+  } else {
+    assert.equal(publish('EPERM', Infinity), 1);
+  }
   const readHeader = () => {
     const buf = fs.readFileSync(pack.target);
     const length = buf.readUInt32LE(8);

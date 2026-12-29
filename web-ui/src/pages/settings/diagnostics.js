@@ -3,34 +3,50 @@ import { api } from '../../api.js';
 import { escHtml, showToast, showConfirm } from '../../utils.js';
 
 let problemReportGroups = [];
+let closedProblemReports = [];
+
+function problemReportHtml(report, { closed = false } = {}) {
+  const id = escHtml(String(report?.id || ''));
+  const kind = String(report?.kind || 'other').replaceAll('_', ' ');
+  const at = new Date((closed ? report?.closedAt : report?.lastSeen) || '');
+  const atLabel = Number.isNaN(at.getTime()) ? 'Unknown time' : at.toLocaleString();
+  const meta = closed ? `${report?.subject || 'general'} · ${report?.closedLabel || 'Closed'}` : kind;
+  const note = closed && report?.closedNote ? `<p><strong>Note</strong>${escHtml(String(report.closedNote))}</p>` : '';
+  const dismiss = `<button class="sk-btn" type="button" data-problem-dismiss="${id}" title="Delete this report">Dismiss</button>`;
+  const actions = closed
+    ? `<button class="sk-btn" type="button" data-problem-reopen="${id}">Reopen</button>${dismiss}`
+    : `<button class="sk-btn" type="button" data-problem-copy="${id}" title="Copy this report as issue-ready Markdown">Copy as issue</button>${dismiss}<button class="sk-btn" type="button" data-problem-close="${id}" aria-expanded="false">Close</button>`;
+  return `<article class="settings-problem-report" data-report-id="${id}">
+      <div class="settings-problem-report-meta"><span>${escHtml(meta)}</span><time>${escHtml(atLabel)}</time></div>
+      <p><strong>Expected</strong>${escHtml(String(report?.expected || ''))}</p><p><strong>Happened</strong>${escHtml(String(report?.happened || ''))}</p><p><strong>Workaround</strong>${escHtml(String(report?.workaround || ''))}</p>${note}
+      <div class="settings-problem-report-actions">${actions}</div>${closed ? '' : `
+      <form class="settings-problem-report-actions" data-problem-close-form="${id}" hidden><input class="settings-input" name="note" maxlength="300" autocomplete="off" placeholder="Note (optional)" aria-label="Note (optional)"><input class="settings-input" name="pr" inputmode="numeric" autocomplete="off" placeholder="PR number (optional)" aria-label="Pull request that fixed this (optional)"><button class="sk-btn" type="submit">Close report</button></form>`}
+    </article>`;
+}
 
 function renderProblemReports(data) {
   problemReportGroups = Array.isArray(data?.groups) ? data.groups : [];
+  closedProblemReports = Array.isArray(data?.closed) ? data.closed : [];
   const mode = document.getElementById('settings-problem-reports-mode');
   const list = document.getElementById('settings-problem-reports-list');
   const status = document.getElementById('settings-problem-reports-status');
   const clear = document.getElementById('settings-problem-reports-clear');
   if (mode) mode.value = data?.mode || 'off';
   const total = Number(data?.total || 0);
-  if (clear) clear.disabled = total === 0;
-  if (status) status.textContent = total ? `${total} open report${total === 1 ? '' : 's'}` : 'No agent problem reports.';
+  if (clear) clear.disabled = total + closedProblemReports.length === 0;
+  if (status) status.textContent = total ? `${total} open report${total === 1 ? '' : 's'}` : closedProblemReports.length ? 'No open reports.' : 'No agent problem reports.';
   if (!list) return;
+  const closedOpen = Boolean(list.querySelector('.settings-problem-reports-closed')?.open);
   list.innerHTML = problemReportGroups.map((group) => {
     const occurrenceCount = Number(group?.occurrenceCount || 0);
     return `<section class="settings-problem-report-group">
     <div class="settings-problem-report-group-title"><strong>${escHtml(String(group?.subject || 'general'))}</strong><span>${occurrenceCount} occurrence${occurrenceCount === 1 ? '' : 's'}</span></div>
-    ${(Array.isArray(group?.reports) ? group.reports : []).map((report) => {
-      const kind = String(report?.kind || 'other').replaceAll('_', ' ');
-      const seen = new Date(report?.lastSeen || '');
-      const seenLabel = Number.isNaN(seen.getTime()) ? 'Unknown time' : seen.toLocaleString();
-      return `<article class="settings-problem-report" data-report-id="${escHtml(String(report?.id || ''))}">
-      <div class="settings-problem-report-meta"><span>${escHtml(kind)}</span><time>${escHtml(seenLabel)}</time></div>
-      <p><strong>Expected</strong>${escHtml(String(report?.expected || ''))}</p><p><strong>Happened</strong>${escHtml(String(report?.happened || ''))}</p><p><strong>Workaround</strong>${escHtml(String(report?.workaround || ''))}</p>
-      <div class="settings-problem-report-actions"><button class="sk-btn" type="button" data-problem-copy="${escHtml(String(report?.id || ''))}" title="Copy this report as issue-ready Markdown">Copy as issue</button><button class="sk-btn" type="button" data-problem-dismiss="${escHtml(String(report?.id || ''))}" title="Dismiss this report">Dismiss</button></div>
-    </article>`;
-    }).join('')}
+    ${(Array.isArray(group?.reports) ? group.reports : []).map((report) => problemReportHtml(report)).join('')}
   </section>`;
-  }).join('');
+  }).join('') + (closedProblemReports.length ? `<details class="settings-problem-report-group settings-problem-reports-closed"${closedOpen ? ' open' : ''}>
+    <summary class="settings-problem-report-group-title"><strong>Closed</strong><span>${closedProblemReports.length}</span></summary>
+    ${closedProblemReports.map((report) => problemReportHtml(report, { closed: true })).join('')}
+  </details>` : '');
 }
 
 async function patchProblemReports(body) {
@@ -122,7 +138,30 @@ export function wireProblemReports() {
   panel.querySelector('#settings-problem-reports-clear')?.addEventListener('click', () => showConfirm('Clear all agent problem reports?', async () => {
     try { await patchProblemReports({ clear: true }); } catch (err) { showToast?.(err.message || 'Clear failed', '', 'error'); }
   }, null, { title: 'Clear reports', confirmText: 'Clear', danger: true }));
+  panel.addEventListener('submit', async (event) => {
+    const form = event.target.closest('[data-problem-close-form]');
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try { await patchProblemReports({ close: { id: form.dataset.problemCloseForm, pr: form.elements.pr.value, note: form.elements.note.value } }); }
+    catch (err) { button.disabled = false; showToast?.(err.message || 'Close failed', '', 'error'); }
+  });
   panel.addEventListener('click', async (event) => {
+    const close = event.target.closest('[data-problem-close]');
+    if (close) {
+      const form = close.closest('article').querySelector('form');
+      form.hidden = !form.hidden;
+      close.setAttribute('aria-expanded', String(!form.hidden));
+      if (!form.hidden) form.elements.pr.focus();
+      return;
+    }
+    const reopen = event.target.closest('[data-problem-reopen]');
+    if (reopen) {
+      reopen.disabled = true;
+      try { await patchProblemReports({ reopen: reopen.dataset.problemReopen }); } catch (err) { reopen.disabled = false; showToast?.(err.message || 'Reopen failed', '', 'error'); }
+      return;
+    }
     const dismiss = event.target.closest('[data-problem-dismiss]');
     const copy = event.target.closest('[data-problem-copy]');
     if (dismiss) {

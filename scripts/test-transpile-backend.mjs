@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BACKEND_BUILD_STEPS, FAST_BUILD_STEPS } from './build-backend.mjs';
+import { BACKEND_BUILD_STEPS, FAST_BUILD_STEPS, isFastBuild } from './build-backend.mjs';
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,7 @@ try {
     "import type { Options } from '../types';",
     "import { Id } from '../types';",
     'export enum Mode { A = 1, B }',
-    'export abstract class Base<T> { protected value?: T; constructor(public readonly options: Options, private id: Id) {} label() { return `${this.id} — ${this.options.name}`; } }',
+    'export abstract class Base<T> { protected value?: T; constructor(public readonly options: Options, private id: Id) {} label() { return `${this.id} â€” ${this.options.name}`; } }',
     'export default function run(): Mode { return Mode.B; }',
   ].join('\n'));
   write('src/data.json', '{\n  "answer": 42\n}\n');
@@ -108,6 +108,10 @@ try {
 }
 
 // The fast pipeline differs from the release one only in its compile step.
+assert.equal(isFastBuild(['--fast'], ''), true);
+assert.equal(isFastBuild(['--fast'], 'true'), false);
+assert.equal(isFastBuild(['--fast', '--ts7'], ''), false);
+assert.equal(isFastBuild(['--ts7', '/local'], ''), false);
 const changed = BACKEND_BUILD_STEPS.flatMap((step, i) => (step === FAST_BUILD_STEPS[i] ? [] : [[path.basename(step[0]), FAST_BUILD_STEPS[i][0]]]));
 assert.deepEqual(changed, [['tsc', 'scripts/transpile-backend.mjs']]);
 assert.equal(FAST_BUILD_STEPS.length, BACKEND_BUILD_STEPS.length);

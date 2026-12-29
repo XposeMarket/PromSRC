@@ -5,6 +5,6 @@ export interface BrowserDesktopHandlerContext {
   workspacePath: string;
   deps: any;
   sessionId: string;
-  broadcastBrowserStatus: (toolName: string, options?: { includeFrame?: boolean }) => Promise<any>;
+  broadcastBrowserStatus: (toolName: string, options?: { includeFrame?: boolean; captureId?: number }) => Promise<any>;
   maybeBroadcastBrowserStatus: (...args: any[]) => any;
 }

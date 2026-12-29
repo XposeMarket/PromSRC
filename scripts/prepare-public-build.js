@@ -235,6 +235,19 @@ function copyVendorFile(srcRel, destRel) {
   copyFileForPublicBuild(src, path.join(OUT_ROOT, 'vendor', destRel));
 }
 
+// CodeMirror and jsQR are published as readable source only. Ship them minified,
+// below the license lines they start with.
+function minifyVendorFile(srcRel, destRel) {
+  const source = fs.readFileSync(path.join(ROOT, srcRel), 'utf8');
+  const { code } = require('esbuild').transformSync(source, {
+    loader: path.extname(srcRel).slice(1),
+    minify: true,
+    target: ['chrome120', 'safari16.4'],
+    banner: source.match(/^(?:\/\/.*\r?\n)*/)[0].trim(),
+  });
+  writeFileIfChanged(path.join(OUT_ROOT, 'vendor', destRel), code);
+}
+
 function writeLocalFontCss() {
   const fontsDir = path.join(OUT_STATIC, 'fonts');
   mkdirp(fontsDir);
@@ -263,14 +276,14 @@ function writeLocalFontCss() {
 }
 
 function copyPublicWebVendorAssets() {
-  copyVendorFile('node_modules/codemirror/lib/codemirror.css', 'codemirror/codemirror.min.css');
-  copyVendorFile('node_modules/codemirror/theme/material-darker.css', 'codemirror/theme/material-darker.min.css');
-  copyVendorFile('node_modules/codemirror/lib/codemirror.js', 'codemirror/codemirror.min.js');
+  minifyVendorFile('node_modules/codemirror/lib/codemirror.css', 'codemirror/codemirror.min.css');
+  minifyVendorFile('node_modules/codemirror/theme/material-darker.css', 'codemirror/theme/material-darker.min.css');
+  minifyVendorFile('node_modules/codemirror/lib/codemirror.js', 'codemirror/codemirror.min.js');
   for (const mode of ['javascript', 'xml', 'css', 'htmlmixed', 'markdown', 'python']) {
-    copyVendorFile(`node_modules/codemirror/mode/${mode}/${mode}.js`, `codemirror/mode/${mode}/${mode}.min.js`);
+    minifyVendorFile(`node_modules/codemirror/mode/${mode}/${mode}.js`, `codemirror/mode/${mode}/${mode}.min.js`);
   }
   copyVendorFile('node_modules/marked/marked.min.js', 'marked/marked.min.js');
-  copyVendorFile('node_modules/jsqr/dist/jsQR.js', 'jsqr/jsQR.js');
+  minifyVendorFile('node_modules/jsqr/dist/jsQR.js', 'jsqr/jsQR.js');
   copyVendorFile('node_modules/dompurify/dist/purify.min.js', 'dompurify/purify.min.js');
   copyVendorFile('web-ui/vendor/fabric/fabric.min.js', 'fabric/fabric.min.js');
   copyVendorFile('node_modules/gif.js/dist/gif.js', 'gif/gif.js');

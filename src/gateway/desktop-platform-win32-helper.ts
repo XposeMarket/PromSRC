@@ -47,6 +47,7 @@ export function resolveWin32DesktopHelperPath(): string {
     path.resolve(String((process as any).resourcesPath || process.cwd()), 'prometheus-desktop-helper.exe'),
     path.resolve(String((process as any).resourcesPath || process.cwd()), 'bin', 'prometheus-desktop-helper.exe'),
     path.resolve(process.cwd(), 'bin', 'prometheus-desktop-helper.exe'),
+    path.resolve(__dirname, '../../runtime-win/prometheus-desktop-helper.exe'),
     path.resolve(__dirname, '../../bin/prometheus-desktop-helper.exe'),
     path.resolve(process.cwd(), 'native', 'desktop-helper-windows', 'build', 'Release', 'prometheus-desktop-helper.exe'),
     path.resolve(__dirname, '../../native/desktop-helper-windows/build/Release/prometheus-desktop-helper.exe'),
@@ -117,15 +118,15 @@ export class Win32DesktopHelperClient {
 
   async call<T>(method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
     const visualEnabled = params.overlay !== 0;
-    const pilot = activityEnabled();
+    const activity = activityEnabled();
     if (method.startsWith('bg_')) {
       await beforeComputerInput('Background', Number(params.handle), params.x as number, params.y as number);
-      if (pilot) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
+      if (activity) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
     }
     throwIfDesktopCancelled(signal);
     const clicked = ['click','click_current','bg_click'].includes(method) || (method === 'show_cursor_overlay' && params.clicked === 1);
     const cue = isCuaDesktopAgent() && visualEnabled && (clicked || ['scroll','scroll_current','drag','bg_scroll','show_cursor_overlay'].includes(method));
-    if(cue) params={...params,cua:pilot ? 2 : 1};
+    if(cue) params={...params,cua:activity ? 2 : 1};
     const proc = this.ensureProcess();
     const id = this.nextId++;
     const result=await new Promise<T>((resolve, reject) => {

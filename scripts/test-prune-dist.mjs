@@ -106,9 +106,9 @@ try {
   const pkg = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
   // build:backend runs scripts/build-backend.mjs: prune before tsc, under the dist/ build lock
   assert.equal(pkg.scripts['build:backend'], 'node scripts/build-backend.mjs');
-  const pipeline = fs.readFileSync(path.join(here, 'build-backend.mjs'), 'utf8');
-  assert.ok(pipeline.indexOf("'scripts/prune-dist.js', '--quiet'") > -1, 'build-backend prunes dist/');
-  assert.ok(pipeline.indexOf("'scripts/prune-dist.js', '--quiet'") < pipeline.indexOf("typescript/bin/tsc"), 'prune runs before tsc');
+  const { BACKEND_BUILD_STEPS, compilerArgs } = await import('./build-backend.mjs');
+  assert.deepEqual(BACKEND_BUILD_STEPS[0], ['scripts/prune-dist.js', '--quiet'], 'build-backend prunes dist/ first');
+  assert.equal(BACKEND_BUILD_STEPS[1][0], compilerArgs([])[0], 'the pinned compiler runs immediately after pruning');
   for (const name of ['build:win', 'build:mac', 'prepare:public:desktop']) {
     assert.match(pkg.scripts[name], /^npm run clean:dist && /, `${name} must start from an empty dist`);
   }

@@ -330,19 +330,19 @@ function termWeight(term: string, documentFrequency: Map<string, number>, totalA
 function scoreAtom(
   atom: MemoryAtom,
   queryTerms: string[],
-  queryText: string,
+  // Worked out once per lookup: the project text in contextTerms can be long.
+  normalizedQuery: string,
+  contextTerms: Set<string>,
+  weightedQuery: number,
   documentFrequency: Map<string, number>,
   totalAtoms: number,
-  additionalContext: string,
 ): { score: number; matchedTerms: string[] } {
   const atomTerms = new Set(atom.terms);
-  const contextTerms = new Set(tokenize(`${queryText} ${additionalContext}`));
   const matchedTerms = queryTerms.filter((term) => atomTerms.has(term));
-  const weightedQuery = queryTerms.reduce((sum, term) => sum + termWeight(term, documentFrequency, totalAtoms), 0);
   const weightedMatched = matchedTerms.reduce((sum, term) => sum + termWeight(term, documentFrequency, totalAtoms), 0);
   const lexical = weightedQuery ? weightedMatched / weightedQuery : 0;
   const entityMatches = atom.entities.filter((entity) => contextTerms.has(stem(entity))).length;
-  const exactPhrase = normalizeText(atom.rawText).includes(normalizeText(queryText)) && normalizeText(queryText).length >= 12;
+  const exactPhrase = normalizedQuery.length >= 12 && normalizeText(atom.rawText).includes(normalizedQuery);
   const sectionMatch = tokenize(atom.sourceSection).some((term) => contextTerms.has(term));
   const score = Math.min(
     1,
@@ -384,7 +384,10 @@ export function retrieveMemoryAtoms(
     };
   }
 
-  const evaluated = snapshot.atoms.map(atom => ({ atom, ...scoreAtom(atom, queryTerms, queryText, snapshot.termDocumentFrequency, snapshot.atoms.length, additionalContext) }));
+  const normalizedQuery = normalizeText(queryText);
+  const contextTerms = new Set(tokenize(`${queryText} ${additionalContext}`));
+  const weightedQuery = queryTerms.reduce((sum, term) => sum + termWeight(term, snapshot.termDocumentFrequency, snapshot.atoms.length), 0);
+  const evaluated = snapshot.atoms.map(atom => ({ atom, ...scoreAtom(atom, queryTerms, normalizedQuery, contextTerms, weightedQuery, snapshot.termDocumentFrequency, snapshot.atoms.length) }));
   const scored = evaluated
     .filter((entry) => entry.matchedTerms.length > 0 && entry.score >= 0.13)
     .sort((a, b) => b.score - a.score || a.atom.sourceStartLine - b.atom.sourceStartLine);

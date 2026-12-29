@@ -14,7 +14,7 @@ import { Executor } from './executor';
 import { ACCESS_MS, ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
 import {
   CONNECT_PATH, PROTOCOL, canonicalJson, checkCode, deniedCommand, deviceIdFor, generateKeys, jobDigest, nonce, normalizeEndpoint, sha256, sign, verify,
-  type JobGrant, type JobSpec, type Transcript,
+  type JobGrant, type JobSpec, type OpGrant, type Transcript,
 } from './protocol';
 import { pickJobProcesses, stopTree } from './processes';
 import { captureSnapshot, collectChanges, pathProblem, validateFiles, writeFiles } from './snapshot';
@@ -212,8 +212,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
   ['joining needs the owner, and both screens show one code', async () => {
     const bench = await new Bench().start();
     let shown = '';
-    bench.answer = async (card) => { assert.equal(card.type, 'join'); assert.equal(bench.home.list().length, 0, 'joined before approval'); shown = card.detail; await pause(100); return true; };
+    let asking: Array<{ name: string; expiresAt: number }> = [];
+    const card0 = () => bench.cards[0];
+    bench.answer = async (card) => { assert.equal(card.type, 'join'); assert.equal(bench.home.list().length, 0, 'joined before approval'); shown = card.detail; asking = bench.home.waitingJoins(); await pause(100); return true; };
     const { lines, dir } = await bench.add();
+    assert.equal(asking.length, 1, 'the computer waiting for the owner was not listed');
+    assert.ok(card0().title.includes(asking[0].name), 'the list and the card name different computers');
+    assert.deepEqual(Object.keys(asking[0]).sort(), ['expiresAt', 'name'], 'the list carries more than a name');
+    assert.deepEqual(bench.home.waitingJoins(), [], 'an answered request is still listed');
     assert.ok(lines.join('\n').includes(`Check code: ${shown}`), 'the codes differ');
     assert.ok(!fs.readFileSync(bench.options.stateFile, 'utf8').includes(bench.options.keys.privateKey));
     if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'identity.json')).mode & 0o077, 0, 'others can read the key');
@@ -266,7 +272,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const card = bench.cards.at(-1)!;
     assert.deepEqual([card.type, card.detail, card.summary], ['chat', `${node} job.js`, 'Check it']);
     assert.match(card.facts[0], /^For 8 hours, this chat can run more commands on Mac and send it files without asking again/);
-    assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}.*${job.digest.slice(0, 16)}`));
+    assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}`));
     assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);
     const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, SLOW);
     assert.equal(twin.inputDigest, job.inputDigest, 'the same files have different fingerprints');
@@ -304,7 +310,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: write }), code('no_target'));
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: 'Macbook', command: write }), code('not_found'));
     await assert.rejects(bench.run('sudo ls'), code('not_allowed'));
-    await assert.rejects(bench.run(write, { maxMinutes: 61 }), code('bad_limit'));
+    await assert.rejects(bench.run(write, { maxMinutes: 241 }), code('bad_limit'));
 
     // Goes away while the card is open: the yes no longer applies.
     bench.answer = async () => { await executor.close(); await until('offline', () => !bench.online); return true; };
@@ -513,11 +519,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const file = path.join(root, 'ticks-crash');
     const job = await bench.run(`${node} parent.js`, { folder: folder(ticker(file)) });
     await until('the grandchild', () => size(file) > 2);
-    first.child.kill('SIGKILL');
+    // The program itself, not the supervisor that starts it again.
+    const answer = await new Promise<string>((resolve, reject) => {
+      let text = '';
+      const name = sha256(dir).slice(0, 16);
+      const socket: net.Socket = net.connect(process.platform === 'win32' ? `\\\\.\\pipe\\prometheus-computer-${name}` : `/tmp/prometheus-computer-${process.getuid!()}-${name}.sock`, () => socket.write('status\n'));
+      socket.on('data', (chunk: Buffer) => { text += chunk; }).on('close', () => resolve(text)).on('error', reject);
+    });
+    process.kill(JSON.parse(answer).pid, 'SIGKILL');
     await until('the watchdog to stop the job', async () => { const before = size(file); await pause(500); return size(file) === before; });
-    await until('unknown', () => job.state === 'unknown');
-    const again = start(['run']);
-    await until('the report', () => job.receipt);
+    await until('the report, after it started again by itself', () => job.receipt);
     assert.deepEqual([job.state, job.receipt!.state], ['unknown', 'unknown'], 'an unknown ending was reported as known');
     await until('online', () => bench.online);
     await assert.rejects(bench.run('echo no'), code('outcome_pending'));
@@ -527,7 +538,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => true;
     assert.equal(await bench.home.clear(job.id, 'chat'), true);
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded');
-    again.child.kill('SIGKILL');
+    first.child.kill();
     await bench.stop();
   }],
 
@@ -671,10 +682,32 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(await refusal(make({ deviceId: 'pc_other' })), 'wrong_target');
     assert.equal(await refusal(make({ instanceId: crypto.randomUUID() })), 'wrong_target');
     assert.equal(await refusal(make({ command: 'sudo id' })), 'not_allowed');
-    assert.equal(await refusal(make({ maxRuntimeMs: 3_600_001 })), 'altered');
+    assert.equal(await refusal(make({ maxRuntimeMs: 4 * 3_600_000 + 1 })), 'altered');
     assert.equal(await refusal(make({ capabilities: ['files', 'terminal', 'desktop'] as any })), 'unsupported');
     assert.equal(await refusal(make({ files: [{ path: '../../escape', size: 1, sha256: 'a'.repeat(64), exec: false, modeFrom: 'posix' }] })), 'unsafe_path');
     assert.equal(await refusal(make({ jobId: '../../ledger' })), 'altered');
+    assert.equal(await refusal(make({ project: { id: '../x', revision: 'a'.repeat(64) } })), 'altered');
+    assert.equal(await refusal(make({ light: 'yes' as any })), 'altered');
+
+    // Short requests are held to the same rules: this Home, this connection, unchanged, and once.
+    let seq = 0;
+    const op = (kind: string, params: object, grant: Partial<OpGrant> = {}, signer = keys.privateKey): any => {
+      const text = JSON.stringify(params);
+      const signed: OpGrant = { v: 1, seq: seq += 1, kind, deviceId, instanceId, epoch: 7, connectionId: 'conn-1', params: sha256(text), ...grant };
+      return { t: 'op', seq: signed.seq, grant: signed, sig: sign(signer, 'op', signed), body: `t${text}` };
+    };
+    const reply = async (message: any): Promise<string> => { heard.length = 0; peer.send(JSON.stringify(message)); const got = await until('a reply', () => heard.find((item) => item.t === 'op_result')); return got.ok ? 'ok' : JSON.parse(got.body.slice(1)).code; };
+    const listed = op('project.list', {});
+    assert.equal(await reply(listed), 'ok');
+    assert.equal(await reply(listed), 'stale', 'a request ran twice');
+    assert.equal(await reply(op('project.list', {}, {}, generateKeys().privateKey)), 'bad_signature');
+    assert.equal(await reply(op('project.list', {}, { connectionId: 'conn-0' })), 'stale');
+    assert.equal(await reply(op('project.list', {}, { instanceId: 'x' })), 'stale');
+    assert.equal(await reply({ ...op('project.forget', { id: 'a' }), body: 't{"id":"b"}' }), 'altered');
+    assert.equal(await reply(op('shell', { command: 'id' })), 'unsupported');
+    for (const id of ['../..', '', 'A/B', '.']) assert.equal(await reply(op('project.look', { id, names: [] })), 'bad_project', id);
+    assert.equal(await reply(op('project.look', { id: 'demo', names: ['../../identity.json'] })), 'unsafe_path');
+    assert.equal(await reply(op('project.describe', { id: 'demo', paths: ['../state/base.json'] })), 'unsafe_path');
     const good = make();
     assert.equal(await refusal(good), 'accepted');
     await until('the result', () => heard.find((item) => item.t === 'receipt'));
