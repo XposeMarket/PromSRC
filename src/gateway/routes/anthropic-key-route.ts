@@ -4,7 +4,7 @@
 // anthropic-oauth helpers and config helpers in, so loading stays lazy.
 import { normalizePastedApiKey } from '../../auth/api-key-normalize';
 import { resolveAnthropicKeyAuthType, type AnthropicKeyProbeResult } from '../../auth/anthropic-key-probe';
-import { pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
+import { isRemovedAccount, pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
 
 export interface AnthropicKeyPasteDeps {
   configDir: string;
@@ -91,6 +91,37 @@ export async function pasteAnthropicKey(reqBody: any, deps: AnthropicKeyPasteDep
   } catch (err: any) {
     return { status: 500, body: { success: false, error: err?.message || String(err) } };
   }
+}
+
+const anthropicConfig = (deps: AnthropicKeyPasteDeps) => (deps.config.getConfig() as any)?.llm?.providers?.anthropic;
+const accountToUse = (requestedId: string, deps: AnthropicKeyPasteDeps): string =>
+  requestedId || resolveAnthropicKeyTarget(anthropicConfig(deps)).targetId || 'default';
+
+/**
+ * Where a browser sign-in saves its credential. Approval can take minutes, so the
+ * account is chosen when the sign-in starts: a default changed meanwhile must not
+ * redirect the credential, and an account removed meanwhile must not get it.
+ */
+export function anthropicSignIn(requestedId: string, deps: AnthropicKeyPasteDeps) {
+  const accountId = accountToUse(requestedId, deps);
+  return {
+    accountId,
+    save: async (token: string): Promise<boolean> => {
+      if (isRemovedAccount(anthropicConfig(deps), accountId)) return false;
+      const reply = await pasteAnthropicKey({ token, accountId }, deps);
+      if (!reply.body?.success) return false;
+      deps.onAccountsChanged();
+      return true;
+    },
+  };
+}
+
+/** Signs out. The unscoped slot is an older copy of "default": left behind, Claude would still be connected. */
+export function disconnectAnthropic(requestedId: string, deps: AnthropicKeyPasteDeps): void {
+  const accountId = accountToUse(requestedId, deps);
+  deps.clearTokens(deps.configDir, accountId);
+  if (accountId === 'default') deps.clearTokens(deps.configDir);
+  deps.onAccountsChanged();
 }
 
 /**
