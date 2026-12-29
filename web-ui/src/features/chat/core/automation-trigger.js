@@ -35,8 +35,8 @@ export function goalCommandReplyText(text) {
   if (!reply) return value;
   const [, heading, goal, status] = reply;
   if (/^(?:Revised and resumed|Resumed)\b/.test(heading)) {
-    const after = status.indexOf('\n\n');
-    return heading + (after < 0 ? '' : status.slice(after));
+    const metadata = /^Status: (?:active|stopped)\nTurns: \d+(?:\n(?:Last reason|Blocked|Paused|Failure|Progress summary): [^\n]*)*/;
+    return heading + status.replace(metadata, '');
   }
   const line = goal.replace(/\s+/g, ' ').trim();
   const short = line.length > 160 ? `${line.slice(0, 159)}...` : line;

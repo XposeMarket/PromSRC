@@ -27,6 +27,12 @@ const goal = `Long objective ${'detail '.repeat(60)}\n\n[ACCEPTANCE CRITERIA]\nS
 const status = `Goal: ${goal}\nStatus: active\nTurns: 2`;
 assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\nLast reason: internal`), 'Resumed main-chat goal.');
 assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\n\nReal answer`), 'Resumed main-chat goal.\n\nReal answer');
+for (const heading of ['Resumed main-chat goal.', 'Revised and resumed main-chat goal.']) {
+  for (const gap of ['\n', '\n\n']) {
+    const answer = 'Here is the answer.\nProgress summary: quoted text';
+    assert.equal(goalCommandReplyText(heading + '\n' + status + '\nLast reason: done' + gap + answer), heading + gap + answer);
+  }
+}
 const started = goalCommandReplyText(`Started main-chat goal mode.\n${status}\n\nPrometheus will keep working.`);
 assert.match(started, /^Started main-chat goal mode\.\nGoal: Long objective .*\.\.\.\nStatus: active\nTurns: 2\n\nPrometheus will keep working\.$/);
 assert.doesNotMatch(started, /ACCEPTANCE/);
