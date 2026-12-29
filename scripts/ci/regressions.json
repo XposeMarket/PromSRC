@@ -72,6 +72,7 @@
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 3 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
+    { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify a command that asks for bash on Windows finds Git Bash", "run": "npx tsx src/gateway/process/windows-bash.regression.ts", "seconds": 2 },
