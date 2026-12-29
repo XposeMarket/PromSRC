@@ -11,6 +11,7 @@ import { renderInteractiveCard, reduceInteractiveCard } from './cards-interactiv
 import { CARD_CSS } from './cards-styles.js';
 import { FOCUSED_CSS, FOCUSED_TRACKS, hydrateFocusedCarousels } from './focused-carousel.js';
 import { updateConvert, updateCalculator, pressCalculatorKey } from './cards-tools.js';
+import { forgetReplyDrafts, handleReplyAction, hydrateReplyQuestions } from './reply-questions.js';
 
 const STATE_PREFIX = 'prom-card-state:';
 const STYLE_ID = 'prom-cards-style';
@@ -87,6 +88,12 @@ async function onClick(event) {
   event.__pcHandled = true;
   const card = btn.closest('[data-pc-id]');
   const act = btn.getAttribute('data-pc-act');
+  const questions = card?.querySelector(':scope > .pc-questions');
+  if (questions && (act === 'send' || act.startsWith('reply-'))) {
+    event.preventDefault();
+    handleReplyAction(questions, btn, act);
+    return;
+  }
   if (act === 'send') { event.preventDefault(); sendCardFollowUp(btn.getAttribute('data-prompt'), () => btn.classList.add('sent')); return; }
   if (act === 'open') { const url = btn.getAttribute('data-url'); if (url) window.open(url, '_blank', 'noopener'); return; }
   if (act === 'scroll') {
@@ -173,6 +180,7 @@ function syncClockTimer() {
 /** Hydrate anything that needs a first paint (currency results, clocks). */
 export function hydrateCards(root = document) {
   hydrateFocusedCarousels(root);
+  hydrateReplyQuestions(root);
   root.querySelectorAll?.('.pc-currency:not([data-pc-ready])').forEach((card) => { card.setAttribute('data-pc-ready', '1'); updateCurrency(card); });
   syncClockTimer();
 }
@@ -188,6 +196,9 @@ export function installPromCards() {
     document.head.appendChild(style);
   }
   document.addEventListener('click', onClick);
+  for (const name of ['prometheus:chat-session-deleted', 'pm-session-deleted']) {
+    window.addEventListener(name, event => forgetReplyDrafts(event.detail?.sessionId));
+  }
   // Map pin -> scroll its place card into view.
   window.addEventListener('message', (event) => {
     const data = event?.data;
@@ -207,10 +218,12 @@ export function installPromCards() {
   if (typeof MutationObserver === 'undefined') return;
   let scheduled = false;
   new MutationObserver((records) => {
-    // Ignore token/text churn; only card insertion/removal requires hydration.
-    if (document.hidden || window.__promSidePaneSuspended || !records.some((record) => record.target.matches?.(FOCUSED_TRACKS) || [...record.addedNodes, ...record.removedNodes].some((node) => node.nodeType === 1 && (node.matches?.('.pc-card, .pc-clock-cell, .pcx, ' + FOCUSED_TRACKS) || node.querySelector?.('.pc-card, .pc-clock-cell, .pcx, ' + FOCUSED_TRACKS))))) return;
+    // A later user row also retires the preceding question, even if the keyed
+    // renderer kept that entire row. Do not observe token/text churn.
+    const relevant = '.pc-card, .pc-clock-cell, .pcx, .pc-questions, .msg-shell, .pm-msg, ' + FOCUSED_TRACKS;
+    if (document.hidden || window.__promSidePaneSuspended || !records.some(record => record.attributeName || record.target.matches?.(FOCUSED_TRACKS) || [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 && (node.matches(relevant) || node.querySelector(relevant))))) return;
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => { scheduled = false; hydrateCards(); });
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ['data-chat-followups', 'data-reply-message'] });
 }
