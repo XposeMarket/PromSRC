@@ -360,7 +360,7 @@ if ($coveredBy) {
   $ciPassed = @($results | Where-Object { $_.Gate -eq 'ci-related' -and $_.Status -eq 'PASS' }).Count
   $passLine = '^[^a-zA-Z]*PASS ' + [regex]::Escape($coveredBy) + ' \([0-9.]+s\)$'
   if (!$ciPassed) { Gate 'test' 'FAIL' "Related suite did not confirm $testCmd" }
-  elseif (@($r.Output -cmatch $passLine).Count -gt 0) {
+  elseif (@($r.Output) -cmatch $passLine) {
     Gate 'test' 'PASS' "$testCmd (covered by related suite: $coveredBy)"
   } else {
     # No per-test receipt (for example a cached group). Run the requested check directly.
