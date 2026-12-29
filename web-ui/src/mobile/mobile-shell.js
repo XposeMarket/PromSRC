@@ -17,7 +17,10 @@ import { projectView, drawerProjectPeer, projectOrderPayload, applyProjectOrder 
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
 import { mobileGatewayFetch, loadMobilePinnedSessions, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
-import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } from '../chat/project-folder-field.js';
+async function loadProjectFields() {
+  try { return await import('../chat/project-folder-field.js'); }
+  catch { window.pmToast?.('Could not load project settings. Try again.', 'error'); }
+}
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
@@ -3164,7 +3167,11 @@ function _openSessionRenameSheet(sessionId, currentTitle, callbacks, itemType = 
 // Project Instructions + linked folder (mobile parity with the desktop project card).
 // Also opened from the project card in the Sources sheet (mobile-sources-panel.js).
 window.__pmOpenProjectSettings = function(project) { _openProjectSettingsSheet(project); };
-function _openProjectSettingsSheet(project) {
+async function _openProjectSettingsSheet(project) {
+  const scope = _currentProjectScope();
+  const fields = await loadProjectFields();
+  if (!fields || scope !== _currentProjectScope()) return;
+  const { projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } = fields;
   _closeSessionSheetImmediate();
   var scrim = document.createElement('div');
   scrim.id = 'pm-sess-sheet-scrim';
@@ -3232,7 +3239,9 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
   const target = _drawerTarget(sessionId);
   const scope = _currentProjectScope();
-  const projects = await _loadDrawerProjects(target.request);
+  const [projects, fields] = await Promise.all([_loadDrawerProjects(target.request), loadProjectFields()]);
+  if (!fields) return;
+  const { mountMoveNewProjectForm } = fields;
   if (scope !== _currentProjectScope()) return;
   if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 
