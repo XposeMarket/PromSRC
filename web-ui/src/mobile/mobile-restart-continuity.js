@@ -455,6 +455,110 @@ export function collapseEmptyLiveRows(thread, keep) {
   return removed;
 }
 
+/**
+ * Index of the steer message that owns the running turn, or -1. A steer from an
+ * earlier turn stays in the chat forever; treating it as the live boundary made
+ * recovery pick that old finished reply and add a new live row on every refresh.
+ */
+export function currentSteerIndex(thread) {
+  const list = Array.isArray(thread) ? thread : [];
+  const index = list.findLastIndex(isChatSteerUser);
+  if (index < 0 || list.slice(index + 1).some((row) => row?.role === 'user')) return -1;
+  const groupId = String(list[index].workflowGroupId || '');
+  const replyIndex = list.findIndex((row, i) => i > index && row?.role === 'ai'
+    && String(row.workflowGroupId || '') === groupId);
+  const reply = list[replyIndex];
+  // A Goal keeps going without a new prompt: once the steered reply is done, a
+  // later live row is the next turn.
+  const finished = !!reply && reply.streaming !== true
+    && (reply._pmFinalReceived === true || (!!rowText(reply) && Number(reply.workEndedAt || 0) > 0));
+  return finished && list.slice(replyIndex + 1).some((row) => row?.role === 'ai'
+    && row.streaming === true && !isEmptyLiveRow(row)) ? -1 : index;
+}
+
+/**
+ * The steer split recovery must resume: `{ steer, source, reply }`, or null when
+ * the running turn was not steered. Adds the reply row if the steer has none yet.
+ */
+export function resolveRecoverySteer(thread, clientRequestId = '') {
+  const index = currentSteerIndex(thread);
+  if (index < 0) return null;
+  const steer = thread[index];
+  const groupId = String(steer.workflowGroupId || '');
+  const inGroup = (row, part) => row?.role === 'ai' && String(row.workflowGroupId || '') === groupId
+    && String(row.workflowPart || '') === part;
+  const source = thread.slice(0, index).findLast((row) => inGroup(row, 'before_interruption'));
+  const after = thread.slice(index + 1);
+  let reply = after.find((row) => inGroup(row, 'interruption_response'));
+  if (!reply && !after.some((row) => row?.role === 'ai' && row.streaming !== true && rowText(row))) {
+    const at = Number(steer.timestamp || Date.now()) || Date.now();
+    reply = {
+      role: 'ai', messageId: `${groupId}:continuation`, streaming: true,
+      timestamp: at, workStartedAt: at, body: { sender: 'Prometheus', text: '' }, content: '',
+      processEntries: [], liveTraceEntries: [], suppressWorkTimer: true,
+      workflowGroupId: groupId, workflowPart: 'interruption_response',
+      workflowLabel: 'Response after steer', workflowBoundarySeq: steer.workflowBoundarySeq,
+      workflowStreamId: steer.workflowStreamId,
+      _clientRequestId: source?._clientRequestId || clientRequestId,
+    };
+    thread.splice(index + 1, 0, reply);
+  }
+  const owner = String(source?._clientRequestId || reply?._clientRequestId || '').trim();
+  if (!reply || (clientRequestId && owner && owner !== clientRequestId)) return null;
+  return { steer, source, reply };
+}
+
+const toolCallIdOf = (entry) => {
+  const data = entry?.extra || entry?.data || {};
+  return String(data.toolCallId || data.tool_call_id || data.callId || entry?.activity?.callId || '').trim();
+};
+
+/**
+ * Journal entries that neither the painted row nor the coming replay has. The
+ * run's journal and its stream record the same tool calls; adding both listed
+ * each call twice. What is left is activity from before the replay starts, such
+ * as work done before a gateway restart.
+ */
+export function uncoveredJournal(journal, row, events) {
+  const known = new Set([...(row?.liveTraceEntries || []), ...(row?.processEntries || []), ...(events || [])]
+    .map(toolCallIdOf).filter(Boolean));
+  if (!journal.some((entry) => known.has(toolCallIdOf(entry)))) return journal;
+  return journal.slice(0, 1 + journal.findLastIndex((entry) => {
+    const id = toolCallIdOf(entry);
+    return !!id && !known.has(id);
+  }));
+}
+
+const traceSize = (row) => (row?.liveTraceEntries?.length || 0) + (row?.processEntries?.length || 0);
+
+/**
+ * A chat runs one turn at a time, so a second live row after the last prompt is
+ * a copy of `keep`. Removes those copies, including ones an older build already
+ * saved in the phone's cache. `merge` runs only when the copy has more activity.
+ */
+export function foldDuplicateLiveRows(thread, keep, merge) {
+  if (!Array.isArray(thread) || keep?.streaming !== true || keep.workflowPart || !thread.includes(keep)) return 0;
+  const keepRequest = String(keep._clientRequestId || '').trim();
+  let removed = 0;
+  for (let i = thread.length - 1; i >= 0; i -= 1) {
+    const row = thread[i];
+    if (row?.role === 'user') break;
+    if (!row || row === keep || row.role !== 'ai' || row.streaming !== true || row.workflowPart
+      || row._steerFrozenTrace || row._pmFinalReceived || row._pmAbortAcknowledged || row.questionRequest
+      || row._voiceWorkerLocalTurn || row._pmBackgroundImageGeneration
+      || row.messageKind === 'voice_foreground_worker' || isMobileDeliveryRow(row)) continue;
+    const request = String(row._clientRequestId || '').trim();
+    if (request && keepRequest && request !== keepRequest) continue;
+    const text = rowText(row);
+    const keepText = rowText(keep);
+    if (text && keepText && !text.startsWith(keepText) && !keepText.startsWith(text)) continue;
+    if (traceSize(row) > traceSize(keep) || text.length > keepText.length) merge?.(keep, row);
+    thread.splice(i, 1);
+    removed += 1;
+  }
+  return removed;
+}
+
 /** Drop empty duplicate live rows of the current request that are not `keep`. */
 export function dropOrphanLiveRows(thread, keep) {
   if (!Array.isArray(thread) || String(keep?.workflowPart || '') !== 'interruption_response') return 0;

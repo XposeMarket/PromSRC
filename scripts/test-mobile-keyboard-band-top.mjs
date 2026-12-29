@@ -3,7 +3,31 @@ import { readFile } from 'node:fs/promises';
 
 const src = (await readFile(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const { resolveKeyboardBandTop } = await import('../web-ui/src/mobile/mobile-keyboard-band.js');
-assert.match(src, /import \{ resolveKeyboardBandTop, settleLoop \} from '\.\/mobile-keyboard-band\.js'/);
+assert.match(src, /import \{[^}]*resolveKeyboardBandTop, settleLoop \} from '\.\/mobile-keyboard-band\.js'/);
+
+// The keyboard height is remembered per width, so a focus goes straight to its edge.
+{
+  const { rememberKeyboardInset, rememberedKeyboardInset } = await import('../web-ui/src/mobile/mobile-keyboard-band.js');
+  const data = new Map();
+  const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) };
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 0, 'unknown until measured');
+  rememberKeyboardInset(390, 336.4, storage);
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 336);
+  assert.equal(rememberedKeyboardInset(844, 390, storage), 0, 'landscape keeps its own height');
+  assert.equal(rememberedKeyboardInset(390, 400, storage), 0, 'a height that cannot fit is ignored');
+  rememberKeyboardInset(390, 0, storage);
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 0, 'forgotten when no keyboard opens');
+  data.set('pm_mobile_keyboard_inset_v1', 'broken');
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 0);
+}
+// The native photo picker closes the keyboard for a moment. Nothing may drop the
+// composer to the tab bar until the picker returns.
+for (const guard of [
+  /_pmKbPickerHold = !!restoreFocus && _pmKbFocusActive;/,
+  /_onComposerBlurKb = \(\) => \{[\s\S]{0,500}if \(_pmKbPickerHold\) return;/,
+  /_resetKeyboardControllerForLifecycle = \(\) => \{[\s\S]{0,160}if \(_pmKbPickerHold\) return;/,
+]) assert.match(src, guard);
+assert.doesNotMatch(src, /_pmKbSetComposerViewportStyles\(8\)/, 'focus must not drop the composer to the screen bottom first');
 
 // Layout-relative rects (common iOS): band top is offsetTop, whatever the document scroll.
 for (const scrollY of [0, 140]) {
