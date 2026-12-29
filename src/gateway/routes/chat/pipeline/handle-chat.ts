@@ -41,7 +41,7 @@ import { parseProviderModelRef } from '../../../../agents/model-routing.js';
 import { captureModelUsageLogCursor, readModelUsageEventsSince, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../../../providers/model-pricing';
 import { BackgroundCompaction } from '../../../context/background-compaction';
-import { COMPACTION_CONTINUATION, durableFrontier, type TurnPreparation } from './compaction';
+import { COMPACTION_CONTINUATION, coveredFrontier, durableFrontier, type TurnPreparation } from './compaction';
 import { getLoadedSession, getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
 import { BrainRunBudget, type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { collectRichArtifacts, extractVisualArtifactsFromMarkdown, productCarouselToArtifact } from '../../../rich-artifacts';
@@ -504,7 +504,9 @@ export async function handleChatUntraced(
   const rawHistory = shouldOmitStoredHistory(executionMode)
     ? []
     : getActiveHistoryForApiCall(sessionId);
-  const frontier = durableFrontier(sessionId);
+  const admittedFrontier = durableFrontier(sessionId);
+  const injectedRows = new Set<string>();
+  let frontier = admittedFrontier;
   const recoveryTail = getLoadedSession(sessionId)?.compactionTail;
   if (executionMode === 'interactive' && (isDirectSubagentChatTurn || !isNonMainAgentRun(executionMode, sessionId))) {
     background = new BackgroundCompaction(sessionId, (jobId, phase, reason, tokens) => {
@@ -3559,9 +3561,12 @@ Do not produce prose. Use the canonical thread tool now.` });
         // Join can persist the result after the prompt was assembled. A durable
         // receipt is not evidence that this model request already includes it.
         messages.push({ role: 'user', content });
+        injectedRows.add(`background_agent_result:${steer.backgroundAgentId}`);
       } else {
         await appendSteerEventToMessages(steer);
+        injectedRows.add(`chat-steer:${steer.id}`);
       }
+      frontier = coveredFrontier(sessionId, admittedFrontier, injectedRows);
       if (steer.kind === 'internal_watch_result' && steer.internalWatchId && steer.internalWatchActionPolicy) {
         activeInternalWatchContext = {
           watchId: steer.internalWatchId,

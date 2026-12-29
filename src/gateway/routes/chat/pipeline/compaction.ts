@@ -5,8 +5,8 @@ import { getConfig } from '../../../../config/config';
 import { getOllamaClient } from '../../../../agents/ollama-client';
 import { getUsageCalibration, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { anthropicToolClearingTriggerTokens } from '../../../../providers/anthropic-context-editing';
-import type { ModelUsage, ProviderContextEdits } from '../../../../providers/LLMProvider';
-import { BackgroundCompaction, cancelPreparation, fingerprint, hasIdleWorker } from '../../../context/background-compaction';
+import type { ChatMessage, ModelUsage, ProviderContextEdits } from '../../../../providers/LLMProvider';
+import { BackgroundCompaction, cancelPreparation, fingerprint, hasIdleWorker, recordCompactionEvent, resetPreparationWaste } from '../../../context/background-compaction';
 import { getSession, getLoadedSession, onSessionDeleted, getWorkingContextForContext, recordSessionCompaction } from '../../../session';
 import { appendDurableCommentaryContext } from '../../../context/commentary-context';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ContextBudget, type ModelContextProfile } from '../../../context/model-context';
@@ -141,7 +141,7 @@ export function buildContextCompactionPrompt(input: ContextCompactorRunInput & {
     'Preserve concrete implementation state, decisions, eliminated branches, file paths, function/class names, command/test results, blockers, approvals/pending waits, user preferences, and the newest user request.',
     'When the bounded reasoning/decision block is provided, use it to capture durable analysis: hypotheses tested, files or searches ruled out, planned next steps, and conclusions reached from tool results. Do not copy private/raw stream-of-consciousness.',
     'Keep the order below and include every section. Use concise bullets under each section. If a section has no known details, write "Unknown" or "None yet."',
-    'Do not invent details. Do not include generic advice. Output plain text only.',
+    'Do not invent details. Do not include generic advice. Output plain text only. Describe any omitted source material in your own words; never copy truncation markers into the handoff.',
     'If you cannot faithfully preserve the active request, pending work, and earlier constraints within the actual output capacity, output COMPACTION_INCOMPLETE instead of an incomplete summary.',
     '',
     'Required format:',
@@ -185,27 +185,96 @@ export function durableFrontier(sessionId: string) {
   return checkpoint < 0 ? rows.length : checkpoint;
 }
 
+/** Rows queued during a turn are durable before they enter the prompt. Do not
+ * advance either checkpoint past an undelivered steer or worker result. */
+export function coveredFrontier(sessionId: string, admitted: number, injected: ReadonlySet<string>) {
+  const rows = getSession(sessionId).history;
+  const limit = durableFrontier(sessionId);
+  let index = Math.min(admitted, limit);
+  while (index < limit) {
+    const row = rows[index];
+    const key = row.messageKind === 'background_agent_result' ? row.deliveryBatchId : row.messageId;
+    if (row.role === 'user' && (!key || !injected.has(key))) break;
+    if (row.role === 'assistant' && !('workflowPart' in row && row.workflowPart === 'before_interruption')) break;
+    index++;
+  }
+  return index;
+}
+
 type ReplayTail = NonNullable<ReturnType<typeof getSession>['compactionTail']>;
-/** Demand compaction covers everything saved so far. A prepared summary covers only its frozen frontier. */
-function snapshotSource(input: ContextCompactorRunInput, messages: unknown[], baseMessageCount = getSession(input.sessionId).history.length) {
+type Owner = ReturnType<typeof getSession>;
+
+// History sync can replace UI traces and timing metadata without changing one
+// word of the transcript. Check the durable content and its attribution, not
+// megabytes of incidental render state. Keep the raw model prefix (including
+// tool arguments and images) exact, apart from the separately retained system.
+function historyDigest(owner: Owner, count: number) {
+  return fingerprint(owner.history.slice(0, count).map(row => [
+    row.messageId, row.role, row.timestamp, row.messageKind, row.channel, row.channelLabel,
+    row.origin?.source, row.deliveryBatchId, row.content, attributedMessageContent(row),
+    appendDurableCommentaryContext('', row), row.attachmentPreviews, row.files,
+    'attachments' in row ? row.attachments : undefined,
+  ]));
+}
+
+function messageDigest(messages: ChatMessage[], count: number) {
+  const system = messages[0]?.role === 'system';
+  return fingerprint([system, messages.slice(system ? 1 : 0, count)]);
+}
+
+function snapshotSource(input: ContextCompactorRunInput, messages: ChatMessage[], frontier = durableFrontier(input.sessionId)) {
   const owner = getSession(input.sessionId);
-  // A streaming checkpoint row keeps changing; it does not make the source stale.
-  const fixedCount = Math.min(baseMessageCount, durableFrontier(input.sessionId));
-  return { ...input, owner, baseMessageCount, fixedCount, packets: [...(owner.workingContextPackets || [])],
+  const baseMessageCount = input.manualBoundary?.count ?? Math.min(frontier, durableFrontier(input.sessionId));
+  return { ...input, owner, baseMessageCount, packets: [...(owner.workingContextPackets || [])],
     recentWindow: structuredClone(input.recentWindow), messageCount: messages.length,
-    digest: fingerprint([owner.history.slice(0, fixedCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages]) };
+    summary: owner.latestContextSummary, revision: owner.contextSummaryUpdatedAt, start: owner.contextStartIndex,
+    historyDigest: historyDigest(owner, baseMessageCount), messageDigest: messageDigest(messages, messages.length) };
 }
 type Source = ReturnType<typeof snapshotSource>;
 type Candidate = Source & { summaryText: string; passCount: number };
 export type TurnPreparation = BackgroundCompaction<Candidate>;
-function validSource(source: Source, messages: unknown[]) {
+function sourceProblem(source: Source, messages: ChatMessage[]) {
   const owner = getLoadedSession(source.sessionId);
-  return owner === source.owner && !source.abortSignal?.aborted && source.digest === fingerprint([
-    owner.history.slice(0, source.fixedCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages.slice(0, source.messageCount),
-  ]);
+  if (owner !== source.owner) return 'owner_changed';
+  if (source.abortSignal?.aborted) return 'cancelled';
+  if (owner.latestContextSummary !== source.summary || owner.contextSummaryUpdatedAt !== source.revision
+    || owner.contextStartIndex !== source.start) return 'checkpoint_changed';
+  if (source.historyDigest !== historyDigest(owner, source.baseMessageCount)) return 'history_changed';
+  if (source.messageDigest !== messageDigest(messages, source.messageCount)) return 'prefix_changed';
+  return '';
 }
 
-async function prepareCompactionCandidate(source: Source, charge?: (tokens: number) => void): Promise<Candidate | undefined> {
+/** Live messages retain their identity (the provider replay cache uses it).
+ * Normalize tool-only null text only in the recovery copy. Reject incomplete,
+ * orphaned or mismatched calls rather than replaying a broken conversation. */
+function recoveryCopy(tail: ChatMessage[]): ReplayTail | undefined {
+  const pending = new Set<string>();
+  const rows: ReplayTail = [];
+  for (const row of tail) {
+    if (row?.role === 'tool') {
+      if (!row.tool_call_id || !pending.delete(row.tool_call_id) || row.tool_calls?.length) return;
+    } else {
+      if (pending.size || (row?.role !== 'assistant' && row?.role !== 'user')) return;
+      if (row.tool_calls != null) {
+        if (row.role !== 'assistant' || !Array.isArray(row.tool_calls)) return;
+        for (const call of row.tool_calls) {
+          if (typeof call?.id !== 'string' || !call.id || !call.function?.name || pending.has(call.id)) return;
+          pending.add(call.id);
+        }
+      }
+    }
+    const content = row.role === 'assistant' && pending.size && row.content == null ? '' : row.content;
+    if (typeof content !== 'string') return;
+    rows.push({ ...row, content });
+  }
+  if (!pending.size) return rows;
+}
+
+async function prepareCompactionCandidate(source: Source, charge?: (tokens: number) => void, jobId?: string): Promise<Candidate | undefined> {
+  const started = Date.now();
+  let calls = 0;
+  let tokens = 0;
+  let rejection = '';
   let input: ContextCompactorRunInput = source;
   const { resolveModelContextProfile } = require('../../../context/model-context') as typeof import('../../../context/model-context');
   const compactorProfile = input.routeSnapshot?.contextProfile || resolveModelContextProfile(String(input.provider || resolveActiveModelContextProfile().providerId), input.model || resolveActiveModelContextProfile().model);
@@ -223,6 +292,9 @@ async function prepareCompactionCandidate(source: Source, charge?: (tokens: numb
     passes: Math.max(1, Math.ceil(sourceTokens / Math.max(1, compactionInputBudgetTokens(input.numCtx, input.numPredict)))),
   });
   console.log(`[v2] Context compaction started (${input.strategy}): ~${sourceTokens} source tokens, deadline ${Math.round(deadlineMs / 1000)}s.`);
+  const generation = (outcome: string, reason?: string) => recordCompactionEvent(input.sessionId, {
+    kind: 'generation', jobId, outcome, reason, calls, tokens, sourceTokens, elapsedMs: Date.now() - started,
+  });
   try {
     const result = await withCompactionDeadline(async (signal) => runCompactionTransaction({
       messages: input.recentWindow,
@@ -231,7 +303,10 @@ async function prepareCompactionCandidate(source: Source, charge?: (tokens: numb
       numCtx: input.numCtx,
       numPredict: input.numPredict,
       tokenizer: compactorProfile.tokenizer,
-      onInvalidSummary: (details) => console.warn(`[v2] Compaction summary rejected (${input.strategy}):`, JSON.stringify(details)),
+      onInvalidSummary: ({ reason, attempt }) => {
+        rejection = reason;
+        console.warn(`[v2] Compaction summary rejected (${input.strategy}, attempt ${attempt}): ${reason}`);
+      },
       isAborted: () => signal.aborted || input.abortSignal?.aborted === true,
       renderSource: (messages, includeMetadata) => [formatCompactionMessages(messages), ...(includeMetadata ? [input.recentToolLogsBlock, input.reasoningTrailBlock, input.artifactPathsBlock] : [])].join('\n'),
       renderPrompt: (messages, previousSummary, includeMetadata) => buildContextCompactionPrompt({
@@ -244,6 +319,7 @@ async function prepareCompactionCandidate(source: Source, charge?: (tokens: numb
       }),
       summarize: async (prompt) => {
         if (charge && !hasIdleWorker()) throw new Error('No spare compaction worker');
+        calls++;
         const compactResult = await getOllamaClient().chatWithThinking(
           [
             {
@@ -255,6 +331,7 @@ async function prepareCompactionCandidate(source: Source, charge?: (tokens: numb
           'manager',
           {
             temperature: 0.1,
+            ...(charge ? { workerPriority: 'background' as const } : {}),
             abortSignal: signal,
             think: 'low',
             num_ctx: input.numCtx,
@@ -265,18 +342,31 @@ async function prepareCompactionCandidate(source: Source, charge?: (tokens: numb
             usageContext: { sessionId: input.sessionId, agentId: 'context_compactor' },
           },
         );
-        charge?.(compactResult.usage?.totalTokens ?? estimateTextTokensForModel(prompt, compactorProfile.tokenizer));
+        const used = compactResult.usage?.totalTokens ?? estimateTextTokensForModel(prompt, compactorProfile.tokenizer);
+        tokens += used;
+        charge?.(used);
+        if (compactResult.incompleteCause || /^(incomplete_stream|length|max_tokens|max_output_tokens)$/.test(compactResult.stopReason || '')) {
+          return 'COMPACTION_INCOMPLETE';
+        }
         const rawSummary = String(compactResult?.message?.content || '');
         return String(stripExplicitThinkTags(rawSummary)?.cleaned || '').trim();
       },
       // The transaction validates every pass. Only the caller may install it.
       commit: () => {},
     }), input.abortSignal?.signal, deadlineMs);
-    if (!result.compacted) return undefined;
+    if (result.compacted === false) {
+      generation('failed', result.reason === 'invalid_summary' && rejection ? rejection : result.reason);
+      return undefined;
+    }
+    generation('validated', rejection || undefined);
     return { ...source, summaryText: result.summaryText, passCount: result.passCount };
   } catch (err: any) {
+    const message = String(err?.message || '');
+    generation('failed', input.abortSignal?.aborted ? 'cancelled' : /deadline/.test(message) ? 'deadline'
+      : err?.status === 429 || /\b429\b|rate.limit/i.test(message) ? '429'
+      : message === 'No spare compaction worker' ? 'no_worker' : 'provider');
     if (charge) throw err;
-    console.warn(`[v2] Context compaction failed (${input.strategy}):`, err?.message || err);
+    console.warn(`[v2] Context compaction failed (${input.strategy}); see compaction-events.jsonl.`);
     return undefined;
   }
 }
@@ -292,14 +382,26 @@ function installCompactionCandidate(candidate: Candidate, tail: ReplayTail = [])
   recordSessionCompaction(sessionId, 'rolling', summaryText, baseMessageCount, {
     ...candidate.recordMeta, strategy: candidate.strategy, mode: 'llm', pass_count: candidate.passCount,
   }, candidate.packets, tail);
+  resetPreparationWaste(owner);
 }
 
 export async function runContextCompactor(input: ContextCompactorRunInput) {
   cancelPreparation(input.sessionId);
-  const candidate = await prepareCompactionCandidate(snapshotSource(input, input.recentWindow));
-  if (!candidate || !validSource(candidate, input.recentWindow) || input.abortSignal?.aborted) return { compacted: false };
-  installCompactionCandidate(candidate);
-  return { compacted: true, summaryText: candidate.summaryText, mode: 'llm' as const };
+  const started = Date.now();
+  let reason = 'generation_failed';
+  try {
+    const candidate = await prepareCompactionCandidate(snapshotSource(input, input.recentWindow));
+    if (!candidate) return { compacted: false };
+    reason = sourceProblem(candidate, input.recentWindow);
+    if (reason) return { compacted: false };
+    reason = 'install_failed';
+    installCompactionCandidate(candidate);
+    reason = '';
+    return { compacted: true, summaryText: candidate.summaryText, mode: 'llm' as const };
+  } finally {
+    recordCompactionEvent(input.sessionId, { kind: input.strategy === 'manual' ? 'manual' : 'rolling_window',
+      outcome: reason ? 'failed' : 'committed', reason: reason || undefined, elapsedMs: Date.now() - started });
+  }
 }
 
 /**
@@ -468,13 +570,20 @@ export async function maybeRunMidWorkflowCompaction(input: {
     actor: 'system',
   });
 
-  const systemMessage = input.messages.find((m) => m?.role === 'system');
+  const started = Date.now();
+  const jobId = background?.jobId;
+  const demand = (outcome: string, reason: string, tailCount = 0) => {
+    const elapsedMs = Date.now() - started;
+    recordCompactionEvent(input.sessionId, { kind: 'demand', jobId, outcome, reason, elapsedMs, tailCount });
+    input.timing?.(outcome, elapsedMs);
+  };
   const nonSystemMessages = input.messages.filter((m) => m?.role !== 'system');
   // Token pressure decides when to compact; message count must not decide what
   // context is preserved. Retire the entire active conversation, while the
   // previous rolling summary is supplied separately as previousSummary.
   const recentWindow = nonSystemMessages.filter((m) => !isCompactionSummaryMessage(m));
   const session = getSession(input.sessionId);
+  const frontier = Math.min(input.frontier ?? Infinity, durableFrontier(input.sessionId));
   const previousSummary = String((session as any).latestContextSummary || '').trim()
     || extractLastCompactionSummary(session.history || []);
   const summaryMaxTokens = Math.max(1, Math.floor(Math.min(profile.maxOutputTokens, profile.contextWindowTokens * 0.2)));
@@ -517,56 +626,77 @@ export async function maybeRunMidWorkflowCompaction(input: {
     if (!shouldCompact) {
       if (background && !background.pending && enabled() && input.routeSnapshot && hasIdleWorker()) {
         background.start(session, pool, projectedTokens, triggerTokens, input.abortSignal?.signal, () => {
-          const frozen = snapshotSource(request, input.messages, Math.min(input.frontier ?? Infinity, durableFrontier(input.sessionId)));
-          return async (signal, charge) => {
-            if (signal.aborted || !hasIdleWorker()) return;
-            return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge);
+          const frozen = snapshotSource(request, input.messages, frontier);
+          return async (signal, charge, id) => {
+            if (signal.aborted) return;
+            return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge, id);
           };
         });
       }
       return { compacted: false, projectedTokens, triggerTokens };
     }
-    const started = Date.now();
-    const skip = () => {
+    const skip = (reason: string) => {
+      background?.settle(false, reason);
+      demand('cancelled', reason);
       input.sendSSE('tool_result', { action: CONTEXT_COMPACTION_TOOL_NAME, synthetic: true, actor: 'system',
         result: 'Compaction cancelled. The conversation changed.', extra: { phase: 'result', status: 'failed', mode: 'mid_workflow' } });
       return { compacted: false, projectedTokens, triggerTokens };
     };
+    // Freeze the demand boundary before joining: a steer can be saved while we
+    // wait but must not be retired until the model has actually received it.
+    const joined = !!background?.pending;
+    const ready = background?.ready;
+    const originalRevision = session.contextSummaryUpdatedAt;
     const originalSummary = session.latestContextSummary;
-    // Only suppress a duplicate when this demand check itself waited on the throttled job.
-    const joiningPreparation = background?.pending;
-    let candidate = await background?.take();
-    if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip();
-    const stage = (summary: string, tail: ReplayTail) => [
-      ...(systemMessage ? [systemMessage] : []),
+    const fallback = joined && !ready ? snapshotSource(request, input.messages, frontier) : undefined;
+    let candidate = joined ? await background!.take() : undefined;
+    if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip('cancelled');
+    if (session.latestContextSummary !== originalSummary || session.contextSummaryUpdatedAt !== originalRevision) return skip('checkpoint_changed');
+    if (fallback) {
+      const changed = sourceProblem(fallback, input.messages);
+      if (changed) return skip(changed);
+    }
+    const stage = (summary: string, tail: ChatMessage[]) => [
+      ...(input.messages[0]?.role === 'system' ? [input.messages[0]] : []),
       { role: 'assistant', content: `[Rolling context summary]\n${summary}` },
       { role: 'user', content: COMPACTION_CONTINUATION },
       ...tail,
     ];
-    let tail: ReplayTail = [];
+    let tail: ChatMessage[] = [];
+    let recovery: ReplayTail = [];
+    let miss = joined ? 'preparation_failed' : 'not_prepared';
     if (candidate) {
+      const changed = sourceProblem(candidate, input.messages);
+      if (changed === 'checkpoint_changed' || changed === 'owner_changed') return skip(changed);
+      // A durable edit without a corresponding refreshed model prefix must
+      // not be overwritten by a fresh summary of the old model messages.
+      if (changed === 'history_changed' && candidate.messageDigest === messageDigest(input.messages, candidate.messageCount)) return skip(changed);
       tail = input.messages.slice(candidate.messageCount);
-      const projected = estimateMessageTokenBreakdownForModel(stage(candidate.summaryText, tail), profile).totalTokens
+      const copy = recoveryCopy(tail);
+      const problem = !enabled() ? 'disabled' : candidate.routeSnapshot !== input.routeSnapshot ? 'route_changed'
+        : changed || (!copy ? 'unsafe_tail' : tail.some(m => m.role === 'user') && session.history.length > candidate.baseMessageCount ? 'durable_steer' : '');
+      const projected = problem ? 0 : estimateMessageTokenBreakdownForModel(stage(candidate.summaryText, tail), profile).totalTokens
         + estimateTextTokensForModel(JSON.stringify(input.tools || []), profile.tokenizer);
-      const stale = !enabled() || candidate.routeSnapshot !== input.routeSnapshot || !validSource(candidate, input.messages);
-      // Do not persist images, private replay data or duplicate an injected durable steer.
-      const unsafe = tail[0]?.role === 'tool' || tail.some(m => typeof m.content !== 'string' || m.role === 'system')
-        || (tail.some(m => m.role === 'user') && session.history.length > candidate.baseMessageCount);
-      if (stale || unsafe || projected * calibrationFactor >= triggerTokens * 0.85) {
-        background?.settle(false, stale ? 'stale' : unsafe ? 'unsafe_tail' : 'pressure');
+      if (problem || projected * calibrationFactor >= triggerTokens * 0.85) {
+        miss = problem || 'pressure';
+        background?.settle(false, miss);
         candidate = undefined;
         tail = [];
-      }
+      } else if (copy) recovery = copy;
     }
     const hit = !!candidate;
-    if (!candidate && !(joiningPreparation && background?.limited(pool))) {
-      // A concurrent checkpoint owns its new summary; never overwrite it with an older prompt.
-      if (session.latestContextSummary !== originalSummary) return skip();
-      candidate = await prepareCompactionCandidate(snapshotSource(request, input.messages));
+    if (!candidate && !(joined && background?.limited(pool))) {
+      candidate = await prepareCompactionCandidate(fallback ?? snapshotSource(request, input.messages, frontier));
     }
-    const staged = candidate ? stage(candidate.summaryText, tail) : [];
-    if (!candidate || input.abortSignal?.aborted || !validSource(candidate, input.messages)) {
-      if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip();
+    if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip('cancelled');
+    let failure = '';
+    if (!candidate) failure = joined && background?.limited(pool) ? '429' : 'generation_failed';
+    else if (!hit) {
+      failure = sourceProblem(candidate, input.messages);
+      if (!failure && candidate.messageCount !== input.messages.length) failure = 'messages_appended';
+    }
+    if (!candidate || failure) {
+      demand('failed', failure);
       recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
       input.sendSSE('tool_result', {
         action: CONTEXT_COMPACTION_TOOL_NAME,
@@ -584,11 +714,14 @@ export async function maybeRunMidWorkflowCompaction(input: {
       });
       return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
     }
-    installCompactionCandidate(candidate, tail);
+    const staged = stage(candidate.summaryText, tail);
+    candidate.recordMeta.compaction_path = hit ? (ready ? 'ready' : 'joined') : 'foreground';
+    candidate.recordMeta.replayed_messages = tail.length;
+    installCompactionCandidate(candidate, recovery);
     input.messages.splice(0, input.messages.length, ...staged);
     const boundedSummary = candidate.summaryText;
     if (hit) background?.settle(true, 'hit');
-    input.timing?.(hit ? 'hit' : 'miss', Date.now() - started);
+    demand(hit ? 'hit' : 'miss', hit ? (ready ? 'ready' : 'joined') : miss, tail.length);
     recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, true);
 
     const newProjectedBreakdown = estimateMessageTokenBreakdownForModel(input.messages, profile);
@@ -619,12 +752,14 @@ export async function maybeRunMidWorkflowCompaction(input: {
     });
     return { compacted: true, summaryText: boundedSummary, coveredToolResultCount: candidate.recordMeta.tool_result_count, projectedTokens, triggerTokens };
   } catch (err: any) {
-    console.warn('[v2] Mid-workflow compaction failed:', err?.message || err);
+    console.warn('[v2] Mid-workflow compaction failed; original transcript retained.');
     if (!shouldCompact) return { compacted: false, projectedTokens, triggerTokens };
+    background?.settle(false, 'exception');
+    demand('failed', 'exception');
     if (!input.abortSignal?.aborted) recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
     input.sendSSE('tool_result', {
       action: CONTEXT_COMPACTION_TOOL_NAME,
-      result: `Thread compaction failed; the active transcript remains available. ${String(err?.message || err || '').slice(0, 300)}`,
+      result: 'Thread compaction failed; the active transcript remains available.',
       error: false,
       synthetic: true,
       actor: 'system',
