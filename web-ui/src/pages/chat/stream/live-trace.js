@@ -284,16 +284,19 @@ export function appendDesktopDurableThought(streamState, text, appendTrace, even
   return true;
 }
 
-function liveTraceTextLooksLikeFinalAnswer(text, finalText) {
-  const trace = String(text || '').replace(/\s+/g, ' ').trim();
+// One matcher per message: a turn checks hundreds of trace rows against the same
+// answer, so the answer is normalized once instead of once per row.
+function finalAnswerMatcher(finalText) {
   const final = String(finalText || '').replace(/\s+/g, ' ').trim();
-  if (!trace || !final) return false;
-  if (trace === final) return true;
-  const traceLower = trace.toLowerCase();
   const finalLower = final.toLowerCase();
-  if (trace.length >= 32 && finalLower.startsWith(traceLower)) return true;
-  if (final.length >= 32 && traceLower.startsWith(finalLower)) return true;
-  return false;
+  return (text) => {
+    const trace = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!trace || !final) return false;
+    if (trace === final) return true;
+    const traceLower = trace.toLowerCase();
+    if (trace.length >= 32 && finalLower.startsWith(traceLower)) return true;
+    return final.length >= 32 && traceLower.startsWith(finalLower);
+  };
 }
 
 function visibleLiveTraceEntries(entries) {
@@ -472,8 +475,8 @@ function liveTraceGroups(entries) {
   return groups.map((group, index) => ({ ...group, id: liveTraceGroupStableKey(group, index) }));
 }
 
-export function liveTraceHasToolGroup(entries) {
-  return liveTraceGroups(entries).some((group) =>
+function liveTraceHasToolGroup(groups) {
+  return groups.some((group) =>
     (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0
   );
 }
@@ -712,11 +715,11 @@ function desktopTraceProgressSummary(entries) {
   return formatDesktopTraceProgressSummary(entries, dedupeDesktopTraceProseText);
 }
 
-export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false } = {}) {
+export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false, allGroups = null } = {}) {
   const kindFilter = Array.isArray(visibleKinds) || visibleKinds instanceof Set
     ? new Set(Array.from(visibleKinds).map((kind) => String(kind || '').toLowerCase()))
     : null;
-  let groups = liveTraceGroups(entries).filter((group) => !kindFilter || kindFilter.has(String(group.kind || '').toLowerCase()));
+  let groups = (allGroups || liveTraceGroups(entries)).filter((group) => !kindFilter || kindFilter.has(String(group.kind || '').toLowerCase()));
   if (!kindFilter) groups = foldMobileReasoningSummaryGroups(groups, { streaming });
   if (!groups.length) return '';
   if (!streaming
@@ -875,7 +878,7 @@ export function desktopWorkflowTraceEntriesForMessage(message) {
       || entry?.toolCallId
       || '',
   ).trim()).filter(Boolean));
-  const finalText = String(message?.content || message?.body?.text || '').replace(/\s+/g, ' ').trim();
+  const looksLikeFinalAnswer = finalAnswerMatcher(message?.content || message?.body?.text);
   const add = (entry, fallbackType = 'info', fromProcess = false) => {
     if (!entry || typeof entry !== 'object') return;
     const normalizedEntry = normalizeProcessEntryForRender(entry);
@@ -923,7 +926,7 @@ export function desktopWorkflowTraceEntriesForMessage(message) {
     const normalizedText = text.replace(/\s+/g, ' ').trim();
     if (isVisionInjectionStatusText(normalizedText)) return;
     if (isBareThinkingLiveTraceText(normalizedText) && !previewData) return;
-    if (liveTraceTextLooksLikeFinalAnswer(normalizedText, finalText) && !previewData) return;
+    if (!previewData && looksLikeFinalAnswer(normalizedText)) return;
     if (type === 'process' || type === 'info') {
       if (!previewData) return;
     }
@@ -987,14 +990,21 @@ export const manualTraceClosures = new Set();
 export function completedTraceOpen(id) {
   return ensureOpenProcessPanelSet().has(id) || (document.documentElement.dataset.chatActivity === 'expanded' && !manualTraceClosures.has(id));
 }
-export function renderCompletedAssistantTraceDrawer(msg) {
+// Everything a finished row derives from its stored trace. The drawer and the
+// "Worked for" header both need it; a row builds it once and shares it.
+export function completedAssistantTrace(msg) {
   const entries = desktopWorkflowTraceEntriesForMessage(msg);
+  const groups = liveTraceGroups(entries);
+  return { entries, groups, hasTools: liveTraceHasToolGroup(groups) };
+}
+export function renderCompletedAssistantTraceDrawer(msg, trace = () => completedAssistantTrace(msg)) {
+  const { entries, groups, hasTools } = trace();
   // Reasoning-only traces (no tool calls) must survive, matching main chat.
-  if (!liveTraceHasToolGroup(entries) && !liveTraceHasReasoning(entries)) return '';
+  if (!hasTools && !liveTraceHasReasoning(entries)) return '';
   const id = traceDrawerIdForMessage(msg);
   const open = completedTraceOpen(id);
   return `<div id="${escHtml(id)}" class="assistant-trace-drawer${open ? ' open' : ''}">
-    ${renderLiveTurnTrace(entries, { streaming: false })}
+    ${renderLiveTurnTrace(entries, { streaming: false, allGroups: groups })}
   </div>`;
 }
 

@@ -9,6 +9,7 @@ import { desktopManualCompact, desktopTimelineEntries, desktopTimelineRowSignatu
 import { findPendingPrometheusQuestionForSession, renderInlinePrometheusQuestion } from '../approvals/questions.js';
 import { getChatSessionById, isInternalChatMessage } from '../session/session-store.js';
 import { getSessionStreamState, isSessionThinking } from '../stream/stream-state.js';
+import { MOUNTED_ROW_ATTR } from '../../../features/chat/timeline/keyed-dom.js';
 import { renderAssistantWorkTimer } from './work-timer.js';
 import { isVoiceAgentWorkerHandoffMessage, renderMessageActions, renderUserEditComposer } from './message-actions.js';
 import { renderAssistantContent, renderReactSteps, renderUserMessageContent } from './message-content.js';
@@ -21,7 +22,7 @@ import {
 } from './rich-artifacts.js';
 import { renderFileChanges } from './file-changes.js';
 import {
-  desktopWorkflowTraceEntriesForMessage, mergeLiveTraceProcessEntries, renderCapturedChatSteerTrace,
+  completedAssistantTrace, desktopWorkflowTraceEntriesForMessage, mergeLiveTraceProcessEntries, renderCapturedChatSteerTrace,
   renderCompletedAssistantTraceDrawer, renderLiveTurnTrace,
 } from '../stream/live-trace.js';
 import { collapseDuplicateAssistantMessageEntries } from '../session/history-merge.js';
@@ -98,6 +99,21 @@ function desktopRestartNotice(msg) {
   return '';
 }
 
+// Only these can give an answer an inline visual, which changes its row class.
+const MAY_HOLD_VISUAL_RE = /```(?:chart|svg|html|mermaid)|\{\{card:|visual-block/;
+
+// options.mountedRows (from mountedTimelineRows) lets a row that is already on
+// screen, unchanged, answer with an empty shell. The reconcile keeps a mounted
+// row whose signature matches whatever markup it is given, so building that
+// markup for every settled turn on every render was thrown away.
+function mountedRowShell(msg, { mounted, rowKey, signature, index, rowClass }) {
+  if (!mounted || mounted.tagName !== 'DIV' || mounted.signature !== signature || mounted.index !== String(index)) return '';
+  // Approvals fade with time, steered turns keep a running clock.
+  if (msg.approvalRequest || msg.questionRequest || msg._backgroundAgentLive || msg._steerTimerAnchor) return '';
+  if (mounted.className !== rowClass || MAY_HOLD_VISUAL_RE.test(String(msg.content || ''))) return '';
+  return `<div class="${escHtml(rowClass)}" data-chat-message-index="${index}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(signature)}" ${MOUNTED_ROW_ATTR}></div>`;
+}
+
 export function renderVisibleChatHistoryHtml(history = [], options = {}) {
   const sourceEntries = Array.isArray(options.entries)
     ? options.entries
@@ -105,6 +121,9 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
   const visibleHistory = collapseDuplicateAssistantMessageEntries(sourceEntries.map((entry) => ({ ...entry })))
     .filter((entry) => !isInternalChatMessage(entry.msg))
     .filter((entry) => !(options.hideSideChatBoundary !== false && entry.msg?.sideChatBoundary === true));
+
+  const keyCounts = new Map();
+  if (options.mountedRows) for (const { key } of visibleHistory) keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
 
   return visibleHistory.map(({ msg, originalIndex, key, signature }) => {
     // The status row is not an answer: only the existing compaction break.
@@ -124,6 +143,15 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const isWorkerHandoff = isUser && isVoiceAgentWorkerHandoffMessage(msg);
     const workflowLabel = workflowTransitionLabel(msg);
     const isEditingThisUserMessage = !options.readonly && isUser && window.editingUserMessageIndex === originalIndex;
+    const rowKey = String(key || `message:${originalIndex}`);
+    const rowSignature = `${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`;
+    const rowClass = (visual) => `msg-shell ${displayRole}${visual ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${String(msg.workflowPart)}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}`;
+    const shell = options.mountedRows && keyCounts.get(key) === 1 && mountedRowShell(msg, {
+      mounted: options.mountedRows.get(rowKey), rowKey, signature: rowSignature, index: originalIndex, rowClass: rowClass(false),
+    });
+    if (shell) return shell;
+    let traceOnce = null;
+    const trace = () => (traceOnce ||= completedAssistantTrace(msg));
     const restartNotice = desktopRestartNotice(msg);
     const userContentHtml = !isUser ? '' : isEditingThisUserMessage
       ? renderUserEditComposer(msg, originalIndex)
@@ -159,7 +187,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const assistantContentHtml = isUser ? userContentHtml : `${assistantApprovalHtml}${assistantQuestionHtml}${assistantBody}`;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })
-      : (!isUser ? (renderCapturedChatSteerTrace(msg) || renderCompletedAssistantTraceDrawer(msg)) : '');
+      : (!isUser ? (renderCapturedChatSteerTrace(msg) || renderCompletedAssistantTraceDrawer(msg, trace)) : '');
     const liveProgressHtml = !isUser && options.live === true && !liveTraceHtml && !String(msg?.content || '').trim()
       && Array.isArray(msg?.liveProgressLines) && msg.liveProgressLines.length
       ? `<div class="unified-live-progress">${msg.liveProgressLines.map((line) => `<div>• ${escHtml(line)}</div>`).join('')}</div>`
@@ -170,7 +198,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const assistantWorkTimerHtml = !isUser
       ? (options.live === true
         ? renderAssistantWorkTimer(null, { active: true, startedAt: Number(msg?.workStartedAt || msg?.timestamp || Date.now()) })
-        : renderAssistantWorkTimer(msg, { active: msg?._steerTimerAnchor === true }))
+        : renderAssistantWorkTimer(msg, { active: msg?._steerTimerAnchor === true, trace }))
       : '';
     const assistantStatusDividerHtml = assistantWorkTimerHtml
       ? '<div class="assistant-status-divider" aria-hidden="true"></div>'
@@ -183,7 +211,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
     const actionsHtml = restartNotice || options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
-    <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
+    <div class="${escHtml(rowClass(hasVisualContent))}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(rowSignature)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
         <div class="msg-bubble-stack">
           ${renderWorkflowTransitionLabelHtml(msg, workflowLabel)}
