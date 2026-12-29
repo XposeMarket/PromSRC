@@ -38,6 +38,7 @@ import {
   resolveAgentWorkspace,
 } from '../config/config';
 import { getVault } from '../security/vault';
+import { vaultWarmupWorkers } from './vault-warmup';
 import { getOllamaClient } from '../agents/ollama-client';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getWorkspace, setWorkspace, clearHistory, flushAllSessions, flushPendingSessionWrites, flushPendingChatAuditWrites, getChatAuditPersistenceStatus, getSessionPersistenceStatus, getSessionCacheStatus } from './session';
 import { stopAutoSettleScheduler } from './auto-settle';
@@ -196,7 +197,7 @@ import { router as onboardingRouter } from './routes/onboarding.router';
 import { router as migrationRouter } from './routes/migration.router';
 import { router as importsRouter } from './routes/imports.router';
 import { router as externalAgentsRouter } from './routes/external-agents.router';
-import { shutdownExternalAgents } from './external-agents/registry';
+import { releaseExternalAgentsForHandoff, shutdownExternalAgents } from './external-agents/registry';
 import { router as processesRouter } from './routes/processes.router';
 import { router as processHygieneRouter } from './routes/process-hygiene.router';
 import { router as codingRouter } from './routes/coding.router';
@@ -1307,6 +1308,7 @@ setShutdownHooks({
     try { brainRunner.suspendScheduling(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
+    try { releaseExternalAgentsForHandoff(); } catch {}
     // Awaited: the replacement reads the same records when it starts.
     return handOverComputers();
   },
@@ -1551,7 +1553,8 @@ async function startGatewayListeners(): Promise<void> {
     startHeapPressureSampler();
     // recoverSkillsIfEmpty() reads the catalog, so it must only run once the catalog
     // is loaded: after the sliced warm, or right away if a request already scanned it.
-    // The late fallback covers a warm that was cut short; by then a scan is harmless.
+    // The late fallback covers a warm that was cut short. It joins or restarts the sliced
+    // warm: on a busy startup a synchronous scan here froze the gateway for 40 s.
     const recoverSkillsAfterWarm = () => { try { recoverSkillsIfEmpty(); } catch {} };
     // The sliced warm still costs ~1.4s of event-loop time; start it once the
     // UI's first request burst has been served (a request that needs skills
@@ -1563,7 +1566,7 @@ async function startGatewayListeners(): Promise<void> {
       });
       if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     });
-    setTimeout(recoverSkillsAfterWarm, 30_000).unref?.();
+    setTimeout(() => { void skillsManager.ensureCatalogReady().then(recoverSkillsAfterWarm, () => {}); }, 30_000).unref?.();
     // The mobile model picker's first open after a restart used to pay a
     // ~1.5s cold build of the provider catalog. Build it once off the
     // critical path so the first picker open is served warm. The build is
@@ -1695,21 +1698,13 @@ async function startGatewayListeners(): Promise<void> {
     const persistedAccountRefresh = refreshPersistedSession();
     startupMark('persisted account refresh scheduled');
     persistedAccountRefresh.catch(() => {});
-    // Vault key derivation is valuable for later connector reads but is not a
-    // readiness dependency. PBKDF2 still consumes a full CPU core for roughly
-    // 20–30s on this workspace and can delay unrelated timers even though it is
-    // dispatched asynchronously. Keep it outside the first restart/health
-    // window; a hot replacement gets a longer idle grace period because another
-    // restart is most likely while the previous build/apply is still settling.
+    // Warm after readiness. Hot restarts get a head start on the composer;
+    // ordinary boots retain their idle delay and single background worker.
     const vaultWarmupDelayMs = isHotRestartBoot
-      // Hot restarts resume a turn within ~1.5 s, and every cold vault read on
-      // that turn is a ~150 ms synchronous PBKDF2 on the event loop. Warming on
-      // the libuv pool right away (concurrency 1, ~22 entries) keeps those
-      // reads off the resumed turn's critical path.
       ? Math.max(0, Number(process.env.PROMETHEUS_HOT_VAULT_WARMUP_DELAY_MS || 250))
       : Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS || 15_000));
     const vaultWarmupTimer = setTimeout(() => {
-      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync().then((vaultWarmup) => {
+      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync(isHotRestartBoot ? vaultWarmupWorkers() : 1).then((vaultWarmup) => {
         console.log(`[Vault] Prewarmed ${vaultWarmup.warmed}/${vaultWarmup.entries} derived key(s) asynchronously after readiness.`);
       }).catch((err: any) => {
         console.warn('[Vault] Async derived-key warmup failed:', err?.message || err);

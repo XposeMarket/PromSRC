@@ -1971,20 +1971,26 @@ export async function handleCreativeTool(ctx: ExecutorHandlerContext): Promise<a
       case 'creative_list_library_packs': {
         const storage = buildCreativeStorageForTool(workspacePath, sessionId);
         const payload = buildCreativeLibraryPayload(storage);
-        const includeElements = args?.includeElements === true;
-        const libraries = includeElements
-          ? payload.libraries
-          : payload.libraries.map(({ elements, animationPresets, ...library }) => ({
-              ...library,
-              elementCount: Object.values(elements || {}).reduce((total, entries) => total + (Array.isArray(entries) ? entries.length : 0), 0),
-              animationPresetCount: Array.isArray(animationPresets) ? animationPresets.length : 0,
-            }));
+        const total = payload.libraries.length;
+        const offset = Math.max(0, Math.min(total, Math.floor(Number(args.offset) || 0)));
+        const includeElements = args.includeElements === true;
+        const limit = Math.max(1, Math.min(includeElements ? 5 : 50, Math.floor(Number(args.limit) || 10)));
+        const page = payload.libraries.slice(offset, offset + limit);
+        const libraries = includeElements ? page : page.map(({ elements, animationPresets, ...library }) => ({
+          ...library,
+          elementCount: Object.values(elements || {}).reduce((total, entries) => total + (Array.isArray(entries) ? entries.length : 0), 0),
+          animationPresetCount: Array.isArray(animationPresets) ? animationPresets.length : 0,
+        }));
+        // Page before serialization: cutting a JSON string mid-record made even
+        // the built-in catalog impossible to parse, and data duplicated the full registry.
+        const data = {
+          total, offset, nextOffset: offset + page.length < total ? offset + page.length : null,
+          libraries, enabledLibraryIds: page.filter(pack => pack.enabled).map(pack => pack.id),
+          enabledTotal: payload.enabledLibraryIds.length,
+        };
         return {
-          name,
-          args,
-          result: `${name}: ${libraries.length} creative library packs available (${payload.enabledLibraryIds.length} enabled).\n${JSON.stringify({ libraries, enabledLibraryIds: payload.enabledLibraryIds }).slice(0, 5000)}`,
-          error: false,
-          data: { ...payload, libraries },
+          name, args, data, error: false,
+          result: `${name}: ${libraries.length} of ${total} creative library packs (${data.enabledTotal} enabled).\n${JSON.stringify(data)}`,
         };
       }
 

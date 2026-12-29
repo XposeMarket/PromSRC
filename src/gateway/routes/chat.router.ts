@@ -243,7 +243,7 @@ import {
   browserPreviewScreenshot,
   browserGetFocusedItem,
   browserGetPageText,
-  getLastBrowserScreenshot,
+  type BrowserVisionScreenshotCacheEntry,
   getBrowserToolDefinitions,
   getBrowserSessionInfo,
   getBrowserAdvisorPacket,
@@ -345,6 +345,7 @@ export const clampPreemptConfig: any = (x: any) => x;
 export function buildCapturedScreenshotPreviewPayload(
   sessionId: string,
   source: 'desktop' | 'browser',
+  screenshot?: BrowserVisionScreenshotCacheEntry,
 ): Record<string, any> | undefined {
   if (source === 'desktop') {
     const packet = getDesktopAdvisorPacket(sessionId);
@@ -365,7 +366,6 @@ export function buildCapturedScreenshotPreviewPayload(
     };
   }
 
-  const screenshot = getLastBrowserScreenshot(sessionId);
   const base64 = String(screenshot?.base64 || '').trim();
   if (!base64) return undefined;
   const mimeType = String(screenshot?.mimeType || 'image/png').trim() || 'image/png';

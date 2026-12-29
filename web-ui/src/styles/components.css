@@ -4019,14 +4019,15 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
-  transform: translateY(0);
-  filter: blur(0);
+  /* Completed labels can remain in the timeline for hours. Let Chromium
+     release the layer when the short text swap finishes. */
+  transform: none;
+  filter: none;
   opacity: 1;
   transition:
     transform 150ms ease-in-out,
     filter 150ms ease-in-out,
     opacity 150ms ease-in-out;
-  will-change: transform, filter, opacity;
 }
 .live-turn-tool-group[data-live-trace-current="1"] .t-think-text::before {
   content: attr(data-text);

@@ -25,6 +25,7 @@ export function classifyCommandTermination(input: CommandTerminationInput, comma
     return { ok: false, reason, label: reason === 'no_output_timeout' ? 'NO OUTPUT TIMEOUT' : 'TIMED OUT' };
   }
   if (rawReason === 'spawn_error') return { ok: false, reason: 'spawn_error', label: 'SPAWN ERROR' };
+  if (rawReason === 'gateway_exit') return { ok: false, reason: 'gateway_exit', label: 'INTERRUPTED: Prometheus restarted, final result unknown' };
   if (rawReason === 'manual_cancel') return { ok: false, reason: 'manual_cancel', label: 'CANCELLED' };
   if (rawReason === 'signal' || signal !== null) {
     return { ok: false, reason: 'signal', label: `SIGNAL ${signal || 'unknown'}` };

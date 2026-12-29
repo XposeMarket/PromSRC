@@ -981,6 +981,7 @@ export function getAgentTeamScheduleTools(): any[] {
             kind: { type: 'string', enum: ['agent', 'script'], description: 'Job payload kind. Defaults to agent. Script jobs require command and cannot use team_id, subagent_id, systemEvent, or preview_only.' },
             instruction_prompt: { type: 'string', description: 'Required for agent create. Self-contained instructions the future run receives; include steps, constraints, and success criteria.' },
             command: { type: 'string', description: 'Required nonempty command for script create/update when kind is script.' },
+            project_id: { type: 'string', description: 'Group a script schedule under an existing project ID. Empty string clears. Does not change execution directory or permissions.' },
             precheck: schedulePrecheckSchema,
             misfire_policy: { type: 'string', enum: ['skip', 'run_once', 'run_all'], description: 'How to handle missed invocations. Defaults to run_once.' },
             timeout_ms: { type: 'number', minimum: 1, maximum: 3600000, description: 'Optional script command timeout in milliseconds; positive integer no greater than 3600000.' },
@@ -1177,6 +1178,7 @@ export function getAgentTeamScheduleTools(): any[] {
             action: { type: 'string', description: 'preview or apply. Default preview.' },
             job_id: { type: 'string', description: 'Scheduled job id or exact job name.' },
             name: { type: 'string', description: 'New job name.' },
+            project_id: { type: 'string', description: 'Script schedules only: existing project ID to set or move, empty string to detach. No chat or execution changes.' },
             instruction_prompt: { type: 'string', description: 'Full replacement job prompt/instructions.' },
             schedule: {
               type: 'object',
@@ -1518,14 +1520,14 @@ export function getAgentTeamScheduleTools(): any[] {
           type: 'object',
           required: [],
           properties: {
-            limit: { type: 'number', description: 'Max jobs/tasks/managed threads/watches/events per section. Default 25.' },
+            limit: { type: 'number', description: 'Max rows per section, including agents and teams. Default 25. Agent/team counts include all matches.' },
             include_done: { type: 'boolean', description: 'Include completed/cancelled internal watches, not just active watches.' },
             depth: { type: 'string', enum: ['summary', 'full'], description: 'summary (default) caps produced output/results for a compact snapshot; full returns untruncated output for reading actual work product.' },
             agent_id: { type: 'string', description: 'Optional: focus the snapshot on a single agent (its jobs, tasks, recent runs, last output). Omits the teams section.' },
             include: {
               type: 'array',
               items: { type: 'string', enum: ['agents', 'teams', 'outputs'] },
-              description: 'Optional: narrow which extra sections to compute. Default is all. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
+              description: 'Optional: request extra sections. Default is none. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
             },
           },
         },

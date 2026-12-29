@@ -66,6 +66,7 @@ const OpenAIProviderSchema = z.object({
 });
 
 const OpenAICodexProviderSchema = z.object({
+  astra_low_verbosity: z.boolean().optional(),
   model: z.string(),
   reasoning_effort: ReasoningEffortSchema,
   speed: z.enum(['standard', 'fast']).optional(),

@@ -1,4 +1,6 @@
 // Background agents get their own timeline row, with an honest state.
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { agentDurationLabel, agentSpawnFromEntry, agentSpawnState } from '../web-ui/src/features/chat/core/background-agent-spawn.js';
 
@@ -40,4 +42,29 @@ assert.equal(state({ lane }).label, 'Done');
 assert.equal(agentDurationLabel(state({ lane }).ms), '1m 0s');
 assert.equal(state({ lane }, { ...followUp, startedAt: 0 }).key, 'running');
 assert.equal(agentDurationLabel(0), '');
+// Two panes can assign the same group ID to different agents. Tick and click both.
+const code = readFileSync(new URL('../web-ui/src/pages/chat/background-agents/agent-rows.js', import.meta.url), 'utf8');
+const opened = [], rows = [];
+const context = {
+  window: {}, document: { addEventListener() {}, querySelectorAll: () => rows,
+    createElement: () => ({ content: {} }) },
+  agentSpawnFromEntry, agentDurationLabel, agentSpawnState, setTimeout() {},
+  escHtml: value => String(value).replaceAll('"', '&quot;'),
+  agentModelLabel: () => '', renderProviderLogo: () => '', resolveBackgroundAgentIdentity: () => ({ name: 'Agent' }),
+  sourceRunSnapshot: { records: [] }, ensureBackgroundSpawnDockMap: () => new Map(),
+  findBackgroundAgentWork: id => ({ id, status: 'completed' }),
+  openBackgroundAgentDetail: id => opened.push(id), loadSourceRuns() {},
+};
+runInNewContext(code.replace(/^import .*$/gm, '').replaceAll('export function', 'function'), context);
+const ticks = [];
+context.patchAgentRow = row => ticks.push(context.rowSpawn(row).rootId);
+for (const id of [ID, NEXT]) {
+  const html = context.renderAgentRow({ id: 'same', entries: [entry({ action: 'spawn', prompt: id }, JSON.stringify({ id }))] });
+  const agentSpawn = html.match(/data-agent-spawn="([^"]+)"/)[1].replaceAll('&quot;', '"');
+  rows.push({ dataset: { liveTraceGroup: 'same', agentSpawn } });
+}
+context.syncAgentRows();
+for (const parentElement of rows) context.window.openAgentRow({ parentElement });
+assert.deepEqual(ticks, [ID, NEXT]);
+assert.deepEqual(opened, [ID, NEXT]);
 console.log('agent spawn rows passed');

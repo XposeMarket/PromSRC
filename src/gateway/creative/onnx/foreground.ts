@@ -1,4 +1,4 @@
-import * as ort from 'onnxruntime-node';
+import * as ort from './runtime';
 import Jimp from 'jimp';
 import { isCreativeModelAvailable, requireCreativeModel } from './model-paths';
 import { dilate, loadJimp } from './image-utils';

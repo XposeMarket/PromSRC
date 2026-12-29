@@ -7,8 +7,10 @@ import { loadSourceRuns, sourceRunSnapshot } from '../sources/source-panel.js';
 import { openBackgroundAgentDetail } from './detail.js';
 import { ensureBackgroundSpawnDockMap } from './lanes.js';
 
-const MAX_ROWS = 2000;
-const spawnsByRow = new Map();
+// Trace group IDs repeat across panes. Each mounted row owns its bounded display data.
+function rowSpawn(row) {
+  try { return JSON.parse(row?.dataset.agentSpawn || 'null'); } catch { return null; }
+}
 let syncQueued = false;
 let ticker = null;
 
@@ -34,12 +36,12 @@ function rowHtml(rowId, spawn) {
     : 'Agent';
   const label = state.label || (spawn.streaming && !spawn.executionId ? 'Starting' : '');
   const title = [agentModelLabel({ providerId: provider, model, reasoningEffort: pick('reasoningEffort') || spawn.reasoningEffort }), spawn.prompt.slice(0, 400)];
-  return `<div class="live-turn-tool-group live-turn-agent-group" data-agent-state="${state.key}" data-live-trace-group="${escHtml(rowId)}">
+  return `<div class="live-turn-tool-group live-turn-agent-group" data-agent-spawn="${escHtml(JSON.stringify(spawn))}" data-agent-state="${state.key}" data-live-trace-group="${escHtml(rowId)}">
     <button type="button" class="live-turn-tool-summary live-turn-agent-row" onclick="openAgentRow(this)" title="${escHtml(title.filter(Boolean).join('\n'))}"${lane || work || run || root ? '' : ' disabled'}>
       <span class="live-turn-tool-icon" aria-hidden="true">${renderProviderLogo(provider, model, 'live-turn-agent-logo')}</span>
       <strong>${escHtml(name)}</strong>
       <span class="live-turn-agent-prompt">- ${escHtml(spawn.prompt.slice(0, 220))}</span>
-      <span class="live-turn-tool-chevron" aria-hidden="true">›</span>
+      <span class="live-turn-tool-chevron" aria-hidden="true">â€º</span>
       <em>${escHtml([label, agentDurationLabel(state.ms)].filter(Boolean).join(' '))}</em>
     </button>
   </div>`;
@@ -47,9 +49,7 @@ function rowHtml(rowId, spawn) {
 
 export function renderAgentRow(group, { streaming = false } = {}) {
   const spawn = { ...agentSpawnFromEntry(group.entries[group.entries.length - 1]), streaming };
-  spawnsByRow.delete(group.id);
-  spawnsByRow.set(group.id, spawn);
-  if (spawnsByRow.size > MAX_ROWS) spawnsByRow.delete(spawnsByRow.keys().next().value);
+  spawn.prompt = spawn.prompt.slice(0, 400);
   scheduleAgentRowSync();
   return rowHtml(group.id, spawn);
 }
@@ -77,7 +77,7 @@ export function syncAgentRows() {
   let running = false;
   let ask = false;
   document.querySelectorAll('.live-turn-agent-group:is([data-agent-state="running"], [data-agent-state="unknown"])').forEach((row) => {
-    const spawn = spawnsByRow.get(row.dataset.liveTraceGroup);
+    const spawn = rowSpawn(row);
     if (!spawn) return;
     const template = document.createElement('template');
     template.innerHTML = rowHtml(row.dataset.liveTraceGroup, spawn);
@@ -99,7 +99,7 @@ export function scheduleAgentRowSync() {
 }
 
 window.openAgentRow = (button) => {
-  const spawn = spawnsByRow.get(button.parentElement?.dataset.liveTraceGroup);
+  const spawn = rowSpawn(button.parentElement);
   if (!spawn) return;
   const { lane, work, run, root } = rowRecords(spawn);
   openBackgroundAgentDetail(spawn.rootId, (lane || work || run || root)?.sessionId || window.activeChatSessionId);

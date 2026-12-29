@@ -1,4 +1,4 @@
-import { gitStatusArgs, parseGitStatus } from './git-status';
+import { gitStatusArgs, parseGitStatus, parseTerminalStatus } from './git-status';
 import { batchDiffs, visitHeadBlobs, type DiffInput } from './terminal-git-batch';
 import fs from 'fs';
 import os from 'os';
@@ -65,6 +65,7 @@ interface PendingChange {
 
 interface FileMapCapture {
   files: Map<string, FileFingerprint>;
+  snapshotCandidate?: WorkspaceSnapshotRecord;
   truncated: boolean;
 }
 
@@ -154,7 +155,7 @@ function commandPathHints(command: string | undefined, cwd: string, workspacePat
   return Array.from(candidates);
 }
 
-function runGit(root: string, args: string[], options: { maxBuffer?: number; encoding?: BufferEncoding | 'buffer' } = {}): string | Buffer {
+function runGit(root: string, args: string[], options: { maxBuffer?: number; encoding?: BufferEncoding | 'buffer'; completeOnly?: boolean } = {}): string | Buffer {
   const invocation = lockFreeGitReadOptions(args);
   try {
     return execFileSync('git', invocation.args, {
@@ -167,6 +168,7 @@ function runGit(root: string, args: string[], options: { maxBuffer?: number; enc
       timeout: 15_000,
     }) as string | Buffer;
   } catch (error: any) {
+    if (options.completeOnly) return '';
     // Git uses exit code 1 for diffs. Callers that need diff output can still
     // use stdout from the failed invocation.
     if (options.encoding === 'buffer' && Buffer.isBuffer(error?.stdout)) return error.stdout;
@@ -324,9 +326,16 @@ export function resolveTerminalTrackingScope(workspacePath: string, cwd?: string
   return cwdRepo;
 }
 
-function gitStatusPaths(gitRoot: string): Set<string> {
-  const raw = runGit(gitRoot, gitStatusArgs, { maxBuffer: 8 * 1024 * 1024 });
-  return new Set(parseGitStatus(String(raw || '')).rows.map(row => row.path));
+// Porcelain v2 includes the commit ID in the same status read. Keep the
+// previous two-command path for older Git or an incomplete status response.
+function gitWorkspaceState(root: string): { head: string; paths: Set<string> } {
+  const maxBuffer = 8 * 1024 * 1024;
+  const raw = String(runGit(root, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'], { maxBuffer, completeOnly: true }));
+  const parsed = parseTerminalStatus(raw);
+  if (parsed) return parsed;
+  const head = String(runGit(root, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim();
+  const status = String(runGit(root, gitStatusArgs, { maxBuffer }));
+  return { head, paths: new Set(parseGitStatus(status).rows.map(row => row.path)) };
 }
 
 /**
@@ -357,6 +366,25 @@ function isUnderRoots(relativePath: string, roots: string[]): boolean {
 
 /** The whole-workspace baseline snapshot a watcher-verified unchanged capture already points at, if it still exists. */
 function reusableRootSnapshot(capture: FileMapCapture, workspacePath: string): WorkspaceSnapshotRecord | null {
+  // A burst of history writes can overflow the Windows watcher. The resulting
+  // full rescan has fresh fingerprints but no snapshot references. Validate
+  // the saved bytes only if a later begin actually reuses this generation.
+  const candidate = capture.snapshotCandidate;
+  if (candidate && !candidate.capped && !capture.truncated && candidate.fileCount === capture.files.size &&
+      candidate.kind === 'directory' && compareKey(candidate.targetPath) === compareKey(workspacePath) &&
+      candidate.manifestPath && fs.existsSync(candidate.manifestPath)) {
+    if (!candidate.contentPath) return null;
+    // Use the same bounded walk on the payload. Reject missing, extra,
+    // renamed or unreadable files and never rely on a partial/stat hash.
+    const saved = captureDirectoryFiles(candidate.contentPath);
+    if (saved.truncated || saved.files.size !== capture.files.size) return null;
+    for (const file of capture.files.values()) {
+      const copy = saved.files.get(compareKey(path.join(candidate.contentPath, file.relativePath)));
+      if (!file.fingerprint.startsWith('full:') || copy?.relativePath !== file.relativePath ||
+          copy.fingerprint !== file.fingerprint) return null;
+    }
+    return candidate;
+  }
   let shared: WorkspaceSnapshotRecord | null = null;
   for (const file of capture.files.values()) {
     const snapshot = file.baselineSnapshot;
@@ -368,6 +396,24 @@ function reusableRootSnapshot(capture: FileMapCapture, workspacePath: string): W
   if (!shared || compareKey(shared.targetPath) !== compareKey(workspacePath)) return null;
   if (!shared.manifestPath || !fs.existsSync(shared.manifestPath)) return null;
   return shared;
+}
+
+// A transient write can invalidate the watcher between two read-only commands.
+// Never trust that generation. Walk the workspace first, reject changed paths
+// cheaply, then verify the saved payload against the fresh capture.
+function recheckPreviousSnapshot(
+  previous: FileMapCapture, current: FileMapCapture, root: string, managedRoots: string[],
+): WorkspaceSnapshotRecord | null {
+  if (previous.truncated || current.truncated || previous.files.size !== current.files.size) return null;
+  const candidate = previous.snapshotCandidate ?? previous.files.values().next().value?.baselineSnapshot;
+  if (!candidate || candidate.kind !== 'directory' || candidate.capped ||
+      (candidate.excludedRoots ?? []).join('/') !== managedRoots.join('/')) return null;
+  for (const [key, file] of current.files) {
+    const before = previous.files.get(key);
+    if (before?.relativePath !== file.relativePath || before.fingerprint !== file.fingerprint ||
+        !file.fingerprint.startsWith('full:') || isUnderRoots(file.relativePath, managedRoots)) return null;
+  }
+  return reusableRootSnapshot({ ...current, snapshotCandidate: candidate }, root);
 }
 
 function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: string[] = [], excludeRootDirs: string[] = []): FileMapCapture {
@@ -582,6 +628,8 @@ export interface TerminalTrackerFastPath {
   gitRoot?: string | null;
   /** Watcher-verified unchanged physical capture to reuse for a non-Git baseline. */
   baseline?: FileMapCapture;
+  /** Invalidated capture. Only a hint for verifying a saved directory, never a baseline. */
+  previous?: FileMapCapture;
 }
 
 export type TerminalFileMapCapture = FileMapCapture;
@@ -669,10 +717,9 @@ export class TerminalWorkspaceTracker {
     this.command = input.command;
     this.commandPathHints = commandPathHints(this.command, this.cwd, this.workspacePath);
     this.gitRoot = fast.gitRoot !== undefined ? fast.gitRoot : findGitRoot(this.workspacePath);
-    this.baselineHead = this.gitRoot
-      ? String(runGit(this.gitRoot, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim()
-      : '';
-    const baselineStatus = this.gitRoot ? gitStatusPaths(this.gitRoot) : new Set<string>();
+    const state = this.gitRoot ? gitWorkspaceState(this.gitRoot) : null;
+    this.baselineHead = state?.head ?? '';
+    const baselineStatus = state?.paths ?? new Set<string>();
     this.baselineStatus = baselineStatus;
     if (this.gitRoot) {
       ensurePrometheusHistoryExcluded(this.gitRoot);
@@ -689,7 +736,10 @@ export class TerminalWorkspaceTracker {
       const priorRoot = reusable && fast.baseline ? reusableRootSnapshot(fast.baseline, this.workspacePath) : null;
       const capture = reusable || captureDirectoryFiles(this.workspacePath, '', this.commandPathHints, managedRoots);
       const capturedBytes = Array.from(capture.files.values()).reduce((sum, file) => sum + file.size, 0);
-      const rootSnapshot = priorRoot || (!capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
+      const verified = !reusable && fast.previous
+        ? recheckPreviousSnapshot(fast.previous, capture, this.workspacePath, managedRoots)
+        : null;
+      const rootSnapshot = priorRoot || verified || (!capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
         ? createWorkspaceSnapshot({
             workspacePath: this.workspacePath,
             targetPath: this.workspacePath,
@@ -850,8 +900,7 @@ export class TerminalWorkspaceTracker {
     if (options.unchanged) {
       after = this.baseline;
     } else if (this.gitRoot) {
-      const afterStatus = gitStatusPaths(this.gitRoot);
-      const headNow = String(runGit(this.gitRoot, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim();
+      const { paths: afterStatus, head: headNow } = gitWorkspaceState(this.gitRoot);
       const candidates = new Set<string>([
         ...this.baselineStatus,
         ...afterStatus,
@@ -942,6 +991,15 @@ export class TerminalWorkspaceTracker {
     for (const [key, file] of removed.entries()) {
       if (pairedRemoved.has(key)) continue;
       add(file, undefined, 'deleted');
+    }
+
+    // Never skip the after-walk. Keep only a candidate for a complete,
+    // unchanged directory without separately snapshotted managed files.
+    if (!options.unchanged && this.baselineSnapshot && !changes.size && !this.baseline.truncated &&
+        !after.truncated && this.baseline.files.size === after.files.size &&
+        Array.from(this.baseline.files.values()).every(file => file.baselineSnapshot === this.baselineSnapshot &&
+          after.files.get(compareKey(file.absolutePath))?.relativePath === file.relativePath)) {
+      after.snapshotCandidate = this.baselineSnapshot;
     }
 
     const snapshots = [

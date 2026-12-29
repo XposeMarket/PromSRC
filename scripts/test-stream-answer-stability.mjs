@@ -91,7 +91,7 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
       // Scrolling up, even a little, releases the page until the reader returns.
       list.dispatchEvent(new Event('wheel'));
       list.scrollTop -= 20;
-      paint(); // Lands before the browser reports the scroll.
+      out.followsBeforeEvent = paint(); // Lands before the browser reports the scroll.
       await wait(260);
       const top = list.scrollTop;
       out.followsAfterUp = paint();
@@ -105,7 +105,7 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
       out.followsAfterExpand = reader.follows();
       return out;
     });
-    assert.deepEqual(scroll, { follows: 0, heldStill: true, resumes: 0, followsAfterUp: false, stays: true, followsAtBottom: true, followsAfterExpand: false }, name);
+    assert.deepEqual(scroll, { follows: 0, heldStill: true, resumes: 0, followsBeforeEvent: false, followsAfterUp: false, stays: true, followsAtBottom: true, followsAfterExpand: false }, name);
     assert.deepEqual(errors, []);
     console.log(`PASS ${name}: streaming text stays mounted and never fights the reader's scroll`);
   } finally { await browser.close(); }

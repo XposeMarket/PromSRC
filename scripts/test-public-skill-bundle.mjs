@@ -35,11 +35,17 @@ assert.equal(shipped.length, 186, 'unexpected public skill count');
 const ids = new Set(shipped);
 // Generic skills the old content denylist wrongly dropped must ship.
 for (const id of [
-  'fast-coding-loop', 'git-workflow', 'docx', 'spec-writing', 'receiving-code-review', 'file-surgery',
+  'fast-coding-loop', 'test-first-development', 'git-workflow', 'docx', 'spec-writing', 'receiving-code-review', 'file-surgery',
   'self-repair-protocol', 'chatgpt-desktop-restart', 'prometheus-ash-archive-style', 'webhook-receiver-framework',
   'pptx-writer', 'hyperframes', 'hyperframes-cli', 'media-use', 'website-to-video', 'scheduler-operations-playbook',
   'x-browser-automation-playbook', 'local-lead-hunting', 'exact-logo-brand-kit-workflow',
 ]) assert(ids.has(id), `missing required public skill: ${id}`);
+
+// Both coding workflows must ship the instructions users see in source.
+for (const id of ['fast-coding-loop', 'test-first-development']) {
+  const instructions = (base) => fs.readFileSync(path.join(base, id, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(instructions(root), instructions(sourceDir), 'stale bundled instructions for ' + id);
+}
 
 // Personal / dev / retired skills must never ship.
 for (const id of [
