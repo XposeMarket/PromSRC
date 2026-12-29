@@ -259,6 +259,7 @@ export function buildRuntimePromptManifest(input: RuntimePromptManifestInput): R
       ];
   const tools = Array.isArray(input.tools) ? input.tools : [];
   const serializedMessages = JSON.stringify(messages);
+  const messageHash = sha256(serializedMessages);
   const systemEntries = messages
     .map((message, index) => ({ message, index }))
     .filter(({ message }) => message?.role === 'system')
@@ -321,7 +322,7 @@ export function buildRuntimePromptManifest(input: RuntimePromptManifestInput): R
     surface: context.surface || '',
     promptVariant: context.promptVariant || '',
     capabilities,
-    messageHash: sha256(serializedMessages),
+    messageHash,
     systemHashes: systemEntries.map((entry) => entry.hash),
     systemSegmentIds,
     policyIds,
@@ -371,7 +372,7 @@ export function buildRuntimePromptManifest(input: RuntimePromptManifestInput): R
       toolResultCount: messages.filter((message) => message?.role === 'tool').length,
       serializedChars: serializedMessages.length,
       estimatedTokens: estimateMessagesTokens(messages),
-      hash: sha256(serializedMessages),
+      hash: messageHash,
     },
     toolSurface: {
       count: tools.length,

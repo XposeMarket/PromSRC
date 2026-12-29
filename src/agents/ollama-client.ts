@@ -17,6 +17,8 @@ import {
   resetProvider,
 } from '../providers/factory';
 import { currentTrace } from '../gateway/observability/turn-trace';
+import { trimMessagesForModelWorker } from '../providers/anthropic-tool-continuation';
+import { pruneHistoryImages } from '../providers/history-image-prune';
 import type { LLMProvider } from '../providers/LLMProvider';
 import type { ModelStreamEvent } from '../providers/LLMProvider';
 export type { LLMProvider };
@@ -154,7 +156,7 @@ export class OllamaClient {
       providerId: identity.providerId,
       accountId: identity.accountId,
       model,
-      messages,
+      messages: trimMessagesForModelWorker(messages),
       options: {
         sessionId,
         temperature: options?.temperature,
@@ -289,7 +291,8 @@ export class OllamaClient {
       role,
       sessionId: options?.usageContext?.sessionId,
       agentId: options?.usageContext?.agentId,
-      messages,
+      // What the model receives: every adapter leaves these older screenshots out.
+      messages: pruneHistoryImages(messages).messages,
       tools: options?.tools,
       context: options?.usageContext?.promptManifest,
     });
