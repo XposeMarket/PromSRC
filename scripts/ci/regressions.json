@@ -89,6 +89,7 @@
     { "name": "Verify the gateway side of opening at sign-in: headless, strict boolean, older desktop app, tool capability", "run": "npx tsx src/gateway/desktop-startup.regression.ts", "seconds": 5 },
     { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 1 },
 
+    { "name": "Verify the composer plugin list derives no vault key on the main thread after a restart", "run": "npx tsx src/gateway/chat/plugin-references-cold.regression.ts", "seconds": 4 },
     { "name": "Verify native tool activation and desktop OCR parity", "fixtures": ["web-ui/index.html"], "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 10 },
     {
