@@ -64,6 +64,23 @@ for (const file of ['scripts/test-desktop-sources-dock.mjs', 'scripts/test-deskt
 }
 ok('real markup, gateway polling and changed Sources tests are selected without unrelated fixtures');
 
+// A panel edit must not build the backend merely because a server test
+// imports its own session module. A mixed edit must still run both suites.
+const panelDir = 'web-ui/src/pages/chat/browser/';
+const panelTest = ['scripts/test-browser-panel', 'routing.mjs'].join('-');
+const serverSession = 'src/gateway/' + 'session' + '.ts';
+const serverTests = select(serverSession);
+assert.ok(serverTests.length && !serverTests.includes(panelTest));
+for (const name of ['session', 'control']) {
+  const file = panelDir + name + '.js';
+  const selected = select(file);
+  assert.ok(selected.includes(panelTest));
+  assert.ok(!selected.includes('scripts/test-main-chat-restart-retrigger.mjs'));
+  const mixed = planRelated(manifest, [file, serverSession]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+  assert.ok(mixed.includes(panelTest) && serverTests.every(test => mixed.includes(test)));
+}
+ok('browser panel and server session tests stay independent');
+
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.
 const workflow = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/pr-regression.yml'), 'utf8'));
 const shardJob = workflow.jobs.regressions;
