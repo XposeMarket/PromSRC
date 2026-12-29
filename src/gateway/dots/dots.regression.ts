@@ -18,6 +18,7 @@ const ROOM = '6ac838f1ad10819ba014c9bfa9e2a0d5';
 const DOT_AUTHOR = 'calpico-member-35613763';
 let seq = 0;
 const room: any[] = [];
+const rooms = new Map<string, any[]>([[ROOM, room]]);
 const sends: any[] = [];
 const pendingReplies: Promise<void>[] = [];
 const repliesArrived = () => Promise.all(pendingReplies.splice(0));
@@ -55,18 +56,19 @@ room.push(msg('user-raul', 'thanks'));
     if (directoryResponse) return json(directoryResponse);
     return json({ items: [{ id: 'dot-1', display_name: 'tbo', messaging_room_id: ROOM, is_primary: true, status: 'active' }, { id: 'gone', display_name: 'old', messaging_room_id: 'abcdefgh1234', status: 'deleted' }] });
   }
-  if (u.pathname === `/backend-api/messaging/rooms/${ROOM}/messages` && (init.method || 'GET') === 'GET') {
+  const history = rooms.get(u.pathname.match(/^\/backend-api\/messaging\/rooms\/([^/]+)\/messages$/)?.[1] || '');
+  if (history && (init.method || 'GET') === 'GET') {
     const limit = Number(u.searchParams.get('limit') || 30);
     if (limit > 32) return json({ detail: [{ type: 'less_than_equal', ctx: { le: 32 } }] }, 422);
     if (paging) {
       const cursor = u.searchParams.get('cursor');
       if (cursor) cursorCalls += 1;
       if (cursor && paging === 'fail') return json({}, 429);
-      const end = cursor ? Number(cursor.slice(1)) : room.length;
+      const end = cursor ? Number(cursor.slice(1)) : history.length;
       const start = Math.max(0, end - limit);
-      return json({ items: room.slice(start, end), next_cursor: start ? `p${start}` : null });
+      return json({ items: history.slice(start, end), next_cursor: start ? `p${start}` : null });
     }
-    return json({ items: room.slice(-limit), next_cursor: null });
+    return json({ items: history.slice(-limit), next_cursor: null });
   }
   if (u.pathname === `/backend-api/messaging/rooms/${ROOM}/messages` && init.method === 'POST') {
     if (flags.postStatus) return json({ detail: 'refused' }, flags.postStatus);
@@ -451,6 +453,41 @@ let cursorCalls = 0;
   assert.deepEqual(session.getSession(sid).history.map((m: any) => m.content).filter((t: any) => texts.includes(t)), texts);
   assert.equal((await sync.syncAllDots(true)).added, 0);
   assert.equal(beforeGaps(), gaps);
+
+  // The opening window is bounded by raw rows, not just printable messages.
+  const template = (await api.listDots())[0];
+  for (const deleted of [19, 20]) {
+    const dot = { ...template, roomId: `deleted${deleted}` };
+    const history = Array.from({ length: 60 }, (_, i) => msg(DOT_AUTHOR, `old-${i}`, { deleted_at: i >= 60 - deleted ? 'gone' : null }));
+    rooms.set(dot.roomId, history);
+    assert.equal((await sync.syncDotRoom(dot)).added, 20 - deleted);
+    sync.__simulateDotsProcessDeathForTests();
+    cursorCalls = 0;
+    assert.equal((await sync.syncDotRoom(dot)).added, 0, 'a wider poll must not resurrect the old 40');
+    assert.equal(cursorCalls, 0, 'a deleted anchor still ends pagination');
+    history.push(msg(DOT_AUTHOR, 'after deleted window'));
+    assert.equal((await sync.syncDotRoom(dot)).added, 1);
+  }
+
+  for (const precision of ['micro', 'tied', 'millis']) {
+    const dot = { ...template, roomId: `boundary${precision}` };
+    const stamp = (i: number) => precision === 'millis' ? new Date(T0 + i).toISOString()
+      : new Date(T0).toISOString().replace('Z', `${String(precision === 'tied' ? 100 : 100 + i).padStart(3, '0')}Z`);
+    const history = [msg(DOT_AUTHOR, 'anchor', { created_at: stamp(0) })];
+    rooms.set(dot.roomId, history);
+    const initial = await sync.syncDotRoom(dot);
+    assert.equal(initial.added, 1);
+    sync.__simulateDotsProcessDeathForTests();
+    history.unshift(msg(DOT_AUTHOR, 'before window', { created_at: stamp(-1) }));
+    const arrivals = Array.from({ length: 33 }, (_, i) => `arrival-${i + 1}`);
+    arrivals.forEach((text, i) => history.push(msg(DOT_AUTHOR, text, { created_at: stamp(i + 1) })));
+    cursorCalls = 0;
+    assert.equal((await sync.syncDotRoom(dot)).added, 33, precision);
+    assert.equal(cursorCalls, 1);
+    sync.__simulateDotsProcessDeathForTests();
+    assert.equal((await sync.syncDotRoom(dot)).added, 0);
+    assert.deepEqual(session.getSession(initial.sessionId).history.map(m => m.content), ['anchor', ...arrivals]);
+  }
 
   // A room saved before syncHead existed stops at the first page that already holds a
   // mirrored message; it does not walk back to its first-import floor.

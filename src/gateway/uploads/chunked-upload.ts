@@ -21,7 +21,7 @@ export type ChunkUploadResult =
 interface UploadRecord { filename: string; total: number; finalName?: string }
 
 const inFlight = new Map<string, Promise<unknown>>();
-let sweep: ReturnType<typeof setTimeout> | undefined;
+const sweeps = new Map<string, ReturnType<typeof setTimeout>>();
 
 const refuse = (status: 400 | 409 | 413, error: string, received?: number): ChunkUploadResult =>
   ({ status, body: { success: false, error, ...(received === undefined ? {} : { received }) } });
@@ -34,10 +34,17 @@ async function inOrder<T>(key: string, job: () => Promise<T>): Promise<T> {
   finally { if (inFlight.get(key) === run) inFlight.delete(key); }
 }
 
-const sizeOf = async (file: string) => (await fs.promises.stat(file).catch(() => null))?.size ?? 0;
+// Only absence means zero bytes. A transient read error must never let a
+// retried first piece append past the actual offset or reset its metadata.
+function missing(error: NodeJS.ErrnoException): null {
+  if (error.code === 'ENOENT') return null;
+  throw error;
+}
+const stat = (file: string) => fs.promises.stat(file).catch(missing);
 
 async function readRecord(file: string): Promise<UploadRecord | null> {
-  try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch { return null; }
+  const text = await fs.promises.readFile(file, 'utf8').catch(missing);
+  return text === null ? null : JSON.parse(text);
 }
 
 async function writeRecord(file: string, record: UploadRecord): Promise<void> {
@@ -52,27 +59,48 @@ async function writeRecord(file: string, record: UploadRecord): Promise<void> {
   }
 }
 
+function scheduleSweep(dir: string, budget: number, delay: number): void {
+  if (sweeps.has(dir)) return;
+  const timer = setTimeout(async () => {
+    sweeps.delete(dir);
+    try { await inOrder(`open:${dir}`, () => makeRoom(dir, 0, budget)); }
+    catch (err: any) { if (err.code !== 'ENOENT') scheduleSweep(dir, budget, IDLE_MS); }
+  }, Math.max(60_000, Math.min(STALE_MS, delay)));
+  timer.unref();
+  sweeps.set(dir, timer);
+}
+
 /** Drop day-old leftovers, then idle uploads until `needed` fits. Returns whether it does. */
 async function makeRoom(dir: string, needed: number, budget: number): Promise<boolean> {
   const unfinished: Array<{ id: string; total: number; at: number }> = [];
-  const remove = (id: string) => Promise.all(['part', 'json'].map((ext) => fs.promises.rm(path.join(dir, `${id}.${ext}`), { force: true }).catch(() => {})));
+  const remove = async (id: string) => {
+    // Keep the record discoverable if removing its partial fails.
+    await fs.promises.rm(path.join(dir, `${id}.part`), { force: true });
+    await fs.promises.rm(path.join(dir, `${id}.json`), { force: true });
+  };
+  let next = Infinity;
   for (const name of await fs.promises.readdir(dir)) {
     if (!name.endsWith('.json')) continue;
     const id = name.slice(0, -5);
     const [record, saved, part] = await Promise.all([
-      readRecord(path.join(dir, name)),
-      fs.promises.stat(path.join(dir, name)).catch(() => null),
-      fs.promises.stat(path.join(dir, `${id}.part`)).catch(() => null),
+      readRecord(path.join(dir, name)).catch(error => { if (error instanceof SyntaxError) return null; throw error; }),
+      stat(path.join(dir, name)),
+      stat(path.join(dir, `${id}.part`)),
     ]);
     const at = Math.max(saved?.mtimeMs ?? 0, part?.mtimeMs ?? 0);
-    if (Date.now() - at > STALE_MS) await remove(id);
-    else if (record && !record.finalName) unfinished.push({ id, total: record.total, at });
+    if (Date.now() - at >= STALE_MS && !inFlight.has(id)) {
+      await inOrder(id, () => remove(id));
+      continue;
+    }
+    next = Math.min(next, at + STALE_MS);
+    if (record && !record.finalName) unfinished.push({ id, total: record.total, at });
   }
+  if (Number.isFinite(next)) scheduleSweep(dir, budget, next - Date.now());
   let used = unfinished.reduce((sum, item) => sum + item.total, 0);
   for (const item of unfinished.sort((a, b) => a.at - b.at)) {
     if (used + needed <= budget) break;
     if (Date.now() - item.at <= IDLE_MS || inFlight.has(item.id)) continue;
-    await remove(item.id);
+    await inOrder(item.id, () => remove(item.id));
     used -= item.total;
   }
   return used + needed <= budget;
@@ -121,20 +149,22 @@ async function writeChunk(workspacePath: string, id: string, input: Record<strin
       return true;
     });
     if (!admitted) return refuse(413, 'Too many unfinished uploads. Let one finish, or try again in an hour.');
-    clearTimeout(sweep);
-    sweep = setTimeout(() => { void makeRoom(partialDir, 0, budget).catch(() => {}); }, STALE_MS + 60_000);
-    sweep.unref();
   }
+  scheduleSweep(partialDir, budget, STALE_MS);
 
   const finish = async (finalName: string): Promise<ChunkUploadResult> => {
     const absPath = path.join(uploadsDir, finalName);
-    // Missing when the move already happened before a restart.
-    if (fs.existsSync(part)) await fs.promises.rename(part, absPath);
+    // After a restart the move may already have completed. Never acknowledge
+    // an empty reservation or a missing or oversized file as a finished upload.
+    const pending = await stat(part);
+    if ((pending ?? await stat(absPath))?.size !== total) throw new Error('Upload size mismatch.');
+    if (pending) await fs.promises.rename(part, absPath);
     return { status: 200, body: { success: true, done: true, received: total, filename: finalName, relPath: path.relative(workspacePath, absPath), absPath } };
   };
   if (record.finalName) return finish(record.finalName);
 
-  let received = await sizeOf(part);
+  let received = (await stat(part))?.size ?? 0;
+  if (received > total) throw new Error('Upload size mismatch.');
   if (received < total) {
     // The sender resumes from `received` after a lost response or partial write.
     if (offset !== received) return refuse(409, 'Upload is out of step.', received);

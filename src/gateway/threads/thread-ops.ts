@@ -30,7 +30,7 @@ import {
   type Project,
 } from '../projects/project-store';
 import { unsettleSessionSafely } from '../session-settlement';
-import { fireThreadCallbacks, registerThreadCallback } from '../session-wake';
+import { wakeThreadOrigin } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
 import type { ResolvedTurnRouteSource } from '../chat/turn-route-snapshot';
 import { handleMainChatGoalCommand } from '../main-chat-goals';
@@ -477,6 +477,7 @@ export function resumeDurableDetachedTurns(deps: PrometheusThreadOpsDeps): numbe
     }
     runDetached(deps, turn.ownerSessionId, turn.targetSessionId, turn.prompt, {
       supervisionId: turn.supervisionId,
+      notifyOrigin: turn.notifyOrigin,
       notifyOnComplete: turn.notifyOnComplete,
       notifyOnFailure: turn.notifyOnFailure,
       recovered: turn,
@@ -493,6 +494,7 @@ function runDetached(
   prompt: string,
   options: {
     supervisionId?: string;
+    notifyOrigin?: boolean;
     notifyOnComplete?: boolean;
     notifyOnFailure?: boolean;
     recovered?: DurableDetachedTurn;
@@ -500,6 +502,7 @@ function runDetached(
 ): void {
   if (!deps.runInteractiveTurn) throw new Error('Interactive turn runtime is unavailable.');
   const supervisionId = String(options.supervisionId || '').trim() || undefined;
+  const notifyOrigin = !supervisionId && options.notifyOrigin === true;
   const notifyOnComplete = options.notifyOnComplete === true;
   const notifyOnFailure = options.notifyOnFailure === true;
   const origin = {
@@ -520,7 +523,7 @@ function runDetached(
   // Accepted turns must survive a restart even before runtime admission.
   // Do not report the launch as queued if its receipt cannot be written.
   saveDurableDetachedTurn({ ownerSessionId, targetSessionId, prompt, queuedAt: pending.queuedAt,
-    steers: pending.steers, supervisionId, notifyOnComplete, notifyOnFailure });
+    steers: pending.steers, supervisionId, notifyOrigin, notifyOnComplete, notifyOnFailure });
   pendingDetachedRuns.set(targetSessionId, pending);
   // Defer one tick so a steer/interrupt issued in the same tool round (or just
   // after create/send) lands before the turn is handed to the runtime.
@@ -544,7 +547,7 @@ function runDetached(
     });
     removeDurableDetachedTurn(targetSessionId, pending.queuedAt);
     try {
-      return await deps.runInteractiveTurn!(
+      const result = await deps.runInteractiveTurn!(
         queuedPrompt,
         targetSessionId,
         (event: string, data: any) => updateLiveRuntimeCheckpoint(runtimeId, {
@@ -562,11 +565,14 @@ function runDetached(
         { runtimeId },
         origin,
       );
+      return result;
     } finally {
+      if (abortSignal.aborted || controller.signal.aborted) pending.cancelled = true;
       finishLiveRuntime(runtimeId);
     }
   };
   const settle = () => { startingDetachedSessions.delete(targetSessionId); };
+  let paused = false;
   void start().finally(settle).then((result: any) => {
     if (result?.cancelledBeforeStart) {
       deps.broadcastWS?.({
@@ -582,7 +588,17 @@ function runDetached(
     removeDurableDetachedTurn(targetSessionId, pending.queuedAt);
     const summary = String(result?.text || '').slice(0, 2000);
     const targetTitle = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
-    try { fireThreadCallbacks(targetSessionId, targetTitle, String(result?.text || '')); } catch { /* best effort */ }
+    const failed = !result || result.terminalFailure || result.usageLimitPaused || result.noResultFailure
+      || result.emptyResponseExhausted || /^\s*error:/i.test(summary);
+    if (pending.cancelled) {
+      deps.broadcastWS?.({ type: 'managed_thread_update', ownerSessionId, targetSessionId, supervisionId, status: 'cancelled' });
+      return;
+    }
+    if (failed && !supervisionId) {
+      paused = !!result?.usageLimitPaused;
+      throw new Error(paused ? 'Thread paused at usage limit.' : 'Thread failed to complete.');
+    }
+    if (notifyOrigin) wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, targetTitle, summary);
     if (notifyOnComplete) {
       deps.broadcastWS?.({
         type: 'managed_thread_turn_complete',
@@ -611,6 +627,10 @@ function runDetached(
     }
   }).catch((err: any) => {
     const error = String(err?.message || err);
+    if (notifyOrigin && !pending.cancelled && err?.name !== 'AbortError') {
+      const title = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
+      wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, title, '', paused ? 'paused' : 'failed');
+    }
     if (supervisionId) {
       const failed = updateThreadSupervision(supervisionId, {
         status: 'failed',
@@ -1245,9 +1265,9 @@ export async function executePrometheusThreadOps(
       if (supervision) commitThreadSupervisionFollowUp(supervision.id, fingerprint);
       return { queued: false, completed: true, result };
     }
-    if (!supervision && args?.notify_origin !== false) registerThreadCallback(actorSessionId, targetSessionId);
     runDetached(deps, actorSessionId, targetSessionId, message, {
       supervisionId: supervision?.id,
+      notifyOrigin: args?.notify_origin !== false,
       notifyOnComplete: !supervision,
       notifyOnFailure: !supervision,
     });
