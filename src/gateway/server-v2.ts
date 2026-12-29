@@ -1551,7 +1551,8 @@ async function startGatewayListeners(): Promise<void> {
     startHeapPressureSampler();
     // recoverSkillsIfEmpty() reads the catalog, so it must only run once the catalog
     // is loaded: after the sliced warm, or right away if a request already scanned it.
-    // The late fallback covers a warm that was cut short; by then a scan is harmless.
+    // The late fallback covers a warm that was cut short. It joins or restarts the sliced
+    // warm: on a busy startup a synchronous scan here froze the gateway for 40 s.
     const recoverSkillsAfterWarm = () => { try { recoverSkillsIfEmpty(); } catch {} };
     // The sliced warm still costs ~1.4s of event-loop time; start it once the
     // UI's first request burst has been served (a request that needs skills
@@ -1563,7 +1564,7 @@ async function startGatewayListeners(): Promise<void> {
       });
       if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     });
-    setTimeout(recoverSkillsAfterWarm, 30_000).unref?.();
+    setTimeout(() => { void skillsManager.ensureCatalogReady().then(recoverSkillsAfterWarm, () => {}); }, 30_000).unref?.();
     // The mobile model picker's first open after a restart used to pay a
     // ~1.5s cold build of the provider catalog. Build it once off the
     // critical path so the first picker open is served warm. The build is

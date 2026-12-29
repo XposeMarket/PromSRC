@@ -295,6 +295,8 @@ assert.match(startup, /if \(changed\) cm2\.updateConfig\(patch as any\);/);
 // The empty-catalog recovery reads the catalog, so a fixed timer that fired mid-warm forced the
 // whole skill scan synchronously (~1.3 s event-loop stall right after every restart).
 assert.doesNotMatch(server, /setTimeout\(\(\) => \{ try \{ recoverSkillsIfEmpty\(\); \} catch \{\} \}, \d/, 'no fixed-delay skill recovery that can fire mid-warm');
+assert.doesNotMatch(server, /setTimeout\(recoverSkillsAfterWarm,/, 'the late skill recovery never reads a cold catalog');
+assert.match(server, /setTimeout\(\(\) => \{ void skillsManager\.ensureCatalogReady\(\)\.then\(recoverSkillsAfterWarm,/, 'the late skill recovery waits for the sliced warm');
 assert.match(server, /warmInBackground\(\(count, ms\) => \{[\s\S]{0,200}recoverSkillsAfterWarm\(\)/, 'skill recovery runs when the sliced warm completes');
 
 // Desktop cold start (Dec 10 2026): the listener never idles on child-worker boot,
