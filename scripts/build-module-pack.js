@@ -73,6 +73,21 @@ function shadowed(file) {
   return false;
 }
 
+// A Windows reader can briefly deny replacement. Retry just the atomic rename
+// in this synchronous build step, never unlinking the last good pack.
+function publishPack(temp, target) {
+  const delays = [20, 40, 80, 160, 320];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fs.renameSync(temp, target);
+    } catch (err) {
+      if (process.platform !== 'win32' || attempt >= delays.length ||
+          !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]);
+    }
+  }
+}
+
 function buildModulePack(root) {
   const dist = path.join(root, 'dist');
   const target = path.join(dist, PACK_REL);
@@ -98,8 +113,13 @@ function buildModulePack(root) {
   prefix.writeUInt32LE(header.length, 8);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temp = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, Buffer.concat([prefix, header, ...chunks]));
-  fs.renameSync(temp, target);
+  try {
+    fs.writeFileSync(temp, Buffer.concat([prefix, header, ...chunks]));
+    publishPack(temp, target);
+  } catch (err) {
+    try { fs.unlinkSync(temp); } catch { /* Preserve the original build error. */ }
+    throw err;
+  }
   return { target, modules: Object.keys(entries).length, bytes: offset, skipped };
 }
 
