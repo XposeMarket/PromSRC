@@ -42,7 +42,7 @@ export function initSessionWake(input: SessionWakeDeps): void {
 
 /** Test/reset helper. */
 export function resetSessionWakeForTests(): void {
-  deps = null; seenKeys.clear(); queues.clear(); draining.clear(); threadCallbacks.clear();
+  deps = null; seenKeys.clear(); queues.clear(); draining.clear();
 }
 
 function pruneKeys(now: number): void {
@@ -139,35 +139,14 @@ async function runWake(d: SessionWakeDeps, sessionId: string, message: string, m
 
 // ─── Peer-thread reply callbacks ──────────────────────────────────────────
 
-const threadCallbacks = new Map<string, Set<string>>(); // target -> origins
-
-export function registerThreadCallback(originSessionId: string, targetSessionId: string): void {
-  const o = String(originSessionId || '').trim();
-  const t = String(targetSessionId || '').trim();
-  if (!o || !t || o === t) return;
-  const set = threadCallbacks.get(t) || new Set<string>();
-  set.add(o);
-  threadCallbacks.set(t, set);
-}
-
-export function hasThreadCallback(targetSessionId: string): boolean {
-  return (threadCallbacks.get(targetSessionId)?.size || 0) > 0;
-}
-
-/** Call when the target session's turn settles. Wakes every registered origin once. */
-export function fireThreadCallbacks(targetSessionId: string, threadTitle: string, finalReply: string): number {
-  const origins = threadCallbacks.get(targetSessionId);
-  if (!origins || origins.size === 0) return 0;
-  threadCallbacks.delete(targetSessionId);
-  const reply = String(finalReply || '').trim();
+/** Only the accepted detached turn owns its callback. Never subscribe to a reusable target. */
+export function wakeThreadOrigin(origin: string, target: string, queuedAt: number, threadTitle: string, finalReply: string, status: 'finished' | 'paused' | 'failed' = 'finished'): boolean {
+  if (!origin.trim() || !target.trim() || origin.trim() === target.trim()) return false;
+  const reply = finalReply.trim();
   const clipped = reply.length > 600 ? `${reply.slice(0, 600)}…` : (reply || '(no text reply)');
-  let n = 0;
-  for (const origin of origins) {
-    const r = wakeSession(origin, `[thread reply] ${threadTitle || 'Thread'} finished: ${clipped}`, {
-      source: 'thread_reply',
-      key: `thread:${targetSessionId}:${Date.now()}`,
-    });
-    if (r.queued) n++;
-  }
-  return n;
+  const detail = status === 'finished' ? clipped : 'Check the target thread before retrying. Do not repeat completed actions.';
+  return wakeSession(origin, `[thread reply] ${threadTitle || 'Thread'} ${status}: ${detail}`, {
+    source: 'thread_reply',
+    key: `thread:${target}:${queuedAt}`,
+  }).queued;
 }

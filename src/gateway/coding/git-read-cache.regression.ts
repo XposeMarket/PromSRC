@@ -94,6 +94,15 @@ async function main(): Promise<void> {
     fs.mkdirSync(nested, { recursive: true });
     assert.equal(findGitRootByWalk(nested), toplevel(nested), 'nested dir resolves to repo root');
     assert.equal(findGitRootByWalk(dir), toplevel(dir), 'repo root resolves to itself');
+    if (process.platform !== 'win32') {
+      const alias = `${dir}-alias`;
+      fs.symlinkSync(dir, alias, 'dir');
+      try {
+        const viaAlias = path.join(alias, 'src', 'deep');
+        assert.equal(findGitRootByWalk(viaAlias), toplevel(viaAlias), 'symlinked checkout uses the physical Git root');
+        assert.equal(findGitRootByWalk(viaAlias), findGitRootByWalk(dir), 'cached alias does not split the repo identity');
+      } finally { fs.unlinkSync(alias); }
+    }
     execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: dir, windowsHide: true });
     const wt = `${dir}-wt`;
     execFileSync('git', ['worktree', 'add', '-q', wt], { cwd: dir, windowsHide: true });

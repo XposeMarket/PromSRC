@@ -74,4 +74,96 @@ try {
   assert.equal(await page.locator('button.sent').count(),2);
   assert.equal(await page.evaluate(() => posts.length),4);
   console.log('PASS: two acknowledged busy-chat card sends, hold-Send queue/steer overrides, draft and files preserved, stale navigation rejected without sent state.');
+  // The same delegated controls run in both panes. Reject the first review,
+  // then deliver a late acknowledgement after the user has retried.
+  await page.evaluate(async () => {
+    const { renderInteractiveCard } = await import('/cards/cards-interactive.js');
+    const { replyOwner } = await import('/cards/card-utils.js');
+    const { hydrateCards } = await import('/cards/card-runtime.js');
+    const q = (text, ...labels) => ({ text, choices: labels.map(label => ({ label, reply: `${label}.` })) });
+    const group = [q('Route?', 'Fast', 'Scenic'), q('When?', 'Now', 'Later')];
+    const last = { role: 'ai', timestamp: 42, _clientRequestId: 'r1' };
+    const rendered = { ...last, messageId: 'mobile-request:r1:assistant' };
+    window.__pmMobileActiveGatewayId = 'g';
+    window.__pmChat = { activeSessionId: 'a', threads: { a: [last] } };
+    window.calls = [];
+    window.__pmMobileSendMessage = (text, options) => { calls.push({ text, options }); return true; };
+    window.draw = () => {
+      const row = id => `<section${replyOwner(id, rendered, 'g')}>${renderInteractiveCard('followups','same',JSON.stringify({questions: group, items: ['Map both', 'Find lunch']}))}</section>`;
+      document.querySelector('main').innerHTML = `<div id="pm-chat-thread">${row('a')}</div><div id="pm-mobile-side-thread">${row('b')}</div>`;
+      document.getElementById('pm-mobile-side-thread').replyHistory = () => [last];
+      hydrateCards();
+    };
+    draw();
+  });
+  const main = page.locator('#pm-chat-thread');
+  const pick = name => main.getByRole('button', { name, exact: true }).tap();
+  await pick('Scenic'); await pick('Back');
+  assert.equal(await main.locator('[aria-pressed=true]').innerText(), 'Scenic');
+  await pick('Fast'); await pick('Now');
+  const review = main.locator('textarea');
+  assert.equal(await review.inputValue(), 'Fast. Now.');
+  await review.fill('Take the highway.');
+  await pick('Back'); await pick('Later');
+  await page.evaluate(() => draw());
+  assert.equal(await review.inputValue(), 'Take the highway.');
+  assert.equal(await page.locator('#pm-mobile-side-thread .pc-q-position').innerText(), '1 of 2');
+  await pick('Use new answers');
+  assert.equal(await review.inputValue(), 'Fast. Later.');
+  for (const invalid of ['   ', ' /goal run']) {
+    await review.fill(invalid);
+    assert.ok(await main.locator('.pc-q-send').isDisabled());
+  }
+  await review.fill('Leave after lunch.');
+  await page.evaluate(() => { __pmChat.activeSessionId = 'b'; draw(); });
+  assert.equal(await main.locator('textarea').count(), 0);
+  await page.evaluate(() => { __pmChat.activeSessionId = 'a'; draw(); });
+  assert.equal(await review.inputValue(), 'Leave after lunch.');
+  assert.equal(await page.evaluate(() => calls.length), 0);
+  await main.locator('.pc-q-send').evaluate(b => { b.click(); b.click(); });
+  assert.deepEqual(await page.evaluate(() => calls.map(c => [c.text, c.options.reply.sessionId, c.options.attachments])), [['Leave after lunch.', 'a', []]]);
+  await page.evaluate(() => { calls[0].options.reply.clientRequestId = 'retry'; calls[0].options.onCardRejected(); });
+  assert.equal(await review.inputValue(), 'Leave after lunch.');
+  await pick('Send reply ↑');
+  await page.evaluate(() => calls[0].options.onCardAccepted());
+  assert.equal(await page.evaluate(() => calls[1].options.reply.clientRequestId), 'retry');
+  assert.ok(await main.locator('.pc-q-send').isDisabled());
+  await page.evaluate(() => calls[1].options.onCardAccepted());
+  assert.equal(await main.locator('textarea').count(), 0);
+  await page.evaluate(() => { window.__pmMobileActiveGatewayId = 'other'; document.querySelector('#pm-mobile-side-thread .pc-q-choice').click(); });
+  assert.equal(await page.evaluate(() => calls.length), 2);
+  const side = page.locator('#pm-mobile-side-thread');
+  const suggest = side.locator('.pc-followup').first();
+  await suggest.evaluate(b => b.click()); // stale gateway
+  assert.equal(await page.evaluate(() => calls.length), 2);
+  await page.evaluate(() => { window.__pmMobileActiveGatewayId = 'g'; draw(); });
+  await suggest.tap(); // arrow while the group is still active
+  assert.equal(await page.evaluate(() => calls[2].text), 'Map both');
+  await page.evaluate(() => calls[2].options.onCardRejected());
+  await side.getByRole('button', { name: 'Dismiss questions' }).tap();
+  await page.evaluate(() => draw());
+  assert.equal(await side.locator('.pc-questions button').count(), 0);
+  assert.equal(await side.locator('.pc-followup:visible').count(), 2);
+  assert.equal(await page.evaluate(() => calls.length), 3);
+  await suggest.evaluate(b => { b.click(); b.click(); });
+  assert.deepEqual(await page.evaluate(() => calls.slice(3).map(c => [c.text, c.options.reply.sessionId, c.options.attachments])), [['Map both', 'b', []]]);
+  await page.evaluate(() => calls[3].options.onCardAccepted());
+  assert.equal(await side.locator('.pc-followup:visible').count(), 0);
+  await page.evaluate(async () => {
+    delete window.__pmMobileSendMessage;
+    window.activeChatSessionId = 'desktop'; window.chatHistory = [{ role: 'assistant', timestamp: 14 }];
+    window.sendChat = async () => false;
+    const { renderInteractiveCard } = await import('/cards/cards-interactive.js');
+    const { replyOwner } = await import('/cards/card-utils.js');
+    const spec = {questions: [{text: 'Route?', choices: ['Fast','Scenic']}]};
+    document.querySelector('main').innerHTML = `<div id="chat-messages"><div${replyOwner('desktop', chatHistory[0])}>${renderInteractiveCard('followups','single',JSON.stringify(spec))}</div></div>`;
+  });
+  await page.getByText('Fast', {exact: true}).tap();
+  await page.locator('.pc-questions [role=alert]').waitFor();
+  await page.evaluate(() => { window.sendChat = async (text, opts) => { calls.push({text}); opts.onAccepted(); }; });
+  await page.getByText('Scenic', {exact:true}).tap();
+  assert.equal(await page.evaluate(() => calls.at(-1).text), 'Scenic');
+  assert.equal(await page.locator('main button').count(), 0);
+  console.log('PASS: grouped preview, isolated panes, edit preservation, explicit rebuild, duplicate guard, retry id, stale receipt and one-tap desktop acceptance.');
+
 } finally { await browser.close(); }

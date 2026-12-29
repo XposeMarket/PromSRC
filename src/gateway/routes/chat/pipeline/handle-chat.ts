@@ -41,7 +41,7 @@ import { parseProviderModelRef } from '../../../../agents/model-routing.js';
 import { captureModelUsageLogCursor, readModelUsageEventsSince, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../../../providers/model-pricing';
 import { BackgroundCompaction } from '../../../context/background-compaction';
-import { COMPACTION_CONTINUATION, durableFrontier, type TurnPreparation } from './compaction';
+import { COMPACTION_CONTINUATION, coveredFrontier, durableFrontier, type TurnPreparation } from './compaction';
 import { getLoadedSession, getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
 import { BrainRunBudget, type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { collectRichArtifacts, extractVisualArtifactsFromMarkdown, productCarouselToArtifact } from '../../../rich-artifacts';
@@ -67,11 +67,13 @@ import { getSkillRoutingReport } from '../../../../runtime/skill-routing-resolve
 import { buildAttachmentRuntimeContext, appendAttachmentContextToMessage, normalizeRuntimeVisionAttachments } from '../../../chat/attachment-context';
 import { getResourceStore, redactResourceText, type ResourceContextResult } from '../../../resources/resource-store';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
+import { takeBrowserObservationScreenshot } from '../../../chat/browser-screenshot';
 import { browserSnapshotDelta, formatBrowserInteractionContextBlock, browserVisionScreenshot, getBrowserSessionInfo, getBrowserAdvisorPacket, type BrowserAdvisorPacket, type BrowserObserveMode, resolveBrowserObserveMode } from '../../../browser-tools';
 import { desktopWait, desktopScreenshotWithHistory, desktopGetActiveMonitorIndex, getDesktopAdvisorPacket } from '../../../desktop-tools';
 import { desktopBackgroundReleaseSession } from '../../../desktop-background';
 import { executeXaiImageVisionSummary } from '../../../tools/handlers/xai-handlers.js';
 import { executeWebFetch } from '../../../../tools/web';
+import { appendMcpPictures } from '../../../mcp-tool-result';
 import { resolvePrimaryModelCapabilities, buildVisionImagePart, type ModelCapabilities } from '../../../vision-chat';
 import { createTask, loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal, mutatePlan } from '../../../tasks/task-store';
 import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirrorSessionChatEvent } from '../../../tasks/task-run-mirror';
@@ -118,6 +120,7 @@ import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web
 import { resolveThinkForProvider } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
+import { textChannelFollowups } from '../../../comms/chat-ui-markup';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
 import type { ExecutionMode } from '../../chat.router';
 import type { ReasoningOptions } from '../../chat.router';
@@ -455,6 +458,7 @@ export async function handleChatUntraced(
     // Canonical stable turn id (root turn for restart-recovered turns), never the
     // per-attempt runtime id, so retries and deliveries survive a restart.
     backgroundParentTurnId: editLogTurnId,
+    planRuntimeId: progressState.manualStepAdvance ? runtimeOptions?.runtimeId : undefined,
     toolCallId: String(toolCallId || '').trim() || undefined,
     supportsDirectMediaObservation: currentModelCapabilities.hasVision,
     executionPolicy: handleChatGoalExecutionPolicy,
@@ -503,7 +507,9 @@ export async function handleChatUntraced(
   const rawHistory = shouldOmitStoredHistory(executionMode)
     ? []
     : getActiveHistoryForApiCall(sessionId);
-  const frontier = durableFrontier(sessionId);
+  const admittedFrontier = durableFrontier(sessionId);
+  const injectedRows = new Set<string>();
+  let frontier = admittedFrontier;
   const recoveryTail = getLoadedSession(sessionId)?.compactionTail;
   if (executionMode === 'interactive' && (isDirectSubagentChatTurn || !isNonMainAgentRun(executionMode, sessionId))) {
     background = new BackgroundCompaction(sessionId, (jobId, phase, reason, tokens) => {
@@ -819,6 +825,7 @@ export async function handleChatUntraced(
           : allBuiltTools.filter((t: any) => !alwaysStrip.has(String(t?.function?.name || '')) && !interactiveStrip.has(String(t?.function?.name || '')));
   };
   let loopGateToolActive = false;
+  let restartHandoffPending = false;
   const LOOP_CONTINUE_TOOL_DEF = {
     type: 'function',
     function: {
@@ -1664,7 +1671,7 @@ export async function handleChatUntraced(
   if (seedProgressFromStoredGoalPlan()) {
     tools = buildProviderToolSurface(initialGenerationOverride).provider;
   } else if (!backgroundPlanToolsActive && !hasDurableTaskPlan) {
-    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
+    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId, runtimeOptions?.runtimeId);
     if (prior) {
       declaredPlanSummary = prior.title;
       resumedPlanContext = `Continue this saved plan without repeating completed steps:\n${prior.runtimeProgress.items.map((item, i) => `${i + 1}. [${item.status}] ${item.text}`).join('\n')}`;
@@ -2000,6 +2007,8 @@ export async function handleChatUntraced(
   const DUPLICATE_SKIP_THRESHOLD = 5;
   const EQUIVALENT_READ_FAILURE_LIMIT = 2;
   const seenToolCalls = new Map<string, number>();
+  // The image gate and the retry must agree even if the provider reordered keys.
+  const duplicateKey = (name: string, args: any) => `${name}:${name === 'analyze_image' ? digestCanonicalToolArgs(args) : JSON.stringify(args)}`;
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
     name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args)
@@ -2060,7 +2069,7 @@ export async function handleChatUntraced(
       pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
     } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
       // This call is the first with the new result; earlier repeats no longer count.
-      seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
+      seenToolCalls.set(duplicateKey(toolName, args), 1);
       forgetLoopCalls(toolName, argsDigest);
       recordLoopCall(recentToolCalls, toolName, argsDigest);
     }
@@ -2285,6 +2294,10 @@ export async function handleChatUntraced(
       : null;
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
+      if (toolName === 'gateway_restart' && !toolResult.error) {
+        if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
+        else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;
+      }
       if (requestedToolCategory && !toolResult.error) {
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
@@ -3095,19 +3108,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     }
 
     if (effectiveMode === 'screenshot') {
-      // Full vision screenshot
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-      if (visionMessage) {
-        messages.push(visionMessage);
-        sendSSE('info', { message: `Vision screenshot injected (browser) after ${toolName}.` });
-      } else {
-        sendSSE('info', { message: `Vision screenshot unavailable (browser) after ${toolName}.` });
-      }
-      if (preview) {
-        sendSSE('vision_injected', { source: 'browser', tool: toolName, preview, injected: !!visionMessage });
-      }
+      await appendBrowserVisionObservation(toolName, 'browser observation', toolResult ?? {});
     }
   };
 
@@ -3236,20 +3237,13 @@ Do not produce prose. Use the canonical thread tool now.` });
   const appendBrowserVisionObservation = async (
     toolName: string,
     reason: string,
-    options?: { reuseExisting?: boolean },
+    result: Parameters<typeof takeBrowserObservationScreenshot>[2],
   ): Promise<void> => {
-    let preview = options?.reuseExisting
-      ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser')
-      : undefined;
-    let visionMessage = options?.reuseExisting
-      ? buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision)
+    const frame = await takeBrowserObservationScreenshot(sessionId, toolName, result, browserVisionScreenshot);
+    const preview = frame ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser', frame) : undefined;
+    const visionMessage = frame
+      ? buildVisionScreenshotMessage(sessionId, frame, currentModelCapabilities.hasVision)
       : null;
-
-    if (!visionMessage && !preview) {
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser') || preview;
-      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-    }
 
     if (visionMessage) {
       messages.push(visionMessage);
@@ -3268,6 +3262,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     toolResult: ToolResult,
     decision: PostActionObservationDecision,
   ): Promise<void> => {
+    if (await appendMcpPictures(toolName, toolResult, currentModelCapabilities.hasVision, messages, sendSSE)) return;
     if ((toolName === 'memory' && toolArgs.action === 'open') || MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       await maybeAppendVisionScreenshotForTool(toolName, toolResult, toolArgs);
       return;
@@ -3289,11 +3284,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       return;
     }
     if (decision.mode === 'screenshot') {
-      await appendBrowserVisionObservation(
-        toolName,
-        decision.reason,
-        { reuseExisting: toolName === 'browser_vision_screenshot' },
-      );
+      await appendBrowserVisionObservation(toolName, decision.reason, toolResult);
     }
   };
 
@@ -3494,14 +3485,14 @@ Do not produce prose. Use the canonical thread tool now.` });
   console.log('[v2] -- CHAT --');
 
   const appendSteerEventToMessages = async (steer: RuntimeSteerEvent): Promise<void> => {
-    const previewContext = Array.isArray(steer.attachmentPreviews) && steer.attachmentPreviews.length
-      ? await buildAttachmentRuntimeContext(steer.attachmentPreviews)
-      : { block: '', visionAttachments: [], attachmentCount: 0 };
+    const previewContext = await buildAttachmentRuntimeContext(steer.attachmentPreviews, { openVideos: true, acceptsImages: currentModelCapabilities.hasVision, signal: abortSignal?.signal, chatWorkspace: getWorkspace(sessionId) });
+    const { videoSheets } = previewContext;
     const steerBlock = buildChatSteerContextBlock(steer);
     const steerText = appendAttachmentContextToMessage(steerBlock, previewContext.block);
     const steerVisionAttachmentsRaw = [
+      ...videoSheets,
       ...(Array.isArray(steer.attachments) ? steer.attachments : []),
-      ...(Array.isArray(previewContext.visionAttachments) ? previewContext.visionAttachments : []),
+      ...previewContext.visionAttachments.filter((image) => !videoSheets.includes(image)),
     ]
       .map((attachment: any) => ({
         base64: String(attachment?.base64 || '').trim(),
@@ -3509,7 +3500,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         name: String(attachment?.name || attachment?.mimeType || 'attachment').trim() || 'attachment',
       }))
       .filter((attachment) => attachment.base64 && attachment.mimeType.startsWith('image/'))
-      .slice(0, 4);
+      .slice(0, 4 + videoSheets.length);
     const steerVisionAttachments = await normalizeRuntimeVisionAttachments(steerVisionAttachmentsRaw);
 
     const shouldUseSteerXaiVisionSidecar =
@@ -3581,9 +3572,12 @@ Do not produce prose. Use the canonical thread tool now.` });
         // Join can persist the result after the prompt was assembled. A durable
         // receipt is not evidence that this model request already includes it.
         messages.push({ role: 'user', content });
+        injectedRows.add(`background_agent_result:${steer.backgroundAgentId}`);
       } else {
         await appendSteerEventToMessages(steer);
+        injectedRows.add(`chat-steer:${steer.id}`);
       }
+      frontier = coveredFrontier(sessionId, admittedFrontier, injectedRows);
       if (steer.kind === 'internal_watch_result' && steer.internalWatchId && steer.internalWatchActionPolicy) {
         activeInternalWatchContext = {
           watchId: steer.internalWatchId,
@@ -4627,7 +4621,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
       const manualPlanHasOpenSteps =
-        !goalLifecycleClosed && progressState.manualStepAdvance
+        !goalLifecycleClosed && !restartHandoffPending && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
       const shouldForceBrowserRetry =
@@ -4968,7 +4962,9 @@ Do not produce prose. Use the canonical thread tool now.` });
       // If model dumped massive reasoning with no usable reply, generate a fallback
       const emptyModelFinalFallback = 'ERROR: The model returned an empty response. Please retry the message or switch models.';
       let finalText = sanitizeFinalReply(
-        openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
+        restartHandoffPending && progressState.manualStepAdvance && getProgressRemaining() > 0
+          ? (runtimeOptions?.runtimeId ? 'Restart queued. This plan will continue after the gateway restarts.' : 'Restart queued. This chat will get a follow-up after the gateway restarts.')
+          : openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
         { preflightReason: preflightReasonForTurn },
       );
       finalText = stripInvisibleFillerRuns(finalText);
@@ -4987,6 +4983,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         finalText = finalText.split(/\n+/)[0].slice(0, 220).trim();
       }
       finalText = sanitizeFinalReply(finalText, { preflightReason: preflightReasonForTurn });
+      if (/^(?:telegram|discord|whatsapp|cli)_/.test(sessionId)) finalText = textChannelFollowups(finalText);
       if (isGrokGeneration) {
         finalText = trimGrokRunawayRepetition(finalText);
       }
@@ -5249,7 +5246,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (held) return true;
         if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
         if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
-        const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
+        const key = duplicateKey(entry.toolName, entry.toolArgs);
         const count = (repeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
         repeatCounts.set(key, count);
         return count > DUPLICATE_SKIP_THRESHOLD;
@@ -5517,10 +5514,15 @@ Do not produce prose. Use the canonical thread tool now.` });
         const targetSig = targetToolName ? `${targetToolName}:${hashArgs(targetArgs)}` : '';
         const ok = !!targetToolName && reason.length >= 12;
         const resultText = ok
-          ? `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
+          ? targetToolName === 'analyze_image'
+            ? 'Image reinspection allowed once. Retry analyze_image with the exact arguments; use a focused crop if the image exceeds the input budget.'
+            : `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
           : 'Loop gate was not acknowledged. Provide tool_name, the exact args object, and a concrete reason explaining why repeated use is required.';
         if (ok) {
-          loopContinueAllowed.add(targetSig);
+          if (targetToolName === 'analyze_image') {
+            // Restore one slot, not an unlimited exemption for large media.
+            seenToolCalls.set(targetSig, DUPLICATE_SKIP_THRESHOLD - 1);
+          } else loopContinueAllowed.add(targetSig);
           loopGateToolActive = false;
           loopWarnNudged.delete(targetSig);
           loopBlockNudged.delete(targetSig);
@@ -5712,7 +5714,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
       const allowRepeatedTool = toolName === 'clock__curr_time' || allowsRepeatedCall(toolName, toolArgs);
-      const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
+      const callKey = duplicateKey(toolName, toolArgs);
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;
         seenToolCalls.set(callKey, callCount);

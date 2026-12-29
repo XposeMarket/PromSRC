@@ -193,12 +193,12 @@ export function createDesktopSourcesRenderers({
     const stat = `<span class="add">+${Number(i.insertions) || 0}</span> <span class="del">−${Number(i.deletions) || 0}</span>`;
     return `<button type="button" class="r${mini ? '' : ' two'}" ${attr(i)} title="${E(p)}"><span class="st ${st}">${st}</span>${mini ? `<span class="lbl trunc">${E(name)}</span>${thread ? '<span class="badge thread">this thread</span>' : ''}<span class="val">${stat}</span>` : `<span class="copy"><span class="trunc">${E(name)}</span><span class="sub trunc">${stat} · ${i.type === 'edit' ? 'recorded edit' : 'on disk · author unknown'}</span></span>${I('chev', 'go')}`}</button>`;
   }
-  function resRow(i, mini = false) {
+  function resRow(i) {
     const r = i.resource,
       name = chatResourceTitle(r),
       [verb, , glyph] = origin(r),
       at = clock(stamp(r.attachedAt || r.createdAt));
-    return `<button type="button" class="r${mini ? '' : ' two'}" ${attr(i)} title="${E(name)}">${I(r.kind === 'image' ? 'image' : glyph)}${mini ? `<span class="lbl trunc">${E(name)}</span><span class="val">${at}</span>` : `<span class="copy"><span class="trunc">${E(name)}</span><span class="sub trunc">${E([verb, sourcePanelResourceMeta(r), at].filter(Boolean).join(' · '))}</span></span>${I('chev', 'go')}`}</button>`;
+    return `<button type="button" class="r two" ${attr(i)} title="${E(name)}">${I(r.kind === 'image' ? 'image' : glyph)}<span class="copy"><span class="trunc">${E(name)}</span><span class="sub trunc">${E([verb, sourcePanelResourceMeta(r), at].filter(Boolean).join(' · '))}</span></span>${I('chev', 'go')}</button>`;
   }
   const isLiveProcess = i => ['starting', 'running', 'exiting'].includes(i.status) && !i.run.completedAt;
   function processList(d) {
@@ -264,40 +264,36 @@ export function createDesktopSourcesRenderers({
       ) + (d.runs.length > 3 ? more(`+${d.runs.length - 3} more in Timeline`, 'timeline') : '')
     );
   }
-  function changes(d, mini) {
+  function changes(d) {
     if (d.sub) return '';
     const rest = d.edits.length - 3;
     return sec(
       'Changed by this thread',
       d.edits
         .slice(0, 3)
-        .map((i) => fileRow(i, mini))
+        .map((i) => fileRow(i))
         .join('') +
         (rest > 0 ? more(`+${rest} more in Files`, 'files') : '') +
         (!d.edits.length ? empty('No recorded edits.') : '') +
-        (!mini && d.disk.length ? more(`${d.disk.length} other disk ${d.disk.length === 1 ? 'change' : 'changes'} → Files`, 'files') : ''),
+        (d.disk.length ? more(`${d.disk.length} other disk ${d.disk.length === 1 ? 'change' : 'changes'} → Files`, 'files') : ''),
       d.edits.length,
     );
   }
-  function resources(d, mini) {
-    const cap = mini ? 2 : 4;
+  function resources(d) {
+    const cap = 4;
     return sec(
-      mini ? 'Sources' : 'Recent sources',
+      'Recent sources',
       d.sources
         .slice(0, cap)
-        .map((i) => resRow(i, mini))
+        .map((i) => resRow(i))
         .join('') +
         (!d.sources.length ? empty('No sources yet.') : '') +
         (!d.sub && d.sources.length > cap ? more(`+${d.sources.length - cap} more in Timeline`, 'timeline') : ''),
       d.sources.length,
     );
   }
-  const jump = (d, k, label) => `<button type="button" ${tabAttr(k)}><b>${d.counts[k] ?? I('expand')}</b>${label}</button>`;
-  function renderSourcesPeek(d) {
-    return `<div class="sources-minimized-card"><div class="ph2"><strong>Sources</strong><button class="ibtn" type="button" aria-label="Open Sources" onclick="openFullSourcePanel()">${I('expand')}</button><button class="ibtn" type="button" aria-label="Close minimized sources" onclick="hideSourcesMinimizedPanel()">${I('x')}</button></div><div class="scope-line">${I('folder')}<b>This thread</b><span class="trunc">· ${E(d.name)}</span></div><div class="scroll">${env(d)}${lineage(d)}${changes(d, true)}${resources(d, true)}${processList(d)}</div><nav class="jump" aria-label="Open Sources tab">${(d.sub ? ['Overview'] : ['Overview', 'Timeline', 'Files', 'Git']).map((l) => jump(d, l.toLowerCase(), l)).join('')}</nav></div>`;
-  }
   function renderSourcePanelOverview(d) {
-    if (d.sub) return resources(d, false);
+    if (d.sub) return resources(d);
     const stats = [
       [d.sources.length, d.sources.length === 1 ? 'Source' : 'Sources'],
       [d.edits.length, 'Changed here'],
@@ -310,8 +306,8 @@ export function createDesktopSourcesRenderers({
       `<section class="proj">${state.project?.id ? '' : `<p class="name">${E(d.name)}</p>${d.root ? `<p class="root mono trunc" title="${E(d.root)}">${E(d.root)}</p>` : ''}`}<div class="counts">${stats.map(([n, l]) => `<span><b>${n}</b>${l}</span>`).join('')}</div></section>` +
       env(d) +
       lineage(d) +
-      changes(d, false) +
-      resources(d, false) +
+      changes(d) +
+      resources(d) +
       processList(d) +
       (browser.length
         ? sec(
@@ -454,7 +450,6 @@ export function createDesktopSourcesRenderers({
       .join('');
   }
   return {
-    renderSourcesPeek,
     renderSourcePanelOverview,
     renderSourcePanelTimeline,
     renderSourcePanelFiles,

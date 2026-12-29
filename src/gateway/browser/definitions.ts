@@ -22,7 +22,7 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_session',
-        description: 'Unified browser session/navigation wrapper. Use for health checks, profile target selection, opening URLs, tab management, and closing the browser lane. ad_blocking shows the in-app browser\'s ad/tracker blocking and tab memory status; with site + allow_ads:true it lets one site show ads (use when a page breaks or asks to turn the ad blocker off), allow_ads:false blocks them again. viewport (in-app browser) reports the page size; width+height fix it for this tab, mobile:true gives a phone-sized touch page (mobile:false goes back), zoom sets page zoom (per site, like Chrome), reset:true undoes all of it. site_permissions lists pages waiting for camera/microphone/location/notification/clipboard permission and the user\'s remembered answers; only the user can answer or change them.',
+        description: 'Unified browser session/navigation wrapper. Use open with a URL first in this chat; new_tab requires an existing session. ad_blocking shows the in-app browser\'s ad/tracker blocking and tab memory status; with site + allow_ads:true it lets one site show ads (use when a page breaks or asks to turn the ad blocker off), allow_ads:false blocks them again. viewport (in-app browser) reports the page size; width+height fix it for this tab, mobile:true gives a phone-sized touch page (mobile:false goes back), zoom sets page zoom (per site, like Chrome), reset:true undoes all of it. site_permissions lists pages waiting for camera/microphone/location/notification/clipboard permission and the user\'s remembered answers; only the user can answer or change them.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -78,7 +78,7 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_act',
-        description: 'Unified browser interaction wrapper. Use for DOM, keyboard, upload, scroll, drag, download, and vision-coordinate actions. Final-action approval ids pass through unchanged.',
+        description: 'Unified browser interaction wrapper. click_and_download requires a numeric ref from the latest snapshot, not a selector. Prefer click by ref over vision_click on crowded or framed pages. Final-action approval ids pass through unchanged.',
         parameters: {
           type: 'object',
           required: ['action'],

@@ -27,7 +27,6 @@ import { cloneBrowserDesignSelection, getBrowserDesignAnnotationSelections, hide
 import { ensureBrowserCanvasHoverBindings, updateBrowserHoverOverlay } from './hover-inspect.js';
 import { getBrowserCanvasRestoreHint, isRestorableBrowserCanvasUrl } from './navigation.js';
 import { isBrowserEventForActiveSession } from './events.js';
-import { renderSourcesMinimizedPanel } from '../sources/source-panel.js';
 import { updateDesignSelectionChip } from '../design/design-popovers.js';
 
 let browserTransientHighlightFadeTimer = 0;
@@ -141,7 +140,6 @@ const browserSurfaceRendererContext = Object.freeze(Object.defineProperties({}, 
   "normalizeBrowserInteractionMode": { enumerable: true, get: () => normalizeBrowserInteractionMode },
   "queueNativeBrowserSurfaceSync": { enumerable: true, get: () => queueNativeBrowserSurfaceSync },
   "renderNativeBrowserTabs": { enumerable: true, get: () => renderNativeBrowserTabs },
-  "renderSourcesMinimizedPanel": { enumerable: true, get: () => renderSourcesMinimizedPanel },
   "suggestBrowserElementName": { enumerable: true, get: () => suggestBrowserElementName },
   "summarizeBrowserTeachTarget": { enumerable: true, get: () => summarizeBrowserTeachTarget },
   "syncBrowserCanvasFrameLayout": { enumerable: true, get: () => syncBrowserCanvasFrameLayout },

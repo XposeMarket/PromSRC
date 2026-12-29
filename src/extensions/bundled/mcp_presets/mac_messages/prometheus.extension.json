@@ -22,6 +22,6 @@
   "mcpPreset": {
     "transport": "stdio",
     "command": "uvx",
-    "args": ["mac-messages-mcp"]
+    "args": ["--no-build-package", "cryptography", "mac-messages-mcp"]
   }
 }

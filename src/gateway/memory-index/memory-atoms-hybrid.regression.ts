@@ -141,6 +141,19 @@ async function main(): Promise<void> {
   }
 
   // Deterministic path must remain useful with no embedding provider.
+  // Entity bonuses must respect whole terms at either boundary, including
+  // repeated requests in a different order against the same warm snapshot.
+  const mobileScore = async (query: string) => {
+    const result = await retrieveHybridMemoryAtoms(root, query, { embeddingProvider: null });
+    return result.direct.find(hit => hit.atom.rawText.includes('Mercury mobile companion'))?.score;
+  };
+  const exact = await mobileScore('mobile relay');
+  assert.ok(exact && exact > 0);
+  assert.equal(await mobileScore('relay, MOBILE'), exact);
+  assert.equal(await mobileScore('  MOBILE\trelay  '), exact);
+  assert.ok((await mobileScore('relay xmobilex') ?? 0) < exact);
+  assert.equal(await mobileScore('mobile relay'), exact);
+
   const deterministicCases: Array<[string, RegExp]> = [
     ['Atlas source safety snapshot repository', /Atlas source modifications/i],
     ['Mercury mobile relay queue', /Mercury mobile companion/i],

@@ -10,7 +10,25 @@ import { getGatewayRestartQueueDiagnostics } from '../runtime/gateway-restart-qu
 import { getConfig } from '../../config/config';
 import { liveSourceIssues, readLiveSourceState } from './live-source-state';
 
-type DiagnosticDeps = { scheduler: any; workspacePath: string; configDir?: string; now?: () => number; liveSourceRoot?: string | null };
+type ProbeDatabase = { exec(sql: string): unknown; close(): void };
+type DiagnosticDeps = {
+  scheduler: any; workspacePath: string; configDir?: string; now?: () => number; liveSourceRoot?: string | null;
+  openProbeDatabase?: () => ProbeDatabase;
+};
+
+// Requiring the JS wrapper alone does not load the native binding. Never open
+// a user database or return loader errors: both can expose local paths.
+function probeSqlite(openDatabase: DiagnosticDeps['openProbeDatabase']) {
+  const runtime = { nodeVersion: process.versions.node, nodeAbi: process.versions.modules };
+  try {
+    const db: ProbeDatabase = openDatabase ? openDatabase() : new (require('better-sqlite3'))(':memory:');
+    try { db.exec('SELECT 1'); } finally { db.close(); }
+    return { ...runtime, state: 'healthy' };
+  } catch (error) {
+    const mismatch = /NODE_MODULE_VERSION|compiled against a different Node\.js version/i.test(String(error));
+    return { ...runtime, state: mismatch ? 'abi_mismatch' : 'unavailable' };
+  }
+}
 
 function readJson(file: string): any | null {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -74,8 +92,16 @@ export function systemDiagnosticsTool(deps: DiagnosticDeps, args: any = {}): { s
   const heartbeatAgeMs = age(now, heartbeatAt);
   const gatewayState = !gatewayRaw ? 'missing' : heartbeatAgeMs !== null && heartbeatAgeMs <= 15_000 ? 'healthy' : 'stale';
   if (gatewayState !== 'healthy') issues.push({ code: `gateway_${gatewayState}`, severity: 'error', subsystem: 'gateway', summary: `Gateway heartbeat is ${gatewayState}.` });
+  const sqlite = probeSqlite(deps.openProbeDatabase);
+  if (sqlite.state !== 'healthy') {
+    const reason = sqlite.state === 'abi_mismatch' ? `is incompatible with Node ${sqlite.nodeVersion} (ABI ${sqlite.nodeAbi})` : 'could not open an in-memory database';
+    issues.push({
+      code: `sqlite_${sqlite.state}`, severity: 'error', subsystem: 'gateway',
+      summary: `SQLite ${reason}. Memory recall and persistence may be unavailable. For a source checkout, run npm rebuild better-sqlite3 under the gateway Node version; for a packaged app, reinstall the matching build.`,
+    });
+  }
   const gateway = {
-    state: gatewayState,
+    state: gatewayState, sqlite,
     observedAt: heartbeatAt || null,
     ageMs: heartbeatAgeMs,
     source: 'gateway_runtime_status',

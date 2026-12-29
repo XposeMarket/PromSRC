@@ -569,6 +569,7 @@ export class BackgroundTaskRunner {
   private broadcast: (data: object) => void;
   private telegramChannel: {
     sendToAllowed: (text: string) => Promise<void>;
+    sendRichMessage?: (chatId: number, text: string) => Promise<unknown>;
     sendMessage?: (chatId: number, text: string) => Promise<void>;
   } | null;
   private openingAction: string | undefined;
@@ -587,6 +588,7 @@ export class BackgroundTaskRunner {
     broadcast: (data: object) => void,
     telegramChannel: {
       sendToAllowed: (text: string) => Promise<void>;
+      sendRichMessage?: (chatId: number, text: string) => Promise<unknown>;
       sendMessage?: (chatId: number, text: string) => Promise<void>;
     } | null,
     openingAction?: string,
@@ -3310,8 +3312,8 @@ export class BackgroundTaskRunner {
     // Skip Telegram delivery for run_once tasks — only web delivery
     if (!task.taskKind?.startsWith('run_once') && ((opts?.forceTelegram || task.channel === 'telegram') && this.telegramChannel)) {
       try {
-        if (task.telegramChatId && typeof this.telegramChannel.sendMessage === 'function') {
-          await this.telegramChannel.sendMessage(task.telegramChatId, message);
+        if (task.telegramChatId && typeof this.telegramChannel.sendRichMessage === 'function') {
+          await this.telegramChannel.sendRichMessage(task.telegramChatId, message);
         } else {
           await this.telegramChannel.sendToAllowed(message);
         }

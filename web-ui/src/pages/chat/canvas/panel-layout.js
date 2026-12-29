@@ -13,7 +13,7 @@ import {
 } from './editor.js';
 import { getBrowserCanvasState, isBrowserCanvasInHouseProvider, isBrowserCanvasSurfaceActive } from '../browser/session.js';
 import {
-  chatResourcesState, ensureSourcePanelContext, hideSourcesMinimizedPanel, loadChatResources, refreshSourcePanel,
+  chatResourcesState, ensureSourcePanelContext, loadChatResources, noteSourcePanelToggled, refreshSourcePanel,
 } from '../sources/source-panel.js';
 import { creativeStageZoomMode, scheduleCreativeStageViewportSync } from '../creative/fabric-stage.js';
 import { repositionDesignPopovers } from '../design/design-popovers.js';
@@ -375,6 +375,7 @@ export function toggleRightPanel() {
   const toggleBtn = document.getElementById('drawerToggle');
   if (!panel) return;
   const isOpen = !panel.classList.contains('open');
+  noteSourcePanelToggled(isOpen);
   if (toggleBtn) toggleBtn.classList.toggle('active', isOpen);
   // A closed panel is just its left border; read it while styles are clean.
   const closedWidth = isOpen ? null : (Number.parseFloat(getComputedStyle(panel).borderLeftWidth) || 0);
@@ -406,7 +407,6 @@ export function toggleRightPanel() {
   });
   if (isOpen) {
     collapseSidebarForWidePanel();
-    hideSourcesMinimizedPanel({ resetFilter: false });
     ensureSourcePanelContext(window.activeChatSessionId || window.agentSessionId);
     if (chatResourcesState.sessionId) loadChatResources({ sessionId: chatResourcesState.sessionId, background: true }).catch(() => {});
     refreshSourcePanel();

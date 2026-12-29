@@ -418,6 +418,16 @@ export async function desktopGetMonitorsSummary(): Promise<string> {
 }
 
 
+export function doctorOcrOptions(platform: typeof PLATFORM, shot: { width: number; height: number }, timeout?: string) {
+  // Sample the menu bar instead of recognizing a whole dense Mac screen. Even
+  // for this crop, WASM + language startup can exceed 5 s on a busy Intel Mac.
+  const mac = platform === 'darwin';
+  return {
+    timeoutMs: clampInt(timeout, 1000, 30000, mac ? 15000 : 5000),
+    rectangle: mac ? { left: 0, top: 0, width: Math.min(512, shot.width), height: Math.min(96, shot.height) } : undefined,
+  };
+}
+
 export async function desktopDoctor(
   sessionId: string,
   options: { deep?: boolean; signal?: AbortSignal; onPerformanceStage?: DesktopPerformanceObserver } = {},
@@ -475,7 +485,7 @@ export async function desktopDoctor(
       warn('Monitor/DPI context', `desktop probe failed: ${ctx.probeFailed.reason}. Monitor and virtual-screen values are unknown; retry doctor when the host is idle.`);
     } else {
       ok('Monitor/DPI context', `${ctx.monitors.length || 0} monitor(s), virtual ${ctx.virtualScreen.width}x${ctx.virtualScreen.height} at (${ctx.virtualScreen.left},${ctx.virtualScreen.top})`);
-      if (!ctx.monitors.length) warn('Monitor/DPI context', 'no monitor records returned by Windows Forms');
+      if (!ctx.monitors.length) warn('Monitor/DPI context', 'no monitor records returned by the desktop backend');
     }
     const bad = ctx.monitors.filter((m) => m.width < 1 || m.height < 1);
     if (bad.length) fail('Monitor bounds', `${bad.length} monitor(s) have invalid dimensions`);
@@ -486,6 +496,7 @@ export async function desktopDoctor(
 
   let ocrProbe: { text: string; confidence: number } | null | undefined;
   let ocrProbeError = '';
+  let ocrDiagnostic: typeof lastOcrDiagnostic = null;
   if (deep) try {
     const probeStartedAt = Date.now();
     markDesktopPerformance(observer, 'doctor_screenshot_probe_start', { deep });
@@ -493,14 +504,18 @@ export async function desktopDoctor(
     const raw = fs.readFileSync(shot.path);
     if (String(process.env.PROMETHEUS_DESKTOP_OCR || '1').trim() !== '0') {
       const ocrStartedAt = Date.now();
-      const doctorOcrTimeoutMs = clampInt(process.env.PROMETHEUS_DESKTOP_DOCTOR_OCR_TIMEOUT_MS, 1000, 30000, 5000);
-      markDesktopPerformance(observer, 'doctor_ocr_probe_start', { deep, timeoutMs: doctorOcrTimeoutMs });
+      const { timeoutMs, rectangle } = doctorOcrOptions(PLATFORM, shot, process.env.PROMETHEUS_DESKTOP_DOCTOR_OCR_TIMEOUT_MS);
+      markDesktopPerformance(observer, 'doctor_ocr_probe_start', { deep, timeoutMs });
       try {
-        ocrProbe = await runOcr(shot.path, doctorOcrTimeoutMs);
-        markDoctorStage('ocr_probe_done', ocrStartedAt, { ocrAvailable: ocrProbe !== null, timeoutMs: doctorOcrTimeoutMs });
+        ocrProbe = await runOcr(shot.path, timeoutMs, rectangle);
+        // Snapshot before screenshot normalization yields to other OCR requests.
+        ocrDiagnostic = lastOcrDiagnostic;
+        markDoctorStage('ocr_probe_done', ocrStartedAt, {
+          ocrAvailable: ocrProbe !== null || ocrDiagnostic?.status === 'available_no_text', timeoutMs,
+        });
       } catch (error: any) {
         ocrProbeError = String(error?.message || error);
-        markDoctorStage('ocr_probe_done', ocrStartedAt, { error: true, errorCode: 'ocr_probe_failed', timeoutMs: doctorOcrTimeoutMs });
+        markDoctorStage('ocr_probe_done', ocrStartedAt, { error: true, errorCode: 'ocr_probe_failed', timeoutMs });
       }
     }
     try { fs.unlinkSync(shot.path); } catch {}
@@ -532,8 +547,8 @@ export async function desktopDoctor(
       const packet = getDesktopAdvisorPacket(sessionId);
       if (ocrProbeError) fail('OCR', `runtime probe failed: ${ocrProbeError}`);
       else if (ocrProbe?.text) ok('OCR', `runtime available; probe read ${ocrProbe.text.length} chars at ${Math.round(ocrProbe.confidence || 0)}% confidence`);
-      else if (ocrProbe === null && lastOcrDiagnostic?.status === 'available_no_text') warn('OCR', `runtime available; probe completed at stage=${lastOcrDiagnostic.stage} but detected no text`);
-      else if (ocrProbe === null && lastOcrDiagnostic) fail('OCR', `status=${lastOcrDiagnostic.status}, stage=${lastOcrDiagnostic.stage}${lastOcrDiagnostic.error ? `, error=${lastOcrDiagnostic.error.split(/\r?\n/)[0]}` : ''}`);
+      else if (ocrProbe === null && ocrDiagnostic?.status === 'available_no_text') warn('OCR', `runtime available; probe completed at stage=${ocrDiagnostic.stage} but detected no text in the sample`);
+      else if (ocrProbe === null && ocrDiagnostic) fail('OCR', `status=${ocrDiagnostic.status}, stage=${ocrDiagnostic.stage}${ocrDiagnostic.error ? `, error=${ocrDiagnostic.error.split(/\r?\n/)[0]}` : ''}`);
       else if (ocrProbe === null) fail('OCR', 'runtime returned unavailable without a diagnostic');
       else if (packet?.ocrText) ok('OCR', `runtime previously returned ${packet.ocrText.length} cached chars (confidence ${Math.round(packet.ocrConfidence || 0)}%)`);
       else warn('OCR', 'runtime probe completed but detected no text in the primary-screen sample');
@@ -560,9 +575,14 @@ export async function desktopDoctor(
 
   try {
     const captureBackendStartedAt = Date.now();
-    const backend = resolveDesktopCaptureBackend();
-    (backend.active === 'graphics_capture' ? ok : warn)('Capture backend', `${backend.active} (requested=${backend.requested}). ${backend.reason}`);
-    markDoctorStage('capture_backend_done', captureBackendStartedAt, { backend: backend.active });
+    if (PLATFORM === 'darwin') {
+      ok('Capture backend', 'macOS Swift helper (CoreGraphics) selected');
+      markDoctorStage('capture_backend_done', captureBackendStartedAt, { backend: 'core_graphics' });
+    } else {
+      const backend = resolveDesktopCaptureBackend();
+      (backend.active === 'graphics_capture' ? ok : warn)('Capture backend', `${backend.active} (requested=${backend.requested}). ${backend.reason}`);
+      markDoctorStage('capture_backend_done', captureBackendStartedAt, { backend: backend.active });
+    }
   } catch (err: any) {
     markDesktopPerformance(observer, 'doctor_capture_backend_done', { deep, error: true, errorCode: 'capture_backend_failed' });
     warn('Capture backend', err?.message || String(err));

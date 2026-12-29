@@ -199,6 +199,9 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   for (const stream of [program.stdout!, program.stderr!]) stream.on('data', (chunk) => { screen += chunk; });
   const joinCard = await until('the join card', () => pending() || (program.exitCode !== null && (() => { throw new Error(screen); })()));
   assert.ok(screen.includes(joinCard.remoteComputer.detail) || await until('the code on the other screen', () => screen.includes(joinCard.remoteComputer.detail)));
+  const waiting = (await ops({ action: 'list' })).result;
+  assert.match(waiting, /"Test Mac" asks to join and waits for the owner/);
+  assert.ok(!waiting.includes(joinCard.remoteComputer.detail) && !waiting.includes(joinId), 'the list shows a code');
   assert.equal(resolveApprovalDecision({ approvalId: joinCard.id, decision: 'approved', ownerVerified: true }).success, true);
   await until('it to come online', async () => /Test Mac .*: online/.test((await ops({ action: 'list' })).result));
   for (const route of ['', '/windows']) assert.equal(await status(`/api/computers/join/${joinId}${route}`), 404, 'a used code still works');

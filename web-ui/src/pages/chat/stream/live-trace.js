@@ -13,6 +13,8 @@ import { waitCountdownHtml } from '../../../features/chat/tool-wait-countdown.js
 import { normalizeRecoveredTraceEntries } from '../../../features/chat/runtime/recovered-trace.js';
 import { chatProgressVisibility } from '../../../features/chat/trace-visibility.js';
 import { encodeInlineJsString } from '../shared.js';
+import { agentSpawnFromEntry } from '../../../features/chat/core/background-agent-spawn.js';
+import { renderAgentRow } from '../background-agents/agent-rows.js';
 import { getChatSessionById, isAssistantLikeMessage, persistSession } from '../session/session-store.js';
 import { renderChatMessages } from '../messages/timeline.js';
 import {
@@ -284,16 +286,19 @@ export function appendDesktopDurableThought(streamState, text, appendTrace, even
   return true;
 }
 
-function liveTraceTextLooksLikeFinalAnswer(text, finalText) {
-  const trace = String(text || '').replace(/\s+/g, ' ').trim();
+// One matcher per message: a turn checks hundreds of trace rows against the same
+// answer, so the answer is normalized once instead of once per row.
+function finalAnswerMatcher(finalText) {
   const final = String(finalText || '').replace(/\s+/g, ' ').trim();
-  if (!trace || !final) return false;
-  if (trace === final) return true;
-  const traceLower = trace.toLowerCase();
   const finalLower = final.toLowerCase();
-  if (trace.length >= 32 && finalLower.startsWith(traceLower)) return true;
-  if (final.length >= 32 && traceLower.startsWith(finalLower)) return true;
-  return false;
+  return (text) => {
+    const trace = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!trace || !final) return false;
+    if (trace === final) return true;
+    const traceLower = trace.toLowerCase();
+    if (trace.length >= 32 && finalLower.startsWith(traceLower)) return true;
+    return final.length >= 32 && traceLower.startsWith(finalLower);
+  };
 }
 
 function visibleLiveTraceEntries(entries) {
@@ -459,6 +464,17 @@ function liveTraceGroups(entries) {
       else groups.push({ kind: groupKind, entries: [entry] });
       return;
     }
+    if (agentSpawnFromEntry(entry)) {
+      // An agent is its own beat, like narration; parallel spawns stack as rows.
+      // Call and result arrive unmerged until the tool-activity runtime loads.
+      activeToolGroup = null;
+      const callId = entry.activity?.callId || entry.extra?.toolCallId;
+      const sameCall = callId && groups.find((group) => group.kind === 'agent'
+        && (group.entries[0].activity?.callId || group.entries[0].extra?.toolCallId) === callId);
+      if (sameCall) sameCall.entries.push(entry);
+      else groups.push({ kind: 'agent', entries: [entry] });
+      return;
+    }
     if (!activeToolGroup) {
       // A thought that precedes a tool is a completed timeline segment. Keep
       // it in place and start a new tool group; moving a mutable summary into
@@ -472,9 +488,9 @@ function liveTraceGroups(entries) {
   return groups.map((group, index) => ({ ...group, id: liveTraceGroupStableKey(group, index) }));
 }
 
-export function liveTraceHasToolGroup(entries) {
-  return liveTraceGroups(entries).some((group) =>
-    (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0
+function liveTraceHasToolGroup(groups) {
+  return groups.some((group) =>
+    ['tools', 'agent', 'compaction'].includes(group.kind) && group.entries.length > 0
   );
 }
 
@@ -712,15 +728,15 @@ function desktopTraceProgressSummary(entries) {
   return formatDesktopTraceProgressSummary(entries, dedupeDesktopTraceProseText);
 }
 
-export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false } = {}) {
+export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false, allGroups = null } = {}) {
   const kindFilter = Array.isArray(visibleKinds) || visibleKinds instanceof Set
     ? new Set(Array.from(visibleKinds).map((kind) => String(kind || '').toLowerCase()))
     : null;
-  let groups = liveTraceGroups(entries).filter((group) => !kindFilter || kindFilter.has(String(group.kind || '').toLowerCase()));
+  let groups = (allGroups || liveTraceGroups(entries)).filter((group) => !kindFilter || kindFilter.has(String(group.kind || '').toLowerCase()));
   if (!kindFilter) groups = foldMobileReasoningSummaryGroups(groups, { streaming });
   if (!groups.length) return '';
   if (!streaming
-    && !groups.some((group) => (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0)
+    && !groups.some((group) => ['tools', 'agent', 'compaction'].includes(group.kind) && group.entries.length > 0)
     && !kindFilter?.has('thought')
     && !kindFilter?.has('thought-summary')) return '';
   let latestToolGroupIndex = groups.reduce((latest, group, index) => (
@@ -759,6 +775,7 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
     if (group.kind === 'compaction') {
       return group.entries.map(renderLiveTraceCompactionBreak).join('');
     }
+    if (group.kind === 'agent') return renderAgentRow(group, { streaming });
     if (group.kind === 'vision') {
       const previews = group.entries.map(renderLiveTracePreview).join('');
       const carousel = group.entries.length > 1 && group.entries.every(entry => entry?.preview?.artifactKind === 'sample_frame');
@@ -822,10 +839,23 @@ function rememberLazyTraceBody(entries) {
   }
   return key;
 }
+// Reconcile by the mounted body, not group id: different panes can have the
+// same group id. Keep the latest payload even when the summary never changes.
+export function reuseLazyTraceBody(current, staged) {
+  const key = current?.getAttribute('data-lazy-trace');
+  const incoming = staged?.getAttribute('data-lazy-trace');
+  if (!key || !incoming || key === incoming || !lazyTraceBodies.has(incoming)) return;
+  const entries = lazyTraceBodies.get(incoming);
+  lazyTraceBodies.delete(incoming);
+  lazyTraceBodies.delete(key);
+  lazyTraceBodies.set(key, entries);
+  staged.setAttribute('data-lazy-trace', key);
+}
 export function hydrateLazyTraceBody(body) {
   const key = body?.getAttribute?.('data-lazy-trace');
   if (!key) return;
   const entries = lazyTraceBodies.get(key);
+  lazyTraceBodies.delete(key);
   body.removeAttribute('data-lazy-trace');
   body.innerHTML = entries
     ? renderLiveTraceList(entries)
@@ -862,7 +892,7 @@ export function desktopWorkflowTraceEntriesForMessage(message) {
       || entry?.toolCallId
       || '',
   ).trim()).filter(Boolean));
-  const finalText = String(message?.content || message?.body?.text || '').replace(/\s+/g, ' ').trim();
+  const looksLikeFinalAnswer = finalAnswerMatcher(message?.content || message?.body?.text);
   const add = (entry, fallbackType = 'info', fromProcess = false) => {
     if (!entry || typeof entry !== 'object') return;
     const normalizedEntry = normalizeProcessEntryForRender(entry);
@@ -910,7 +940,7 @@ export function desktopWorkflowTraceEntriesForMessage(message) {
     const normalizedText = text.replace(/\s+/g, ' ').trim();
     if (isVisionInjectionStatusText(normalizedText)) return;
     if (isBareThinkingLiveTraceText(normalizedText) && !previewData) return;
-    if (liveTraceTextLooksLikeFinalAnswer(normalizedText, finalText) && !previewData) return;
+    if (!previewData && looksLikeFinalAnswer(normalizedText)) return;
     if (type === 'process' || type === 'info') {
       if (!previewData) return;
     }
@@ -974,14 +1004,21 @@ export const manualTraceClosures = new Set();
 export function completedTraceOpen(id) {
   return ensureOpenProcessPanelSet().has(id) || (document.documentElement.dataset.chatActivity === 'expanded' && !manualTraceClosures.has(id));
 }
-export function renderCompletedAssistantTraceDrawer(msg) {
+// Everything a finished row derives from its stored trace. The drawer and the
+// "Worked for" header both need it; a row builds it once and shares it.
+export function completedAssistantTrace(msg) {
   const entries = desktopWorkflowTraceEntriesForMessage(msg);
+  const groups = liveTraceGroups(entries);
+  return { entries, groups, hasTools: liveTraceHasToolGroup(groups) };
+}
+export function renderCompletedAssistantTraceDrawer(msg, trace = () => completedAssistantTrace(msg)) {
+  const { entries, groups, hasTools } = trace();
   // Reasoning-only traces (no tool calls) must survive, matching main chat.
-  if (!liveTraceHasToolGroup(entries) && !liveTraceHasReasoning(entries)) return '';
+  if (!hasTools && !liveTraceHasReasoning(entries)) return '';
   const id = traceDrawerIdForMessage(msg);
   const open = completedTraceOpen(id);
   return `<div id="${escHtml(id)}" class="assistant-trace-drawer${open ? ' open' : ''}">
-    ${renderLiveTurnTrace(entries, { streaming: false })}
+    ${renderLiveTurnTrace(entries, { streaming: false, allGroups: groups })}
   </div>`;
 }
 

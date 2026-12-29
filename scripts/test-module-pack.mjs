@@ -16,7 +16,7 @@ const hookSource = path.join(repo, 'dist', 'boot', 'module-pack.js');
 assert.ok(fs.existsSync(hookSource), 'run npm run build:backend first (dist/boot/module-pack.js missing)');
 const { buildModulePack } = require('./build-module-pack.js');
 
-const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'prom-module-pack-'));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prom-module-pack-'))); // macOS: /var is a link
 const dist = path.join(root, 'dist');
 // Fixed whole-second mtime so "same size, same mtime" rewrites are exact.
 const T = 1_700_000_000;
@@ -35,6 +35,7 @@ try {
   write('app/foo/index.js', "module.exports = 'foo-dir';\n");
   const lateFile = write('app/late.js', "module.exports = 'late-v1';\n");
   write('app/resolver.js', "exports.resolve = () => require.resolve('./late'); exports.load = () => require('./late');\n");
+  write('other/lazy.js', "exports.util = () => require('../shared/util');\n");
   write('app/thrower.js', "module.exports = () => { throw new Error('boom'); };\n//# sourceMappingURL=thrower.js.map\n");
   write('app/thrower.js.map', JSON.stringify({ version: 3, file: 'thrower.js', sources: ['thrower.ts'], names: [], mappings: 'AAAA,yBAAyB' }));
   write('app/never.regression.js', "module.exports = 'test file';\n");
@@ -54,6 +55,42 @@ try {
 
   const pack = buildModulePack(root);
   assert.equal(pack.skipped, 1, 'shadow/index.js must stay on disk (Node prefers shadow.json)');
+  // Exercise publication without depending on file sharing modes or wall-clock timing.
+  const rename = fs.renameSync;
+  const temp = `${pack.target}.${process.pid}.tmp`;
+  function publish(code, failures) {
+    let attempts = 0;
+    const error = Object.assign(new Error('rename failed'), { code });
+    fs.renameSync = (from, to) => {
+      assert.equal(from, temp);
+      assert.equal(to, pack.target);
+      if (++attempts <= failures) throw error;
+      return rename(from, to);
+    };
+    try {
+      if (failures === Infinity) {
+        const before = fs.readFileSync(pack.target);
+        assert.throws(() => buildModulePack(root), e => e === error);
+        assert.deepEqual(fs.readFileSync(pack.target), before);
+      } else {
+        buildModulePack(root);
+      }
+      assert.equal(fs.existsSync(temp), false);
+      return attempts;
+    } finally {
+      fs.renameSync = rename;
+    }
+  }
+  assert.equal(publish('EPERM', 0), 1);
+  assert.equal(publish('ENOENT', Infinity), 1);
+  if (process.platform === 'win32') {
+    assert.equal(publish('EPERM', 2), 3);
+    assert.equal(publish('EBUSY', 1), 2);
+    assert.equal(publish('EACCES', 1), 2);
+    assert.equal(publish('EPERM', Infinity), 6);
+  } else {
+    assert.equal(publish('EPERM', Infinity), 1);
+  }
   const readHeader = () => {
     const buf = fs.readFileSync(pack.target);
     const length = buf.readUInt32LE(8);
@@ -115,6 +152,20 @@ try {
     assert.ok(cachedRun.stats.codeCacheHits >= 3, `code cache hits: ${JSON.stringify(cachedRun.stats)}`);
     assert.equal(cachedRun.stats.codeCacheRejected, 0);
     assert.deepEqual(cachedRun.out, disk.out, 'code-cached modules behave identically');
+    // import() keeps working on a boot that reads the code cache (Node 20 drops
+    // the import() loader of a script compiled from cached data).
+    const importer = write('app/importer.js', "require('./lib'); const viaFunction = new Function('return import(\"node:os\")'); module.exports = () => Promise.all([import('node:os'), viaFunction()]);\n");
+    buildModulePack(root);
+    for (const boot of ['first', 'cached']) {
+      const child = spawnSync(process.execPath, ['-e', [
+        `const hook = require(${JSON.stringify(hookPath)});`,
+        `const load = require(${JSON.stringify(importer)});`,
+        `hook.writeModuleCodeCacheNow();`,
+        `load().then(() => process.stdout.write(JSON.stringify(hook.getModulePackStats())), (e) => { console.error(e.code); process.exit(1); });`,
+      ].join('\n')], { env: { ...process.env, ...writer }, encoding: 'utf8' });
+      assert.equal(child.status, 0, `import() on the ${boot} boot: ${child.stderr}`);
+      if (boot === 'cached') assert.ok(JSON.parse(child.stdout).codeCacheHits >= 1, 'other modules still use the code cache');
+    }
     // Same-length source change with the SAME mtime + repack: V8 alone would
     // accept the old bytecode (it only checks length), and so would a size+mtime
     // key. The digest key must force a recompile.
@@ -195,6 +246,17 @@ try {
   assert.equal(deleted.out, undefined, 'resolve, delete, direct load: never served from the pack');
   assert.equal(deleted.error, 'ENOENT');
   write('app/late.js', "module.exports = 'late-v1';\n");
+  // A require() inside a function that runs all the time costs no disk access
+  // once its module is loaded, whoever loaded it first.
+  const repeated = runScript([
+    `const util = require(${JSON.stringify(mainPath)}) && require(${JSON.stringify(path.join(dist, 'shared', 'util.js'))});`,
+    `const lazy = require(${JSON.stringify(path.join(dist, 'other', 'lazy.js'))});`,
+    `const same = lazy.util() === util;`,
+    `let stats = 0; const stat = fs.statSync; fs.statSync = (...args) => { stats++; return stat(...args); };`,
+    `for (let i = 0; i < 100; i++) lazy.util();`,
+    `out = { same, stats };`,
+  ].join('\n'));
+  assert.deepEqual(repeated.out, { same: true, stats: 0 }, 'repeated lazy requires never stat');
   // A require.cache eviction re-checks the file too.
   write('app/late.js', "module.exports = 'late-v1';\n");
   const evicted = runScript([

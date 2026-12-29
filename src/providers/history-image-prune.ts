@@ -134,6 +134,12 @@ export function isRuntimeImageMessage(message: { role?: string; content?: unknow
   return RUNTIME_IMAGE_TAG.test(firstText(message.content));
 }
 
+/** True for the runtime message that carries, or explains the absence of, a tool's picture. */
+export function isToolObservationMessage(message: ChatMessage | undefined): boolean {
+  return isRuntimeImageMessage(message)
+    || (message?.role === 'user' && /^\s*\[(?:MEDIA|REFERENCE)_OBSERVATION_UNAVAILABLE\]/.test(firstText(message.content)));
+}
+
 /**
  * True for user-role messages the runtime injected rather than the human typed.
  * Such messages must never take the protected "real user turn" slot. A message

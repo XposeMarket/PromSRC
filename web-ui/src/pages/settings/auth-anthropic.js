@@ -139,15 +139,19 @@ async function connectAnthropicOneClick() {
   const statusEl = document.getElementById('anthropic-oauth-status');
   const btn = document.getElementById('anthropic-oneclick-btn');
   const codeRow = document.getElementById('anthropic-oneclick-code-row');
-  if (_anthropicOneClickSignal) {
-    _anthropicOneClickSignal.cancelled = true;
+  const { cancelClaudeConnect, connectClaudeOneClick } = await import('../../onboarding/claude-connect.js');
+  const current = _anthropicOneClickSignal;
+  if (current) {
+    current.cancelled = true;
+    // Before the button offers a new sign-in, or that one would join this and end with it.
+    await cancelClaudeConnect();
+    if (_anthropicOneClickSignal !== current) return; // a second click already finished this
     _anthropicOneClickSignal = null;
     if (btn) btn.textContent = 'Connect Claude account';
     if (codeRow) codeRow.style.display = 'none';
     setSettingsStatus(statusEl, 'info', 'Cancelled.');
     return;
   }
-  const { connectClaudeOneClick } = await import('../../onboarding/claude-connect.js');
   const signal = { cancelled: false };
   _anthropicOneClickSignal = signal;
   if (btn) btn.textContent = 'Cancel';
@@ -170,10 +174,10 @@ async function connectAnthropicOneClick() {
       if (codeRow) codeRow.style.display = state === 'awaiting_code' ? 'flex' : 'none';
     },
   }).catch((e) => ({ ok: false, error: e.message }));
-  if (_anthropicOneClickSignal === signal) _anthropicOneClickSignal = null;
+  if (signal.cancelled) return; // Cancel reset the controls, and a new sign-in may be using them.
+  _anthropicOneClickSignal = null;
   if (btn) btn.textContent = 'Connect Claude account';
   if (codeRow) codeRow.style.display = 'none';
-  if (signal.cancelled) return;
   if (result.ok) {
     setSettingsStatus(statusEl, 'info', '');
     await refreshAnthropicStatus();

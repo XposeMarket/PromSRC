@@ -44,6 +44,7 @@ import {
   _isMobileHiddenVoiceDraftMessage, _isMobileRestartContextPacketText, _mapServerMessageToMobile, _mobileHistoryForServer,
 } from '../history/server-mapping.js';
 import { _mobileMessageCopyText, mobileMarkdownToPlainText } from '../messages/markdown.js';
+import { withoutFollowups } from '../../../cards/card-utils.js';
 import { _findLatestAssistantTurn, _mergeMobileSessionThreadWithLocal } from '../history/merge.js';
 import { _mobileAssistantWorkStartedAt } from '../messages/work-timer.js';
 import {
@@ -577,6 +578,7 @@ export const mobileVoicePageContext = Object.freeze(Object.defineProperties({}, 
   "_isMobileRestartContextPacketText": { enumerable: true, get: () => _isMobileRestartContextPacketText },
   "_mobileMessageCopyText": { enumerable: true, get: () => _mobileMessageCopyText },
   "mobileMarkdownToPlainText": { enumerable: true, get: () => mobileMarkdownToPlainText },
+  "withoutFollowups": { enumerable: true, get: () => withoutFollowups },
   "_mobileVoiceSettingsFromAgentProfile": { enumerable: true, get: () => _mobileVoiceSettingsFromAgentProfile },
   "_normalizeVoiceAgentProcessEntry": { enumerable: true, get: () => _normalizeVoiceAgentProcessEntry },
   "_takePendingVoiceAgentProcessEntries": { enumerable: true, get: () => _takePendingVoiceAgentProcessEntries },

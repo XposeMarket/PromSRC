@@ -398,6 +398,24 @@ function reusableRootSnapshot(capture: FileMapCapture, workspacePath: string): W
   return shared;
 }
 
+// A transient write can invalidate the watcher between two read-only commands.
+// Never trust that generation. Walk the workspace first, reject changed paths
+// cheaply, then verify the saved payload against the fresh capture.
+function recheckPreviousSnapshot(
+  previous: FileMapCapture, current: FileMapCapture, root: string, managedRoots: string[],
+): WorkspaceSnapshotRecord | null {
+  if (previous.truncated || current.truncated || previous.files.size !== current.files.size) return null;
+  const candidate = previous.snapshotCandidate ?? previous.files.values().next().value?.baselineSnapshot;
+  if (!candidate || candidate.kind !== 'directory' || candidate.capped ||
+      (candidate.excludedRoots ?? []).join('/') !== managedRoots.join('/')) return null;
+  for (const [key, file] of current.files) {
+    const before = previous.files.get(key);
+    if (before?.relativePath !== file.relativePath || before.fingerprint !== file.fingerprint ||
+        !file.fingerprint.startsWith('full:') || isUnderRoots(file.relativePath, managedRoots)) return null;
+  }
+  return reusableRootSnapshot({ ...current, snapshotCandidate: candidate }, root);
+}
+
 function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: string[] = [], excludeRootDirs: string[] = []): FileMapCapture {
   const files = new Map<string, FileFingerprint>();
   let totalBytes = 0;
@@ -610,6 +628,8 @@ export interface TerminalTrackerFastPath {
   gitRoot?: string | null;
   /** Watcher-verified unchanged physical capture to reuse for a non-Git baseline. */
   baseline?: FileMapCapture;
+  /** Invalidated capture. Only a hint for verifying a saved directory, never a baseline. */
+  previous?: FileMapCapture;
 }
 
 export type TerminalFileMapCapture = FileMapCapture;
@@ -716,7 +736,10 @@ export class TerminalWorkspaceTracker {
       const priorRoot = reusable && fast.baseline ? reusableRootSnapshot(fast.baseline, this.workspacePath) : null;
       const capture = reusable || captureDirectoryFiles(this.workspacePath, '', this.commandPathHints, managedRoots);
       const capturedBytes = Array.from(capture.files.values()).reduce((sum, file) => sum + file.size, 0);
-      const rootSnapshot = priorRoot || (!capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
+      const verified = !reusable && fast.previous
+        ? recheckPreviousSnapshot(fast.previous, capture, this.workspacePath, managedRoots)
+        : null;
+      const rootSnapshot = priorRoot || verified || (!capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
         ? createWorkspaceSnapshot({
             workspacePath: this.workspacePath,
             targetPath: this.workspacePath,

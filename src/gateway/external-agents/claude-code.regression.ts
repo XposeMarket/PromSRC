@@ -39,6 +39,20 @@ async function main() {
   assert.equal(inputs[1].options.resume, first.upstreamSessionId);
   assert.equal(permission.behavior, 'deny');
   assert.equal(closes, 2); assert.equal(adapter.isRunning(), false);
+  // A restored background notification can finish before the new prompt is answered.
+  for (const answer of ['Still checking.', '']) {
+    const resumed = new ClaudeCodeAdapter({ resolve: () => command, query: () => ({
+      close() {}, async *[Symbol.asyncIterator]() {
+        yield { type: 'result', subtype: 'success', result: '' };
+        if (!answer) return;
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: answer }] } };
+        yield { type: 'result', subtype: 'success', result: '' };
+      },
+    }) });
+    const reply = await resumed.runTurn({ ...base, upstreamSessionId: first.upstreamSessionId });
+    assert.equal(reply.finalText, answer, 'an empty result must not discard the actual reply');
+    assert.equal(reply.status, answer ? 'completed' : 'failed', 'never save an invisible success');
+  }
   const abort = new AbortController(); abort.abort();
   const stopped = await adapter.runTurn({ ...base, signal: abort.signal });
   assert.equal(stopped.status, 'interrupted');

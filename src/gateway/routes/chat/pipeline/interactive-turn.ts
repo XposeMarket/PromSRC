@@ -17,7 +17,11 @@ import { isPersistentRoute } from '../../../../providers/codex-persistent';
 import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError } from '../../../chat/chat-model-route';
 import { formatToolStateSummaryForContext, persistToolResultsAsObservations, type ToolObservation } from '../../../tool-observations';
 import { formatBackgroundSpawnContinuity } from '../../../tasks/background-spawn-continuity';
+import { resumePlannedChatRun, recordPlannedChatProgress, recordPlannedChatActivity, finishPlannedChatRun } from '../../../tasks/planned-chat-runs';
 import { autoAttachChatInputResources, redactResourceText } from '../../../resources/resource-store';
+import { buildVideoAttachmentContext } from '../../../chat/attachment-context';
+import { resolvePrimaryModelCapabilities } from '../../../vision-chat';
+import { parseProviderModelRef } from '../../../../agents/model-routing';
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
@@ -140,6 +144,8 @@ export async function runInteractiveTurn(
   // (timer turns, session wakes). Without it the owner watchdog reconciles the
   // stream as orphaned after MAIN_CHAT_ORPHAN_GRACE_MS of quiet work.
   let ownedTurnRuntimeId = '';
+  let resumedTimerPlan = false;
+  let timerPlanFinished = false;
   try {
   const admissionWaitStartedAt = Date.now();
   runtimeAdmissionLease = await gatewayRuntimeAdmission.acquire({
@@ -340,7 +346,18 @@ export async function runInteractiveTurn(
     });
   };
   const upstreamSendSSE = sendSSE;
+  // Unlike HTTP, a queue wake has no outer plan writer. Link only after
+  // handleChat has validated and restored this exact same-session plan.
+  const timerPrior = isTimerTurn && ownedTurnRuntimeId ? flags?.predecessorRuntimeId : undefined;
   sendSSE = (event: string, data: any) => {
+    if (timerPrior && event === 'progress_state' && data?.reason === 'plan_resumed' && !resumedTimerPlan) {
+      resumePlannedChatRun(timerPrior, ownedTurnRuntimeId, sessionId);
+      resumedTimerPlan = true;
+    }
+    if (resumedTimerPlan) {
+      if (event === 'progress_state') recordPlannedChatProgress(ownedTurnRuntimeId, sessionId, data, data.taskSummary, timerPrior);
+      else recordPlannedChatActivity(ownedTurnRuntimeId, event, data);
+    }
     let streamData = data;
     if (localMainChatStream) {
       const frame = appendMainChatStreamEvent(sessionId, localMainChatStream.streamId, event, data);
@@ -703,7 +720,18 @@ export async function runInteractiveTurn(
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
   const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
-  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  // Opened for this turn only: the frames go to the model, never into chat history.
+  const videoStartedAt = Date.now();
+  if (attachmentPreviews?.some((item) => item?.kind === 'video')) sendSSE('ui_preflight', { message: 'Opening the video...' });
+  const turnModel = parseProviderModelRef(modelOverride) || { providerId: turnRouteSnapshot.providerId, model: modelOverride || turnRouteSnapshot.model };
+  const video = await buildVideoAttachmentContext(attachmentPreviews, {
+    acceptsImages: resolvePrimaryModelCapabilities(turnModel).hasVision,
+    signal: abortSignal?.signal,
+    chatWorkspace: getWorkspace(sessionId),
+  });
+  if (video.block) turnTiming.mark('video_attachments_opened', { durationMs: Date.now() - videoStartedAt, sheets: video.sheets.length });
+  const turnImages = [...(Array.isArray(attachments) ? attachments : []), ...video.sheets];
+  const mergedCallerContext = [originCtx, callerContext, video.block, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -717,7 +745,7 @@ export async function runInteractiveTurn(
     modelOverride,
     undefined,
     Array.isArray(flags?.toolFilter) && flags.toolFilter.length ? flags.toolFilter : undefined,
-	    Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
+	    turnImages.length > 0 ? turnImages : undefined,
 	    reasoningOptions,
 	    undefined, // providerOverride
 	    callerOnToken,
@@ -742,7 +770,7 @@ export async function runInteractiveTurn(
         promptMemoryMode: flags?.promptMemoryMode,
         brainRunBudget: flags?.brainRunBudget,
         predecessorRuntimeId: flags?.predecessorRuntimeId,
-        runtimeId: flags?.runtimeId,
+        runtimeId: flags?.runtimeId || (timerPrior ? ownedTurnRuntimeId : undefined),
         // Restart-resumed turns keep the root turn id so the cross-turn edit
         // log files pre- and post-restart edits under one turn.
         ...({ turnContextId: (flags as any)?.turnContextId } as any),
@@ -1143,6 +1171,7 @@ export async function runInteractiveTurn(
     const streamCompletionStartedAt = Date.now();
     completeLocalMainChatStream(result);
     turnTiming.mark('main_stream_completed', { durationMs: Date.now() - streamCompletionStartedAt });
+    timerPlanFinished = !result.noResultFailure && !result.terminalFailure;
     return result;
   } finally {
     if (localMainChatStream && !localMainChatStreamCompleted) {
@@ -1158,6 +1187,12 @@ export async function runInteractiveTurn(
   } finally {
     turnTiming.mark('lease_release');
     if (ownedTurnRuntimeId) {
+      if (resumedTimerPlan) {
+        const reason = String((abortSignal && 'reason' in abortSignal && abortSignal.reason) || abortSignal?.signal?.reason || '');
+        finishPlannedChatRun(ownedTurnRuntimeId, abortSignal?.aborted
+          ? (/watchdog|restart|shutdown/i.test(reason) ? 'interrupted' : 'cancelled')
+          : timerPlanFinished ? 'completed' : 'failed');
+      }
       try { finishLiveRuntime(ownedTurnRuntimeId); } catch {}
     }
     runtimeAdmissionLease?.release();

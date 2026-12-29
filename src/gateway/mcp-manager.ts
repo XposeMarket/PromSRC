@@ -57,7 +57,11 @@ export interface MCPTool {
 }
 
 export interface MCPToolResult {
-  content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+  content: Array<{
+    type: string; text?: string; data?: string; mimeType?: string;
+    uri?: string; name?: string; title?: string;
+    resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+  }>;
   isError?: boolean;
 }
 

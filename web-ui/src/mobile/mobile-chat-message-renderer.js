@@ -3,6 +3,7 @@ import { automationTriggerLabel, scheduledTriggerClock } from '../features/chat/
 import { formatMobileChatTime } from './mobile-format.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { replyOwner } from '../cards/card-utils.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
 import { pendingStatusMarkup } from './mobile-ttft-state.js';
 import { highlightMobileVoiceMarkdown } from './mobile-voice-markdown-highlight.js';
@@ -266,7 +267,9 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);
     const owner = sheet?.agentId ? ` data-pm-background-agent-message="${escapeHtml(sheet.agentId)}" data-pm-background-segment="${escapeHtml(sheet.segmentKey)}"` : '';
-    return `<div${owner} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
+    const reply = !sheet?.agentId && !messageIsLive && inner.includes('pc-questions')
+      ? replyOwner(sheet?.sessionId || __pmChat.activeSessionId, m, window.__pmMobileActiveGatewayId) : '';
+    return `<div${owner}${reply} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
       ${workflowLabel ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
       <div class="pm-bubble">${inner}</div>${sheet?.actionsHtml ?? _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
   }

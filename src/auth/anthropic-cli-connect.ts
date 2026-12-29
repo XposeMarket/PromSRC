@@ -24,6 +24,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawn as spawnChild } from 'child_process';
 import { storeSetupToken } from './anthropic-oauth';
+import { ClaudeSetupScreen, readClaudeSetupField, SETUP_GEOMETRY } from './claude-setup-screen';
 
 export type AnthropicCliConnectState =
   | 'idle'
@@ -58,17 +59,21 @@ interface Flow {
   finishedAt: number | null;
   cliPath: string | null;
   term: any | null;
+  screen: ClaudeSetupScreen | null;
   tmpDir: string | null;
   output: string;
   timeout: NodeJS.Timeout | null;
   urlPoll: NodeJS.Timeout | null;
   tokenSettle: NodeJS.Timeout | null;
+  submitReturn: NodeJS.Timeout | null;
+  saving: boolean;
+  save: (value: string) => Promise<boolean>;
   configDir: string;
   accountId?: string;
 }
 
 const FLOW_TIMEOUT_MS = 10 * 60 * 1000;
-const TOKEN_RE = /sk-ant-oat01-[A-Za-z0-9_-]{20,}/g;
+const TOKEN_RE = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{40,512}$/;
 const URL_RE = /https:\/\/[^\s"'<>\x07\x1b]+/g;
 
 let flow: Flow | null = null;
@@ -124,12 +129,38 @@ export function cleanTerminalOutput(raw: string): string {
     .replace(/[\b]/g, '');
 }
 
-export function extractSetupToken(raw: string): string | null {
-  const flat = cleanTerminalOutput(raw).replace(/[\r\n]+/g, '');
-  const matches = flat.match(TOKEN_RE);
-  if (!matches || !matches.length) return null;
-  // The longest match is the fully painted token.
-  return matches.sort((a, b) => b.length - a.length)[0];
+// Ink paints a frame across PTY events. Cursor movement may stand for spaces
+// (even inside a prefix), and line breaks also separate the explanatory text.
+// Only de-wrap inside the token field, never concatenate the entire transcript.
+export function extractSetupToken(raw: string, final = true): string | null {
+  const text = cleanTerminalOutput(raw.replace(/\x1b\[[0-9;:]*m/g, ''));
+  const compact = text.replace(/\s+/g, '');
+  const heading = /YourOAuthtoken(?:\(validfor[^)]{1,40}\))?:/gi;
+  const headings = [...compact.matchAll(heading)];
+  const last = headings.at(-1);
+  const footer = /Storethistokensecurely|Usethistokenbysetting/i;
+  if (last) {
+    const rest = compact.slice(last.index! + last[0].length);
+    const end = rest.search(footer);
+    if (end < 0) return null; // A labelled but truncated success frame is never a credential.
+    const value = rest.slice(0, end);
+    if (TOKEN_RE.test(value) && !value.slice(1).includes('sk-ant-oat')) return value;
+    // A repaint can leave an unfinished heading. Never accept an arbitrary
+    // substring or join multiple partial credentials from different frames.
+    return null;
+  }
+  if (!final) return null;
+  // Older CLI versions emit an unlabelled line. Allow terminal wrapping, but
+  // stop at a blank line, a sentence, or an explicit footer.
+  const lines = text.split(/\r*\n|\r/).map(line => line.trim());
+  const matches = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^sk-ant-oat\d{2}-/.test(lines[i])) continue;
+    let value = lines[i];
+    while (value.length < 526 && /^[A-Za-z0-9_-]+$/.test(lines[i + 1] || '') && !/^sk-ant-/.test(lines[i + 1])) value += lines[++i];
+    if (TOKEN_RE.test(value)) matches.add(value);
+  }
+  return matches.size === 1 ? [...matches][0] : null;
 }
 
 export function extractAuthUrls(raw: string): string[] {
@@ -164,7 +195,10 @@ function cleanup(f: Flow): void {
   if (f.timeout) clearTimeout(f.timeout);
   if (f.urlPoll) clearInterval(f.urlPoll);
   if (f.tokenSettle) clearTimeout(f.tokenSettle);
-  f.timeout = null; f.urlPoll = null; f.tokenSettle = null;
+  if (f.submitReturn) clearTimeout(f.submitReturn);
+  f.timeout = null; f.urlPoll = null; f.tokenSettle = null; f.submitReturn = null;
+  f.authUrl = null; f.manualUrl = null;
+  f.screen?.dispose(); f.screen = null;
   try { f.term?.kill(); } catch { /* already gone */ }
   f.term = null;
   if (f.tmpDir) {
@@ -184,13 +218,25 @@ function finish(f: Flow, state: AnthropicCliConnectState, error: string | null =
   cleanup(f);
 }
 
-function tryStoreToken(f: Flow): boolean {
-  const token = extractSetupToken(f.output);
-  if (!token) return false;
-  const result = storeSetupToken(f.configDir, token, f.accountId);
-  if (result.success) finish(f, 'connected');
-  else finish(f, 'failed', result.error || 'Could not store the Claude token.');
-  return true;
+function active(f: Flow): boolean {
+  return flow === f && f.finishedAt === null && !f.saving;
+}
+
+async function saveOnce(f: Flow, value: string): Promise<void> {
+  if (!active(f)) return;
+  f.saving = true;
+  cleanup(f);
+  try {
+    if (await f.save(value)) { finish(f, 'connected'); return; }
+  } catch { /* Never put vault errors or the terminal transcript in status. */ }
+  finish(f, 'failed', 'Claude returned a credential, but Prometheus could not save it. Check your vault and retry.');
+}
+
+function isManualSignIn(value: string): boolean {
+  try {
+    const redirect = new URL(new URL(value).searchParams.get('redirect_uri') || '');
+    return redirect.protocol === 'https:' && ['platform.claude.com', 'console.anthropic.com'].includes(redirect.hostname);
+  } catch { return false; } // URI escapes can be split between PTY reads.
 }
 
 function writeBrowserShim(dir: string): string {
@@ -221,8 +267,9 @@ export function getAnthropicCliConnectStatus(): AnthropicCliConnectStatus {
   return snapshot();
 }
 
-export function startAnthropicCliConnect(configDir: string, accountId?: string): AnthropicCliConnectStatus {
+export function startAnthropicCliConnect(configDir: string, accountId?: string, save?: Flow['save']): AnthropicCliConnectStatus {
   if (flow && ['starting', 'awaiting_browser', 'awaiting_code'].includes(flow.state)) {
+    if (flow.configDir !== configDir || flow.accountId !== accountId) throw new Error('Another Claude account is signing in. Finish or cancel it first.');
     return snapshot();
   }
   if (flow) cleanup(flow);
@@ -238,11 +285,15 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string):
     finishedAt: null,
     cliPath,
     term: null,
+    screen: null,
     tmpDir: null,
     output: '',
     timeout: null,
     urlPoll: null,
     tokenSettle: null,
+    submitReturn: null,
+    saving: false,
+    save: save || (async value => storeSetupToken(configDir, value, accountId).success),
     configDir,
     accountId,
   };
@@ -270,10 +321,10 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string):
     const isCmd = /\.(cmd|bat)$/i.test(cliPath);
     const file = isCmd ? (process.env.ComSpec || 'cmd.exe') : cliPath;
     const args = isCmd ? ['/d', '/s', '/c', cliPath, 'setup-token'] : ['setup-token'];
+    f.screen = new ClaudeSetupScreen();
     f.term = pty.spawn(file, args, {
       name: 'xterm-256color',
-      cols: 400,
-      rows: 60,
+      ...SETUP_GEOMETRY,
       cwd: os.homedir(),
       env: { ...process.env, BROWSER: shim, FORCE_COLOR: '0', CI: '' },
     });
@@ -283,36 +334,54 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string):
   }
 
   f.term.onData((chunk: string) => {
-    if (flow !== f) return;
+    if (!active(f)) return;
     f.output += chunk;
     if (f.output.length > 200_000) f.output = f.output.slice(-100_000);
     if (!f.manualUrl) {
       const urls = extractAuthUrls(f.output);
-      const manual = urls.find(u => /platform\.claude\.com|console\.anthropic\.com/.test(decodeURIComponent(u)));
+      const manual = urls.find(isManualSignIn);
       if (manual) f.manualUrl = manual;
     }
-    if (f.state === 'awaiting_browser' && needsPastedCode(f.output) && !f.authUrl) {
-      // No localhost callback URL was produced: the CLI wants a pasted code.
-      f.authUrl = f.manualUrl;
-      f.state = 'awaiting_code';
-    }
-    if (extractSetupToken(f.output) && !f.tokenSettle) {
-      // Give the TUI a moment to finish painting the whole token.
-      f.tokenSettle = setTimeout(() => { if (flow === f) tryStoreToken(f); }, 1200);
-    }
+    if (f.tokenSettle) clearTimeout(f.tokenSettle);
+    f.tokenSettle = null;
+    f.screen?.write(chunk, () => {
+      if (!active(f)) return;
+      f.tokenSettle = setTimeout(() => {
+        f.tokenSettle = null;
+        if (!active(f) || !f.screen) return;
+        const { value } = readClaudeSetupField(f.screen.read());
+        if (value) void saveOnce(f, value);
+      }, 250);
+    });
   });
 
-  f.term.onExit(({ exitCode }: { exitCode: number }) => {
-    if (flow !== f) return;
-    if (tryStoreToken(f)) return;
-    if (f.state === 'cancelled') return;
-    finish(f, 'failed', exitCode === 0
-      ? 'Claude Code finished without returning a token. A Claude Pro or Max subscription is required.'
-      : `Claude Code exited before connecting (code ${exitCode}).`);
+  f.term.onExit(({ exitCode, signal }: { exitCode: number; signal?: number }) => {
+    if (!active(f)) return;
+    if (f.tokenSettle) clearTimeout(f.tokenSettle);
+    f.tokenSettle = null;
+    f.screen?.drain(() => complete(exitCode, signal));
   });
+
+  function complete(exitCode: number, signal?: number): void {
+    if (!active(f) || !f.screen) return;
+    const screen = f.screen.read();
+    const field = readClaudeSetupField(screen);
+    const painted = (screen + '\n' + cleanTerminalOutput(f.output)).replace(/\s+/g, '');
+    const approved = /tokencreatedsuccessfully|YourOAuthtoken/i.test(painted);
+    // Legacy line output only, never a fallback to unrendered control bytes.
+    const value = field.value || (!approved ? extractSetupToken(screen) : null);
+    if (exitCode === 0 && !signal && value) { void saveOnce(f, value); return; }
+    const message = signal ? 'Claude Code was interrupted before sign-in completed.'
+      : /version.{0,100}(?:tooold|outofdate)|upgradeclaudecode|pleaseupdateclaude/i.test(painted) ? 'Claude Code needs an update before you can sign in.'
+      : /oautherror|authenticationfailed|failedtoexchangecode|loginfailed/i.test(painted) ? 'Claude Code reported a sign-in error after opening the browser.'
+      : approved ? `Claude approved sign-in, but Prometheus could not read the complete credential (${field.issue || 'unexpected exit'}).`
+      : exitCode === 0 ? 'Claude Code closed without returning a usable credential.'
+      : `Claude Code exited before connecting (code ${exitCode}).`;
+    finish(f, 'failed', `${message} Retry, or run claude setup-token in Terminal and paste the result in Settings → Models & providers → Anthropic, not chat.`);
+  }
 
   f.urlPoll = setInterval(() => {
-    if (flow !== f) return;
+    if (!active(f)) return;
     const url = readShimUrl(f.tmpDir);
     if (url && url !== f.authUrl) {
       f.authUrl = url;
@@ -328,26 +397,33 @@ export function startAnthropicCliConnect(configDir: string, accountId?: string):
   return snapshot();
 }
 
-export function submitAnthropicCliCode(code: string): AnthropicCliConnectStatus {
+/** A window still showing an older sign-in must not act on the one that replaced it. */
+const isReplaced = (id?: string): boolean => !!id && flow?.id !== id;
+
+export function submitAnthropicCliCode(code: string, id?: string): AnthropicCliConnectStatus {
   const trimmed = String(code || '').trim();
+  if (isReplaced(id)) return { ...snapshot(), error: 'This Claude sign-in ended or was replaced. Start again.' };
   if (!flow || !flow.term || !['awaiting_browser', 'awaiting_code'].includes(flow.state)) {
     return { ...snapshot(), error: 'No Claude connection is waiting for a code. Start again.' };
   }
-  if (!trimmed) return { ...snapshot(), error: 'Paste the code from the Claude page.' };
-  // A pasted setup-token (manual terminal flow) is accepted directly.
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return { ...snapshot(), error: 'Paste a single code from the Claude page.' };
+  const f = flow;
   if (/^sk-ant-(oat|api)/.test(trimmed)) {
-    const f = flow;
-    const result = storeSetupToken(f.configDir, trimmed, f.accountId);
-    if (result.success) finish(f, 'connected');
-    else return { ...snapshot(), error: result.error || 'Invalid token.' };
+    void saveOnce(f, trimmed);
     return snapshot();
   }
-  try { flow.term.write(trimmed + '\r'); } catch { /* exit handler reports */ }
+  if (f.submitReturn) return { ...snapshot(), error: 'A code is already being submitted.' };
+  // Ink can swallow Return as part of the paste if sent in the same burst.
+  try { f.term.write(trimmed); } catch { return { ...snapshot(), error: 'Claude Code is no longer accepting input.' }; }
+  f.submitReturn = setTimeout(() => {
+    f.submitReturn = null;
+    if (active(f)) try { f.term?.write('\r'); } catch { /* exit handler reports */ }
+  }, 150);
   return snapshot();
 }
 
-export function cancelAnthropicCliConnect(): AnthropicCliConnectStatus {
-  if (flow && !['connected', 'failed', 'cancelled'].includes(flow.state)) {
+export function cancelAnthropicCliConnect(id?: string): AnthropicCliConnectStatus {
+  if (flow && !isReplaced(id) && !flow.saving && !['connected', 'failed', 'cancelled'].includes(flow.state)) {
     const f = flow;
     f.state = 'cancelled';
     f.finishedAt = Date.now();

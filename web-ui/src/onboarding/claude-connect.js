@@ -27,6 +27,15 @@ async function call(path, method = 'GET', body) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Id of the sign-in this window started last, or '' when the gateway refused it.
+// A code or a cancel names it, so it never reaches another window's sign-in.
+let ownFlowId = Promise.resolve('');
+function startFlow(accountId) {
+  const started = call('/api/auth/anthropic/cli/start', 'POST', { accountId: accountId || '' });
+  ownFlowId = started.then((data) => data.id || '', () => '');
+  return started;
+}
+
 /**
  * Run the connect flow.
  * @param {object} opts
@@ -42,7 +51,7 @@ export async function connectClaudeOneClick(opts = {}) {
   const signal = opts.signal || { cancelled: false };
   let openedUrl = null;
 
-  let data = await call('/api/auth/anthropic/cli/start', 'POST', { accountId: opts.accountId || '' });
+  let data = await startFlow(opts.accountId);
 
   if (data.state === 'cli_missing') {
     onState('cli_missing', data);
@@ -65,18 +74,22 @@ export async function connectClaudeOneClick(opts = {}) {
         return { ok: false, state: 'failed', error: 'Claude Code install timed out.' };
       }
     }
-    data = await call('/api/auth/anthropic/cli/start', 'POST', { accountId: opts.accountId || '' });
+    data = await startFlow(opts.accountId);
   }
 
+  const flowId = data.id;
   const deadline = Date.now() + 10 * 60 * 1000;
   let lastState = null;
   for (;;) {
     if (signal.cancelled) {
-      await call('/api/auth/anthropic/cli/cancel', 'POST', {}).catch(() => {});
+      await call('/api/auth/anthropic/cli/cancel', 'POST', { id: flowId }).catch(() => {});
       onState('cancelled', data);
       return { ok: false, state: 'cancelled' };
     }
-    if (data.authUrl && data.authUrl !== openedUrl) {
+    if (data.state === 'idle' || (flowId && data.id !== flowId)) {
+      return { ok: false, state: 'failed', error: 'This Claude sign-in ended or was replaced. Please retry.' };
+    }
+    if (['awaiting_browser', 'awaiting_code'].includes(data.state) && data.authUrl && data.authUrl !== openedUrl) {
       openedUrl = data.authUrl;
       openExternal(data.authUrl);
     }
@@ -89,7 +102,7 @@ export async function connectClaudeOneClick(opts = {}) {
       return { ok: false, state: data.state, error: data.error || 'Could not connect Claude.' };
     }
     if (Date.now() > deadline) {
-      await call('/api/auth/anthropic/cli/cancel', 'POST', {}).catch(() => {});
+      await call('/api/auth/anthropic/cli/cancel', 'POST', { id: flowId }).catch(() => {});
       return { ok: false, state: 'failed', error: 'Timed out waiting for approval.' };
     }
     await sleep(1200);
@@ -98,11 +111,13 @@ export async function connectClaudeOneClick(opts = {}) {
 }
 
 export async function submitClaudeCode(code) {
-  return call('/api/auth/anthropic/cli/code', 'POST', { code });
+  const id = await ownFlowId;
+  return id ? call('/api/auth/anthropic/cli/code', 'POST', { code, id }) : { error: 'No Claude sign-in is open here. Start again.' };
 }
 
 export async function cancelClaudeConnect() {
-  return call('/api/auth/anthropic/cli/cancel', 'POST', {}).catch(() => null);
+  const id = await ownFlowId;
+  return id ? call('/api/auth/anthropic/cli/cancel', 'POST', { id }).catch(() => null) : null;
 }
 
 export function reopenClaudeSignIn(url) {

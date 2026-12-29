@@ -437,7 +437,7 @@ async function main(): Promise<void> {
       assert.ok(!pidAlive(otherPid), 'shutdown ends every app-server');
     }
 
-    // ── one chat at a time uses one app-server; a chat that moved leaves no out-of-date copy behind ──
+    // Switching B → A → B during A's turn must never contend for B's writer.
     {
       const mover = makeAdapter('ready');
       const run = (sessionId: string, text: string, upstreamSessionId?: string) => mover.runTurn({
@@ -448,8 +448,8 @@ async function main(): Promise<void> {
       const first = mover.processIds();
       assert.strictEqual(first.length, 1);
       const a1 = await run('mv-a', 'hello');
-      assert.deepStrictEqual(mover.processIds(), first, 'chats taking turns share the one warm app-server');
-      // A is working in that process when B's next message arrives: B moves to a second process.
+      assert.ok(!mover.processIds().includes(first[0]), 'a new chat must not inherit another thread’s writer');
+      // A is working when B's next message arrives; B must resume its original thread.
       const longEvents: any[] = [];
       const aLong = mover.runTurn({
         sessionId: 'mv-a', upstreamSessionId: a1.upstreamSessionId, cwd: workspace, text: 'LONG please', signal: new AbortController().signal,
@@ -458,6 +458,8 @@ async function main(): Promise<void> {
       await waitFor(() => longEvents.some((e) => e.type === 'text_delta'));
       const b2 = await run('mv-b', 'hello again', b1.upstreamSessionId);
       assert.strictEqual(b2.status, 'completed');
+      assert.strictEqual(b2.upstreamSessionId, b1.upstreamSessionId);
+      assert.ok(!pidAlive(first[0]), 'previous writer released before B resumed');
       assert.strictEqual((await aLong).status, 'completed');
       await waitFor(() => !pidAlive(first[0]));
       const now = mover.processIds();
@@ -605,7 +607,7 @@ async function main(): Promise<void> {
       assert.ok(pidAlive(warm), 'one idle process stays warm without a handover');
       const long = turn('h2', 'LONG one');
       const other = turn('h3', 'hello');
-      await waitFor(() => old.processIds().length === 2);
+      await waitFor(() => old.processIds().length >= 2);
       await other;
       old.releaseForHandoff();
       const busy = old.processIds();

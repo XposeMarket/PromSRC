@@ -65,12 +65,9 @@ type RequestUser = ExternalTurnInput['requestUser'];
 /** One `codex app-server` process. It runs one turn at a time, so ending it can only end that turn. */
 interface Runtime {
   client: JsonRpcStdioClient;
-  /** Threads loaded in this process's memory. */
-  threads: Set<string>;
-  /** Claimed by a turn, from setup until it finishes. */
+  /** Codex owns this thread's writer lock for the lifetime of the process. */
+  threadId?: string;
   reserved: boolean;
-  /** A thread loaded here has since run in another process, so this copy is out of date: closed once its turn ends. */
-  retire: boolean;
 }
 
 interface TurnContext {
@@ -223,7 +220,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
       onExit: (info) => this.onExit(runtime, info.stderrTail),
       onOutgoing: this.options.onOutgoing,
     });
-    const runtime: Runtime = { client, threads: new Set(), reserved, retire: false };
+    const runtime: Runtime = { client, reserved };
     try {
       await client.start();
       await client.request('initialize', {
@@ -242,7 +239,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
   /** A process for account, model and config questions: any live one, started when there is none. */
   private async controlClient(): Promise<JsonRpcStdioClient> {
     this.clearIdle();
-    const live = [...this.runtimes].find((runtime) => runtime.client.alive && !runtime.retire);
+    const live = [...this.runtimes].find((runtime) => runtime.client.alive);
     if (live) return live.client;
     if (!this.starting) this.starting = this.spawn(false).finally(() => { this.starting = null; });
     return (await this.starting).client;
@@ -255,13 +252,12 @@ export class CodexAdapter implements ExternalAgentAdapter {
   private async acquire(threadId: string): Promise<Runtime> {
     this.clearIdle();
     if (threadId) await this.waitForStop(threadId);
-    const usable = (runtime: Runtime): boolean => runtime.client.alive && !runtime.retire;
-    const home = threadId ? [...this.runtimes].find((runtime) => usable(runtime) && runtime.threads.has(threadId)) : undefined;
-    let runtime = home && !home.reserved ? home : [...this.runtimes].find((candidate) => usable(candidate) && !candidate.reserved);
-    if (runtime) runtime.reserved = true;
-    else runtime = await this.spawn(true);
-    // The chat moves on in another process, so the copy of it in its old one goes out of date.
-    if (home && home !== runtime) home.retire = true;
+    const live = [...this.runtimes].filter(r => r.client.alive);
+    const home = threadId ? live.find(r => r.threadId === threadId) : undefined;
+    if (home?.reserved) throw new Error('Codex is still working on the previous message.');
+    // Never give a loaded writer to a different chat, even when idle.
+    const runtime = home || live.find(r => !r.reserved && !r.threadId) || await this.spawn(true);
+    runtime.reserved = true;
     return runtime;
   }
 
@@ -276,20 +272,20 @@ export class CodexAdapter implements ExternalAgentAdapter {
     this.stuck.delete(threadId);
   }
 
-  /** The turn is over: an out-of-date process closes, and so do spare idle ones. One idle process stays warm. */
+  /** Keep one idle writer warm, even while other chats run. */
   private release(runtime: Runtime): void {
     runtime.reserved = false;
     if (!this.runtimes.has(runtime)) return;
-    if (runtime.retire || !runtime.client.alive) return this.close(runtime);
-    // While something else is starting or asking a question, spare processes are left for it.
-    if (this.busy > 0) return;
+    if (!runtime.client.alive) return this.close(runtime);
+    // Account and model questions can be using an otherwise idle process.
+    if (this.questions > 0) return;
     for (const other of [...this.runtimes]) if (other !== runtime && !other.reserved) this.close(other);
   }
 
   /** Always the whole tree: a plain kill leaves the commands and helpers Codex started running. */
   private close(runtime: Runtime): void {
     this.runtimes.delete(runtime);
-    void runtime.client.stop(3000, { tree: true }).catch(() => undefined);
+    void this.stopWriter(runtime);
   }
 
   private onExit(runtime: Runtime, stderrTail: string): void {
@@ -335,7 +331,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
     this.clearIdle();
     const all = [...this.runtimes];
     this.runtimes.clear();
-    await Promise.all(all.map((runtime) => runtime.client.stop(3000, { tree: true }).catch(() => undefined)));
+    await Promise.all([...this.stopping.values(), ...all.map(runtime => this.stopWriter(runtime))]);
     return true;
   }
 
@@ -664,13 +660,13 @@ export class CodexAdapter implements ExternalAgentAdapter {
         threadId = short(res?.thread?.id, 300);
         if (!threadId) throw new Error('Codex did not return a session id.');
         model = input.model || short(res?.model, 120) || undefined;
-        held.threads.add(threadId);
-      } else if (!held.threads.has(threadId)) {
+        held.threadId = threadId;
+      } else if (held.threadId !== threadId) {
         input.emit({ type: 'state', phase: 'resuming' });
         try {
           const res: any = await client.request('thread/resume', { threadId, excludeTurns: true }, this.timeoutMs);
           model = input.model || short(res?.model, 120) || undefined;
-          held.threads.add(threadId);
+          held.threadId = threadId;
         } catch (error: any) {
           const message = short(error?.message || error);
           if (looksLikeMissingThread(message, threadId)) {
@@ -820,18 +816,19 @@ export class CodexAdapter implements ExternalAgentAdapter {
    */
   private forceStop(ctx: TurnContext): void {
     if (ctx.done) return;
-    const client = ctx.runtime.client;
-    const threadId = ctx.threadId;
-    // Taken out first: nothing else is ever started on a process that is being ended.
-    this.runtimes.delete(ctx.runtime);
-    // The commands Codex started go with it, and this chat's next message waits until the old process is confirmed gone.
+    this.close(ctx.runtime);
+    ctx.finish('interrupted');
+  }
+
+  private stopWriter({ client, threadId }: Runtime): Promise<boolean> {
+    if (!threadId) return client.stop(3000, { tree: true }).catch(() => false);
     const stopping: Promise<boolean> = client.stop(3000, { tree: true }).catch(() => false).then((gone) => {
       if (!gone) this.stuck.set(threadId, client);
       if (this.stopping.get(threadId) === stopping) this.stopping.delete(threadId);
       return gone;
     });
     this.stopping.set(threadId, stopping);
-    ctx.finish('interrupted');
+    return stopping;
   }
 
   private finalText(ctx: TurnContext): string {
@@ -843,7 +840,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
     for (const ctx of [...this.turns.values()]) ctx.finish('interrupted', 'Prometheus is shutting down.');
     const all = [...this.runtimes];
     this.runtimes.clear();
-    await Promise.all(all.map((runtime) => runtime.client.stop(3000, { tree: true }).catch(() => undefined)));
+    await Promise.all([...this.stopping.values(), ...all.map(runtime => this.stopWriter(runtime))]);
   }
 }
 
