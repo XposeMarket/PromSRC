@@ -594,7 +594,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           const tmpPath = path.join(getConfig().getConfigDir(), `patch-${Date.now()}-${Math.random().toString(36).slice(2)}.diff`);
           fs.writeFileSync(tmpPath, patchText, 'utf-8');
           try {
-            const check = await deps.runCommandCaptured(`${apply} --check --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
+            // This fixed invocation only checks applicability. Leave the actual
+            // apply below on normal tracking, including its per-file undo snapshots.
+            const check = await deps.runCommandCaptured(`${apply} --check --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000, { trackWorkspaceChanges: false });
             const checkOutput = [check.stdout, check.stderr].filter(Boolean).join('\n').trim();
             if (check.code !== 0 || check.timedOut) {
               return { name, args, result: `Patch check failed:\n${checkOutput || `exit ${check.code}`}`, error: true };
