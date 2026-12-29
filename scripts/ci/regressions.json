@@ -71,7 +71,6 @@
     { "name": "Verify foreground typing waits for keystrokes to land and the Prom pointer marks visible background targets", "run": "npx tsx src/gateway/desktop-agent-pointer.regression.ts", "seconds": 2 },
     { "name": "Verify process waits return for new messages and command exits wake their chat", "run": "npx tsx src/gateway/process/exit-wake.regression.ts", "seconds": 10 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
-    { "name": "Verify compact skill discovery and detailed lookup", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-list-format.regression.ts", "seconds": 6 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 3 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
     { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
@@ -239,6 +238,7 @@
       "run": "npm run -s test:gateway-guardrails",
       "seconds": 6
     },
+    { "name": "Verify compact skill discovery and detailed lookup", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-list-format.regression.ts", "seconds": 6 },
     {
       "name": "Verify public skill bundle (visibility tags, no owner-specific content)",
       "run": "npm run test:public-skills && node --import tsx scripts/test-source-first-run.mjs",
