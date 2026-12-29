@@ -40,29 +40,29 @@
 
   const THEMES = Object.freeze([
     theme({
-      id: 'p1', label: 'Prometheus One', description: 'Black & gold Â· shared P1 shell',
+      id: 'p1', label: 'Prometheus One', description: 'Black & gold · shared P1 shell',
       ember: null, statusBar: '#050505', swatch: pal('#050505', '#0b0b0a', '#141311', '#f2ebdd', '#8f887a', '#d6b75e', '#050505'),
       loadingWords: ['kindling', 'stoking the fire', 'forging', 'tending the flame'],
     }),
     theme({
-      id: 'gray', label: 'Ash & Ember', description: 'Light graphite & ember Â· shared P1 shell',
+      id: 'gray', label: 'Ash & Ember', description: 'Light graphite & ember · shared P1 shell',
       statusBar: '#2e2e2e', swatch: pal('#2e2e2e', '#171717', '#3d3d3d', '#f1eee8', '#aaa49a', '#f97316', '#ffffff'),
       loadingWords: ['raking the ash', 'banking the coals', 'catching a spark'],
     }),
     theme({
-      id: 'dark', label: 'Default Dark', description: 'Warm graphite Â· legacy palette',
+      id: 'dark', label: 'Default Dark', description: 'Warm graphite · legacy palette',
       surfaces: Object.freeze(['desktop']), ember: 'ember', statusBar: '#1a1a1a',
       swatch: pal('#1a1a1a', '#141414', '#262626', '#e8e6e1', '#9a9890', '#f97316', '#ffffff'),
       loadingWords: ['smoldering', 'stoking'],
     }),
     theme({
-      id: 'blue', label: 'Olympian Blue', description: 'Electric navy Â· shared P1 shell',
+      id: 'blue', label: 'Olympian Blue', description: 'Electric navy · shared P1 shell',
       ember: 'blue', statusBar: '#07101f', chromeAccent: 'p1-gold',
       swatch: pal('#07101f', '#0c1730', '#122444', '#dde8ff', '#8da3c9', '#3d8bff', '#ffffff'),
       loadingWords: ['ascending Olympus', 'consulting the heavens'],
     }),
     theme({
-      id: 'purple', label: 'Aether Violet', description: 'Deep violet Â· shared P1 shell',
+      id: 'purple', label: 'Aether Violet', description: 'Deep violet · shared P1 shell',
       ember: 'purple', statusBar: '#0c0518', chromeAccent: 'p1-gold',
       swatch: pal('#0c0518', '#150a28', '#1e1138', '#e8ddff', '#a892cf', '#8b5cf6', '#ffffff'),
       loadingWords: ['drawing from the aether', 'weaving starlight'],
@@ -73,34 +73,34 @@
     preset('kiln', 'Kiln', 'Warm gray & clay',
       pal('#262624', '#1f1e1d', '#30302e', '#faf9f5', '#a6a39a', '#d97757', '#1a1a19'),
       { ember: 'ember', loadingWords: ['firing the kiln', 'throwing clay', 'glazing'] }),
-    preset('obsidian', 'Obsidian', 'Pure grayscale Â· white accent',
+    preset('obsidian', 'Obsidian', 'Pure grayscale · white accent',
       pal('#181818', '#111111', '#232323', '#ededed', '#8a8a8a', '#f2f2f2', '#111111'),
       { loadingWords: ['thinking', 'working', 'polishing'] }),
-    preset('hearth', 'Hearth', 'Retro warm Â· Gruvbox-inspired',
+    preset('hearth', 'Hearth', 'Retro warm · Gruvbox-inspired',
       pal('#282828', '#1d2021', '#32302f', '#ebdbb2', '#a89984', '#fabd2f', '#282828'),
       { ember: 'ember', loadingWords: ['tending the hearth', 'warming up', 'brewing'] }),
-    preset('sumi', 'Sumi', 'Ink-wash navy Â· Kanagawa-inspired',
+    preset('sumi', 'Sumi', 'Ink-wash navy · Kanagawa-inspired',
       pal('#1f1f28', '#16161d', '#2a2a37', '#dcd7ba', '#908e84', '#c0a36e', '#16161d'),
       { loadingWords: ['grinding ink', 'laying brushstrokes', 'letting it dry'] }),
     preset('poseidon', 'Poseidon', 'Deep sea & seafoam',
       pal('#061317', '#040e11', '#0b2027', '#d7eeec', '#7fa3a6', '#5fd4c0', '#04110f'),
       { ember: 'blue', loadingWords: ['sounding the depth', 'charting currents', 'reading the tide'] }),
-    preset('boreas', 'Boreas', 'Arctic slate Â· Nord-inspired',
+    preset('boreas', 'Boreas', 'Arctic slate · Nord-inspired',
       pal('#2e3440', '#272c36', '#3b4252', '#eceff4', '#9aa3b5', '#88c0d0', '#1f242d'),
       { ember: 'blue', loadingWords: ['riding the north wind', 'frosting over'] }),
-    preset('eos', 'Eos', 'Dusk purple & rose Â· RosÃ© Pine-inspired',
+    preset('eos', 'Eos', 'Dusk purple & rose · Rosé Pine-inspired',
       pal('#191724', '#14121e', '#1f1d2e', '#e0def4', '#908caa', '#ebbcba', '#191724'),
       { ember: 'purple', loadingWords: ['greeting the dawn', 'painting the sky'] }),
-    preset('hestia', 'Hestia', 'Cozy pastel Â· Catppuccin-inspired',
+    preset('hestia', 'Hestia', 'Cozy pastel · Catppuccin-inspired',
       pal('#1e1e2e', '#181825', '#313244', '#cdd6f4', '#9399b2', '#fab387', '#1e1e2e'),
       { ember: 'purple', loadingWords: ['keeping the hearth', 'simmering'] }),
-    preset('olympus-day', 'Olympus Day', 'Bone & deep gold Â· light',
+    preset('olympus-day', 'Olympus Day', 'Bone & deep gold · light',
       pal('#f5f1e8', '#ece6d8', '#fffdf8', '#17140d', '#6f6757', '#9a7a22', '#fffdf8'),
       { tone: 'light', loadingWords: ['convening on Olympus', 'consulting the oracle'] }),
-    preset('parchment', 'Parchment', 'Ivory & clay Â· light',
+    preset('parchment', 'Parchment', 'Ivory & clay · light',
       pal('#faf9f5', '#f0eee6', '#ffffff', '#141413', '#6b6a64', '#c15f3c', '#ffffff'),
       { tone: 'light', loadingWords: ['drafting', 'inking the margins'] }),
-    preset('daylight', 'Daylight', 'Clean white & blue Â· light',
+    preset('daylight', 'Daylight', 'Clean white & blue · light',
       pal('#ffffff', '#f7f7f8', '#f4f4f5', '#0d0d0d', '#626262', '#0277e6', '#ffffff'),
       { tone: 'light', loadingWords: ['thinking', 'working'] }),
   ]);
@@ -116,7 +116,7 @@
   const PALETTE_KEYS = Object.freeze(['bg', 'sidebar', 'panel', 'text', 'muted', 'accent', 'ink']);
   const PREF_DEFAULTS = Object.freeze({ contrast: 50, loadingWords: true, systemDark: DEFAULT_ID, systemLight: DEFAULT_LIGHT_ID });
 
-  // â”€â”€ Color math (also used by share codes and VS Code import) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Color math (also used by share codes and VS Code import) ──────────────
   function hex(value, fallback = '') {
     let text = String(value || '').trim().toLowerCase();
     if (/^#[0-9a-f]{3,4}$/.test(text)) text = `#${text.slice(1, 4).split('').map((c) => c + c).join('')}`;
@@ -169,7 +169,7 @@
     });
   }
 
-  // â”€â”€ Appearance prefs shared with app.js (same localStorage key) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Appearance prefs shared with app.js (same localStorage key) ───────────
   function readAppearance() {
     try {
       const value = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}');
@@ -209,7 +209,7 @@
     return all.custom;
   }
 
-  // â”€â”€ Surfaces, resolution, migration â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Surfaces, resolution, migration ───────────────────────────────────────
   function isMobileSurface() {
     try {
       if (typeof window.__PROM_SHOULD_BOOT_MOBILE === 'function') return !!window.__PROM_SHOULD_BOOT_MOBILE();
@@ -342,7 +342,7 @@
     else if (media && typeof media.addListener === 'function') media.addListener(onSchemeChange);
   } catch {}
 
-  // â”€â”€ Per-theme loading words (Hermes-style spinner verbs) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Per-theme loading words (Hermes-style spinner verbs) ───────────────────
   // Deterministic per key so a re-rendered bubble never flickers to a new word.
   function loadingWord(key = '') {
     if (!themePrefs().loadingWords) return '';
@@ -351,7 +351,7 @@
     let h = 0;
     for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const word = words[h % words.length];
-    return `${word.charAt(0).toUpperCase()}${word.slice(1)}â€¦`;
+    return `${word.charAt(0).toUpperCase()}${word.slice(1)}…`;
   }
   function loadingWordHtml(key = '', className = 'prom-loading-word', tag = 'span') {
     const word = loadingWord(key);
@@ -365,7 +365,7 @@
     return `<div class="thinking"><div class="thinking-dot"></div><div class="thinking-dot"></div><div class="thinking-dot"></div>${loadingWordHtml(key)}</div>`;
   }
 
-  // â”€â”€ Theme share codes (Codex-style copy/import) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Theme share codes (Codex-style copy/import) ───────────────────────────
   // PROM1-<7 colors as 42 hex chars><contrast as 2 hex>-<url-encoded name>
   // Plain ASCII so it survives chat apps, X posts and QR codes.
   function encodeShareCode(palette, { name = 'Shared theme', contrast } = {}) {
@@ -395,7 +395,7 @@
     return palette ? encodeShareCode(palette, { name, contrast }) : '';
   }
 
-  // â”€â”€ VS Code theme import â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── VS Code theme import ──────────────────────────────────────────────────
   // Accepts a theme JSON file (comments and trailing commas allowed) and maps
   // workbench colors onto the 7 palette roles. Token colors are a fallback
   // accent source for themes that leave the UI chrome default.
