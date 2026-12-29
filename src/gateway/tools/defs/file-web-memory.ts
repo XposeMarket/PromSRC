@@ -150,7 +150,7 @@ export function getFileWebMemoryTools(): any[] {
             data: { type: 'string', description: 'Text to submit to stdin.' },
             health_url: { type: 'string', description: 'Optional HTTP URL to probe during status.' },
             health_timeout_ms: { type: 'number' },
-            port: { type: 'number', description: 'Optional local service port; status probes localhost and reports the listening PID.' },
+            port: { type: 'number', description: 'Optional local service port; status probes localhost and reports the listening PID. Without health_url, any non-5xx reply counts as listening.' },
           },
         },
       },

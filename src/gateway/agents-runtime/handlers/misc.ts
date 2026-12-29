@@ -1491,6 +1491,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               health = { healthy: false, url: healthUrl, latency_ms: Date.now() - started, error: String(error?.cause?.message || error?.message || error) };
             }
           }
+          // With only a port, "/" is a guess: a WebSocket server answers 426 and an API 404.
+          // Any reply shows the service is listening; only a given health_url can judge its health.
+          const answeredGuess = !String(args.health_url || '').trim() && Number(health?.status) > 0 && Number(health.status) < 500;
           let portOwner: any = null;
           if (process.platform === 'win32' && Number(args.port) > 0) {
             try {
@@ -1521,7 +1524,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
-            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
+            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : answeredGuess ? 'running_and_listening' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
           }, null, 2), error: false };
         }
         return { name, args, result: JSON.stringify({ runs: filterRunsForAgent(supervisor.list(Number(args.limit || 20)), sessionId) }, null, 2), error: false };
