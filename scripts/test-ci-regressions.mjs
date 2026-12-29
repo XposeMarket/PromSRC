@@ -64,6 +64,13 @@ for (const file of ['scripts/test-desktop-sources-dock.mjs', 'scripts/test-deskt
 }
 ok('real markup, gateway polling and changed Sources tests are selected without unrelated fixtures');
 
+const popoverTest = ['scripts/test-mobile-composer', 'popovers.mjs'].join('-');
+const sheetGeometry = ['web-ui/src/mobile/mobile-reasoning-sheet', 'geometry.js'].join('-');
+assert.ok(select(popoverTest).includes(popoverTest));
+assert.ok(select(sheetGeometry).includes(popoverTest));
+assert.ok(!select('src/gateway/routes/chat/sessions.ts').includes(popoverTest));
+ok('mobile popover coverage follows sheet geometry without adding it to gateway-only changes');
+
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.
 const workflow = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/pr-regression.yml'), 'utf8'));
 const shardJob = workflow.jobs.regressions;
