@@ -2,6 +2,7 @@
 
 const childProcess = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -309,9 +310,36 @@ function copyPublicWebVendorAssets() {
 // reference to a non-public skill fails the build so the fix is explicit.
 const skillPolicy = require('./public-skill-policy');
 
+function removeStale(dir, wantedDir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const wanted = path.join(wantedDir, entry.name);
+    if (!fs.existsSync(wanted)) rmrf(path.join(dir, entry.name));
+    else if (entry.isDirectory()) removeStale(path.join(dir, entry.name), wanted);
+  }
+}
+
+// Build and check the bundle in a temporary folder, then copy it over the last
+// one and remove what is left over. Emptying the shipped folder first lost
+// skills whenever the build was stopped partway or failed the scan.
 function bundleSkills() {
+  const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-skill-bundle-'));
+  try {
+    const summary = stageSkills(staged);
+    if (!summary) return;
+    const destSkills = path.join(ROOT, 'generated', 'bundled-skills');
+    mkdirp(destSkills);
+    for (const file of listFiles(staged)) {
+      writeFileIfChanged(path.join(destSkills, path.relative(staged, file)), fs.readFileSync(file));
+    }
+    removeStale(destSkills, staged);
+    console.log(summary);
+  } finally {
+    rmrf(staged);
+  }
+}
+
+function stageSkills(destSkills) {
   const srcSkills = path.join(ROOT, 'workspace', 'skills');
-  const destSkills = path.join(ROOT, 'generated', 'bundled-skills');
   const srcManifests = path.join(srcSkills, '.manifests');
 
   if (!fs.existsSync(srcSkills)) {
@@ -328,9 +356,6 @@ function bundleSkills() {
     );
   }
   const hiddenIds = new Set(skills.filter((skill) => skill.visibility !== 'public').map((skill) => skill.id));
-
-  rmrf(destSkills);
-  mkdirp(destSkills);
 
   const problems = [];
   let count = 0;
@@ -382,7 +407,7 @@ function bundleSkills() {
     );
   }
 
-  console.log(`[prepare-public-build] Bundled ${count} public skills to generated/bundled-skills (${hiddenIds.size} personal/dev skills kept out)`);
+  return `[prepare-public-build] Bundled ${count} public skills to generated/bundled-skills (${hiddenIds.size} personal/dev skills kept out)`;
 }
 
 function buildPublicWebUi() {

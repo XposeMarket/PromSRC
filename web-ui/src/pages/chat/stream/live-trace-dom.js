@@ -7,6 +7,7 @@ import { getSideChatSession, isSessionVisibleInChatSurface, renderSideChatPaneHt
 import { getSessionStreamState, isSessionThinking } from './stream-state.js';
 import { renderChatMessages } from '../messages/timeline.js';
 import { hydrateLazyTraceBody } from './live-trace.js';
+import { patchAgentRow } from '../background-agents/agent-rows.js';
 import { renderSessionThinkingBodyHtml, renderSessionThinkingHtml } from '../messages/history-view.js';
 import { getRuntimePlanItems } from '../progress-panel.js';
 
@@ -219,6 +220,7 @@ function patchLiveTraceTimelineNode(currentNode, nextNode) {
   if (liveTraceRenderedMarkup.get(currentNode) === markup) return true;
   liveTraceRenderedMarkup.set(currentNode, markup);
   if (currentNode.matches('details.live-turn-tool-group')) return patchLiveTraceGroup(currentNode, nextNode);
+  if (currentNode.matches('.live-turn-agent-group')) return patchAgentRow(currentNode, nextNode);
 
   const wasOpen = currentNode.matches('details') ? currentNode.open === true : false;
   syncLiveTraceNodeAttributes(currentNode, nextNode);

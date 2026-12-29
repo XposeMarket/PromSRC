@@ -13,6 +13,8 @@ import { waitCountdownHtml } from '../../../features/chat/tool-wait-countdown.js
 import { normalizeRecoveredTraceEntries } from '../../../features/chat/runtime/recovered-trace.js';
 import { chatProgressVisibility } from '../../../features/chat/trace-visibility.js';
 import { encodeInlineJsString } from '../shared.js';
+import { agentSpawnFromEntry } from '../../../features/chat/core/background-agent-spawn.js';
+import { renderAgentRow } from '../background-agents/agent-rows.js';
 import { getChatSessionById, isAssistantLikeMessage, persistSession } from '../session/session-store.js';
 import { renderChatMessages } from '../messages/timeline.js';
 import {
@@ -459,6 +461,17 @@ function liveTraceGroups(entries) {
       else groups.push({ kind: groupKind, entries: [entry] });
       return;
     }
+    if (agentSpawnFromEntry(entry)) {
+      // An agent is its own beat, like narration; parallel spawns stack as rows.
+      // Call and result arrive unmerged until the tool-activity runtime loads.
+      activeToolGroup = null;
+      const callId = entry.activity?.callId || entry.extra?.toolCallId;
+      const sameCall = callId && groups.find((group) => group.kind === 'agent'
+        && (group.entries[0].activity?.callId || group.entries[0].extra?.toolCallId) === callId);
+      if (sameCall) sameCall.entries.push(entry);
+      else groups.push({ kind: 'agent', entries: [entry] });
+      return;
+    }
     if (!activeToolGroup) {
       // A thought that precedes a tool is a completed timeline segment. Keep
       // it in place and start a new tool group; moving a mutable summary into
@@ -474,7 +487,7 @@ function liveTraceGroups(entries) {
 
 export function liveTraceHasToolGroup(entries) {
   return liveTraceGroups(entries).some((group) =>
-    (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0
+    ['tools', 'agent', 'compaction'].includes(group.kind) && group.entries.length > 0
   );
 }
 
@@ -720,7 +733,7 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
   if (!kindFilter) groups = foldMobileReasoningSummaryGroups(groups, { streaming });
   if (!groups.length) return '';
   if (!streaming
-    && !groups.some((group) => (group.kind === 'tools' || group.kind === 'compaction') && group.entries.length > 0)
+    && !groups.some((group) => ['tools', 'agent', 'compaction'].includes(group.kind) && group.entries.length > 0)
     && !kindFilter?.has('thought')
     && !kindFilter?.has('thought-summary')) return '';
   let latestToolGroupIndex = groups.reduce((latest, group, index) => (
@@ -759,6 +772,7 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
     if (group.kind === 'compaction') {
       return group.entries.map(renderLiveTraceCompactionBreak).join('');
     }
+    if (group.kind === 'agent') return renderAgentRow(group, { streaming });
     if (group.kind === 'vision') {
       const previews = group.entries.map(renderLiveTracePreview).join('');
       const carousel = group.entries.length > 1 && group.entries.every(entry => entry?.preview?.artifactKind === 'sample_frame');
