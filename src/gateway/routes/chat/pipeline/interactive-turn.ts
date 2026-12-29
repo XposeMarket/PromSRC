@@ -1000,8 +1000,10 @@ export async function runInteractiveTurn(
         // tool calls" hid the earlier segments' finished work (merge/build/deploy).
         ? 'Stopped before this resumed segment completed a new tool call; work from earlier segments is preserved.'
         : 'Stopped before any tool calls completed.';
+    const abortCause = describeTurnAbortCause(abortSignal as any);
+    const userCancelled = /^User cancelled/i.test(abortCause);
     const checkpointPacket = [
-      '[Interrupted by user]',
+      userCancelled ? '[Interrupted by user]' : `[Stopped by the gateway, not by the user] ${abortCause}`,
       `In the middle of: ${workSummary}`,
       interruptedText || stepSummary,
       toolLogText
@@ -1010,8 +1012,6 @@ export async function runInteractiveTurn(
       packet ? formatTurnContextPacketsForPrompt([packet], 6_000) : '',
       'When the user asks to continue, resume from this checkpoint instead of restarting from scratch.',
     ].filter(Boolean).join('\n\n');
-    const abortCause = describeTurnAbortCause(abortSignal as any);
-    const userCancelled = /^User cancelled/i.test(abortCause);
     // A system-caused stop (watchdog, restart, drain) must stay visible: the
     // "Restart Context Packet" prefix is hidden by the mobile transcript, which
     // made killed timer turns look like they never replied.

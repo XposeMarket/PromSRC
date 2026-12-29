@@ -14,6 +14,7 @@ import { getVault } from '../../security/vault';
 import { appendAuditEntry } from '../audit-log';
 import { takeOwnerVerification } from '../approval-actions';
 import { ownerSurfaceState } from '../routes/secure-access.router';
+import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
 import { ComputerHome, type ApprovalCard } from './home';
 import { describeRule } from './placement';
@@ -94,7 +95,8 @@ export function getComputerHome(): Promise<ComputerHome> {
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
     const home = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
-      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows,
+      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, progress: (chatId) => noteToolProgress(chatId),
+      waiting: (chatId, ms) => { const wait = openToolWait(chatId); wait.until(ms); return wait.close; },
       program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
       onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
     });

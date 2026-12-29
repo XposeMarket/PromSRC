@@ -274,7 +274,8 @@
         "npx tsx scripts/test-legacy-disconnect-owner.ts",
         "npx tsx src/gateway/routes/plugin-setup-access.regression.ts",
         "npx tsx src/gateway/restart-recovery-chain.regression.ts",
-        "npx tsx src/gateway/chat/question-watchdog.regression.ts"
+        "npx tsx src/gateway/chat/question-watchdog.regression.ts",
+        "npx tsx src/gateway/boot-without-model.regression.ts"
       ],
       "seconds": 6
     },
