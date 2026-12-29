@@ -6,6 +6,16 @@ and how to reproduce it locally. Paths and scripts named here are checked by
 
 Completed native chat turns write one JSON row under the configured trace directory in `summaries/turns.jsonl`. Search for a trace or session ID across the active file and its four rotations. Each file holds up to 2 MiB. The row includes the terminal outcome, elapsed time, model and tool call counts and summed durations, tool errors, context admission wait, explicit wait-tool time and chat-loop recovery retries. Parallel durations can overlap. Wait-tool time is part of tool time. Detailed spans retain their separate daily limit.
 
+## Local build timing
+
+Run `npm run build` for the standard build. Set `PROM_BUILD_TIMINGS=1` to print compiler diagnostics.
+For an experimental local build, run `npm run build -- --ts7 "<absolute TypeScript package directory>"`
+with a trusted, separately installed TypeScript 7.1.2 package (the directory containing its package.json).
+The same flag works with `npm run build:backend`. This keeps type checking, declarations, maps,
+asset copying and module packing. It uses bundler resolution with CommonJS output because TS7
+removed node10 resolution. Compiler output can differ. Use the standard build for release and CI.
+Changing compilers can cause a full rebuild.
+
 ## What CI enforces
 
 Every pull request and every push to `main` runs

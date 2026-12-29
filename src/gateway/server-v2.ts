@@ -38,6 +38,7 @@ import {
   resolveAgentWorkspace,
 } from '../config/config';
 import { getVault } from '../security/vault';
+import { vaultWarmupWorkers } from './vault-warmup';
 import { getOllamaClient } from '../agents/ollama-client';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getWorkspace, setWorkspace, clearHistory, flushAllSessions, flushPendingSessionWrites, flushPendingChatAuditWrites, getChatAuditPersistenceStatus, getSessionPersistenceStatus, getSessionCacheStatus } from './session';
 import { stopAutoSettleScheduler } from './auto-settle';
@@ -1697,21 +1698,13 @@ async function startGatewayListeners(): Promise<void> {
     const persistedAccountRefresh = refreshPersistedSession();
     startupMark('persisted account refresh scheduled');
     persistedAccountRefresh.catch(() => {});
-    // Vault key derivation is valuable for later connector reads but is not a
-    // readiness dependency. PBKDF2 still consumes a full CPU core for roughly
-    // 20–30s on this workspace and can delay unrelated timers even though it is
-    // dispatched asynchronously. Keep it outside the first restart/health
-    // window; a hot replacement gets a longer idle grace period because another
-    // restart is most likely while the previous build/apply is still settling.
+    // Warm after readiness. Hot restarts get a head start on the composer;
+    // ordinary boots retain their idle delay and single background worker.
     const vaultWarmupDelayMs = isHotRestartBoot
-      // Hot restarts resume a turn within ~1.5 s, and every cold vault read on
-      // that turn is a ~150 ms synchronous PBKDF2 on the event loop. Warming on
-      // the libuv pool right away (concurrency 1, ~22 entries) keeps those
-      // reads off the resumed turn's critical path.
       ? Math.max(0, Number(process.env.PROMETHEUS_HOT_VAULT_WARMUP_DELAY_MS || 250))
       : Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS || 15_000));
     const vaultWarmupTimer = setTimeout(() => {
-      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync().then((vaultWarmup) => {
+      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync(isHotRestartBoot ? vaultWarmupWorkers() : 1).then((vaultWarmup) => {
         console.log(`[Vault] Prewarmed ${vaultWarmup.warmed}/${vaultWarmup.entries} derived key(s) asynchronously after readiness.`);
       }).catch((err: any) => {
         console.warn('[Vault] Async derived-key warmup failed:', err?.message || err);
