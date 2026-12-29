@@ -68,7 +68,7 @@ const popoverTest = ['scripts/test-mobile-composer', 'popovers.mjs'].join('-');
 const sheetGeometry = ['web-ui/src/mobile/mobile-reasoning-sheet', 'geometry.js'].join('-');
 assert.ok(select(popoverTest).includes(popoverTest));
 assert.ok(select(sheetGeometry).includes(popoverTest));
-assert.ok(!select('src/gateway/routes/chat/sessions.ts').includes(popoverTest));
+assert.ok(!select(['src/gateway/computers/placement', 'ts'].join('.')).includes(popoverTest));
 ok('mobile popover coverage follows sheet geometry without adding it to gateway-only changes');
 
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.
