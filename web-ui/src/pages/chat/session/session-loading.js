@@ -634,6 +634,10 @@ async function loadChatSessions() {
     window.activeChatSessionId = startupSessionId;
     setAgentSessionId(startupSessionId);
   } else {
+    // While the remembered chat is still being looked up, this draft only fills
+    // the page. The open-chat tabs must not list it, or every launch would leave
+    // a "New chat" tab behind once the remembered chat arrives.
+    window.__PROM_STARTUP_PLACEHOLDER_SESSION_ID = rememberedSessionId ? startupSessionId : '';
     setDraftChatSession(startupSessionId);
   }
   syncActiveChat();
@@ -706,6 +710,7 @@ async function loadChatSessions() {
       }
     } catch {}
   }
+  window.__PROM_STARTUP_PLACEHOLDER_SESSION_ID = '';
   if (startupGeneration !== desktopSessionOpenGeneration) return;
   if (shouldRestoreRememberedSession) {
     await _loadSessionFromServer(startupSessionId, {
