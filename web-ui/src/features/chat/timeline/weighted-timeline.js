@@ -113,8 +113,14 @@ export function createTimelineEntries(messages = [], options = {}) {
   });
 }
 
+// Fingerprinting a long turn stringifies its whole trace. Only painted rows use
+// the signature, so the retained-but-unpainted ones never pay for it.
 function materializeEntry(entry) {
-  return Object.freeze({ ...entry, signature: chatTimelineRowSignature(entry.msg) });
+  let signature;
+  return Object.freeze({
+    ...entry,
+    get signature() { return signature ??= chatTimelineRowSignature(entry.msg); },
+  });
 }
 
 export function resolveTimelineBudgets(options = {}) {
