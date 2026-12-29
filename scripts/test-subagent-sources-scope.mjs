@@ -50,7 +50,7 @@ const mobile = [
 const mobileRenderer = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const resourceStore = read('src/gateway/resources/resource-store.ts');
 
-assert.match(desktop, /showSourcesMinimizedPanel[\s\S]{0,500}!sourcePanelContextIsActive\(\)/);
+assert.match(desktop, /function openFullSourcePanel[\s\S]{0,200}!sourcePanelContextIsActive\(\)/);
 assert.match(desktop, /sourcePanelResourceBelongsToContext\(resource, context\)/);
 assert.match(desktop, /isSubagentChat \? \[\] : sourcePanelEditItems/);
 assert.match(read('web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js'), /case 'resources_changed'/);

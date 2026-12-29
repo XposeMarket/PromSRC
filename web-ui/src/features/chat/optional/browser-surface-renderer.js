@@ -445,6 +445,4 @@ export function renderBrowserCanvasSurface(context) {
   context.syncNativeBrowserDesignMode(state);
   context.updateDesignSelectionChip();
   context.updateCreativeModeControls();
-  const miniSources = document.getElementById('sources-minimized-panel');
-  if (miniSources?.classList.contains('is-visible')) context.renderSourcesMinimizedPanel();
 }
