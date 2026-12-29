@@ -38,7 +38,7 @@ import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
 import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
-import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange } from '../chat/external-agent-sidebar.js';
+import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, resetHarnessForComputer } from '../chat/external-agent-sidebar.js';
 import { attachNativePicker } from './mobile-native-picker.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
@@ -1229,6 +1229,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       pendingGatewayId = gatewayId;
       setActiveGatewayId(gatewayId);
       setMobileActiveGatewayTarget(gatewayId);
+      resetHarnessForComputer();
       rememberChatContext();
       renderChatTargetChip();
       renderChatProjectChip();

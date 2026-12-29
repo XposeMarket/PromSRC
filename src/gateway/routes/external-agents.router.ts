@@ -250,7 +250,7 @@ router.get('/api/external-agents/:id', async (req, res) => {
   res.json({ success: true, agent: await getExternalAgentSnapshot(id) });
 });
 
-/** Recent folders for the cwd picker, from the agent's own chat groups (import discovery). */
+/** The agent's own projects (registry + chat history), plus Prometheus projects with a linked folder. */
 router.get('/api/external-agents/:id/folders', async (req, res) => {
   const id = requireAgentId(req, res);
   if (!id) return;
@@ -263,21 +263,21 @@ router.get('/api/external-agents/:id/folders', async (req, res) => {
     // used to be a synchronous full-machine scan that froze the gateway for 3-12 s.
     // Project links below are computed fresh every time (cheap).
     const harnessGroups = await getAgentFolderGroups(id);
-    const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string }> =
+    const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string; fromAgent: boolean }> =
       harnessGroups
         .filter((group) => group.path && isPickableAgentFolder(group.path, { workspacePath }))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 20)
-        .map((group) => ({ path: group.path as string, label: group.label, chatCount: group.chatCount, updatedAt: group.updatedAt }));
-    // One project, any agent: Prometheus projects with a linked folder are offered first,
-    // whether or not this harness has worked there before.
+        .slice(0, 200)
+        .map((group) => ({ path: group.path as string, label: group.label, chatCount: group.chatCount, updatedAt: group.updatedAt, fromAgent: true }));
+    // One project, any agent: linked Prometheus projects are always returned, so one picked
+    // before the agent keeps its folder. `fromAgent: false` keeps those the harness does not
+    // know out of its project picker.
     const linked: typeof folders = [];
     try {
       for (const project of listProjects()) {
         const folder = String(project.workspacePath || '').trim();
-        if (!folder || !isPickableAgentFolder(folder, { workspacePath: '' })) continue;
+        if (!folder || !isPickableAgentFolder(folder, { linked: true })) continue;
         const hit = folders.findIndex((f) => norm(f.path) === norm(folder));
-        const base = hit >= 0 ? folders.splice(hit, 1)[0] : { path: folder, label: folder };
+        const base = hit >= 0 ? folders.splice(hit, 1)[0] : { path: folder, label: folder, fromAgent: false };
         linked.push({ ...base, projectId: project.id, projectName: project.name });
       }
     } catch { /* projects unavailable: harness folders only */ }

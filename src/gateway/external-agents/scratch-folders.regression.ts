@@ -16,4 +16,10 @@ assert.equal(isPickableAgentFolder(path.join(ws, 'temperature'), { workspacePath
 assert.equal(isPickableAgentFolder(project, { workspacePath: ws, exists: () => false }), false, 'missing folder hidden');
 assert.equal(isPickableAgentFolder('relative/dir', { exists: yes }), false, 'relative path rejected');
 assert.equal(isPickableAgentFolder('', { exists: yes }), false, 'empty rejected');
+const codexDocs = path.resolve(os.homedir(), 'Documents', 'Codex');
+assert.equal(isPickableAgentFolder(path.join(codexDocs, '2026-08-01', 'new-chat'), { exists: yes }), false, 'Codex per-chat folder hidden');
+assert.equal(isPickableAgentFolder(path.join(codexDocs, 'my-app'), { exists: yes }), true, 'a real project beside them stays');
+assert.equal(isPickableAgentFolder(path.join(ws, 'scratch', 'bench', 'run-1'), { workspacePath: ws, exists: yes }), false, 'workspace scratch hidden at any depth');
+assert.equal(isPickableAgentFolder(path.join(os.homedir(), 'code', 'scratch'), { workspacePath: ws, exists: yes }), true, 'a scratch folder outside the workspace is the user\'s own');
+assert.equal(isPickableAgentFolder(path.join(codexDocs, '2026-08-01', 'kept'), { linked: true, exists: yes }), true, 'a linked folder always stays');
 console.log('scratch-folders regression: ok');
