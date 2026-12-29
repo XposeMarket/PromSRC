@@ -239,13 +239,22 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
   if (compact.includes(':(){:|:&};:') || commandMatches(cmd, [
     /\byes\b[\s\S]*>\s*\/dev\/null/,
     /\bstress(?:-ng)?\b/,
-    /\bwhile\s*\(\s*\$true\s*\)/,
   ])) {
     return deny(
       'resource_exhaustion',
       'This command can intentionally exhaust CPU, process slots, memory, or disk.',
       'Do not run stress, fork-bomb, infinite spawn, or fill-disk commands.',
       'Use bounded diagnostics with explicit timeouts and output limits.',
+    );
+  }
+
+  // A deadline inside the body cannot be checked reliably, so the limit has to be the loop condition.
+  if (/\bwhile\s*\(\s*\$true\s*\)/.test(cmd)) {
+    return deny(
+      'resource_exhaustion',
+      'while ($true) has no limit in its condition, so it is refused even when the body sleeps or breaks at a deadline.',
+      'Do not send while ($true) again. A loop with its limit in the condition is allowed.',
+      'Put the deadline in the condition: $end = (Get-Date).AddMinutes(5); while ((Get-Date) -lt $end) { ...; Start-Sleep 5 }. To wait for a supervised process, use its wait action instead.',
     );
   }
 
