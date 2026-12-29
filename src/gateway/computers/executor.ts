@@ -48,7 +48,7 @@ export type ExecutorOptions = {
   /** Where project folders go. Beside the other files when not set. */
   projectsDir?: string;
   /** Tests put their own screen here. */
-  control?: Pick<Control, 'perform' | 'end' | 'active'>;
+  control?: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   /** Tests shorten this. It can only be made stricter than the protocol's limit. */
   leaseMs?: number;
   renewMs?: number;
@@ -95,7 +95,7 @@ export class Executor {
   private connectionId = '';
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly projects: ProjectStore;
-  private readonly control: Pick<Control, 'perform' | 'end' | 'active'>;
+  private readonly control: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   private lastOp = 0;
   private working = 0;
   /** Results being sent or waiting their turn. */
@@ -214,6 +214,8 @@ export class Executor {
       this.update = null;
       this.parts.clear();
       this.projects.abandon();
+      // Home gives out a new session after a break, so nothing from before can be picked up by someone else.
+      this.control.end();
       if (this.ended) return;
       const wait = Math.min(1_000 * 2 ** this.retry, 15_000);
       this.retry += 1;
@@ -547,6 +549,7 @@ export class Executor {
         return {};
       }
       default:
+        if (kind.startsWith('control.') && this.updating) throw new ComputerError('busy', 'It is updating itself. Try again in a minute.');
         if (kind.startsWith('control.')) return this.control.perform(kind, params, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
         throw new ComputerError('unsupported', 'This computer does not know that request. Update the program there.');
     }
@@ -575,7 +578,7 @@ export class Executor {
   private async finishUpdate(): Promise<void> {
     const program = [...this.update!.done.values()][0];
     this.update = null;
-    if (this.jobs.size || this.ended) return;
+    if (this.jobs.size || this.control.active || this.ended) return;
     this.updating = true;
     try {
       await this.options.install!(program);
@@ -650,7 +653,7 @@ export class Executor {
   /** Orderly stop: ends the running job, records what happened, then disconnects. */
   async close(detail = 'Prometheus was stopped on that computer.'): Promise<void> {
     if (this.ended) return;
-    this.control.end();
+    this.control.shutDown();
     const running = [...this.jobs.values()];
     for (const job of running) this.stopJob(job, 'cancelled', detail);
     await Promise.race([Promise.all(running.map((job) => job.done)), new Promise((resolve) => setTimeout(resolve, 15_000))]);

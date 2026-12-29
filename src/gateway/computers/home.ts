@@ -109,7 +109,7 @@ type Ask = { op: Operation; command?: string; force?: boolean; minutes: number; 
 const MAX_WAITING_CONNECTIONS = 20;
 export const ACCESS_MS = 8 * 60 * 60_000;
 /** One thing being done under an approval. Taking that approval away ends it, wherever it has got to. */
-type Pending = { chatId: string; deviceId: string; workflowId?: string; abort: AbortController; ended: () => boolean };
+type Pending = { chatId: string; deviceId: string; workflowId?: string; screen?: boolean; abort: AbortController; ended: () => boolean };
 /** Throws when what was approved no longer holds. Asked again before each step that cannot be undone. */
 type Permit = { workflow?: SavedWorkflow; check: () => void };
 const ON_DEVICE: JobState[] = ['sending', 'running', 'stopping'];
@@ -189,7 +189,7 @@ export class ComputerHome {
   private readonly pending = new Set<Pending>();
   /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
   private readonly permits = new Map<string, () => void>();
-  private readonly desk = new ControlDesk();
+  private readonly desk = new ControlDesk((deviceId, session) => this.closeSession(deviceId, session));
   /** One copy at a time per project and computer. */
   private readonly turns = new Map<string, Promise<unknown>>();
   workflows: Workflows;
@@ -350,10 +350,11 @@ export class ComputerHome {
     }
     if (change.testsOnly !== undefined) device.testsOnly = change.testsOnly || undefined;
     if (change.paused !== undefined) device.paused = change.paused || undefined;
+    // Before the first wait, so nothing slips in between.
+    if (change.paused || change.testsOnly) this.endControl(device.id);
     await this.save();
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
-      await this.endControl(device.id);
       await Promise.all(this.running(device.id).map((job) => this.cancel(job.id)));
     }
     this.options.audit?.('computer_changed', { computer: device.name, id: device.id, ...change });
@@ -406,9 +407,9 @@ export class ComputerHome {
   /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
   async endAccess(chatId: string, wanted: string): Promise<{ device: Device; had: boolean; stopping: Job | null }> {
     const device = this.find(wanted);
-    const had = this.accessLeft(chatId, device.id) > 0 || this.desk.check(chatId, device) !== null;
+    const commands = this.accessLeft(chatId, device.id) > 0;
     this.forgetAccess(chatId, device.id);
-    if (this.desk.holder(device.id)?.chatId === chatId) await this.endControl(device.id, chatId); else this.desk.end(device.id, chatId);
+    const had = this.endControl(device.id, chatId) || commands;
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
@@ -550,7 +551,7 @@ export class ComputerHome {
     device.removedAt = Date.now();
     this.endPending((item) => item.deviceId === device.id, `Cancelled: ${device.name} was removed.`);
     for (const job of there) job.stopRequested = true;
-    this.desk.end(device.id);
+    this.endControl(device.id);
     this.workflows.remove((grant) => grant.deviceId === device.id);
     this.rules = this.rules.filter((rule) => rule.deviceId !== device.id);
     await this.save();
@@ -762,6 +763,8 @@ export class ComputerHome {
     if (this.connections.get(connection.device.id) !== connection) return;
     this.connections.delete(connection.device.id);
     connection.requests.close();
+    // The other side closed its session with the line. The next use starts a new one.
+    this.desk.letGo(connection.device.id);
     for (const job of this.jobs.values()) if (job.deviceId === connection.device.id && ON_DEVICE.includes(job.state)) { this.lost(job); this.changed(job.id); }
     if (!this.closed) void this.save();
   }
@@ -793,22 +796,25 @@ export class ComputerHome {
 
   /**
    * One look, click or key press. It needs its own yes: a chat that may run
-   * commands there may still not watch the screen. The yes lasts as long as one
-   * for commands, or an hour for a schedule, an agent or other background work.
+   * commands there may still not watch the screen. A chat's yes lasts as long as
+   * one for commands. For anyone else it is for this run, an hour at most.
+   * `deliver` gets the answer and a check to ask until it has been handed over.
    */
-  async control(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; purpose?: string; signal?: AbortSignal }): Promise<any> {
+  async control<T>(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; task?: Task; purpose?: string; signal?: AbortSignal; deliver: (answer: any, check: () => void) => Promise<T> }): Promise<T> {
     const device = this.find(input.computer);
-    const { caller, surface, params } = input;
+    const { caller, surface, params, task } = input;
     const reach = (): Connection => {
       if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was done there.`);
+      if (device.testsOnly && task !== 'test' && task !== 'apple') throw new ComputerError('tests_only', `${device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
       const connection = this.online(device.id);
       if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was done, there or here.`);
       return connection;
     };
     reach();
     if (!device.descriptor.features?.includes('control/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
-    const who = caller.kind === 'chat' ? 'A chat' : caller.label;
+    const owner = this.desk.owner(caller, input.signal);
     const item = this.begin(caller.chatId, device.id, input.signal);
+    item.screen = true;
     try {
       const { signal } = item.abort;
       const standing = (): void => {
@@ -816,63 +822,68 @@ export class ComputerHome {
         if (item.ended()) throw new ComputerError('ended', `Cancelled: this chat stopped using ${device.name}.`);
         reach();
       };
-      let allowed = this.desk.check(caller.chatId, device);
+      let allowed = this.desk.check(owner, device);
       if (!allowed) {
         const { instanceId } = device.descriptor;
-        const ms = caller.kind === 'chat' ? this.options.accessMs ?? ACCESS_MS : Math.min(AGENT_CONTROL_MS, this.options.accessMs ?? ACCESS_MS);
+        const isChat = caller.kind === 'chat';
+        const ms = isChat ? this.options.accessMs ?? ACCESS_MS : Math.min(AGENT_CONTROL_MS, this.options.accessMs ?? ACCESS_MS);
         const approved = await this.ask({
-          type: 'control', chatId: caller.chatId, title: `Let ${caller.kind === 'chat' ? 'this chat' : caller.label} see and use the screen of ${device.name}?`, summary: clip(input.purpose, 300) || `See and use the screen and a browser on ${device.name}.`,
-          detail: `Screen, mouse, keyboard and a separate browser window on ${device.name}`, from: caller.kind === 'chat' ? undefined : caller.label,
+          type: 'control', chatId: caller.chatId, title: `Let ${isChat ? 'this chat' : caller.label} see and use the screen of ${device.name}?`, summary: clip(input.purpose, 300) || `See and use the screen and a browser on ${device.name}.`,
+          detail: `Screen, mouse, keyboard and a separate browser window on ${device.name}`, from: isChat ? undefined : caller.label,
           facts: [
-            `For ${duration(ms).replace(/^480 minutes$/, '8 hours').replace(/^60 minutes$/, '1 hour')}, it can see everything on that screen, click, type and open apps, as the person signed in there. This is not sandboxed. Pictures of the screen go to the model this chat uses.`,
-            'The browser window it opens has its own empty profile, so it is not signed in anywhere. It cannot type into password fields there.',
+            `${isChat ? `For ${ms / 3_600_000} hours` : 'Until this run ends, one hour at most'}, it can see everything on that screen, click, type and open apps, as the person signed in there. This is not sandboxed. Pictures of the screen go to the model this chat uses.`,
+            'The browser window it opens starts empty and signed out, and is deleted afterwards. Prom does not fill in password fields in it.',
             `Using the mouse or keyboard on ${device.name} pauses it. To end it, tell Prom to stop using ${device.name}, press Stop in Settings > Computers, or stop Prometheus there. Restarting Prometheus also ends it.`,
             this.trustFacts(device)[1],
           ],
         }, signal);
-        if (!approved) { standing(); throw new ComputerError('not_approved', 'It was not approved, so nothing was seen or done there.'); }
-        this.options.progress?.(caller.chatId);
         standing();
+        if (!approved) throw new ComputerError('not_approved', 'It was not approved, so nothing was seen or done there.');
+        this.options.progress?.(caller.chatId);
         if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
-        this.desk.allow(caller.chatId, device, ms);
-        allowed = this.desk.check(caller.chatId, device)!;
-        this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: caller.kind === 'chat' ? undefined : caller.label });
+        this.desk.allow(owner, caller.chatId, device, ms);
+        allowed = this.desk.check(owner, device)!;
+        this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: isChat ? undefined : caller.label });
       }
-      const check = (): void => { standing(); allowed!(); };
-      const letGo = this.desk.take(caller.chatId, who, device);
+      const held = this.desk.take(owner, caller.chatId, caller.kind === 'chat' ? 'A chat' : caller.label, device);
+      const check = (): void => { standing(); allowed!(); held.check(); };
+      // Stopping the turn stops what it is doing there, also what already waits in line there.
+      const stop = (): void => { this.desk.letGo(device.id, owner); };
+      signal.addEventListener('abort', stop, { once: true });
       try {
-        // What is typed is never written down.
+        check();
         this.options.audit?.('computer_screen_used', { computer: device.name, id: device.id, chatId: caller.chatId, action: `${surface} ${String(params.do)}` });
         const helper = surface === 'screen' ? this.options.screenHelper?.(device.descriptor) || null : null;
-        const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256 }, { timeoutMs: 90_000, check });
+        const who = caller.kind === 'chat' ? 'A Prometheus chat' : caller.label;
+        const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256, session: held.session }, { timeoutMs: 90_000, check });
         const answer = await send().catch(async (error) => {
-          if (!helper || error?.code !== 'need_helper') throw error;
-          await reach().requests.ask('control.helper', { sha256: helper.sha256, data: helper.data.toString('base64') }, { timeoutMs: 120_000, check });
+          // It ended the session there by itself. Holding on to it here would refuse everything that follows.
+          if (error?.code === 'ended') this.desk.letGo(device.id, owner);
+          if (!helper || error?.code !== 'need_helper') { standing(); throw error; }
+          await reach().requests.ask('control.helper', { sha256: helper.sha256, data: helper.data.toString('base64'), session: held.session }, { timeoutMs: 120_000, check });
           return send();
         });
         this.options.progress?.(caller.chatId);
-        // Not shown to a chat that may no longer see it.
         check();
-        return answer;
-      } finally { letGo(); }
+        return await input.deliver(answer, check);
+      } finally { signal.removeEventListener('abort', stop); held.done(); }
     } finally { item.done(); }
   }
 
-  /** Lets another chat have the screen. The owner's yes for this chat stays. */
-  async releaseControl(chatId: string, deviceId: string): Promise<void> {
-    if (this.desk.release(chatId, deviceId)) await this.closeControl(deviceId);
+  /** Lets others have the screen. The yes stays. */
+  releaseControl(caller: Caller, deviceId: string, signal?: AbortSignal): boolean { return this.desk.letGo(deviceId, this.desk.owner(caller, signal)); }
+
+  /** Takes the screen and the yes away, also from a request that still waits for one. Done here when it returns. */
+  endControl(deviceId: string, chatId?: string): boolean {
+    const had = this.desk.end(deviceId, chatId);
+    this.endPending((item) => item.screen === true && item.deviceId === deviceId && (chatId === undefined || item.chatId === chatId), 'The use of that screen was stopped.');
+    return had;
   }
 
-  /** The owner's Stop, for whoever has the screen now. */
-  async endControl(deviceId: string, chatId?: string): Promise<void> {
-    this.desk.end(deviceId, chatId);
-    await this.closeControl(deviceId);
-  }
-
-  private async closeControl(deviceId: string): Promise<void> {
-    const connection = this.online(deviceId);
-    if (!connection?.device.descriptor.features?.includes('control/1')) return;
-    await connection.requests.ask('control.end', {}, { timeoutMs: 20_000 }).catch(() => { /* it lets go by itself when Home stops answering */ });
+  /** The other computer closes what was opened for that session. If it cannot be told, it does so because the line is down. */
+  private closeSession(deviceId: string, session: string): void {
+    const connection = this.connections.get(deviceId);
+    if (connection?.device.descriptor.features?.includes('control/1')) void connection.requests.ask('control.end', { session }, { timeoutMs: 20_000 }).catch(() => { /* see above */ });
   }
 
   // ---- projects ------------------------------------------------------------

@@ -1,8 +1,9 @@
 /**
- * A browser window on this computer that belongs to Prometheus: its own empty
- * profile, never the person's own. It is driven through a private pipe, so no
- * port is opened that another program could use.
+ * A browser window on this computer that belongs to one session of one chat: an
+ * empty profile that is deleted afterwards, never the person's own. It is driven
+ * through a private pipe, so no port is opened that another program could use.
  */
+import crypto from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -58,6 +59,17 @@ const LIST = `(() => {
   return { url: location.href, title: document.title.slice(0, 200), text: (document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 6000), items };
 })()`;
 
+/** Where typing would go: "password", "unknown" inside a frame of another site, or anything else. */
+const FOCUS = `(() => {
+  let el = document.activeElement;
+  for (;;) {
+    if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    else if (el?.tagName === 'IFRAME' || el?.tagName === 'FRAME') { let inner; try { inner = el.contentDocument; } catch { /* another site */ } if (!inner) return 'unknown'; el = inner.activeElement; }
+    else return el?.type === 'password' ? 'password' : 'other';
+  }
+})()`;
+const HAS_PASSWORD = `(function look(doc) { return !!doc.querySelector('input[type=password]') || [...doc.querySelectorAll('iframe,frame')].some((f) => { try { return f.contentDocument ? look(f.contentDocument) : false; } catch { return false; } }); })(document)`;
+
 const KEYS: Record<string, [string, number, string?]> = {
   enter: ['Enter', 13, '\r'], tab: ['Tab', 9], escape: ['Escape', 27], backspace: ['Backspace', 8], delete: ['Delete', 46], space: [' ', 32, ' '], up: ['ArrowUp', 38], down: ['ArrowDown', 40], left: ['ArrowLeft', 37], right: ['ArrowRight', 39],
   home: ['Home', 36], end: ['End', 35], pageup: ['PageUp', 33], pagedown: ['PageDown', 34], shift: ['Shift', 16], ctrl: ['Control', 17], alt: ['Alt', 18],
@@ -75,30 +87,55 @@ export class Browser {
   private loaded: (() => void) | null = null;
   private problems: string[] = [];
   private size = { width: 1280, height: 800 };
+  private closed = false;
+  private readonly profile: string;
 
-  constructor(private readonly profile: string) {}
+  constructor(dir: string) { this.profile = path.join(dir, `browser-${crypto.randomUUID()}`); }
 
+  /** Profiles left by a program that ended abruptly. */
+  static clean(dir: string): void {
+    let names: string[] = [];
+    try { names = fs.readdirSync(dir).filter((name) => /^browser-[a-f0-9-]{36}$/.test(name)); } catch { return; }
+    for (const name of names) void fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }).catch(() => { /* next time */ });
+  }
+
+  /** For good. A new session gets a new browser. */
   close(): void {
+    this.closed = true;
+    this.stop();
+    void fs.promises.rm(this.profile, { recursive: true, force: true }).catch(() => { /* again once it has ended */ });
+  }
+
+  private stop(): void {
     const { child } = this;
     this.child = null;
     this.page = '';
     for (const waiting of this.open.values()) waiting.reject(new ComputerError('failed', 'The browser was closed.'));
     this.open.clear();
     if (!child) return;
+    const profile = this.profile;
+    const gone = (): void => { if (this.closed) void fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => { /* removed at the next start */ }); };
+    if (child.exitCode !== null || child.signalCode !== null) { gone(); return; }
+    child.once('exit', gone);
     // The pipe closing ends it by itself. This is for one that does not listen.
-    child.stdio[3] && (child.stdio[3] as NodeJS.WritableStream).end();
+    (child.stdio[3] as NodeJS.WritableStream | null)?.end();
     setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
     child.kill();
   }
 
-  private async start(hidden: boolean): Promise<void> {
+  private async start(hidden: boolean, still: () => void): Promise<void> {
     const found = findBrowser();
     if (!found) throw new ComputerError('no_browser', 'No Chrome, Edge, Brave or Chromium was found there. Install one, or use the screen actions with the browser it has.');
     await fs.promises.mkdir(this.profile, { recursive: true, mode: 0o700 });
+    // One started after the end would stay behind.
+    still();
+    // A window on Linux needs to know which screen. Without one it opens hidden.
+    const seat = Object.fromEntries(['DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY'].flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])));
+    if (process.platform === 'linux' && !seat.DISPLAY && !seat.WAYLAND_DISPLAY) hidden = true;
     const child = spawn(found.file, [
       '--remote-debugging-pipe', `--user-data-dir=${this.profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-features=Translate,PasswordManagerOnboarding', '--password-store=basic', '--use-mock-keychain',
       '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--autoplay-policy=no-user-gesture-required', '--force_high_performance_gpu', '--window-size=1300,940', ...(hidden ? ['--headless=new'] : []), 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false, env: jobEnv() });
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false, env: { ...jobEnv(), ...seat } });
     this.child = child;
     this.name = found.name;
     this.hidden = hidden;
@@ -113,7 +150,7 @@ export class Browser {
       }
     });
     for (const stream of [child.stdio[3], input] as NodeJS.EventEmitter[]) stream.on('error', () => { /* reported by exit */ });
-    const gone = (): void => { if (this.child === child) this.close(); };
+    const gone = (): void => { if (this.child === child) this.stop(); };
     child.on('exit', gone);
     child.on('error', gone);
     await this.send('Target.setDiscoverTargets', { discover: true }, '');
@@ -176,11 +213,12 @@ export class Browser {
     return result.value;
   }
 
-  private async go(address: unknown): Promise<void> {
+  private async go(address: unknown, still: () => void): Promise<void> {
     let url: URL;
     try { url = new URL(String(address)); } catch { throw new ComputerError('bad_request', 'Give a full web address, for example http://localhost:5173.'); }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ComputerError('bad_request', 'Only http and https addresses can be opened.');
     this.problems = [];
+    still();
     const done = new Promise<void>((resolve) => { this.loaded = resolve; });
     const { errorText } = await this.send('Page.navigate', { url: url.href });
     if (errorText) throw new ComputerError('failed', `The page could not be opened: ${errorText}`);
@@ -198,14 +236,22 @@ export class Browser {
     return at;
   }
 
-  private async click(params: any): Promise<void> {
+  private async click(params: any, still: () => void): Promise<void> {
     const at = await this.point(params);
     const button = params.button === 'right' ? 'right' : 'left';
+    still();
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
-    for (let count = 1; count <= (params.double === true ? 2 : 1); count += 1) for (const type of ['mousePressed', 'mouseReleased']) await this.send('Input.dispatchMouseEvent', { type, ...at, button, buttons: 1, clickCount: count });
+    for (let count = 1; count <= (params.double === true ? 2 : 1); count += 1) for (const type of ['mousePressed', 'mouseReleased']) if (type === 'mouseReleased' || (still(), true)) await this.send('Input.dispatchMouseEvent', { type, ...at, button, buttons: 1, clickCount: count });
   }
 
-  private async key(text: unknown, holdMs = 0): Promise<void> {
+  /** Prom never fills in a password. The owner signs in, in that window. */
+  private async notSecret(): Promise<void> {
+    const focus = await this.evaluate(FOCUS);
+    if (focus === 'password') throw new ComputerError('password_field', 'That is a password field. The owner signs in themselves, in that browser window on that computer.');
+    if (focus === 'unknown') throw new ComputerError('password_field', 'The cursor is inside a part of the page that belongs to another site, and it could be a password field. The owner has to fill that in there.');
+  }
+
+  private async key(text: unknown, still: () => void, holdMs = 0): Promise<void> {
     const { key, modifiers } = parseKeys(text);
     const single = key.length === 1;
     if (!single && !KEYS[key] && !/^f([1-9]|1[0-2])$/.test(key)) throw new ComputerError('bad_request', `The key "${key}" is not known.`);
@@ -213,6 +259,8 @@ export class Browser {
     const bits = modifiers.reduce((sum, item) => sum + { alt: 1, ctrl: 2, cmd: 4, shift: 8 }[item], 0);
     const code = single ? (/[a-z]/.test(key) ? `Key${key.toUpperCase()}` : /\d/.test(key) ? `Digit${key}` : '') : key === 'space' ? 'Space' : key === 'shift' ? 'ShiftLeft' : key === 'ctrl' ? 'ControlLeft' : key === 'alt' ? 'AltLeft' : name;
     const event = { key: name, code, windowsVirtualKeyCode: keyCode, modifiers: bits };
+    if (typed && typed !== '\r') await this.notSecret();
+    still();
     await this.send('Input.dispatchKeyEvent', { type: typed ? 'keyDown' : 'rawKeyDown', ...event, ...(typed ? { text: typed } : {}) });
     if (holdMs > 0) await pause(Math.min(10_000, holdMs));
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
@@ -223,39 +271,43 @@ export class Browser {
     return { image: shot.data, mime: 'image/jpeg', bounds: { left: 0, top: 0, ...this.size }, ...page, problems: this.problems.splice(0), result, browser: `${this.name}${this.hidden ? ', hidden' : ''}` };
   }
 
-  async perform(params: any, alive: () => void): Promise<Page | object> {
-    if (params.do === 'close') { this.close(); return {}; }
+  /** `still` throws once the session is over. It is asked before anything that changes the page. */
+  async perform(params: any, still: () => void): Promise<Page | object> {
+    if (params.do === 'close') { this.stop(); return {}; }
     const hidden = params.do === 'open' && typeof params.hidden === 'boolean' ? params.hidden : this.hidden;
-    if (this.child && hidden !== this.hidden) { this.close(); await pause(1_500); }
+    if (this.child && hidden !== this.hidden) { this.stop(); await pause(1_500); still(); }
     if (params.do === 'open') {
       const edge = (value: unknown, most: number, usual: number): number => (Number.isFinite(value) ? Math.max(200, Math.min(most, Math.round(value as number))) : usual);
       this.size = { width: edge(params.width, 3840, 1280), height: edge(params.height, 2160, 800) };
-      if (!this.child) await this.start(hidden); else if (!this.page) await this.attach((await this.send('Target.createTarget', { url: 'about:blank' }, '')).targetId); else await this.resize();
-      alive();
-      await this.go(params.url);
+      if (!this.child) await this.start(hidden, still); else if (!this.page) await this.attach((await this.send('Target.createTarget', { url: 'about:blank' }, '')).targetId); else await this.resize();
+      await this.go(params.url, still);
       await pause(600);
       return this.look();
     }
     if (!this.child || !this.page) throw new ComputerError('not_open', 'No page is open there. Use browser_open first.');
     if (params.do === 'see') return this.look();
     let result: string | undefined;
-    if (params.do === 'click') await this.click(params);
+    if (params.do === 'click') await this.click(params, still);
     else if (params.do === 'type') {
       const text = String(params.text ?? '');
       if (text.length > 20_000) throw new ComputerError('bad_request', 'That is too much text for one go.');
-      if (params.ref !== undefined || params.x !== undefined) await this.click(params);
-      if (await this.evaluate(`(() => { let el = document.activeElement; while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement; return el?.type === 'password'; })()`)) throw new ComputerError('password_field', 'That is a password field. The owner signs in themselves, in that browser window on that computer.');
+      if (params.ref !== undefined || params.x !== undefined) await this.click(params, still);
+      await this.notSecret();
+      still();
       if (params.replace === true) await this.evaluate(`(() => { const el = document.activeElement; if (el?.select) el.select(); else document.execCommand('selectAll'); })()`);
       if (text) await this.send('Input.insertText', { text });
-      if (params.submit === true) await this.key('enter');
-    } else if (params.do === 'key') await this.key(params.keys, Number(params.hold_ms) || 0);
-    else if (params.do === 'scroll') await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number(params.x) || this.size.width / 2, y: Number(params.y) || this.size.height / 2, deltaX: 0, deltaY: (Number(params.amount) || 3) * 100 });
+      if (params.submit === true) await this.key('enter', still);
+    } else if (params.do === 'key') await this.key(params.keys, still, Number(params.hold_ms) || 0);
+    else if (params.do === 'scroll') await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(params.x) ? params.x : this.size.width / 2, y: Number.isFinite(params.y) ? params.y : this.size.height / 2, deltaX: 0, deltaY: (Number(params.amount) || 3) * 100 });
     else if (params.do === 'run') {
+      if (await this.evaluate(HAS_PASSWORD)) throw new ComputerError('password_field', 'This page has a password field, so no script is run on it. Use browser_click and browser_type.');
+      still();
       const value = await this.evaluate(String(params.script || ''));
       result = (typeof value === 'string' ? value : JSON.stringify(value) ?? 'undefined').slice(0, 20_000);
     } else throw new ComputerError('bad_request', 'That browser action does not exist.');
     await pause(500);
     // A link that opened its own tab is where the person would look next.
+    still();
     if (this.opened) { await this.attach(this.opened); await pause(1_000); }
     if (!this.page) throw new ComputerError('not_open', 'That page was closed.');
     return this.look(result);

@@ -72,7 +72,7 @@ const COMPUTER_SCREEN_TOOL = {
       + 'For web pages and local servers there, use the browser_ actions: browser_open with url, then browser_click or browser_type with a ref number from the last answer. They work while the screen is locked, and http://localhost means that computer. '
       + 'For other apps use see, open, click, type and key. x and y are counted in the last picture. '
       + 'The first use shows the owner an approval card and waits. If someone is using that computer, it refuses; wait and try again. '
-      + 'Never type passwords or codes: the owner signs in there. Ask the owner before anything that sends, buys, publishes or deletes. '
+      + 'Never type passwords or codes, also not with a script: the owner signs in there. What you type is part of this chat. Ask the owner before anything that sends, buys, publishes or deletes. '
       + 'To run commands or move files use computer_ops. When finished, use "done".',
     parameters: {
       type: 'object',

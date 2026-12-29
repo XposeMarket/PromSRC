@@ -31,7 +31,7 @@ async function readSlow(): Promise<Slow> {
   return { battery: null, locked: null };
 }
 
-/** Read now, not from the last minutes. Null when it cannot be told. */
+/** Read now, not from the last minutes. Null when it cannot be told, and then nothing may be clicked. */
 export async function screenLocked(): Promise<boolean | null> {
   if (process.platform === 'win32') {
     const text = await run('tasklist.exe', ['/FI', 'IMAGENAME eq LogonUI.exe', '/NH']);

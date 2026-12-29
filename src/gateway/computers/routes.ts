@@ -137,7 +137,7 @@ router.post('/api/computers/self/start', route(async (req, res) => {
   return withOwner(req, res, { title: 'Run work for that Home here?', summary: `Starts the program that works for ${home}, now and each time you sign in.`, detail: home, facts: ['Work its owner approves runs as the person signed in here. It is not sandboxed.'] }, async () => ({ self: await startSelf() }), new AbortController().signal);
 }));
 
-router.post('/api/computers/:id/screen/stop', route(async (req) => { const home = await getComputerHome(); await home.endControl(home.find(String(req.params.id)).id); return {}; }));
+router.post('/api/computers/:id/screen/stop', route(async (req) => { const home = await getComputerHome(); home.endControl(home.find(String(req.params.id)).id); return {}; }));
 router.post('/api/computers/:id/remove', route(async (req) => { await (await getComputerHome()).remove(String(req.params.id)); return {}; }));
 router.post('/api/computers/:id', route(async (req, res) => {
   const home = await getComputerHome();

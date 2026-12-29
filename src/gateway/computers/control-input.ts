@@ -3,7 +3,9 @@ import { ComputerError } from './protocol';
 
 export type Bounds = { left: number; top: number; width: number; height: number };
 export type Window = { id: number; title: string; app: string; bounds: Bounds; active: boolean };
-export type Look = { image: string; mime: 'image/png' | 'image/jpeg'; bounds: Bounds; windows?: Window[] };
+export type Look = { image: string; mime: 'image/png' | 'image/jpeg'; bounds: Bounds; windows?: Window[];
+  /** Set when the picture is of one window. */
+  window?: { id: number; bounds: Bounds } };
 
 /** "ctrl+shift+s" as the key and what is held with it. */
 export function parseKeys(text: unknown): { key: string; modifiers: Array<'ctrl' | 'shift' | 'alt' | 'cmd'> } {
