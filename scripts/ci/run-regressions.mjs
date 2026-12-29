@@ -29,7 +29,7 @@ export const DEFAULT_SECONDS = 5;
 export const DEFAULT_TIMEOUT_SECONDS = 600;
 export const TIMINGS_TITLE = 'Regression timings';
 // `alone`: never run beside others (it measures time or uses something only one process can hold).
-const ENTRY_KEYS = new Set(['name', 'run', 'needs', 'seconds', 'timeoutSeconds', 'alone']);
+const ENTRY_KEYS = new Set(['name', 'run', 'needs', 'seconds', 'timeoutSeconds', 'alone', 'related', 'fixtures']);
 const SETUP_KEYS = new Set(['description', 'run', 'seconds', 'timeoutSeconds']);
 
 export function commandsOf(item) {
@@ -60,6 +60,13 @@ export function validateManifest(manifest) {
     if (Array.isArray(entry?.run) && commandsOf(entry).length !== entry.run.length) problems.push(`regression ${label} has an empty command`);
     if (entry?.needs != null && !Array.isArray(entry.needs)) problems.push(`regression ${label} needs must be an array`);
     for (const need of entry?.needs || []) if (!Object.hasOwn(setups, need)) problems.push(`regression ${label} needs unknown setup "${need}"`);
+    for (const key of ['related', 'fixtures']) {
+      const paths = entry?.[key];
+      if (paths !== undefined && (!Array.isArray(paths) || paths.some(file =>
+        typeof file !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(file) || file.split('/').some(p => p === '.' || p === '..')))) {
+        problems.push(label + ' ' + key + ' must contain exact repository paths');
+      }
+    }
     if (entry?.alone != null && entry.alone !== true) problems.push(`regression ${label} alone must be true or left out`);
     for (const key of ['seconds', 'timeoutSeconds']) {
       if (entry?.[key] != null && !(Number.isFinite(entry[key]) && entry[key] > 0)) problems.push(`regression ${label} ${key} must be a positive number`);
@@ -334,8 +341,9 @@ export function testFilesOf(entry, scripts = {}) {
 /**
  * Regressions that exercise any of `changedFiles`: a test file itself changed, or its source
  * mentions a changed file by repo path, by file name, or (for code) by import stem
- * (`./operation-ledger'`). It is a superset heuristic, not a dependency graph: CI still runs the
- * whole suite, this only catches before push what CI would catch after.
+ * (for example a relative import). Explicit related paths cover indirect dependencies.
+ * Fixture paths suppress incidental text matches locally, never the executable itself
+ * or an explicit related path. Hosted shard membership is independent of this selector.
  */
 export function planRelated(manifest, changedFiles, { root = repoRoot, scripts } = {}) {
   const pkgScripts = scripts ?? JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts ?? {};
@@ -349,29 +357,55 @@ export function planRelated(manifest, changedFiles, { root = repoRoot, scripts }
     return { file, needles: out };
   });
   const unmatched = new Set(changed);
-  const matchedTests = new Map();
-  const matches = (testFile) => {
-    if (!matchedTests.has(testFile)) {
-      let source = '';
-      try { source = fs.readFileSync(path.join(root, testFile), 'utf8'); } catch { /* absent or generated test */ }
-      let matched = false;
-      for (const { file, needles } of candidates) {
-        if (testFile === file || needles.some((needle) => source.includes(needle))) {
-          unmatched.delete(file);
-          matched = true;
-        }
+  // Cache file contents, not decisions. A grouped test may appear in more than one
+  // entry with different fixture paths. A changed executable always selects itself.
+  const sources = new Map();
+  const entries = manifest.regressions.filter(entry => {
+    const tests = testFilesOf(entry, pkgScripts);
+    const bodies = tests.map(test => {
+      if (!sources.has(test)) {
+        let body = '';
+        try { body = fs.readFileSync(path.join(root, test), 'utf8'); } catch { /* generated or absent */ }
+        sources.set(test, body);
       }
-      matchedTests.set(testFile, matched);
+      return sources.get(test);
+    });
+    let matched = false;
+    for (const { file, needles } of candidates) {
+      if (tests.includes(file) || entry.related?.includes(file) ||
+          (!entry.fixtures?.includes(file) && bodies.some(body => needles.some(n => body.includes(n))))) {
+        unmatched.delete(file);
+        matched = true;
+      }
     }
-    return matchedTests.get(testFile);
-  };
-  // Visit every test in grouped entries so later commands can account for additional paths.
-  const entries = manifest.regressions.filter((entry) => testFilesOf(entry, pkgScripts).map(matches).some(Boolean));
+    return matched;
+  });
   return { entries, unmatchedFiles: [...unmatched].sort() };
+}
+
+// The standalone Windows gate uses --related. Explicit --jobs and the workspace
+// scheduler keep their own limits. Avoid fan-out on small or memory-constrained hosts.
+export function localJobs({ cpus = os.availableParallelism(), free = os.freemem(),
+  serial = process.env.PROM_CI_JOBS === '1' } = {}) {
+  if (serial || cpus < 4 || free < 4 * 1024 ** 3) return 1;
+  return cpus >= 8 && free >= 8 * 1024 ** 3 ? 3 : 2;
 }
 
 export function relatedRegressions(manifest, changedFiles, options) {
   return planRelated(manifest, changedFiles, options).entries;
+}
+
+// Inspect the selected commands rather than guessing from a filename mention.
+// A compound command, a different flag or an npm alias is not proof of equivalence.
+export function inspectGate(manifest, changed, spec, root = repoRoot) {
+  const scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {};
+  const { entries } = planRelated(manifest, changed, { root, scripts });
+  const executed = new Set(entries.flatMap(e => testFilesOf(e, scripts)));
+  const unregistered = changed.filter(file =>
+    /^(?:scripts\/test-[^/]+\.[cm]?js|src\/.+\.regression\.tsx?)$/.test(file)
+    && fs.existsSync(path.join(root, file)) && !executed.has(file));
+  const duplicate = entries.find(e => commandsOf(e).length === 1 && commandsOf(e)[0] === spec);
+  return { unregistered, covered: duplicate?.name || null };
 }
 
 function usage() {
@@ -455,7 +489,14 @@ export async function main(argv) {
     const changed = raw.startsWith('@')
       ? fs.readFileSync(raw.slice(1).replace(/^"|"$/g, ''), 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)
       : raw.split(/[,;\r\n]+/);
+    if (args.related != null && process.platform === 'win32' && !inActions()) {
+      try {
+        const belowNormal = os.constants.priority.PRIORITY_BELOW_NORMAL;
+        if (os.getPriority() < belowNormal) os.setPriority(0, belowNormal);
+      } catch { /* advisory only */ }
+    }
     const selection = planRelated(manifest, changed);
+    if (args.related != null && args.jobs == null) args.jobs = selection.entries.length > 1 ? localJobs() : 1;
     entries = selection.entries;
     if (args['plan-related'] != null) {
       const setups = [...new Set(entries.flatMap((entry) => entry.needs || []))];

@@ -141,6 +141,21 @@ try {
     assert.equal(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), false, 'no merge may start');
     console.log('ok 5 - never catches up outside a PR worktree');
   }
+  // A suite summary alone cannot stand in for the required spec command.
+  for (const mode of ['pass', 'fail', 'missing']) {
+    const dir = lane(SPEC_OK(['check-x.mjs', 'scripts/ci/gate-plan.mjs', 'scripts/ci/run-regressions.mjs']), dir => {
+      write(dir, 'scripts/ci/gate-plan.mjs', "console.log(JSON.stringify({covered:'example',unregistered:[]}))");
+      write(dir, 'check-x.mjs', "import fs from 'node:fs';fs.appendFileSync('.pr/calls','x');" + (mode === 'pass' ? "" : "process.exit(1)"));
+      write(dir, 'scripts/ci/run-regressions.mjs', '// --related\n' + (mode === 'missing'
+        ? 'process.exit(0)'
+        : "await import('../../check-x.mjs');console.log('PASS example (1.0s)')"));
+    });
+    const { code, out } = finish(dir);
+    assert.equal(code, mode === 'pass' ? 0 : 1, out);
+    assert.equal(fs.readFileSync(path.join(dir, '.pr/calls'), 'utf8'), 'x', out);
+    assert.match(out, mode === 'pass' ? /covered by related suite/ : /\[FAIL\] test:/, out);
+  }
+  console.log('ok - exact spec runs once and missing proof falls back to the spec command');
   // A cached origin/main can look current even after the remote becomes unreachable.
   {
     const dir = lane(SPEC_OK(['check-x.mjs']));

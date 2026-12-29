@@ -66,7 +66,12 @@ jobs:
       - name: Install dependencies (cache miss only)
         if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm rebuild better-sqlite3 --ignore-scripts=false
+      - name: Verify native SQLite binding and repair a missing or incompatible build
+        run: |
+          if ! node scripts/ci/probe-sqlite.cjs; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+            node scripts/ci/probe-sqlite.cjs
+          fi
       - name: Start the backend typecheck beside the regressions (its result is read at the end)
         run: |
           (code=0; npx --no-install tsc --noEmit > "$RUNNER_TEMP/tsc.log" 2>&1 || code=$?; echo "$code" > "$RUNNER_TEMP/tsc.part"; mv "$RUNNER_TEMP/tsc.part" "$RUNNER_TEMP/tsc.code") &

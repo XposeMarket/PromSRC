@@ -18,6 +18,10 @@
     }
   },
   "regressions": [
+    { "name": "Coalesce concurrent gateway meter polls and bound cold session reads", "run": "node scripts/test-gateway-poll-load.cjs", "seconds": 6, "related": ["src/gateway/routes/chat/sessions.ts", "src/gateway/routes/chat/context-window.ts"] },
+    { "name": "Desktop Sources dock layout, scoping and draft preservation", "run": "node scripts/test-desktop-sources-dock.mjs", "seconds": 4, "related": ["web-ui/src/pages/chat/sources/source-panel.js", "web-ui/src/styles/desktop-sources-dock.css"] },
+    { "name": "Desktop Sources timeline expansion and vertical space", "run": "node scripts/test-desktop-sources-timeline.mjs", "seconds": 4, "related": ["web-ui/src/pages/chat/sources/source-panel.js", "web-ui/src/styles/desktop-sources-dock.css"] },
+    { "name": "Subagent Sources stay scoped to their parent", "run": "node scripts/test-subagent-sources-scope.mjs", "seconds": 1, "related": ["web-ui/src/pages/chat/sources/source-panel.js"] },
     { "name": "Streaming replies grow in place and never fight the reader's scroll", "run": "node scripts/test-stream-answer-stability.mjs", "seconds": 5 },
     { "name": "A reply that lost a stream chunk ends with the saved answer, once", "run": ["node scripts/test-mobile-reconnect-live-row-identity.regression.mjs", "node --import tsx src/gateway/history-reconciliation.regression.ts"], "seconds": 3 },
     { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 4 },
@@ -50,7 +54,7 @@
     { "name": "Verify background agent sheets show each assignment in full (UI status prompt, desktop + mobile)", "run": "node scripts/test-background-full-prompts.mjs", "seconds": 1 },
     { "name": "Verify a mobile chat opens with its gateway history and never doubles a settled reply", "run": "node scripts/test-mobile-chat-open-history.mjs", "seconds": 1 },
     { "name": "Verify mobile drawer pull-to-refresh works on a rebuilt drawer and ignores short, scrolled and horizontal drags", "run": "node scripts/test-mobile-drawer-pull-refresh.mjs", "seconds": 8 },
-    { "name": "Terminal workspace change tracking, path aliases and bounded scans", "run": "node --import tsx src/gateway/coding/terminal-change-tracker.regression.ts", "seconds": 10, "alone": true },
+    { "name": "Terminal workspace change tracking, path aliases and bounded scans", "fixtures": ["web-ui/index.html"], "run": "node --import tsx src/gateway/coding/terminal-change-tracker.regression.ts", "seconds": 10, "alone": true },
     { "name": "Project test script selection", "run": "npx tsx src/gateway/coding/test-commands.regression.ts", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 1 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
@@ -82,7 +86,7 @@
     { "name": "Verify the gateway side of opening at sign-in: headless, strict boolean, older desktop app, tool capability", "run": "npx tsx src/gateway/desktop-startup.regression.ts", "seconds": 5 },
     { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 1 },
 
-    { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
+    { "name": "Verify native tool activation and desktop OCR parity", "fixtures": ["web-ui/index.html"], "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 10 },
     {
       "name": "Verify mobile microphone PCM conversion",
@@ -972,17 +976,19 @@
     },
     {
       "name": "Verify build identity records the source commit",
-      "run": "npx tsx src/gateway/diagnostics/build-identity.regression.ts",
+      "fixtures": ["web-ui/index.html"], "run": "npx tsx src/gateway/diagnostics/build-identity.regression.ts",
       "seconds": 2
     },
     {
       "name": "Verify a regression is only skipped when it passed on main with identical inputs",
-      "run": "node scripts/test-ci-passes.mjs",
+      "fixtures": ["scripts/prepare-public-build.js"], "run": "node scripts/test-ci-passes.mjs",
       "seconds": 12
     },
     {
       "name": "Verify CI regression runner, shard plan and required verify gate",
-      "run": "npm run test:ci-runner",
+      "run": "node scripts/test-ci-regressions.mjs",
+      "fixtures": ["web-ui/index.html", "src/gateway/routes/chat/sessions.ts", "src/gateway/coding/terminal-change-tracker.ts", "web-ui/src/pages/chat/sources/source-panel.js"],
+      "related": ["scripts/ci/gate-plan.mjs", "scripts/ci/probe-sqlite.cjs", ".github/workflows/pr-regression.yml", ".github/workflows/storage-layout-contract.yml"],
       "seconds": 2
     },
     {
@@ -1110,7 +1116,7 @@
     },
     {
       "name": "Verify static asset source fallback (no browser)",
-      "run": "node scripts/test-static-asset-source-fallback.mjs",
+      "fixtures": ["web-ui/index.html"], "run": "node scripts/test-static-asset-source-fallback.mjs",
       "seconds": 1
     },
     {
