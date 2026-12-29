@@ -31,15 +31,24 @@ export interface BrowserLiveSelectionTracker {
 export const MAX_CACHED_BROWSER_SNAPSHOT_CHARS = 120_000;
 export const MAX_NETWORK_INTERCEPT_ENTRIES = 500;
 
+// Mask at the observation boundary. Never change the private element identity
+// used to revalidate a ref, or infer a new ref from the displayed text.
+export function redactSnapshotCredentials(text: string): string {
+  return text
+    .replace(/\b(?:GOCSPX-|gh[pousr]_|github_pat_|sk-(?:proj-|live-|test-)?|AKIA|AIza)[\w-]{8,}/g, '[redacted]')
+    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key|password)\b["']?[ \t]*[:=][ \t]*["']?|bearer[ \t]+)[^\s"'&<>]+/gi, '$1[redacted]')
+    .replace(/\b((?:client[ _-]?secret|api[ _-]?key|access[ _-]?token|refresh[ _-]?token|secret[ _-]?key)[ \t]+|copy(?: to clipboard| secret)?[: \t]+)[A-Za-z0-9_.~+/=-]{20,}/gi, '$1[redacted]');
+}
+
 export function boundedBrowserSnapshot(value: unknown): string {
-  const snapshot = String(value || '');
+  const snapshot = redactSnapshotCredentials(String(value || ''));
   if (snapshot.length <= MAX_CACHED_BROWSER_SNAPSHOT_CHARS) return snapshot;
   return `${snapshot.slice(0, MAX_CACHED_BROWSER_SNAPSHOT_CHARS)}\n[Snapshot truncated to the gateway cache limit.]`;
 }
 
 type InAppSnapshotElement = { ref?: unknown; role?: unknown; tag?: unknown; name?: unknown; selector?: unknown; isInput?: unknown; frame?: unknown };
 
-const oneLine = (value: unknown, max: number): string => String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const oneLine = (value: unknown, max: number): string => redactSnapshotCredentials(String(value ?? '').replace(/\s+/g, ' ').trim()).slice(0, max);
 
 /**
  * Render an in-app snapshot from Electron's structured elements, whole rows

@@ -3,6 +3,7 @@ import { RuntimeWorkerBroker, type RuntimeWorkerBrokerStatus } from '../process/
 import { scheduleMemoryIndexRefresh, type MemorySearchParams } from './index.js';
 import { acquireMemoryAccess } from './memory-access-gate.js';
 import { envInt } from '../../runtime/env-number';
+import { helperIdleMs } from '../process/idle-helper-policy.js';
 
 export type MemorySearchWorkerKind = 'memory_search' | 'memory_search_project' | 'memory_search_timeline';
 
@@ -90,6 +91,9 @@ const broker = new RuntimeWorkerBroker({
   maxMessageBytes: 256 * 1024,
   startupTimeoutMs: envInt('PROMETHEUS_MEMORY_SEARCH_STARTUP_TIMEOUT_MS', 30_000, 1000, 2 * 60_000),
   defaultJobTimeoutMs: deepTimeoutMs,
+  // Retire only the manual query process. Automatic prompt retrieval keeps
+  // its independent warm floor and never has to wait for this process.
+  idleTtlMs: helperIdleMs('PROMETHEUS_MEMORY_SEARCH_IDLE_TTL_MS'),
   maxRssBytes: recycleRssBytes,
   env: {
     PROMETHEUS_MEMORY_SEARCH_QUERY_WORKER: '1',

@@ -17,6 +17,7 @@ import { enqueueAsyncAppend } from '../../runtime/async-file-queue';
 import { ProcessOutputBatcher } from './output-batcher';
 import { CompletionObservers } from './completion-observers';
 import { withNpmShimsOnPath } from './npm-shims';
+import { findWindowsBash } from './windows-bash';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import { abandonWarmPowerShell, claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
 import type {
@@ -208,7 +209,9 @@ function getShellInvocation(command: string, requestedShell?: ProcessShell, timi
       return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', command] };
     }
     if (shellKind === 'bash') {
-      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.PROMETHEUS_BASH_PATH || 'bash.exe', args: ['-lc', command] };
+      const bash = findWindowsBash(resolveCommandEnv());
+      if (!bash) throw new Error('Bash is not installed on this computer. Use shell "powershell" or "cmd", or install Git for Windows.');
+      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: bash, args: ['-lc', command] };
     }
     return {
       requestedShell: normalizeShell(requestedShell),
@@ -424,7 +427,7 @@ export class ProcessSupervisor {
     if (!UNFINISHED_STATES.has(last.state)) { this.carried.delete(runId); return; }
     if (last.ownerGeneration?.id !== (record?.ownerGeneration ?? owner).id) return;
     try {
-      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'spawn_error' });
+      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'gateway_exit' });
       this.carried.delete(runId);
     } catch (error) { this.warnPersistenceFailure('retiring a command whose gateway exited', error); }
   }
@@ -1183,7 +1186,7 @@ export class ProcessSupervisor {
         state: 'exited',
         completedAt: record.completedAt || nowIso(),
         updatedAt: nowIso(),
-        terminationReason: record.terminationReason || 'spawn_error',
+        terminationReason: record.terminationReason || 'gateway_exit',
       };
       try {
         this.store.writeRecord(updated);

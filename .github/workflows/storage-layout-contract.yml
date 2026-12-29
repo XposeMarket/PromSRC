@@ -23,6 +23,7 @@ on:
       - 'electron/**'
       - 'scripts/**migration**'
       - 'scripts/test-storage-layout-electron-contract.mjs'
+      - 'scripts/ci/probe-sqlite.cjs'
       - '.github/workflows/storage-layout-contract.yml'
   push:
     branches: [main]
@@ -42,6 +43,7 @@ on:
       - 'electron/**'
       - 'scripts/**migration**'
       - 'scripts/test-storage-layout-electron-contract.mjs'
+      - 'scripts/ci/probe-sqlite.cjs'
       - '.github/workflows/storage-layout-contract.yml'
 
 jobs:
@@ -66,7 +68,15 @@ jobs:
       - name: Install dependencies (cache miss only)
         if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm rebuild better-sqlite3 --ignore-scripts=false
+      - name: Verify native SQLite binding and repair a missing or incompatible build
+        run: |
+          # Release workflows can check out tags that predate the probe.
+          if [ ! -f scripts/ci/probe-sqlite.cjs ]; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+          elif ! node scripts/ci/probe-sqlite.cjs; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+            node scripts/ci/probe-sqlite.cjs
+          fi
       - name: Start the backend typecheck beside the regressions (its result is read at the end)
         run: |
           (code=0; npx --no-install tsc --noEmit > "$RUNNER_TEMP/tsc.log" 2>&1 || code=$?; echo "$code" > "$RUNNER_TEMP/tsc.part"; mv "$RUNNER_TEMP/tsc.part" "$RUNNER_TEMP/tsc.code") &

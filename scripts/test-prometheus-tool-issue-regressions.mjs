@@ -67,15 +67,27 @@ assert.ok(explicitAudit.informational.includes('explicit_only_no_triggers'));
 const skillsManagerModule = await fromDist('gateway/skills-runtime/skills-manager.js');
 const liveManager = new skillsManagerModule.SkillsManager(path.join(root, 'workspace', 'skills'));
 const liveCatalog = liveManager.getAll();
-for (const prompt of [
-  'Find the first customers for my new SaaS product.',
-  'Research potential early adopters using public buying signals.',
-  'Identify design partners for my B2B startup.',
-  'Create an evidence-backed shortlist of beta user prospects.',
-]) {
-  const top = skillsManagerModule.rankSkillMatches(liveCatalog, prompt, { limit: 1 })[0];
+assert.equal(liveManager.get('first-customer-finder')?.triggerPolicy?.policy?.version, 2);
+function assertFirstCustomerTop(prompt, options = {}) {
+  const top = skillsManagerModule.rankSkillMatches(liveCatalog, prompt, { ...options, limit: 1 })[0];
   assert.equal(top?.id, 'first-customer-finder', `expected first-customer-finder for: ${prompt}`);
   assert.equal(top?.confidence, 'high', `expected high-confidence first-customer routing for: ${prompt}`);
+}
+const adopterPrompt = 'Research potential early adopters using public buying signals.';
+const betaPrompt = 'Create an evidence-backed shortlist of beta user prospects.';
+for (const prompt of [
+  'Find the first customers for my new SaaS product.',
+  `Find early customers for my product. ${adopterPrompt}`,
+  'Identify design partners for my B2B startup.',
+  `Who could be our early customers? ${betaPrompt}`,
+]) {
+  assertFirstCustomerTop(prompt);
+}
+// Legacy phrases remain discoverable, but cannot bypass the reviewed v2 admission rules.
+for (const prompt of [adopterPrompt, betaPrompt]) {
+  assertFirstCustomerTop(prompt, { discovery: true });
+  const automatic = skillsManagerModule.rankSkillMatches(liveCatalog, prompt, { limit: liveCatalog.length });
+  assert.ok(!automatic.some((entry) => entry.id === 'first-customer-finder'), `legacy phrase bypassed v2: ${prompt}`);
 }
 for (const prompt of [
   'Build a landing page for my product.',

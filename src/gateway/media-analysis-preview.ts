@@ -2,6 +2,9 @@ import path from 'path';
 import fs from 'fs/promises';
 import { normalizeVisionImageBuffer } from './chat/vision-image-normalize';
 
+/** Tools whose pictures the model looks at directly. */
+export const MEDIA_OBSERVATION_TOOLS: ReadonlySet<string> = new Set(['analyze_image', 'analyze_video', 'video_analyze_imported_video', 'computer_screen']);
+
 // The model receives image parts; the stream/history keeps only artifact URLs.
 // Call after appending the tool result so provider tool-call pairing stays valid.
 export async function buildDirectMediaObservationMessage(toolName: string, toolResult: { error?: boolean; data?: any }, prompt?: string) {
@@ -45,7 +48,7 @@ export function buildMediaAnalysisPreviewPayloads(
   toolName: string,
   toolResult?: { error?: boolean; data?: any },
 ): Record<string, any>[] {
-  if (toolResult?.error || !['analyze_image', 'analyze_video', 'video_analyze_imported_video'].includes(String(toolName || ''))) return [];
+  if (toolResult?.error || !MEDIA_OBSERVATION_TOOLS.has(String(toolName || ''))) return [];
   const data = toolResult?.data && typeof toolResult.data === 'object' ? toolResult.data : {};
   const previews: Record<string, any>[] = [];
   const seen = new Set<string>();
@@ -71,7 +74,7 @@ export function buildMediaAnalysisPreviewPayloads(
   if (Array.isArray(data.visual_inputs)) {
     data.visual_inputs.slice(0, 12).forEach((visual: any, index: number) => {
       const kind = visual?.artifactKind === 'contact_sheet' ? 'contact_sheet'
-        : toolName === 'analyze_image' ? 'analyzed_image' : 'sample_frame';
+        : toolName === 'analyze_image' || toolName === 'computer_screen' ? 'analyzed_image' : 'sample_frame';
       const name = typeof visual?.source_name === 'string' ? `: ${visual.source_name}` : '';
       const title = kind === 'contact_sheet' ? `Contact sheet ${index + 1}${name}`
         : kind === 'sample_frame' ? `Sample frame ${index + 1}${name}`

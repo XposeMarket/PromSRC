@@ -128,13 +128,19 @@ function cosine(a?: number[], b?: number[]): number {
   return Math.max(-1, Math.min(1, dot / (Math.sqrt(ma) * Math.sqrt(mb))));
 }
 
+type AtomFeatures = {
+  normalized: string;
+  entities: string[];
+  terms: Set<string>;
+  concepts: Set<string>;
+};
+
 type HybridSnapshot = {
   hash: string;
   mtimeMs: number;
   size: number;
   atoms: MemoryAtom[];
-  literalById: Map<string, string[]>;
-  conceptsById: Map<string, string[]>;
+  features: Map<MemoryAtom, AtomFeatures>;
   documentFrequency: Map<string, number>;
 };
 
@@ -211,8 +217,7 @@ function loadSnapshot(workspacePath: string): HybridSnapshot {
       mtimeMs: 0,
       size: 0,
       atoms: [],
-      literalById: new Map(),
-      conceptsById: new Map(),
+      features: new Map(),
       documentFrequency: new Map(),
     };
   }
@@ -220,19 +225,21 @@ function loadSnapshot(workspacePath: string): HybridSnapshot {
   const existing = snapshotCache.get(resolved);
   if (existing?.hash === hash) return existing;
   const atoms = parseMemoryAtoms(sanitizeMemoryRecallText(raw));
-  const literalById = new Map<string, string[]>();
-  const conceptsById = new Map<string, string[]>();
+  const features = new Map<MemoryAtom, AtomFeatures>();
   const documentFrequency = new Map<string, number>();
   for (const atom of atoms) {
     // Section headings are metadata, not lexical evidence. This prevents a broad
     // heading such as project_memory from making every atom look like a project hit.
     const literal = literalTerms(atom.rawText);
-    const concepts = conceptTerms(literal);
-    literalById.set(atom.id, literal);
-    conceptsById.set(atom.id, concepts);
-    for (const term of new Set(literal)) documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+    features.set(atom, {
+      normalized: normalize(atom.rawText),
+      entities: atom.entities.map(normalize),
+      terms: new Set(literal),
+      concepts: new Set(conceptTerms(literal)),
+    });
+    for (const term of literal) documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
   }
-  const snapshot = { hash, mtimeMs, size, atoms, literalById, conceptsById, documentFrequency };
+  const snapshot = { hash, mtimeMs, size, atoms, features, documentFrequency };
   snapshotCache.set(resolved, snapshot);
   trimCache(snapshotCache, MAX_WORKSPACE_CACHE);
   return snapshot;
@@ -243,35 +250,37 @@ function termWeight(term: string, snapshot: HybridSnapshot): number {
   return Math.max(0.18, Math.log((snapshot.atoms.length + 1) / (df + 1)) + 0.25);
 }
 
-function exactEntityMatches(atom: MemoryAtom, queryNormalized: string): string[] {
-  return atom.entities.filter((entity) => {
-    const normalizedEntity = normalize(entity);
-    return normalizedEntity.length >= 2 && new RegExp(`(?:^|\\s)${normalizedEntity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`, 'i').test(queryNormalized);
-  });
+// Query features depend on the current snapshot's document frequencies, but
+// are identical for every atom in this lookup. Keep them local to the request.
+function prepareQuery(snapshot: HybridSnapshot, text: string, terms: string[]) {
+  const normalized = normalize(text);
+  return {
+    normalized,
+    padded: ` ${normalized} `,
+    terms,
+    concepts: conceptTerms(terms),
+    weight: terms.reduce((sum, term) => sum + termWeight(term, snapshot), 0),
+  };
 }
 
-function scoreDeterministic(snapshot: HybridSnapshot, atom: MemoryAtom, query: string): ScoredAtom {
-  const queryNormalized = normalize(query);
-  const queryLiteral = literalTerms(query);
-  const queryConcepts = conceptTerms(queryLiteral);
-  const atomLiteral = snapshot.literalById.get(atom.id) || [];
-  const atomConcepts = snapshot.conceptsById.get(atom.id) || [];
-  const atomSet = new Set(atomLiteral);
-  const atomConceptSet = new Set(atomConcepts);
+function scoreDeterministic(snapshot: HybridSnapshot, atom: MemoryAtom, query: ReturnType<typeof prepareQuery>): ScoredAtom {
+  const { normalized: queryNormalized, terms: queryLiteral, concepts: queryConcepts, weight: weightedQuery } = query;
+  const { terms: atomSet, concepts: atomConceptSet, entities, normalized: normalizedAtom } = snapshot.features.get(atom)!;
   const matchedTerms = queryLiteral.filter((term) => atomSet.has(term));
   const matchedConcepts = queryConcepts.filter((term) => atomConceptSet.has(term));
-  const weightedQuery = queryLiteral.reduce((sum, term) => sum + termWeight(term, snapshot), 0);
   const weightedMatched = matchedTerms.reduce((sum, term) => sum + termWeight(term, snapshot), 0);
   const lexicalCoverage = weightedQuery > 0 ? weightedMatched / weightedQuery : 0;
   const conceptCoverage = queryConcepts.length ? matchedConcepts.length / queryConcepts.length : 0;
-  const entityMatches = exactEntityMatches(atom, queryNormalized);
+  // normalize lowercases and collapses all whitespace to single spaces.
+  // Padding preserves whole-entity matches at either end without a dynamic RegExp.
+  const entityMatches = entities.filter((normalized) => {
+    return normalized.length >= 2 && query.padded.includes(` ${normalized} `);
+  });
   // A generic entity (memory, skill, video...) earns no bonus unless a specific term also matched.
   const specificMatched = matchedTerms.filter((term) => !GENERIC_QUERY_TERMS.has(term) && !COMMON_RELATION_TERMS.has(term)).length;
-  const countedEntities = entityMatches.filter((entity) => {
-    const n = normalize(entity);
+  const countedEntities = entityMatches.filter((n) => {
     return !(GENERIC_QUERY_TERMS.has(n) || GENERIC_QUERY_TERMS.has(stem(n))) || specificMatched > 0;
   });
-  const normalizedAtom = normalize(atom.rawText);
   const exactPhrase = queryNormalized.length >= 12 && normalizedAtom.includes(queryNormalized);
 
   // A single ambiguous token is weak evidence. Unique identifiers/entities may
@@ -334,12 +343,12 @@ function relationAnchors(snapshot: HybridSnapshot, direct: ScoredAtom[], queryTe
   const terms = new Set<string>();
   const entities = new Set<string>();
   for (const hit of direct.slice(0, 4)) {
-    for (const term of snapshot.literalById.get(hit.atom.id) || []) {
+    const features = snapshot.features.get(hit.atom)!;
+    for (const term of features.terms) {
       if (queryTerms.has(term) || COMMON_RELATION_TERMS.has(term)) continue;
       if ((snapshot.documentFrequency.get(term) || 0) <= Math.max(2, Math.ceil(snapshot.atoms.length * 0.08))) terms.add(term);
     }
-    for (const entity of hit.atom.entities) {
-      const normalizedEntity = normalize(entity);
+    for (const normalizedEntity of features.entities) {
       if (!normalizedEntity || COMMON_RELATION_TERMS.has(normalizedEntity)) continue;
       entities.add(normalizedEntity);
     }
@@ -357,10 +366,9 @@ function buildRelated(snapshot: HybridSnapshot, direct: ScoredAtom[], all: Score
   const related: MemoryAtomMatch[] = [];
   for (const entry of all) {
     if (directIds.has(entry.atom.id)) continue;
-    const literal = snapshot.literalById.get(entry.atom.id) || [];
-    const sharedTerms = literal.filter((term) => anchors.terms.has(term));
-    const sharedEntities = entry.atom.entities
-      .map(normalize)
+    const features = snapshot.features.get(entry.atom)!;
+    const sharedTerms = Array.from(features.terms).filter((term) => anchors.terms.has(term));
+    const sharedEntities = features.entities
       .filter((entity) => anchors.entities.has(entity));
     const strongAnchor = sharedEntities.length > 0 || sharedTerms.length >= 2;
     if (!strongAnchor) continue;
@@ -627,7 +635,8 @@ export async function retrieveHybridMemoryAtoms(
   };
   if (!queryTerms.length || !snapshot.atoms.length) return emptyResult(snapshot, startedAt, baseHybrid);
 
-  const scored = snapshot.atoms.map((atom) => scoreDeterministic(snapshot, atom, queryText));
+  const prepared = prepareQuery(snapshot, queryText, queryTerms);
+  const scored = snapshot.atoms.map((atom) => scoreDeterministic(snapshot, atom, prepared));
   const budgetMs = Math.max(40, Math.min(750, Number(options.semanticBudgetMs || process.env.PROMETHEUS_ATOMIC_MEMORY_SEMANTIC_BUDGET_MS || 300) || 300));
   let semanticUsed = false;
   let semanticError = '';

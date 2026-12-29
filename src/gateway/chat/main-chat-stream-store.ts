@@ -20,6 +20,8 @@ export type MainChatStreamState = {
   /** Live background-join keepalive time; liveness only, never semantic progress. */
   lastBackgroundWaitAt?: number;
   blockingWaits?: BlockingWait[];
+  /** Last time a live question or approval card was seen waiting for the owner. */
+  ownerWaitSeenAt?: number;
   runtimeId?: string;
   admissionLeaseId?: string;
   active: boolean;

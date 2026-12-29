@@ -1133,6 +1133,20 @@ function mergeResources(discovered: SkillResource[], declared: SkillResource[]):
   return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Every resource to list in an export: files on disk, then native declarations, then the overlay's. */
+export function listExportResources(rootDir: string, native: Record<string, unknown> | null, overlay: Record<string, unknown>): Array<Omit<SkillResource, 'sizeBytes'>> {
+  const declared = (manifest: Record<string, unknown> | null) => (Array.isArray(manifest?.resources) ? manifest.resources : [])
+    .map((entry) => normalizeResource(entry, rootDir, [], []))
+    .filter((entry): entry is SkillResource => !!entry);
+  const merged = { ...native, ...overlay };
+  const discovered = discoverResources(rootDir, safeRelativePath(merged.entrypoint, 'SKILL.md') || 'SKILL.md', safeRelativePath(merged.prompt || merged.promptPath || undefined) || undefined);
+  const byPath = new Map<string, Omit<SkillResource, 'sizeBytes'>>();
+  for (const { path: file, type, description } of [...discovered, ...declared(native), ...declared(overlay)]) {
+    byPath.set(file, { path: file, type, description: description || byPath.get(file)?.description });
+  }
+  return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
 export function readSkillResourceText(
   skill: Pick<LoadedSkillPackage, 'rootDir'>,
   relPath: string,

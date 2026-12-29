@@ -999,6 +999,8 @@ async function runSubagentChatTurn(
     callerContextExtra?: string;
     clientMessageId?: string;
     traceFrames?: SubagentChatStreamFrame[];
+    /** Opened by the turn itself, so the frames never become uploads or chat history. */
+    attachmentPreviews?: unknown;
   },
 ): Promise<{ result: InteractiveTurnResult; historyEntry: any; messages: any[] }> {
   const startedAt = Date.now();
@@ -1126,7 +1128,7 @@ async function runSubagentChatTurn(
           ? { enabled: true, level: effectiveModel.reasoningEffort as any }
           : undefined,
         Array.isArray(visionAttachments) && visionAttachments.length > 0 ? visionAttachments : undefined,
-        undefined,
+        getAttachmentContext().videoPreviews(options?.attachmentPreviews),
         effectiveModel.model || undefined,
         // Same tool system as main chat; an allowed_tools list makes it a minimal agent.
         turnOptions,
@@ -1755,7 +1757,7 @@ router.post('/api/agents/:id/chat', async (req, res) => {
       captureTrace,
       undefined,
       attachmentContext.visionAttachments,
-      { ...(clientMessageId ? { clientMessageId } : {}), traceFrames },
+      { ...(clientMessageId ? { clientMessageId } : {}), traceFrames, attachmentPreviews: req.body?.attachmentPreviews },
     );
     res.json({ success: true, ...payload });
   } catch (err: any) {
@@ -1892,6 +1894,7 @@ router.post('/api/agents/:id/chat/stream', async (req, res) => {
             clientMessageId,
             runtimeIdOverride: runtimeId,
             traceFrames: retainedStream.events,
+            attachmentPreviews: req.body?.attachmentPreviews,
             callerContextExtra: [
               '[VOICE_AGENT_HANDOFF]',
               'This subagent voice turn was already routed by the selected subagent voice agent before durable work started.',
@@ -1910,6 +1913,7 @@ router.post('/api/agents/:id/chat/stream', async (req, res) => {
             clientMessageId,
             runtimeIdOverride: runtimeId,
             traceFrames: retainedStream.events,
+            attachmentPreviews: req.body?.attachmentPreviews,
           },
     );
     if (!abortSignal.aborted) {

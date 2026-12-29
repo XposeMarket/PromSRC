@@ -216,6 +216,7 @@ import {
   isMainChatExecutionAgeExceeded,
   isLiveBackgroundJoin,
   isBlockingWaitInFlight,
+  toolWaitState,
   isQuestionWaitInFlight,
   isApprovalWaitInFlight,
   resolveMainChatAbortSettlement,
@@ -242,7 +243,7 @@ import {
   browserPreviewScreenshot,
   browserGetFocusedItem,
   browserGetPageText,
-  getLastBrowserScreenshot,
+  type BrowserVisionScreenshotCacheEntry,
   getBrowserToolDefinitions,
   getBrowserSessionInfo,
   getBrowserAdvisorPacket,
@@ -344,6 +345,7 @@ export const clampPreemptConfig: any = (x: any) => x;
 export function buildCapturedScreenshotPreviewPayload(
   sessionId: string,
   source: 'desktop' | 'browser',
+  screenshot?: BrowserVisionScreenshotCacheEntry,
 ): Record<string, any> | undefined {
   if (source === 'desktop') {
     const packet = getDesktopAdvisorPacket(sessionId);
@@ -364,7 +366,6 @@ export function buildCapturedScreenshotPreviewPayload(
     };
   }
 
-  const screenshot = getLastBrowserScreenshot(sessionId);
   const base64 = String(screenshot?.base64 || '').trim();
   if (!base64) return undefined;
   const mimeType = String(screenshot?.mimeType || 'image/png').trim() || 'image/png';
@@ -1038,6 +1039,9 @@ function reconcileMainChatExecutionOwners(now = Date.now()): void {
         hasWaiter: queue.hasResolveCallback(approval.id),
       }));
     }, now);
+    // The stall clock starts when the owner has answered, not when they were asked.
+    if (waitingOnQuestion || waitingOnApproval) stream.ownerWaitSeenAt = now;
+    const toolWait = toolWaitState(stream.sessionId, now);
     if (ageExceeded && !waitingOnBackground && !waitingOnQuestion && !waitingOnApproval) {
       const memory = process.memoryUsage();
       const diagnostic = {
@@ -1057,9 +1061,9 @@ function reconcileMainChatExecutionOwners(now = Date.now()): void {
       continue;
     }
 
-    if (!waitingOnQuestion && !waitingOnApproval && !waitingOnBackground && !isBlockingWaitInFlight(stream.blockingWaits || [], now) && isMainChatSemanticProgressStalled({
+    if (!waitingOnQuestion && !waitingOnApproval && !waitingOnBackground && !toolWait.waiting && !isBlockingWaitInFlight(stream.blockingWaits || [], now) && isMainChatSemanticProgressStalled({
       now,
-      lastSemanticProgressAt: stream.lastSemanticProgressAt,
+      lastSemanticProgressAt: Math.max(Number(stream.lastSemanticProgressAt || 0), Number(stream.ownerWaitSeenAt || 0), toolWait.progressAt),
       streamActive: stream.active,
       runtimePresent: true,
       runtimeStatus: runtime.status,
@@ -1229,7 +1233,7 @@ function compactRuntimeWorkspaceChangeMetadata(data: any): Record<string, any> {
 export function describeTurnAbortCause(abortSignal: { aborted?: boolean; reason?: unknown } | undefined | null): string {
   const raw = String((abortSignal as any)?.reason ?? '').trim();
   const reason = raw.toLowerCase();
-  if (reason.includes('watchdog') || reason.includes('runtime_missing') || reason.includes('owner_lost')) {
+  if (/watchdog|semantic_progress_stall|max_age_exceeded|runtime_missing|owner_lost/.test(reason)) {
     return `Gateway watchdog interrupted the active turn (${raw.slice(0, 120)}); this was not a user cancellation.`;
   }
   if (reason && /restart|shutdown|drain|sigterm|sigint|exit|crash|reload|gateway/.test(reason)) {

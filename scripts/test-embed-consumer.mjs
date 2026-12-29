@@ -19,6 +19,13 @@ function npm(args, cwd) {
   });
   if (result.status !== 0) {
     const detail = String(result.error || result.stderr || result.stdout);
+    // The cache may have an older version list even when the package is published.
+    // Only retry that specific online-install failure, and never change offline mode.
+    if (args[0] === 'install' && args.includes('--prefer-offline') &&
+        /\bETARGET\b|No matching version found for/i.test(detail)) {
+      console.warn('[embed-consumer] Cached metadata missed a version; revalidating once.');
+      return npm(args.map(flag => flag === '--prefer-offline' ? '--prefer-online' : flag), cwd);
+    }
     if (process.env.GITHUB_ACTIONS === 'true') console.error(`::error title=Packed consumer install::${detail.slice(-6000).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
     throw new Error(`npm ${args.join(' ')} failed: ${detail}`);
   }

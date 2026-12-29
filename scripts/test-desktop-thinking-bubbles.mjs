@@ -44,6 +44,16 @@ try {
   // Real desktop stylesheet cascade, isolated fixture: no gateway/model requests.
   await page.setContent(`<link rel="stylesheet" href="http://desktop-fixture.test/src/styles/desktop-entry.css"><div id="chat-view"><div id="chat-messages" class="is-streaming"><div class="msg-shell user"><div class="msg user"><div class="msg-body">Bring back the thinking dots, please.</div></div></div>${dots}</div></div>`);
   await page.waitForTimeout(500);
+  // Exercise the real visibility callback rather than setting its CSS class by hand.
+  await page.addScriptTag({ content: `(() => {
+    const isSessionThinking = () => false;
+    ${extract('syncAssistantWorkTimer')}
+    window.addEventListener('prometheus:pane-activity', syncAssistantWorkTimer);
+    document.addEventListener('visibilitychange', syncAssistantWorkTimer);
+  })();` });
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<div class="main-goal-strip" data-status="active"><div class="main-goal-row"><span class="main-goal-dot"></span></div></div><div class="live-turn-tool-group"><div class="live-turn-tool-summary"><strong class="t-think"><span class="t-think-text">Finished</span></strong></div></div>');
+  });
   const skins=['p1','gray','dark','blue','purple','custom'];
   const sourceLinks=[...fs.readFileSync('web-ui/index.html','utf8').matchAll(/<link rel="stylesheet" href="(src\/styles\/[^\"]+)"/g)].map(m=>m[1]);
   for(const entry of ['bundle','source']) {
@@ -58,12 +68,33 @@ try {
     assert.ok(['none','normal'].includes(result.before),skin);assert.ok(['none','normal'].includes(result.after),skin);
     assert.equal(result.dotPlay,'running',skin);
   }
+  const goal = page.locator('.main-goal-dot');
+  const halo = () => goal.evaluate(el => getComputedStyle(el, '::after').animationPlayState);
+  assert.equal(await page.locator('.t-think-text').evaluate(el => getComputedStyle(el).willChange), 'auto');
+  assert.equal(await goal.evaluate(el => getComputedStyle(el, '::after').animationName), 'main-goal-pulse');
+  assert.equal(await goal.evaluate(el => getComputedStyle(el).width), '7px');
+  assert.ok(await goal.evaluate(el => el.getAnimations({subtree:true}).some(a => a.animationName === 'main-goal-pulse' && a.effect.getKeyframes().every(f => !('boxShadow' in f) && !('filter' in f)))));
   await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await goal.evaluate(el => getComputedStyle(el, '::after').animationName), 'none');
   assert.equal(await page.locator('.thinking-dot').first().evaluate(e=>getComputedStyle(e).animationPlayState),'paused');
   await page.emulateMedia({reducedMotion:'no-preference'});
-  await page.evaluate(()=>document.body.classList.add('chat-document-hidden'));
-  assert.equal(await page.locator('.thinking-dot').first().evaluate(e=>getComputedStyle(e).animationPlayState),'paused');
-  await page.evaluate(()=>document.body.classList.remove('chat-document-hidden'));
+  for (const mode of ['document', 'pane']) {
+    for (const hidden of [true, false]) {
+      await page.evaluate(({mode,hidden}) => {
+        if (mode === 'document') {
+          Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+          document.dispatchEvent(new Event('visibilitychange'));
+          if (!hidden) delete document.hidden;
+        } else {
+          window.__promSidePaneSuspended = hidden;
+          window.dispatchEvent(new Event('prometheus:pane-activity'));
+        }
+      }, {mode,hidden});
+      assert.equal(await halo(), hidden ? 'paused' : 'running');
+      assert.equal(await page.locator('.thinking-dot').first().evaluate(e=>getComputedStyle(e).animationPlayState),hidden ? 'paused' : 'running');
+    }
+  }
+  await page.evaluate(()=>document.getElementById('chat-messages').classList.add('is-streaming'));
   }
   console.log('PASS source + bundled desktop thinking: startup dots, metadata hidden, real content transitions, question/approval visibility, six themes borderless, reduced-motion/hidden pause');
 } finally {await browser.close();}

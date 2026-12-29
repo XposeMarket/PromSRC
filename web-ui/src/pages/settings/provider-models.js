@@ -170,6 +170,7 @@ export async function loadModelSettings() {
       { const s = document.getElementById('settings-openai-tool-choice'); if (s) s.value = 'auto'; }
       if (pc.openai_codex?.model) { const s = document.getElementById('settings-codex-model'); if (s) s.value = pc.openai_codex.model; }
       { const s = document.getElementById('settings-codex-effort'); if (s) s.value = pc.openai_codex?.reasoning_effort || ''; }
+      { const s = document.getElementById('settings-astra-low-verbosity'); if (s) s.checked = pc.openai_codex?.astra_low_verbosity !== false; }
       { const s = document.getElementById('settings-codex-speed'); if (s) s.value = pc.openai_codex?.speed || (pc.openai_codex?.fast_mode ? 'fast' : 'standard'); }
       { const s = document.getElementById('settings-codex-tool-choice'); if (s) s.value = pc.openai_codex?.tool_choice || 'auto'; }
       if (pc.anthropic?.model) { const s = document.getElementById('settings-anthropic-model'); if (s) s.value = pc.anthropic.model; }
@@ -392,6 +393,8 @@ export function buildProviderPayload(providerOverride) {
   if (codexEffort && validEffort('openai_codex', codexModel, codexEffort)) providers.openai_codex.reasoning_effort = codexEffort;
   providers.openai_codex.speed = document.getElementById('settings-codex-speed')?.value === 'fast' ? 'fast' : 'standard';
   providers.openai_codex.tool_choice = codexToolChoice;
+  const concise = document.getElementById('settings-astra-low-verbosity');
+  if (concise) providers.openai_codex.astra_low_verbosity = concise.checked;
   const anthropicExtThinking = document.getElementById('settings-anthropic-extended-thinking')?.checked || false;
   const anthropicBudget = parseInt(document.getElementById('settings-anthropic-thinking-budget')?.value || '10000', 10);
   const anthropicModel = document.getElementById('settings-anthropic-model')?.value || 'claude-sonnet-4-6';

@@ -418,7 +418,6 @@ export function backgroundUnavailableFailure(result: Win32BackgroundResult, wind
     target_class: result.targetClass,
     dispatch: 'background',
     next_step: backgroundUnavailableHint(result.reason),
-    retry_with: { dispatch: 'foreground' },
   });
 }
 
@@ -475,12 +474,12 @@ export async function runBackgroundWindowAction(
   if (rejectsIgnoredPostedInput({ verification, method: result.method, verifyMode })) {
     return desktopFailure('BACKGROUND_UNAVAILABLE', `${action} was posted to ${shortWindowLabel(window)} but the window did not visibly change; the app probably ignores background input.`, {
       reason: 'ignored_posted_input', method: result.method, target_class: result.targetClass,
-      next_step: backgroundUnavailableHint('ignored'), retry_with: { dispatch: 'foreground' },
+      next_step: backgroundUnavailableHint('ignored'),
     });
   }
   const lines = [
     `Background ${action} on ${shortWindowLabel(window)} (${describeBackgroundResult(result)}). Your cursor and focus were not touched.`,
-    `Verification: ${verification}${verification === 'no_visible_change' ? (posted ? ' - the app may have ignored posted input; check state or retry with dispatch="foreground".' : ' - the UIA action succeeded but nothing visibly changed yet.') : ''}`,
+    `Verification: ${verification}${verification === 'no_visible_change' ? (posted ? ` - the app may have ignored posted input; check state. ${backgroundUnavailableHint('ignored')}` : ' - the UIA action succeeded but nothing visibly changed yet.') : ''}`,
     `Timing: action=${Math.round(actedAt - startedAt)}ms${verifyTiming}, total=${Math.round(performance.now() - startedAt)}ms.`,
   ];
   return lines.join('\n');
@@ -500,13 +499,19 @@ export async function withForegroundArbitration(
     });
   }
   await beforeComputerInput('Foreground', targetHandle);
+  const current = await waitForUserQuiet(undefined, 0, signal);
   throwIfDesktopCancelled(signal);
+  if (!current.ok || (quiet.snapshot && !current.snapshot)) {
+    return desktopFailure('FOCUS_FAILED', 'Could not confirm an idle desktop after the warning. Foreground input was not sent.', {
+      dispatch: 'foreground', retryable_after_ms: 1500,
+    });
+  }
   let result: string;
   let restore = '';
   try {
     result = await act();
   } finally {
-    restore = await restoreUserFocus(quiet.snapshot, targetHandle, focusWindowHandle);
+    restore = await restoreUserFocus(current.snapshot, targetHandle, focusWindowHandle);
   }
   return restore && !result.startsWith('ERROR') ? `${result}\n${restore}` : result;
 }

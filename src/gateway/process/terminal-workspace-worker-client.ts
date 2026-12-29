@@ -1,5 +1,6 @@
 import path from 'path';
 import { RuntimeWorkerBroker } from './runtime-worker-broker';
+import { helperIdleMs } from './idle-helper-policy';
 import type {
   TerminalWorkspaceChangeResult,
   TerminalWorkspaceTrackerInput,
@@ -15,7 +16,10 @@ type Broker = Pick<RuntimeWorkerBroker, 'run' | 'ref' | 'unref' | 'shutdown'>;
 /** A worker owns its baselines. Serialize IPC per worker, not across the entire
  * gateway. Reserve a slot synchronously, before awaiting begin, and keep both
  * ends of the lease on the same worker even if other commands finish first. */
-export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
+export function terminalTrackerPool(
+  makeBroker: (index: number) => Broker,
+  primaryIdleMs = helperIdleMs('PROMETHEUS_TERMINAL_PRIMARY_IDLE_TTL_MS'),
+) {
   const lanes = Array.from({ length: 3 }, (_, index) => ({
     broker: makeBroker(index), index, leases: 0, pending: 0,
     queue: Promise.resolve() as Promise<unknown>, idle: undefined as NodeJS.Timeout | undefined,
@@ -47,12 +51,14 @@ export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
     const release = () => {
       if (--lane.leases) return;
       lane.broker.unref();
-      // Only the original warm slot lives indefinitely. Never retire an idle
-      // broker while a quiet long-running shell still needs its baseline.
-      if (lane.index) {
+      // A quiet shell still owns its baseline between begin and finalize.
+      // Only the pool knows when the last lease ends; broker TTL stays off.
+      const delay = lane.index ? 30_000 : primaryIdleMs;
+      if (delay > 0) {
         lane.idle = setTimeout(() => {
+          lane.idle = undefined;
           if (!lane.leases) void lane.broker.shutdown().catch(() => undefined);
-        }, 30_000);
+        }, delay);
         lane.idle.unref();
       }
     };

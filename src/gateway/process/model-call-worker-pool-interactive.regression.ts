@@ -7,6 +7,7 @@ process.env.PROMETHEUS_MODEL_CALL_WORKERS = '1';
 process.env.PROMETHEUS_MODEL_WORKER_COUNT = process.argv.includes('--single') ? '1' : '3';
 process.env.PROMETHEUS_MODEL_WORKER_MAX_QUEUE = '2';
 process.env.PROMETHEUS_MODEL_WORKER_WARM_SLOTS = '0';
+process.env.PROMETHEUS_MODEL_WORKER_IDLE_TTL_MS = '75';
 const single = process.argv.includes('--single');
 const children: FakeChild[] = [];
 const started: string[] = [];
@@ -66,9 +67,16 @@ async function main() {
       await assert.rejects(() => pool.dispatchModelCallWorker({ operation: 'chat', providerId: 'test', model: 'overflow', messages: [] }), /queue is full/);
       finish('i1'); await tick();
       assert.ok(!started.includes('b3'), 'idle reserved slot must not admit a third background');
+      await new Promise(resolve => setTimeout(resolve, 120));
+      assert.equal(children.filter(child => child.connected).length, 3, 'a queue protects the reserved slot during its idle deadline');
       finish('b1'); await tick(); assert.ok(started.includes('b3'));
       finish('b2'); await tick(); assert.ok(started.includes('b4'));
       finish('b3'); finish('b4'); await tick();
+      for (let round = 0; round < 50 && children.some(child => child.connected); round++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(children.filter(child => child.connected).length, 0, 'the idle reserved slot must retire after queued demand drains');
+      await tick();
       enqueue('i2', 'interactive'); enqueue('i3', 'interactive'); await tick(); enqueue('i4', 'interactive'); await tick();
       enqueue('b5', 'background'); enqueue('i5', 'interactive'); await tick();
       finish('i2'); await tick();
@@ -92,6 +100,10 @@ async function main() {
     const gib = 1024 ** 3;
     assert.deepEqual([4, 7.8, 15.8, 31.8, 64, 128].map((size) => pool.defaultModelWorkerCount(size * gib)), [3, 3, 4, 8, 8, 8]);
     assert.equal(pool.defaultModelWorkerCount(Number.NaN), 3);
+    assert.equal(pool.getModelCallWorkerPoolStatus().warmSlots, 0, 'explicit zero wins over sizing');
+    assert.deepEqual([4, 7.8, 8, 12, 16, 32].map(size => pool.defaultWarmModelSlots(3, size * gib)), [1, 1, 1, 2, 2, 2]);
+    assert.equal(pool.defaultWarmModelSlots(1, 32 * gib), 1);
+    assert.equal(pool.defaultWarmModelSlots(4, pool.modelWorkerMemoryBytes(32 * gib, 8 * gib)), 1);
     // A 1 GiB container on a 32 GiB host sizes from the container limit; no or absurd limits fall back to RAM.
     assert.equal(pool.defaultModelWorkerCount(pool.modelWorkerMemoryBytes(32 * gib, 1 * gib)), 3);
     assert.equal(pool.modelWorkerMemoryBytes(32 * gib, 0), 32 * gib);

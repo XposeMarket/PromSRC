@@ -15,6 +15,7 @@ async function main(): Promise<void> {
   // Import the client only after the policy is configured. The regression
   // intentionally makes the first query much slower than process startup.
   process.env.PROMETHEUS_MEMORY_SEARCH_WORKER_TEST_HOOKS = '1';
+  process.env.PROMETHEUS_MEMORY_SEARCH_IDLE_TTL_MS = '1000';
   const warmupDelayMs = 5_000;
   process.env.PROMETHEUS_MEMORY_SEARCH_WARMUP_TIMEOUT_MS = '7000';
   process.env.PROMETHEUS_MEMORY_SEARCH_WORKER_TEST_WARMUP_DELAY_MS = String(warmupDelayMs);
@@ -56,6 +57,22 @@ async function main(): Promise<void> {
     });
     assert.ok(JSON.parse(result), 'a worker that survived slow prewarm must serve the next real query');
 
+    assert.equal(status.broker.policy.idleTtlMs, 1000);
+    assert.equal(client.getAutomaticMemorySearchWorkerStatus().workers[0].policy.idleTtlMs, 0);
+    await waitFor(() => client.getMemorySearchWorkerStatus().broker.state === 'stopped');
+    const idle = client.getMemorySearchWorkerStatus().broker;
+    assert.equal(idle.retirementReason, 'idle_ttl_1000');
+    assert.equal(idle.pid, undefined);
+    const coldStart = Date.now();
+    const restarted = await client.searchMemoryInWorker('memory_search', {
+      workspacePath,
+      params: { query: 'cold readiness', mode: 'quick', limit: 4, rerank: false, queryRoute: 'readiness_regression' },
+    });
+    assert.ok(JSON.parse(restarted).hits.length > 0, 'a cold query must find the indexed memory after retirement');
+    const ready = client.getMemorySearchWorkerStatus().broker;
+    assert.ok(ready.pid && ready.pid !== status.broker.pid);
+    assert.equal(ready.state, 'ready');
+    console.log(`manual search after idle: ${Date.now() - coldStart}ms`);
     console.log('memory search worker readiness regression passed');
   } finally {
     await (await import('./search-worker-client.js')).shutdownMemorySearchWorker();

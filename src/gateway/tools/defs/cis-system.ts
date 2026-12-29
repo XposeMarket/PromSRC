@@ -455,7 +455,7 @@ export function getCisSystemTools(): any[] {
       function: {
         name: 'set_current_model',
         description:
-          'Switch this chat to provider/model from the next turn. For the global default, use Settings or set_agent_model(main_chat).',
+          'Switch this chat to provider/model, and optionally its reasoning effort, from the next turn. For the global default, use Settings or set_agent_model(main_chat).',
         parameters: {
           type: 'object',
           required: ['model'],
@@ -463,6 +463,11 @@ export function getCisSystemTools(): any[] {
             model: {
               type: 'string',
               description: 'Provider/model route in "provider/model" format, e.g. "xai/grok-4.3" or "openai_codex/gpt-5.5".',
+            },
+            reasoning_effort: {
+              type: 'string',
+              enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+              description: 'Optional effort for this chat only. To change just the effort, pass the current model. Omit to keep it when the provider stays the same.',
             },
             reason: {
               type: 'string',
@@ -1506,7 +1511,7 @@ export function getCisSystemTools(): any[] {
           required: ['id'],
           properties: {
             id: { type: 'string', description: 'Installed skill ID.' },
-            outputPath: { type: 'string', description: 'Optional output .zip path. Defaults to skills/exports/<id>.skill.zip.' },
+            outputPath: { type: 'string', description: 'Optional output .zip path, absolute or relative to the workspace. Defaults to skills/exports/<id>.skill.zip.' },
           },
         },
       },
