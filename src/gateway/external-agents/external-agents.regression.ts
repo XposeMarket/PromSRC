@@ -593,6 +593,30 @@ async function main(): Promise<void> {
       assert.strictEqual(mapCodexServerRequest('item/tool/call', {}), null);
     }
 
+    // ── restart handover: idle processes close now, a running turn finishes first ──
+    {
+      const old = makeAdapter('ready');
+      const turn = (sessionId: string, text: string) => old.runTurn({
+        sessionId, cwd: workspace, text, signal: new AbortController().signal,
+        emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
+      });
+      await turn('h1', 'hello');
+      const [warm] = old.processIds();
+      assert.ok(pidAlive(warm), 'one idle process stays warm without a handover');
+      const long = turn('h2', 'LONG one');
+      const other = turn('h3', 'hello');
+      await waitFor(() => old.processIds().length === 2);
+      await other;
+      old.releaseForHandoff();
+      const busy = old.processIds();
+      assert.strictEqual(busy.length, 1, 'only the busy process is left');
+      assert.strictEqual((await long).status, 'completed', 'the running turn finishes');
+      await waitFor(() => old.processIds().length === 0 && !pidAlive(warm) && !pidAlive(busy[0]), 6000);
+      const registrySource = fs.readFileSync(path.join(__dirname, '..', 'server-v2.ts'), 'utf8');
+      const hook = registrySource.slice(registrySource.indexOf('stopSchedulersForHandoff: () => {'));
+      assert.ok(hook.slice(0, hook.indexOf('return handOverComputers()')).includes('releaseExternalAgentsForHandoff()'), 'the handover calls it');
+    }
+
     // ── shutdown kills the child: no orphan ──
     {
       const live = makeAdapter('ready');

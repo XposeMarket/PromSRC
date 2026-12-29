@@ -168,6 +168,8 @@ export class CodexAdapter implements ExternalAgentAdapter {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   /** Turns still in setup (thread/start, thread/resume): no idle shutdown meanwhile. */
   private busy = 0;
+  /** Set on a restart handover: no process outlives its turn here. */
+  private handedOver = false;
   private readonly options: CodexAdapterOptions;
 
   constructor(options: CodexAdapterOptions = {}) {
@@ -276,7 +278,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
   private release(runtime: Runtime): void {
     runtime.reserved = false;
     if (!this.runtimes.has(runtime)) return;
-    if (runtime.retire || !runtime.client.alive) return this.close(runtime);
+    if (runtime.retire || this.handedOver || !runtime.client.alive) return this.close(runtime);
     // While something else is starting or asking a question, spare processes are left for it.
     if (this.busy > 0) return;
     for (const other of [...this.runtimes]) if (other !== runtime && !other.reserved) this.close(other);
@@ -307,6 +309,15 @@ export class CodexAdapter implements ExternalAgentAdapter {
     const idleMs = this.options.idleMs ?? CODEX_IDLE_SHUTDOWN_MS;
     this.idleTimer = setTimeout(() => { void this.closeIdle(); }, idleMs);
     this.idleTimer.unref?.();
+  }
+
+  /**
+   * A new gateway takes over while running turns finish here. Codex allows one writer per thread, so an
+   * idle process kept warm here would block the new gateway from continuing its chats.
+   */
+  releaseForHandoff(): void {
+    this.handedOver = true;
+    for (const runtime of [...this.runtimes]) if (!runtime.reserved) this.close(runtime);
   }
 
   /** Stop every process when no turn is running. Returns true when they stopped (or none was running). */
