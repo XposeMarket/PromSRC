@@ -7,6 +7,7 @@
  * Endpoints:
  *   GET    /api/projects
  *   POST   /api/projects                            { name }
+ *   POST   /api/projects/reorder                    { ids, projectId? } (top first; projectId scopes chat IDs)
  *   GET    /api/projects/:id
  *   GET    /api/projects/:id/context                (project notes, CONTEXT.md)
  *   PUT    /api/projects/:id/context                { content }
@@ -29,7 +30,8 @@ import path from 'path';
 import crypto from 'crypto';
 
 import {
-  listProjects,
+  listSidebarProjects,
+  reorderProjectSidebar,
   getProject,
   createProject,
   updateProject,
@@ -84,8 +86,17 @@ const FOLDER_PATH_ERROR = 'workspacePath must be a folder path (text).';
 const isFolderPathInput = (value: unknown) => value === undefined || value === null || typeof value === 'string';
 
 router.get('/api/projects', (_req: Request, res: Response) => {
-  try { res.json(listProjects().map(hydrateProjectSessions)); }
+  try { res.json(listSidebarProjects(hydrateProjectSessions)); }
   catch (err: any) { sendProjectError(res, err, 'Failed to list projects'); }
+});
+
+router.post('/api/projects/reorder', (req: Request, res: Response) => {
+  try {
+    if (!reorderProjectSidebar(req.body?.ids, req.body?.projectId)) {
+      return res.status(400).json({ error: 'Choose distinct projects or chats in the same project. Refresh and try again.' });
+    }
+    res.json({ ok: true });
+  } catch (err) { sendProjectError(res, err, 'Could not save project order'); }
 });
 
 router.post('/api/projects', (req: Request, res: Response) => {
@@ -150,7 +161,7 @@ router.patch('/api/projects/:id', (req: Request, res: Response) => {
     if (req.body?.workspacePath !== undefined) updates.workspacePath = resolveAllowedProjectDirectory(req.body.workspacePath);
     if (req.body?.instructions !== undefined) updates.instructions = String(req.body.instructions);
     if (req.body?.memorySnapshot !== undefined) updates.memorySnapshot = String(req.body.memorySnapshot);
-    if (req.body?.pinned !== undefined) updates.pinnedAt = req.body.pinned === true ? Date.now() : undefined;
+    if (req.body?.pinned !== undefined) updates.pinnedAt = req.body.pinned === true ? Date.now() : 0;
     const project = updateProject(req.params.id, updates);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     res.json(project);

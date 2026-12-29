@@ -207,7 +207,7 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
     // supervision_wait leases the pending review and updates its counters.
     write: ['supervision_wait', 'create', 'create_and_ping', 'create_and_forget', 'create_and_supervise', 'create_many', 'send', 'steer',
       'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'open', 'unsettle', 'follow', 'unfollow', 'review_decision',
-      'revise_supervision', 'pause_supervision', 'resume_supervision', 'create_project', 'move_to_project', 'remove_from_project'],
+      'revise_supervision', 'pause_supervision', 'resume_supervision', 'create_project', 'move_to_project', 'remove_from_project', 'reorder_projects'],
   },
   task_control: {
     read: ['list', 'latest', 'get', 'list_approvals'],
