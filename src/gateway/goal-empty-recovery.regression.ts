@@ -251,11 +251,15 @@ async function main() {
   process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS = '50';
   const drain = () => bridge.beginGatewayHandoffHost({ reason: 'test' });
   let host: Awaited<ReturnType<typeof drain>>;
+  let free = 0;
+  const watchOwner = () => { if (!registry.listLiveRuntimes().some((r: any) => r.sessionId === sid && r.status === 'running')) free++; };
   const alone = await run(async n => {
-    if (n === 1) { host = await drain(); return progress; }
+    if (n === 1) { host = await drain(); setTimeout(watchOwner, 5); setTimeout(watchOwner, 30); return progress; }
     goals.handleMainChatGoalCommand(sid, '/goal done');
     return progress;
   });
+  assert.equal(free, 0, 'the chat never looks free between the turn and the handover');
+  assert.deepEqual(alone.delays, [], 'no pause and no summary while this process may exit');
   assert.equal(alone.prompts.length, 2, 'no new gateway answered: the Goal goes on here');
   // Stop while it waits for the new gateway is still the owner's stop; a watchdog is not.
   process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS = '400';

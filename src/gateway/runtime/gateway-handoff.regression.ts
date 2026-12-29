@@ -454,11 +454,32 @@ async function main(): Promise<void> {
       await waitFor(() => !!registry.getLiveRuntime('rt-goal'), 1_000, 'the Goal turn is mirrored');
       assert.equal((await registry.confirmRemoteChatControl('goal-running', 'goal_command', { command: '/goal pause' }))?.ok, true);
       assert.deepEqual(controls, [['goal_command', '/goal pause']]);
+      // A turn a watchdog cut short right before the handover is not recovered on top of the Goal that goes on.
+      const passes = recoveries;
+      host.upsertRuntime({ ...goalRuntime, id: 'rt-cut', sessionId: 'goal-cut', status: 'interrupted', pid: latePid }, 'interrupted');
+      host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId: 'goal-cut', fromPid: latePid });
+      await waitFor(() => goals.length === 3, 1_000, 'the cut Goal goes on');
+      await waitFor(() => recoveries > passes, 1_000, 'the pass still runs for the host');
+      assert.equal(releasedIds.includes('rt-cut'), false);
+      assert.ok(registry.listDurableRuntimes().find((r) => r.id === 'rt-cut')?.recoveryData?.recoveredAt);
       await host.complete([]);
       await waitFor(() => registry.getLiveRuntime('rt-late') === null, 3_000, 'a drained host\'s mirrors are dropped');
       // Its message could have been lost: a Goal seen there is looked at once more when the host is gone.
-      await waitFor(() => goals.length === 3, 3_000, 'the Goals of a host that ended are checked');
-      assert.deepEqual(goals[2], ['goal-running']);
+      await waitFor(() => goals.length === 4, 3_000, 'the Goals of a host that ended are checked');
+      assert.deepEqual(goals[3].sort(), ['goal-cut', 'goal-running']);
+
+      // A host that never answered: its Goals come from the ledger, and go on after it died.
+      const mutePid = 6868;
+      alive.add(mutePid);
+      registry.upsertRemoteLiveRuntime(mutePid, { ...goalRuntime, id: 'rt-mute', sessionId: 'goal-mute' });
+      registry.dropRemoteLiveRuntimesForHost(mutePid);
+      const mute = await startSilentHost(stateDir, protocol, mutePid);
+      await bridge.adoptGatewayHandoffHostsAtBoot();
+      await mute.close();
+      alive.delete(mutePid);
+      await bridge.runGatewayHandoffHostWatch();
+      await waitFor(() => goals.length === 5, 3_000, 'the Goal of a host known from the ledger is checked');
+      assert.deepEqual(goals[4], ['goal-mute']);
       bridge.setGoalHandoverHandler(null);
       alive.delete(latePid);
 

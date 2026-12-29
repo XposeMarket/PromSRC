@@ -44,7 +44,7 @@ function hasHumanWait(sid: string): boolean {
  * and leave its next turn to the gateway that replaced this one. False when no
  * replacement answers (the Goal then goes on here) or the owner stopped it.
  */
-async function handOverMainChatGoal(sid: string): Promise<boolean> {
+async function handOverMainChatGoal(sid: string, finishTurn: () => void): Promise<boolean> {
   const { getActiveHandoffHost } = require('../../../runtime/gateway-handoff-bridge') as typeof import('../../../runtime/gateway-handoff-bridge');
   const host = getActiveHandoffHost();
   if (!host) return false;
@@ -55,6 +55,8 @@ async function handOverMainChatGoal(sid: string): Promise<boolean> {
     kind: 'main_chat_goal', label: 'Main chat goal', sessionId: sid, source: 'goal', detail: 'Moving to the restarted gateway', abortSignal,
     onAbort: () => { if (abortSignal.reason === 'operator_abort') stopMainChatGoalByUser(sid); },
   });
+  // Only now: at no moment may this chat look free while its Goal is still here.
+  finishTurn();
   try {
     if (!await host.waitForClient(Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS) || 120_000)) return false;
     if (snapshotMainChatGoal(sid)?.status !== 'active') return false;
@@ -66,8 +68,20 @@ async function handOverMainChatGoal(sid: string): Promise<boolean> {
   } finally {
     finishLiveRuntime(runtimeId);
   }
-  broadcastMainChatGoalState(sid, 'handed_over');
+  broadcastMainChatGoalState(sid, 'handed_over', { fromPid: process.pid });
   return true;
+}
+
+/** Stops waiting once this gateway drains: the Goal has to change hands before this process may exit. */
+async function unlessDraining<T>(work: Promise<T>): Promise<T | null> {
+  let watch: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<null>((resolve) => {
+      watch = setInterval(() => { if (isGatewayDraining()) resolve(null); }, 250);
+    })]);
+  } finally {
+    clearInterval(watch);
+  }
 }
 
 /**
@@ -120,6 +134,12 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
 
   void (async () => {
     let handedOver = false;
+    // While draining, a finished turn keeps its runtime until the Goal has moved.
+    let heldRuntimeId = '';
+    const finishHeldRuntime = () => {
+      if (heldRuntimeId) finishLiveRuntime(heldRuntimeId);
+      heldRuntimeId = '';
+    };
     try {
       while (true) {
         const current = snapshotMainChatGoal(sid);
@@ -130,7 +150,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         }
 
         if (isGatewayDraining()) {
-          handedOver = await handOverMainChatGoal(sid);
+          handedOver = await handOverMainChatGoal(sid, finishHeldRuntime);
           if (handedOver) return;
           if (snapshotMainChatGoal(sid)?.status !== 'active') continue;
         }
@@ -317,7 +337,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
             broadcastMainChatGoalState(sid, retry ? 'continuation_scheduled' : 'runtime_failure', { goal: failure, message, reason: failureKind });
             broadcastWS({ type: 'main_chat_goal_sse', sessionId: sid, event: 'info', message });
             if (!retry) return;
-            await delayMs(retryMs);
+            if (!isGatewayDraining()) await delayMs(retryMs);
             if (!ownsRetry() || snapshotMainChatGoal(sid)?.consecutiveRuntimeFailures !== failure.consecutiveRuntimeFailures) return;
             continue;
           }
@@ -331,7 +351,8 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           continue;
         } finally {
           setModelBusy(false);
-          finishLiveRuntime(runtimeId);
+          if (isGatewayDraining()) heldRuntimeId = runtimeId;
+          else finishLiveRuntime(runtimeId);
         }
 
         const latest = snapshotMainChatGoal(sid);
@@ -371,14 +392,16 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         });
         if (!boundary.shouldContinue) return;
 
-        const summarized = await maybeSummarizeMainChatGoal(sid);
+        if (isGatewayDraining()) continue;
+        const summarized = await unlessDraining(maybeSummarizeMainChatGoal(sid, isGatewayDraining));
         if (summarized?.lastSummaryAt && summarized.goalSummaryTurn === summarized.turnsUsed) {
           broadcastMainChatGoalState(sid, 'summarized', { goal: summarized });
         }
-        await delayMs(350);
+        if (!isGatewayDraining()) await delayMs(350);
         if (hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
       }
     } finally {
+      finishHeldRuntime();
       activeMainChatGoalRuns.delete(sid);
       const wake = pendingWake.get(sid);
       pendingWake.delete(sid);

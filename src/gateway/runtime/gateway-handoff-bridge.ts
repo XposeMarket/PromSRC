@@ -24,6 +24,7 @@ import {
   listLiveRuntimes,
   listLocalRunningRuntimes,
   listRemoteHandoffHostPids,
+  markDurableRuntimeRecovered,
   markRemoteHostRuntimesInterrupted,
   removeRemoteLiveRuntime,
   setLiveRuntimePersistenceSink,
@@ -132,12 +133,24 @@ function rememberHostGoal(hostPid: number, runtime: Record<string, any>): void {
   hostGoalSessions.set(hostPid, known);
 }
 
+/** The Goal goes on from its checkpoint. A turn a watchdog cut short just before must not be recovered on top of that. */
+function goalHandedOver(sessionId: string, fromPid: number): void {
+  if (!sessionId) return;
+  for (const runtime of listDurableRuntimes()) {
+    if (runtime.kind !== 'main_chat_goal' || runtime.status !== 'interrupted' || !fromPid
+      || String(runtime.sessionId || '') !== sessionId || Number(runtime.pid || 0) !== fromPid) continue;
+    pendingRecoveryRuntimeIds.delete(runtime.id);
+    markDurableRuntimeRecovered(runtime.id, 'interrupted', { recovery: 'main_chat_goal_handed_over' });
+  }
+  takeOverGoals([sessionId]);
+}
+
 /** After recovery had its turn: whatever Goal of this host is still waiting to go on, goes on. */
 function recheckHostGoals(hostPid: number, ended: boolean): void {
   const known = hostGoalSessions.get(hostPid);
   if (!known) return;
-  if (ended) hostGoalSessions.delete(hostPid);
   setTimeout(() => {
+    if (ended) hostGoalSessions.delete(hostPid);
     const running = new Set(listLiveRuntimes().filter((runtime) => runtime.status === 'running').map((runtime) => String(runtime.sessionId || '')));
     takeOverGoals(Array.from(known).filter((sessionId) => !running.has(sessionId)));
   }, 1_000).unref?.();
@@ -279,9 +292,12 @@ function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRunti
 function createRegistryAdapter(): GatewayHandoffClientAdapter {
   return {
     syncHostRuntimes(hostPid, runtimes) {
+      const before = listLiveRuntimes().filter((runtime) => Number(runtime.remoteHostPid || 0) === hostPid);
       const result = syncRemoteLiveRuntimes(hostPid, runtimes as Array<Record<string, any>>);
       console.log(`[gateway-handoff] adopted host ${hostPid}: ${result.mirrored.length} running runtime(s) carried over${result.dropped.length ? `, ${result.dropped.length} already finished` : ''}`);
       invalidateTaskIndexCaches();
+      // Those ended while this connection was down, and so did the word that their session was saved.
+      for (const runtime of before) if (!result.mirrored.includes(runtime.id)) forgetSessionState(runtime);
       for (const runtime of runtimes) rememberHostGoal(hostPid, runtime);
       recheckHostGoals(hostPid, false);
     },
@@ -303,7 +319,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
     },
     broadcast(data) {
       broadcastWS(data);
-      if (data.type === 'main_chat_goal_updated' && data.event === 'handed_over') takeOverGoals([String(data.sessionId || '').trim()]);
+      if (data.type === 'main_chat_goal_updated' && data.event === 'handed_over') goalHandedOver(String(data.sessionId || '').trim(), Number(data.fromPid || 0));
     },
     sessionFlushed(sessionId) {
       evictSessionFromCache(sessionId);
@@ -363,6 +379,7 @@ function holdUnadoptedHost(manifest: GatewayHandoffManifest): number {
   for (const runtime of listDurableRuntimes()) {
     if (runtime.status !== 'running' || Number(runtime.pid || 0) !== manifest.hostPid) continue;
     if (upsertRemoteLiveRuntime(manifest.hostPid, runtime as unknown as Record<string, any>, 'remote_unadopted')) held += 1;
+    rememberHostGoal(manifest.hostPid, runtime);
   }
   return held;
 }
@@ -683,6 +700,11 @@ export function activateGatewayHandoffHost(host: GatewayHandoffHost): void {
   });
   setSessionWriteObserver((sessionId) => host.sessionFlushed(sessionId));
   enterGatewayDrainMode((data) => host.broadcast(data as Record<string, unknown>));
+  // Goals that came from an earlier gateway and did not go on here yet belong to the next one.
+  const { snapshotMainChatGoal } = require('../main-chat-goals') as typeof import('../main-chat-goals');
+  for (const sessionId of new Set([...waitingGoalSessions, ...Array.from(hostGoalSessions.values()).flatMap((known) => [...known])])) {
+    host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId, goal: snapshotMainChatGoal(sessionId) });
+  }
 }
 
 /** Undo a prepared host that was never activated: close its socket, remove its manifest. Touches no globals. */
