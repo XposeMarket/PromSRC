@@ -160,6 +160,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify Intel Mac ONNX pin, packaging boundary and CPU inference",
+      "run": "node --test scripts/intel-mac-onnx/runtime.test.cjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify imported HyperFrames catalog runtime selection",
       "run": ["npx tsx scripts/test-hyperframes-import-runtime.ts", "node scripts/test-hyperframes-feature-loader.mjs"],
       "seconds": 2
