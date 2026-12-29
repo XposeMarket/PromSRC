@@ -22,7 +22,7 @@ try {
     const p = url.pathname;
     if (p === '/vendor/dompurify/purify.min.js') return route.fulfill({path:path.resolve('node_modules/dompurify/dist/purify.min.js')});
     if (p === '/static/assets/prometheus-one/p1-mark-ring.png') return route.fulfill({path:path.join(root,'src/assets/prometheus-one/p1-mark-ring.png')});
-    if (['/assets/Prometheus.png','/assets/icons8-sound-wave-50.apng.png'].includes(p)) return route.fulfill({path:path.resolve('.'+p)});
+    if (['/assets/Prometheus.png','/assets/icons8-sound-wave-50.png'].includes(p)) return route.fulfill({path:path.resolve('.'+p)});
     const id = p.match(/^\/api\/sessions\/(desktop-plan-preview|review|research)$/)?.[1];
     if (id) {
       const title = {'desktop-plan-preview':'Desktop chat layout',review:'Review changes',research:'Research'}[id];

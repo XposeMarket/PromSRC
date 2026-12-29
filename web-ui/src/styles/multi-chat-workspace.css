@@ -160,7 +160,7 @@ body:not(.pm-mobile-active) .prom-multi-chat-tab.is-running .prom-multi-chat-tab
 }
 
 body:not(.pm-mobile-active) .prom-multi-chat-tab.is-running .prom-multi-chat-tab-status {
-  animation: prom-multi-chat-tab-working 1.2s ease-in-out infinite;
+  animation: prom-multi-chat-tab-working 1.5s steps(9) infinite;
 }
 
 @keyframes prom-multi-chat-tab-working {
