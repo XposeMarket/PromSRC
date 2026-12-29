@@ -7,7 +7,7 @@ import { openToolWait } from '../chat/main-chat-execution-owner';
 import type { ToolResult } from '../tool-builder';
 import { evaluateHardToolDeny } from '../tool-deny-policy';
 import { callerFor, subject } from './caller';
-import { megabytes, type ComputerHome, type Device, type Job, type ProjectRef } from './home';
+import { HANDED_OVER, megabytes, type ComputerHome, type Device, type Job, type ProjectRef } from './home';
 import { HOME, cleanRule, describeRule, readTask } from './placement';
 import type { BringResult, CopyResult, OnConflict } from './project-sync';
 import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './protocol';
@@ -90,6 +90,7 @@ async function waitFor(home: ComputerHome, sessionId: string, id: string, second
 
 async function overview(home: ComputerHome, sessionId: string): Promise<string> {
   const computers = home.list();
+  if (home.handedOver) return `${HANDED_OVER}${computers.flatMap((device) => device.running.map((job) => `\n${device.name} is still running job ${job.id}. Use action "status" to follow it.`)).join('')}`;
   if (!computers.length) return 'No other computer has joined yet. Use action "add" to get the line to paste there.';
   const chat = callerFor(sessionId).kind === 'chat';
   const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };

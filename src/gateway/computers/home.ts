@@ -110,10 +110,11 @@ type Ask = { op: Operation; command?: string; force?: boolean; minutes: number; 
 const MAX_WAITING_CONNECTIONS = 20;
 export const ACCESS_MS = 8 * 60 * 60_000;
 /** One thing being done under an approval. Taking that approval away ends it, wherever it has got to. */
-type Pending = { chatId: string; deviceId: string; workflowId?: string; screen?: boolean; abort: AbortController; ended: () => boolean };
+type Pending = { chatId: string; deviceId: string; workflowId?: string; screen?: boolean; bringing?: boolean; abort: AbortController; ended: () => boolean };
 /** Throws when what was approved no longer holds. Asked again before each step that cannot be undone. */
 type Permit = { workflow?: SavedWorkflow; check: () => void };
 const ON_DEVICE: JobState[] = ['sending', 'running', 'stopping'];
+export const HANDED_OVER = 'Prometheus restarted while this turn was running, and other computers now belong to the new one. Nothing was done. Finish this turn and go on in the next one, which may ask the owner again.';
 const pair = (chatId: string, deviceId: string): string => JSON.stringify([chatId, deviceId]);
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max);
 const SHOWN_FILES = 500;
@@ -180,6 +181,8 @@ export class ComputerHome {
   private closed = false;
   /** Set when the last write is done. Another Home may own the same records from then on. */
   private retired = false;
+  /** A restarted Prometheus takes over. This one only sees running jobs to their end. */
+  handedOver = false;
   /** Aborted when this Home stops taking work: open cards close, and nothing they answered counts. */
   private readonly over = new AbortController();
   private readonly sockets = new Set<WebSocket>();
@@ -226,7 +229,10 @@ export class ComputerHome {
   get lifetime(): AbortSignal { return this.over.signal; }
 
   private async ask(card: ApprovalCard, signal: AbortSignal = new AbortController().signal): Promise<boolean> {
-    return await this.options.requestApproval(card, AbortSignal.any([signal, this.over.signal])) && !this.over.signal.aborted;
+    this.stillMine();
+    const yes = await this.options.requestApproval(card, AbortSignal.any([signal, this.over.signal]));
+    this.stillMine();
+    return yes && !this.over.signal.aborted;
   }
 
   private save(): Promise<void> {
@@ -277,7 +283,8 @@ export class ComputerHome {
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
 
   /** Exact id or unique name. Never falls back to another computer. */
-  find(wanted: string): Device {
+  find(wanted: string, ending = false): Device {
+    if (!ending) this.stillMine();
     const text = String(wanted || '').trim();
     const active = [...this.devices.values()].filter((device) => !device.removedAt);
     if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => device.name).join(', ') || 'none have joined yet'}.`);
@@ -407,7 +414,7 @@ export class ComputerHome {
 
   /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
   async endAccess(chatId: string, wanted: string): Promise<{ device: Device; had: boolean; stopping: Job | null }> {
-    const device = this.find(wanted);
+    const device = this.find(wanted, true);
     const commands = this.accessLeft(chatId, device.id) > 0;
     this.forgetAccess(chatId, device.id);
     const had = this.endControl(device.id, chatId) || commands;
@@ -425,6 +432,7 @@ export class ComputerHome {
    * approves that computer's own key by comparing the check code on both screens.
    */
   createJoin(input: { chatId: string; name?: string; endpoint: string; deviceKey?: string }): Join {
+    this.stillMine();
     const now = Date.now();
     for (const [id, join] of this.joins) if (join.expiresAt <= now) this.joins.delete(id);
     if (this.joins.size >= 5) throw new ComputerError('too_many', 'There are already 5 open join codes. Wait for one to expire.');
@@ -626,7 +634,7 @@ export class ComputerHome {
     const { device } = connection;
     const program = this.options.program?.();
     if (connection.offered || !program || !device.descriptor.program || device.descriptor.program === program.sha256 || !device.descriptor.features?.includes('update/1') || device.descriptor.declined?.includes(program.sha256)) return;
-    if (this.running(device.id).length || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
+    if (this.handedOver || this.running(device.id).length || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
     connection.offered = true;
     const grant = { v: 1, deviceId: device.id, connectionId: connection.id, sha256: program.sha256, size: program.data.length };
     this.send(connection, { t: 'update', grant, sig: sign(this.options.keys.privateKey, 'update', grant) });
@@ -673,7 +681,7 @@ export class ComputerHome {
     if (!job || !verify(connection.device.key, 'receipt', message.receipt, message.sig) || message.receipt.v !== 1 || message.receipt.digest !== job.digest) throw new ComputerError('protocol', 'bad receipt');
     if (this.finishing.has(job.id)) return;
     const receipt = cleanReceipt(message.receipt);
-    if (job.receipt || !job.approvedAt) { this.send(connection, { t: 'receipt_ack', jobId: job.id }); return; }
+    if (job.receipt || !job.approvedAt) { this.confirm(connection, job.id); return; }
     if (receipt.log && (!Number.isSafeInteger(receipt.log.size) || receipt.log.size < 0 || receipt.log.size > LIMITS.logBytes + 1_024 || !/^[a-f0-9]{64}$/.test(receipt.log.sha256))) throw new ComputerError('protocol', 'bad log');
     try { validateFiles(receipt.changes, { files: LIMITS.returnedFiles, bytes: LIMITS.returnedBytes }); } catch (error) {
       // The result still counts; only the files are not trusted.
@@ -695,34 +703,43 @@ export class ComputerHome {
       this.finishing.add(job.id);
       const dir = path.join(this.options.resultsDir, job.id);
       try {
-        // Rebuilt from scratch if an earlier attempt was cut off.
-        await fs.promises.rm(dir, { recursive: true, force: true });
-        await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
-        if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
-        await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
-        await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
+        // Its receipt is written last. With the same one there, this result is whole, and someone may be using it: a restarted Home gets it twice.
+        const whole = await fs.promises.readFile(path.join(dir, 'receipt.json'), 'utf8').then((text) => { const saved = JSON.parse(text); return saved.jobDigest === job.digest && canonicalJson(saved.receipt) === canonicalJson(receipt); }).catch(() => false);
+        if (!whole) {
+          // Rebuilt from scratch if an earlier attempt was cut off.
+          await fs.promises.rm(dir, { recursive: true, force: true });
+          await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
+          if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+          await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
+          await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
+        }
       } catch (error) {
         console.warn('[computers] could not save a job result:', error instanceof Error ? error.message : error);
         throw error;
       } finally { this.finishing.delete(job.id); }
       const uncertain = receipt.state === 'unknown' || receipt.stopConfirmed === false;
-      if (!uncertain && receipt.project && job.project && job.bring?.length && !job.clearedAt) {
+      const bring = !uncertain && !!receipt.project && !!job.project && !!job.bring?.length && !job.clearedAt;
+      if (bring && !this.handedOver) {
         this.clearGrace(job.id);
         Object.assign(job, { state: 'returning', receipt, resultDir: dir, notRun: undefined, progress: 'bringing files back' });
         this.live.delete(job.id);
         await this.save();
         void this.bringResults(connection, job, path.join(dir, 'files'));
       } else {
-        this.settle(job, { state: uncertain ? 'unknown' : 'finished', receipt, resultDir: dir, notRun: undefined });
+        this.settle(job, { state: uncertain ? 'unknown' : 'finished', receipt, resultDir: dir, notRun: undefined, ...(bring ? { bringError: `Prometheus restarted meanwhile. The files are still on ${job.deviceName}; use "bring" in the next turn.` } : {}) });
         await this.saving;
       }
     }
-    this.send(connection, { t: 'receipt_ack', jobId: job.id });
+    this.confirm(connection, job.id);
   }
+
+  /** After a handover the other computer keeps its result, and gives it to the new Home, which owns the records. */
+  private confirm(connection: Connection, jobId: string): void { if (!this.handedOver) this.send(connection, { t: 'receipt_ack', jobId }); }
 
   private async bringResults(connection: Connection, job: Job, dir: string): Promise<void> {
     const item = this.begin(job.chatId, job.deviceId);
     item.workflowId = job.workflowId;
+    item.bringing = true;
     const permitted = this.permits.get(job.id);
     this.permits.delete(job.id);
     const check = (): void => {
@@ -746,6 +763,38 @@ export class ComputerHome {
     this.options.audit?.('computer_job_ended', { id: job.id, chatId: job.chatId, computer: job.deviceName, state: job.state, result: job.receipt?.state || job.notRun || 'unknown' });
     void this.save();
     this.changed(job.id);
+    this.letGo();
+  }
+
+  /**
+   * A restart lets running turns finish in this process, while the new one is
+   * already the owner's Prometheus. So this one starts nothing more, writes the
+   * records a last time, and lets go of each computer as soon as nothing runs
+   * there. The computer then connects to the new one by itself.
+   */
+  async handOver(): Promise<void> {
+    if (this.handedOver || this.closed) return;
+    this.handedOver = true;
+    this.joins.clear();
+    // Closes every open card, and nothing new gets one.
+    this.over.abort(new ComputerError('restarting', HANDED_OVER));
+    this.endPending((item) => !item.bringing, HANDED_OVER);
+    for (const id of this.devices.keys()) this.desk.end(id);
+    const unsent = (): Job[] => [...this.jobs.values()].filter((job) => ['awaiting_approval', 'waiting', 'copying'].includes(job.state));
+    for (let i = 0; i < 40 && unsent().length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    // A copy may still wait for an answer from there. Its command was never sent, and its line closes below.
+    for (const job of unsent()) this.settle(job, { state: 'finished', notRun: HANDED_OVER });
+    for (let last: Promise<void> | null = null; last !== this.saving;) { last = this.saving; await last.catch(() => { /* reported to its caller */ }); }
+    this.retired = true;
+    this.letGo();
+  }
+
+  private stillMine(): void { if (this.handedOver) throw new ComputerError('restarting', HANDED_OVER); }
+
+  private letGo(): void {
+    if (!this.handedOver || !this.retired) return;
+    const kept = new Set([...this.connections.values()].filter(({ device }) => this.running(device.id).length).map(({ ws }) => ws));
+    for (const ws of this.sockets) if (!kept.has(ws)) ws.close(1012, 'restarting');
   }
 
   private changed(id: string): void { for (const wake of [...(this.waiters.get(id) || [])]) wake(); }
@@ -1098,6 +1147,7 @@ export class ComputerHome {
         ...this.trustFacts(device),
       ],
     }, input.signal);
+    this.stillMine();
     if (!approved || this.devices.get(device.id)?.removedAt) return null;
     const { grant, replaced } = this.workflows.add({ kind: workflow.kind, callerId: workflow.id, callerLabel: clip(workflow.label, 120), callerDigest: workflow.digest, deviceId: device.id, deviceName: device.name, projectId: project.id, projectLabel: project.label, commands, maxMinutes: input.minutes });
     await Promise.all(replaced.map((id) => this.endWorkflow(id)));
@@ -1113,6 +1163,7 @@ export class ComputerHome {
 
   /** Takes effect at once, also for work still waiting or copying, and stops what it is running. */
   async revokeWorkflow(id: string): Promise<Workflow> {
+    this.stillMine();
     const grant = this.workflows.find(id);
     this.workflows.remove((item) => item.id === grant.id);
     await this.save();
@@ -1201,9 +1252,9 @@ export class ComputerHome {
         }
       } finally { over?.(); }
       // Claims its place in the same step as the check above, so two jobs cannot both think it is free.
+      permit.check();
       job.state = project ? 'copying' : 'sending';
       const { instanceId } = connection.device.descriptor;
-      permit.check();
       let revision = '';
       if (project && source) {
         const link = connection;
@@ -1221,6 +1272,7 @@ export class ComputerHome {
         job.ranDigest = revision;
         if (this.online(device.id) !== connection) return notRun(`The connection to ${device.name} dropped before the command was sent.`);
       }
+      permit.check();
       const spec: JobSpec = {
         v: 1, jobId: job.id, deviceId: device.id, instanceId, sessionId: request.chatId, command, purpose: job.purpose, maxRuntimeMs, capabilities: ['files', 'terminal'], source: label,
         files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, light: light || undefined,
@@ -1274,7 +1326,7 @@ export class ComputerHome {
       job.state = 'stopping';
       this.send(connection, { t: 'cancel', jobId: job.id });
     }
-    await this.save();
+    await this.save().catch((error) => { if (!this.handedOver) throw error; });
     return job;
   }
 
