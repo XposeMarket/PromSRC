@@ -1,4 +1,4 @@
-import { gitStatusArgs, parseGitStatus } from './git-status';
+import { gitStatusArgs, parseGitStatus, parseTerminalStatus } from './git-status';
 import { batchDiffs, visitHeadBlobs, type DiffInput } from './terminal-git-batch';
 import fs from 'fs';
 import os from 'os';
@@ -154,7 +154,7 @@ function commandPathHints(command: string | undefined, cwd: string, workspacePat
   return Array.from(candidates);
 }
 
-function runGit(root: string, args: string[], options: { maxBuffer?: number; encoding?: BufferEncoding | 'buffer' } = {}): string | Buffer {
+function runGit(root: string, args: string[], options: { maxBuffer?: number; encoding?: BufferEncoding | 'buffer'; completeOnly?: boolean } = {}): string | Buffer {
   const invocation = lockFreeGitReadOptions(args);
   try {
     return execFileSync('git', invocation.args, {
@@ -167,6 +167,7 @@ function runGit(root: string, args: string[], options: { maxBuffer?: number; enc
       timeout: 15_000,
     }) as string | Buffer;
   } catch (error: any) {
+    if (options.completeOnly) return '';
     // Git uses exit code 1 for diffs. Callers that need diff output can still
     // use stdout from the failed invocation.
     if (options.encoding === 'buffer' && Buffer.isBuffer(error?.stdout)) return error.stdout;
@@ -324,9 +325,16 @@ export function resolveTerminalTrackingScope(workspacePath: string, cwd?: string
   return cwdRepo;
 }
 
-function gitStatusPaths(gitRoot: string): Set<string> {
-  const raw = runGit(gitRoot, gitStatusArgs, { maxBuffer: 8 * 1024 * 1024 });
-  return new Set(parseGitStatus(String(raw || '')).rows.map(row => row.path));
+// Porcelain v2 includes the commit ID in the same status read. Keep the
+// previous two-command path for older Git or an incomplete status response.
+function gitWorkspaceState(root: string): { head: string; paths: Set<string> } {
+  const maxBuffer = 8 * 1024 * 1024;
+  const raw = String(runGit(root, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'], { maxBuffer, completeOnly: true }));
+  const parsed = parseTerminalStatus(raw);
+  if (parsed) return parsed;
+  const head = String(runGit(root, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim();
+  const status = String(runGit(root, gitStatusArgs, { maxBuffer }));
+  return { head, paths: new Set(parseGitStatus(status).rows.map(row => row.path)) };
 }
 
 /**
@@ -669,10 +677,9 @@ export class TerminalWorkspaceTracker {
     this.command = input.command;
     this.commandPathHints = commandPathHints(this.command, this.cwd, this.workspacePath);
     this.gitRoot = fast.gitRoot !== undefined ? fast.gitRoot : findGitRoot(this.workspacePath);
-    this.baselineHead = this.gitRoot
-      ? String(runGit(this.gitRoot, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim()
-      : '';
-    const baselineStatus = this.gitRoot ? gitStatusPaths(this.gitRoot) : new Set<string>();
+    const state = this.gitRoot ? gitWorkspaceState(this.gitRoot) : null;
+    this.baselineHead = state?.head ?? '';
+    const baselineStatus = state?.paths ?? new Set<string>();
     this.baselineStatus = baselineStatus;
     if (this.gitRoot) {
       ensurePrometheusHistoryExcluded(this.gitRoot);
@@ -850,8 +857,7 @@ export class TerminalWorkspaceTracker {
     if (options.unchanged) {
       after = this.baseline;
     } else if (this.gitRoot) {
-      const afterStatus = gitStatusPaths(this.gitRoot);
-      const headNow = String(runGit(this.gitRoot, ['rev-parse', 'HEAD'], { maxBuffer: 64 * 1024 }) || '').trim();
+      const { paths: afterStatus, head: headNow } = gitWorkspaceState(this.gitRoot);
       const candidates = new Set<string>([
         ...this.baselineStatus,
         ...afterStatus,
