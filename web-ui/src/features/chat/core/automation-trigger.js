@@ -26,19 +26,21 @@ export function peerChatMessageLabel(row) {
 }
 
 // Saved /goal replies repeat the whole objective. Newer gateways already send
-// the short form; this keeps older rows readable too.
+// the short form; this keeps older rows readable too. Only the exact command
+// headings match, and only up to the first status block, so a real answer that
+// follows (or merely looks similar) is never shortened.
 export function goalCommandReplyText(text) {
   const value = String(text || '');
-  const reply = /^(?:([^\n]*\bmain-chat goal\b[^\n]*)\n)?Goal: ([\s\S]*)\n(Status: [a-z_]+\nTurns: \d+[\s\S]*)$/.exec(value);
+  const reply = /^(Started main-chat goal mode\.[^\n]*|(?:Resumed|Revised and resumed|Stopped) main-chat goal\.)\nGoal: ([\s\S]*?)\n(Status: (?:active|stopped)\nTurns: \d+(?:\n[\s\S]*)?)$/.exec(value);
   if (!reply) return value;
-  const [, heading = '', goal, status] = reply;
+  const [, heading, goal, status] = reply;
   if (/^(?:Revised and resumed|Resumed)\b/.test(heading)) {
     const after = status.indexOf('\n\n');
     return heading + (after < 0 ? '' : status.slice(after));
   }
   const line = goal.replace(/\s+/g, ' ').trim();
   const short = line.length > 160 ? `${line.slice(0, 159)}...` : line;
-  return `${heading ? `${heading}\n` : ''}Goal: ${short}\n${status}`;
+  return `${heading}\nGoal: ${short}\n${status}`;
 }
 
 // Display only: keep delivery timestamps for ordering. Older jobs stored just

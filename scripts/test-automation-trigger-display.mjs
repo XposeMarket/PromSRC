@@ -29,8 +29,13 @@ assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\nLast reas
 assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\n\nReal answer`), 'Resumed main-chat goal.\n\nReal answer');
 const started = goalCommandReplyText(`Started main-chat goal mode.\n${status}\n\nPrometheus will keep working.`);
 assert.match(started, /^Started main-chat goal mode\.\nGoal: Long objective .*\.\.\.\nStatus: active\nTurns: 2\n\nPrometheus will keep working\.$/);
-assert.doesNotMatch(started + goalCommandReplyText(status), /ACCEPTANCE/);
-for (const text of ['Goal: ship it', 'Resumed main-chat goal.', '']) assert.equal(goalCommandReplyText(text), text);
+assert.doesNotMatch(started, /ACCEPTANCE/);
+// Real answers survive verbatim, whatever lines they contain.
+const answer = `Real answer\nGoal: next\nStatus: active\nTurns: 9\n\n${'More detail. '.repeat(30)}`;
+assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\n\n${answer}`), `Resumed main-chat goal.\n\n${answer}`);
+assert.ok(goalCommandReplyText(`Started main-chat goal mode.\n${status}\n\n${answer}`).endsWith(`Turns: 2\n\n${answer}`));
+assert.ok(goalCommandReplyText(`Resumed main-chat goal.\nGoal: old\nStatus: active\nTurns: 1\n\nrest\n${status}\n\n${answer}`).endsWith(answer));
+for (const text of [status, `Here is the main-chat goal report\n${status}`, 'Goal: ship it', 'Resumed main-chat goal.', '']) assert.equal(goalCommandReplyText(text), text);
 
 globalThis.marked = marked;
 const render = createMobileChatMessageRenderer(() => ({ __pmChat: { activeSessionId: 'auto_job' }, escapeHtml: String }));
