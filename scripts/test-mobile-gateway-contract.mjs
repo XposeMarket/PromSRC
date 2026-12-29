@@ -352,6 +352,18 @@ async function run() {
   assert.equal(c.getGateway(desktop.gatewayId).status, 'online', 'recovery probe restores online state');
 
   const normalFetch = ctx.fetch;
+  let releaseDesktop;
+  const sleeping = new Promise(resolve => { releaseDesktop = resolve; });
+  ctx.fetch = async (url, options) => {
+    if (String(url).startsWith(desktop.origin + '/api/gateway/descriptor')) await sleeping;
+    return normalFetch(url, options);
+  };
+  const partial = [];
+  const pending = c.loadMobileGatewaySessionPage({ onGatewayPage: page => partial.push(page.gateway.gatewayId) });
+  await new Promise(resolve => setImmediate(resolve));
+  releaseDesktop();
+  assert.deepEqual(partial, [mac.gatewayId], 'a sleeping desktop must not block the Mac page');
+  assert.equal((await pending).sessions.length, 2);
   const offsets = { mac: [], desktop: [] };
   let failOnce = true;
   ctx.fetch = async (url, options) => {

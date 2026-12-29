@@ -981,12 +981,9 @@ async function _readGatewayCatalog(entry, state = 'active', limit = 50) {
   }
 }
 
-export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active' } = {}) {
-  // Re-probe on every session page request. This intentionally makes the
-  // aggregate view fail closed instead of relying on a stale 30-second list
-  // cache or an old "online" dot.
-  const selected = await _loadOnlineSelectedGatewayEntries();
-  const pages = await Promise.all(selected.map(async (entry) => {
+export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active', onGatewayPage } = {}) {
+  const selected = filterGatewayEntries();
+  const readPage = async (entry) => {
     // A newly online computer starts at zero, even on a later aggregate page.
     // null means exhausted: keep its existing rows and refresh run status only.
     const cursor = offsets ? (offsets.has(entry.gatewayId) ? offsets.get(entry.gatewayId) : 0) : offset;
@@ -1026,7 +1023,19 @@ export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, off
     } catch (error) {
       return { gateway: entry, sessions: [], nextOffset: cursor, error: String(error?.message || error || 'Gateway unavailable') };
     }
+  };
+  // Each computer must prove liveness, but a sleeping peer must not hold up
+  // a healthy computer's first page. Recheck membership after async reads.
+  const current = entry => filterOnlineGatewayEntries(filterGatewayEntries()).find(g => g.gatewayId === entry.gatewayId && g.origin === entry.origin);
+  const results = await Promise.all(selected.map(async entry => {
+    const verified = await probeGateway(entry).catch(() => null);
+    if (!verified || verified.gatewayId !== entry.gatewayId || !current(entry)) return null;
+    const page = await readPage(verified);
+    if (!current(entry)) return null;
+    if (selected.length > 1 && !offsets && !offset && !page.error) onGatewayPage?.(page);
+    return page;
   }));
+  const pages = results.filter(page => page && current(page.gateway));
   const sessions = pages.flatMap((page) => page.sessions || []).sort((a, b) => Number(b.lastMessageAt || b.lastActiveAt || 0) - Number(a.lastMessageAt || a.lastActiveAt || 0));
   return {
     scope: 'all-gateways', sessions, offset, gateways: pages,
@@ -1043,12 +1052,14 @@ export async function loadMobileGatewaySessionGroups(options = {}) {
   return { sessions: page.sessions, mobile: page.sessions, mobilePage: page, channels: [], pageSize: options.limit || 20, state: options.state || 'active', activeChannel: 'all' };
 }
 
-export async function loadMobileGatewayPinnedSessions({ state = 'active' } = {}) {
+export async function loadMobileGatewayPinnedSessions({ state = 'active', verifiedGatewayId } = {}) {
   const safeState = ['active', 'settled', 'all'].includes(String(state)) ? String(state) : 'active';
   // Pinned chats cannot be inferred from the ordinary bounded session page.
   // A pinned thread may be much older than the newest chats, so ask each live
   // selected gateway to apply its durable pinned filter before pagination.
-  const selected = await _loadOnlineSelectedGatewayEntries();
+  const selected = verifiedGatewayId
+    ? filterOnlineGatewayEntries(filterGatewayEntries()).filter(g => g.gatewayId === verifiedGatewayId)
+    : await _loadOnlineSelectedGatewayEntries();
   const pages = await Promise.all(selected.map(async (entry) => {
     try {
       const params = new URLSearchParams({
