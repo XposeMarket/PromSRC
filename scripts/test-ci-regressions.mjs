@@ -19,6 +19,12 @@ const ok = (name) => { checks++; console.log(`ok ${checks} - ${name}`); };
 // 1. Manifest: valid, and every command points at a real npm script or file.
 const manifest = loadManifest();
 for (const entry of [...manifest.regressions, ...Object.values(manifest.setups)]) {
+  for (const key of ['related', 'fixtures']) {
+    for (const file of entry[key] ?? []) {
+      assert.ok(fs.statSync(path.join(repoRoot, file), { throwIfNoEntry: false })?.isFile(),
+        entry.name + ': stale ' + key + ' path ' + file);
+    }
+  }
   for (const command of commandsOf(entry)) {
     for (const part of command.split('&&').map((p) => p.trim())) {
       const npm = /^npm run(?: -s)? ([\w:.-]+)/.exec(part);
@@ -43,6 +49,9 @@ for (const [cpus, gib, serial, expected] of [[2,16,false,1],[16,2,false,1],[6,8,
 }
 for (const bad of ['a', ['../unsafe'], ['scripts/*'], [null]]) {
   assert.throws(() => validateManifest({regressions: [{name:'invalid', run:'x', fixtures:bad}]}), /exact repository paths/);
+}
+for (const workflow of ['pr-regression', 'storage-layout-contract']) {
+  assert.ok(select('.github/workflows/' + workflow + '.yml').includes('scripts/test-ci-passes.mjs'));
 }
 const html = select('web-ui/index.html');
 assert.ok(html.includes('scripts/test-desktop-chat-layout-contract.mjs'));
@@ -108,30 +117,38 @@ for (const dir of installDirs) assert.ok(cachePaths.some((glob) => globToRegExp(
 assert.match(restore.with.key, /hashFiles\('package-lock\.json'\)/);
 
 const storage = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/storage-layout-contract.yml'), 'utf8'));
+for (const event of ['pull_request', 'push']) {
+  assert.ok(storage.on[event].paths.includes('scripts/ci/probe-sqlite.cjs'));
+}
 for (const job of [shardJob, storage.jobs['storage-layout']]) {
   const probes = job.steps.filter(step => step.run?.includes('npm rebuild better-sqlite3'));
   assert.equal(probes.length, 1);
-  assert.match(probes[0].run, /if ! node scripts\/ci\/probe-sqlite\.cjs; then\s+npm rebuild better-sqlite3 --ignore-scripts=false\s+node scripts\/ci\/probe-sqlite\.cjs\s+fi/);
+  assert.match(probes[0].run, /elif ! node scripts\/ci\/probe-sqlite\.cjs; then\s+npm rebuild better-sqlite3 --ignore-scripts=false\s+node scripts\/ci\/probe-sqlite\.cjs\s+fi/);
   assert.ok(job.steps.indexOf(probes[0]) > job.steps.findIndex(step => step.run?.includes('npm ci')));
 }
 // Execute the actual Actions shell snippet with controlled dependency outcomes.
 if (process.platform !== 'win32' || process.env.CI_TEST_BASH) {
   const script = shardJob.steps.find(step => step.run?.includes('npm rebuild better-sqlite3')).run;
   assert.equal(script, storage.jobs['storage-layout'].steps.find(step => step.run?.includes('npm rebuild better-sqlite3')).run);
-  for (const [warm, repair, repaired, expected, trace] of [
-    [0, 1, 1, 0, 'P'], [1, 0, 0, 0, 'PRP'], [1, 1, 0, 1, 'PR'], [1, 0, 1, 1, 'PRP']
+  for (const [warm, repair, repaired, expected, trace, legacy] of [
+    [0, 1, 1, 0, 'P'], [1, 0, 0, 0, 'PRP'], [1, 1, 0, 1, 'PR'], [1, 0, 1, 1, 'PRP'],
+    [1, 0, 1, 0, 'R', true], [1, 1, 1, 1, 'R', true]
   ]) {
     const shell = [
       'attempt=0',
       'node() { printf P; attempt=$((attempt+1)); if [ "$attempt" = 1 ]; then return ' + warm + '; fi; return ' + repaired + '; }',
       'npm() { printf R; return ' + repair + '; }', script,
     ].join('\n');
-    const result = spawnSync(process.env.CI_TEST_BASH || 'bash', ['--noprofile', '--norc', '-ec', shell], { encoding: 'utf8' });
+    const result = spawnSync(process.env.CI_TEST_BASH || 'bash', ['--noprofile', '--norc', '-ec', shell], {
+      cwd: legacy ? path.join(repoRoot, 'scripts') : repoRoot, encoding: 'utf8',
+    });
     assert.equal(result.status, expected, result.error?.message || result.stderr);
     assert.equal(result.stdout, trace);
   }
+  ok('SQLite shell passed warm, repair, failure and legacy tag cases');
+} else {
+  console.log('skip: set CI_TEST_BASH to run SQLite shell cases on Windows');
 }
-ok('warm native SQLite bindings are probed, failed probes rebuild and must pass again');
 
 const verify = workflow.jobs.verify;
 assert.ok(verify && !verify.name, 'job id `verify` must keep its default check name (branch protection requires "verify")');
@@ -293,8 +310,9 @@ ok('ci:rebalance merges measured timings into setups and regressions');
     assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs', root).covered, 'other');
     assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs --different', root).covered, null);
     assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs && exit 1', root).covered, null);
-    put('scripts/test-orphan.cjs', '');
-    assert.deepEqual(inspectGate(fake, ['scripts/test-orphan.cjs','scripts/test-deleted.mjs'], '', root).unregistered, ['scripts/test-orphan.cjs']);
+    const orphans = ['scripts/test-orphan.cjs', 'scripts/test-orphan.ts', 'electron/example.test.cjs'];
+    for (const file of orphans) put(file, '');
+    assert.deepEqual(inspectGate(fake, [...orphans, 'scripts/test-deleted.mjs', 'scripts/test-bot.mjs'], '', root).unregistered, orphans);
     const pick = (files) => relatedRegressions(fake, files, { root, scripts }).map((entry) => entry.name);
     assert.deepEqual(testFilesOf(fake.regressions[1], scripts), ['scripts/test-bot.mjs'], 'npm run scripts are followed transitively');
     assert.deepEqual(pick([`src/gateway/${mod}.ts`]), ['ledger'], 'import stem match');

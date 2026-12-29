@@ -981,6 +981,7 @@
     },
     {
       "name": "Verify a regression is only skipped when it passed on main with identical inputs",
+      "related": [".github/workflows/pr-regression.yml", ".github/workflows/storage-layout-contract.yml"],
       "fixtures": ["scripts/prepare-public-build.js"], "run": "node scripts/test-ci-passes.mjs",
       "seconds": 12
     },

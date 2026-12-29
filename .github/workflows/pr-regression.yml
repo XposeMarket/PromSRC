@@ -88,7 +88,10 @@ jobs:
       - name: Verify native SQLite binding and repair a missing or incompatible build
         if: steps.plan.outputs.setups != ',none,'
         run: |
-          if ! node scripts/ci/probe-sqlite.cjs; then
+          # Release workflows can check out tags that predate the probe.
+          if [ ! -f scripts/ci/probe-sqlite.cjs ]; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+          elif ! node scripts/ci/probe-sqlite.cjs; then
             npm rebuild better-sqlite3 --ignore-scripts=false
             node scripts/ci/probe-sqlite.cjs
           fi

@@ -402,7 +402,7 @@ export function inspectGate(manifest, changed, spec, root = repoRoot) {
   const { entries } = planRelated(manifest, changed, { root, scripts });
   const executed = new Set(entries.flatMap(e => testFilesOf(e, scripts)));
   const unregistered = changed.filter(file =>
-    /^(?:scripts\/test-[^/]+\.[cm]?js|src\/.+\.regression\.tsx?)$/.test(file)
+    /^(?:(?:scripts\/test-[^/]+|electron\/.+\.test)\.(?:[cm]?js|tsx?)|src\/.+\.regression\.tsx?)$/.test(file)
     && fs.existsSync(path.join(root, file)) && !executed.has(file));
   const duplicate = entries.find(e => commandsOf(e).length === 1 && commandsOf(e)[0] === spec);
   return { unregistered, covered: duplicate?.name || null };
