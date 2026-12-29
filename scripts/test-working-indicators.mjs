@@ -102,6 +102,18 @@ try {
     // Each change redraws the whole window. Indicators that appear at different moments
     // still have to change together: four beats of .6 s, one more for a cut-off window.
     await page.addScriptTag({ path: path.join(root, 'src/theme-registry.js') });
+    assert.ok(await page.evaluate(async () => {
+      const other = document.body.animate([{ opacity: 1, easing: 'steps(4)' }, { opacity: 1 }],
+        { iterations: Infinity, duration: 1000 });
+      await other.ready;
+      other.startTime = document.timeline.currentTime - 37;
+      const before = other.startTime;
+      document.dispatchEvent(new Event('animationstart'));
+      await new Promise(requestAnimationFrame);
+      const unchanged = other.startTime === before;
+      other.cancel();
+      return unchanged;
+    }), 'unrelated stepped animations keep their own clock');
     await page.evaluate(() => document.documentElement.setAttribute('data-read-motion', 'reduce'));
     const changes = (span) => page.evaluate(async ({ ids, span }) => {
       const owners = ids.map((id) => { const [sel, pseudo] = id.split('::'); const el = document.querySelector(sel); return [pseudo ? el.querySelector('.t-think-text, strong') : el, pseudo ? '::before' : null]; });
