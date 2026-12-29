@@ -71,6 +71,7 @@
     { "name": "Verify foreground typing waits for keystrokes to land and the Prom pointer marks visible background targets", "run": "npx tsx src/gateway/desktop-agent-pointer.regression.ts", "seconds": 2 },
     { "name": "Verify process waits return for new messages and command exits wake their chat", "run": "npx tsx src/gateway/process/exit-wake.regression.ts", "seconds": 10 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
+    { "name": "Verify plain unified diffs edit the validated workspace paths", "run": "npx tsx src/tools/patch-paths.regression.ts", "seconds": 4 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 3 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
     { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
