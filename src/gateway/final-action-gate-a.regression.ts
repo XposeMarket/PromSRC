@@ -54,6 +54,8 @@ const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 }
 let snapshotFacts: any = FULL_READ;
 // Reply identity the mock Electron names: undefined = the tab active when the request arrived; null = no identity; a string = that tab.
 let snapshotReplyTab: string | null | undefined;
+// The tab Electron's /state names as active; undefined = the mock answers nothing useful, as before.
+let electronTab: string | undefined;
 let snapshotDelayMs = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
@@ -72,6 +74,9 @@ const server = http.createServer((req, res) => {
       const state = opStates.get(body.opId);
       if (!state) { opStates.set(body.opId, 'fenced'); return reply({ state: 'unseen' }); }
       return reply({ state: state === 'fenced' ? 'unseen' : state });
+    }
+    if (route === 'state' && electronTab) {
+      return reply({ sessionId: body.sessionId, profile: 'main', attached: true, activeTabId: electronTab, url: 'http://127.0.0.1/popup.html', title: 'Sign in', tabs: [] });
     }
     if (route === 'snapshot') {
       // Electron names the view that captured this reply: the session's active tab when the request arrived.
@@ -1083,6 +1088,42 @@ async function main() {
     }
   });
 
+
+  await check('a sign-in popup that becomes the active tab is observed after the click, and so is the page behind it when it closes', async () => {
+    const sess = liveSession();
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      // Electron moved to the popup; the gateway still believes t1.
+      snapshotReplyTab = 't2'; electronTab = 't2';
+      const clicked = await run('browser_click', { ref: 1, observe: 'snapshot' });
+      assert.match(clicked, /^Clicked @1/, clicked);
+      assert.match(clicked, /Page: Fixture/);
+      assert.equal(sess.activeTabId, 't2');
+      // The popup closed itself: back to t1, by a plain snapshot.
+      snapshotReplyTab = 't1'; electronTab = 't1';
+      assert.doesNotMatch(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR/);
+      assert.equal(sess.activeTabId, 't1');
+      // Electron does not confirm the tab the reply names: still refused, after one look and no loop.
+      snapshotReplyTab = 't2'; electronTab = 't1';
+      const from = requests.length;
+      assert.match(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR: In-house browser snapshot is not from the active tab/);
+      assert.deepEqual(routesOf(from), ['snapshot', 'state']);
+      assert.equal(sess.activeTabId, 't1');
+      // A tab that keeps changing is followed once, then refused.
+      snapshotReplyTab = 't3'; electronTab = 't3'; sess.activeTabId = 't1';
+      const again = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      for (let i = 0; i < 400 && !routesOf(again).includes('state'); i++) await sleep(1);
+      snapshotReplyTab = 't4';
+      await pending;
+      assert.ok(routesOf(again).filter((route) => route === 'snapshot').length <= 2, 'it followed more than once');
+    } finally {
+      resetSnapshotMock();
+      electronTab = undefined;
+      sess.activeTabId = 't1';
+    }
+  });
 
   await check('round 2 item 6: scroll and scroll-collect wheel input take the per-tab op slot', async () => {
     await publish();
