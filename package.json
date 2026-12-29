@@ -83,6 +83,7 @@
     "ci:rebalance": "node scripts/ci/update-estimates.mjs",
     "release:prep": "node scripts/release-prep.mjs",
     "build:backend": "node scripts/build-backend.mjs",
+    "build:backend:fast": "node scripts/build-backend.mjs --fast",
     "clean:dist": "node scripts/prune-dist.js --all",
     "check:dist": "node scripts/prune-dist.js --check",
     "test:prune-dist": "node scripts/test-prune-dist.mjs",

@@ -563,6 +563,7 @@
         "node scripts/test-sidebar-unread-dot.mjs",
         "node scripts/test-mobile-drawer-rhythm.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
+        "node scripts/test-streaming-redraw.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs"
       ],
       "needs": ["web-ui"],
@@ -1033,6 +1034,16 @@
       "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership)",
       "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts",
       "seconds": 3
+    },
+    {
+      "name": "Compiled modules load without comments or two-byte source and behave the same",
+      "run": "node scripts/test-compact-dist.mjs",
+      "seconds": 2
+    },
+    {
+      "name": "Fast backend build writes the modules tsc writes and repeats only changed files",
+      "run": "node scripts/test-transpile-backend.mjs",
+      "seconds": 6
     },
     {
       "name": "Verify post-listen warmups wait for the UI's first request burst",

@@ -121,10 +121,19 @@ function setChatContextWindowLoading(label = 'Loading...', target = null) {
   if (total) total.textContent = label;
 }
 
+// The gauge renders every few seconds during a turn, almost always with the same rows.
+const contextWindowMarkup = new WeakMap();
+function writeContextWindowMarkup(element, html) {
+  if (contextWindowMarkup.get(element) === html) return false;
+  contextWindowMarkup.set(element, html);
+  element.innerHTML = html;
+  return true;
+}
+
 function setChatContextWindowHeadLabel(label = 'Context window', target = null) {
   const headLabel = getChatContextWindowElements(target).head;
   if (!headLabel) return;
-  headLabel.innerHTML = `${escHtml(label)}<svg class="ccw-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>`;
+  writeContextWindowMarkup(headLabel, `${escHtml(label)}<svg class="ccw-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>`);
 }
 
 function formatContextPercent(tokens, total) {
@@ -167,7 +176,7 @@ function renderChatContextRows(rows, windowTokens, target = null) {
       ${childHtml}
     `;
   };
-  metrics.innerHTML = source.map((row) => renderRow(row, 0)).join('');
+  if (!writeContextWindowMarkup(metrics, source.map((row) => renderRow(row, 0)).join(''))) return;
   metrics.querySelectorAll('[data-ccw-row-id]').forEach((row) => {
     row.addEventListener('click', (event) => toggleChatContextWindowRow(event, target));
   });
