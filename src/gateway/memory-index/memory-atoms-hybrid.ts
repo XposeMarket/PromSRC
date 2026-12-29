@@ -243,17 +243,27 @@ function termWeight(term: string, snapshot: HybridSnapshot): number {
   return Math.max(0.18, Math.log((snapshot.atoms.length + 1) / (df + 1)) + 0.25);
 }
 
-function exactEntityMatches(atom: MemoryAtom, queryNormalized: string): string[] {
+/** The question, read once per lookup: it can carry a long pasted text. */
+type PreparedQuery = { normalized: string; literal: string[]; concepts: string[]; entities: Map<string, boolean> };
+
+function prepareQuery(query: string): PreparedQuery {
+  const literal = literalTerms(query);
+  return { normalized: normalize(query), literal, concepts: conceptTerms(literal), entities: new Map() };
+}
+
+function exactEntityMatches(atom: MemoryAtom, query: PreparedQuery): string[] {
   return atom.entities.filter((entity) => {
+    const known = query.entities.get(entity);
+    if (known !== undefined) return known;
     const normalizedEntity = normalize(entity);
-    return normalizedEntity.length >= 2 && new RegExp(`(?:^|\\s)${normalizedEntity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`, 'i').test(queryNormalized);
+    const found = normalizedEntity.length >= 2 && new RegExp(`(?:^|\\s)${normalizedEntity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`, 'i').test(query.normalized);
+    query.entities.set(entity, found);
+    return found;
   });
 }
 
-function scoreDeterministic(snapshot: HybridSnapshot, atom: MemoryAtom, query: string): ScoredAtom {
-  const queryNormalized = normalize(query);
-  const queryLiteral = literalTerms(query);
-  const queryConcepts = conceptTerms(queryLiteral);
+function scoreDeterministic(snapshot: HybridSnapshot, atom: MemoryAtom, query: PreparedQuery): ScoredAtom {
+  const { normalized: queryNormalized, literal: queryLiteral, concepts: queryConcepts } = query;
   const atomLiteral = snapshot.literalById.get(atom.id) || [];
   const atomConcepts = snapshot.conceptsById.get(atom.id) || [];
   const atomSet = new Set(atomLiteral);
@@ -264,7 +274,7 @@ function scoreDeterministic(snapshot: HybridSnapshot, atom: MemoryAtom, query: s
   const weightedMatched = matchedTerms.reduce((sum, term) => sum + termWeight(term, snapshot), 0);
   const lexicalCoverage = weightedQuery > 0 ? weightedMatched / weightedQuery : 0;
   const conceptCoverage = queryConcepts.length ? matchedConcepts.length / queryConcepts.length : 0;
-  const entityMatches = exactEntityMatches(atom, queryNormalized);
+  const entityMatches = exactEntityMatches(atom, query);
   // A generic entity (memory, skill, video...) earns no bonus unless a specific term also matched.
   const specificMatched = matchedTerms.filter((term) => !GENERIC_QUERY_TERMS.has(term) && !COMMON_RELATION_TERMS.has(term)).length;
   const countedEntities = entityMatches.filter((entity) => {
@@ -618,7 +628,8 @@ export async function retrieveHybridMemoryAtoms(
   const startedAt = Date.now();
   const snapshot = loadSnapshot(workspacePath);
   const queryText = String(query || '').trim();
-  const queryTerms = literalTerms(queryText);
+  const preparedQuery = prepareQuery(queryText);
+  const queryTerms = preparedQuery.literal;
   const baseHybrid: HybridMemoryAtomRetrievalResult['hybrid'] = {
     semanticAttempted: false,
     semanticUsed: false,
@@ -627,7 +638,7 @@ export async function retrieveHybridMemoryAtoms(
   };
   if (!queryTerms.length || !snapshot.atoms.length) return emptyResult(snapshot, startedAt, baseHybrid);
 
-  const scored = snapshot.atoms.map((atom) => scoreDeterministic(snapshot, atom, queryText));
+  const scored = snapshot.atoms.map((atom) => scoreDeterministic(snapshot, atom, preparedQuery));
   const budgetMs = Math.max(40, Math.min(750, Number(options.semanticBudgetMs || process.env.PROMETHEUS_ATOMIC_MEMORY_SEMANTIC_BUDGET_MS || 300) || 300));
   let semanticUsed = false;
   let semanticError = '';

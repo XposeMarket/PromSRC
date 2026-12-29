@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { retrieveMemoryAtoms } from './memory-atoms.js';
+import { retrieveHybridMemoryAtoms } from './memory-atoms-hybrid.js';
 
 // The message and project text were split into words again for every saved
 // memory, on the gateway's main thread, each time the context meter refreshed.
@@ -14,6 +15,7 @@ fs.writeFileSync(path.join(root, 'MEMORY.md'), `# MEMORY.md\n\n## browser_schedu
 const marker = 'zzprojecttext';
 const original = String.prototype.toLowerCase;
 let reads = 0;
+async function main(): Promise<void> {
 try {
   retrieveMemoryAtoms(root, 'warm the cache first');
   String.prototype.toLowerCase = function (this: string) {
@@ -28,8 +30,26 @@ try {
   // Supporting text still helps: the entity and section matches raise the score.
   const plain = retrieveMemoryAtoms(root, 'piano practice plan');
   assert.ok(result.direct[0].score > plain.direct[0].score, 'project text still counts');
+
+  // The other scorer builds the prompt. It read the whole message several times for every memory, and a
+  // long pasted message froze the gateway for 12 seconds.
+  const options = { embeddingProvider: null } as const;
+  await retrieveHybridMemoryAtoms(root, 'warm the cache first', options);
+  const question = `piano practice plan ${marker} ${'unrelated filler sentence '.repeat(60)}`;
+  reads = 0;
+  String.prototype.toLowerCase = function (this: string) {
+    if (this.length > 1000 && String(this).includes(marker)) reads += 1;
+    return original.call(this);
+  };
+  await retrieveHybridMemoryAtoms(root, question, options);
+  String.prototype.toLowerCase = original;
+  assert.ok(reads <= 2, `the message was read ${reads} times for 40 memories`);
+  const hybrid = await retrieveHybridMemoryAtoms(root, 'piano practice plan', options);
+  assert.ok(hybrid.direct.length > 0 && hybrid.direct.every((hit) => /piano practice/.test(hit.atom.rawText)), 'the matching memories still win');
   console.log('PASS memory lookup reads the question and project text once');
 } finally {
   String.prototype.toLowerCase = original;
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });
