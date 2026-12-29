@@ -4,7 +4,6 @@ import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
 import { timeAgo } from '../utils.js';
 const isCanvasMarkdown = ext => ext === 'md' || ext === 'markdown';
-import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
 let shareModulePromise;
 const loadShareModule = () => shareModulePromise ||= import('../share-file-cache.js').then(m => {
@@ -4376,8 +4375,16 @@ function initCanvasZoom(root, options = {}) {
   if (!viewport || !content) return;
   const photo = content.querySelector('img'), save = document.getElementById('pm-canvas-save');
   if (photo && save) {
-    root.__pmCanvasZoomCleanup = installGalleryTouch(viewport, photo, save).dispose;
-    content.remove();
+    // Keep the original image usable while the optional zoom controls load.
+    let cancelled = false;
+    root.__pmCanvasZoomCleanup = () => { cancelled = true; };
+    import('../cards/gallery-touch.js').then(({ installGalleryTouch }) => {
+      if (cancelled || !root.contains(photo) || !save.isConnected) return;
+      root.__pmCanvasZoomCleanup = installGalleryTouch(viewport, photo, save).dispose;
+      content.remove();
+    }).catch(() => {
+      if (!cancelled) window.pmToast?.('Photo zoom unavailable', 'error');
+    });
     return;
   }
   if (options.enabled === false) {
