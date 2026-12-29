@@ -218,6 +218,39 @@ try {
   assert.ok(!fs.existsSync(path.join(root, 'dist', 'gateway', 'retired-module.js')));
   assert.ok(!fs.existsSync(completeFile), 'pruning output must invalidate the completed build');
   assert.equal(freshness.checkCompiledBuildFreshness(root).fresh, false);
+
+  // Exercise the actual orchestrator with tiny independent build steps.
+  const plan = JSON.parse(read('package.json')).scripts;
+  write('scripts/build.mjs', read('scripts/build.mjs'));
+  write('pool.cjs', `const os = require('node:os');
+    os.availableParallelism = () => 8;
+    os.freemem = () => 8 * 1024 ** 3;
+    require('node:module').syncBuiltinESMExports();`);
+  const steps = ['build-backend.mjs', 'build-thinking-orb.mjs', 'prepare-public-build.js',
+    'check-public-web-ui-sync.js', 'check-web-ui-names.mjs', 'test-theme-tokens.mjs', 'test-mobile-theme-tone-parity.mjs'];
+  for (const step of steps) write('scripts/' + step, `
+    console.log('step:' + '${step}');
+    if (process.env.FAIL_STEP === '${step}') process.exit(7);
+  `);
+  write('npm.cjs', "console.log('fallback:' + process.argv.at(-1))");
+  const exercise = (overrides, fail = '') => {
+    write('package.json', JSON.stringify({ scripts: { ...plan, ...overrides } }));
+    const r = spawnSync(process.execPath, ['-r', './pool.cjs', 'scripts/build.mjs'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, npm_execpath: path.join(root, 'npm.cjs'), FAIL_STEP: fail },
+    });
+    assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
+    return r.stdout;
+  };
+  const output = exercise({});
+  for (const step of steps) assert.equal(output.split('step:' + step).length, 2, output);
+  assert.ok(output.indexOf('step:build-thinking-orb') < output.indexOf('step:prepare-public-build'));
+  assert.ok(output.indexOf('step:prepare-public-build') < output.indexOf('step:check-public-web-ui-sync'));
+  assert.doesNotMatch(exercise({}, 'prepare-public-build.js'), /step:check-public-web-ui-sync/);
+  assert.match(exercise({}, 'check-web-ui-names.mjs'), /step:check-public-web-ui-sync/);
+  const hooks = exercise({ 'prebuild:backend': 'custom', 'postsync:web-ui': 'custom' });
+  assert.match(hooks, /fallback:build:backend/);
+  assert.match(hooks, /fallback:build:web/);
+  assert.doesNotMatch(hooks, /step:/);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
