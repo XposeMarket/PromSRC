@@ -3,15 +3,15 @@
    ancestors: a :has() anchor on .workspace/#chat-view restyled the whole chat on
    every streamed write. body.right-sources-docked = #right-panel.open:not(.canvas-open). */
 body.right-sources-docked:not(.pm-mobile-active) .workspace { position:relative; --dock-width: clamp(278px, 23vw, 316px); }
-/* Expanded Sources keeps its place on the right and the chat column moves left to make room
-   (the minimized peek still floats). Narrow windows keep the overlay so chat stays readable. */
+/* Expanded Sources keeps its place on the right and the chat column moves left to make room.
+   Below 660px (less than 340px of chat) the panel overlays instead. */
 @media (prefers-reduced-motion: no-preference) {
   body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: padding-right .18s ease; }
   body:not(.pm-mobile-active) .workspace > .center-col #chat-view:not(.chat-empty):not(.has-chat-welcome) > .chat-input-area {
     transition: background .2s ease, left .18s ease, width .18s ease;
   }
 }
-@container desktop-workspace (min-width: 900px) {
+@container desktop-workspace (min-width: 660px) {
   /* #chat-view#chat-view outranks the welcome page's !important padding (themes.css). */
   body.right-sources-docked:not(.pm-mobile-active) .workspace > .center-col #chat-view#chat-view { --sources-dock-space: calc(var(--dock-width) + 40px); padding-right: var(--sources-dock-space) !important; }
   /* The conversation composer is absolutely centered, which padding does not move. */
@@ -38,16 +38,16 @@ body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open) > .rp-resize-han
 #right-panel #source-panel-body {padding:4px 9px 8px;overflow:auto;overscroll-behavior:contain}
 #right-panel .source-panel-tabs {margin:0 7px;min-height:28px;background:transparent}
 #right-panel .source-panel-tab {min-height:26px;font-size:12px}
-:is(#right-panel,#sources-minimized-panel) .source-panel-section {margin:5px 0 0;padding:0}
-:is(#right-panel,#sources-minimized-panel) .source-panel-section-title {font-weight:600;line-height:1.5;font-size:11.5px;text-transform:none;letter-spacing:0;margin:4px 0;color:var(--muted)}
-:is(#right-panel,#sources-minimized-panel) .source-panel-list {gap:0}
-:is(#right-panel,#sources-minimized-panel) button.source-panel-row {display:flex;width:100%;align-items:center;min-height:29px;margin:0;gap:7px;padding:3px 5px;border:0;border-radius:4px;background:transparent;box-shadow:none;text-align:left}
-:is(#right-panel,#sources-minimized-panel) .source-panel-row:hover,.dock-agent summary:hover {background:color-mix(in srgb,var(--text) 6%,transparent)}
-:is(#right-panel,#sources-minimized-panel) .source-item-icon {background:none;border:0;width:19px;height:18px;flex:0 0 19px;color:var(--muted)}
-:is(#right-panel,#sources-minimized-panel) .source-item-copy {min-width:0;flex:1;display:flex;align-items:center;gap:6px}
-:is(#right-panel,#sources-minimized-panel) .source-item-title {font-size:12.5px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-:is(#right-panel,#sources-minimized-panel) .source-item-meta {font-size:11px;max-width:34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-:is(#right-panel,#sources-minimized-panel) .source-item-chevron {display:none}
+#right-panel .source-panel-section {margin:5px 0 0;padding:0}
+#right-panel .source-panel-section-title {font-weight:600;line-height:1.5;font-size:11.5px;text-transform:none;letter-spacing:0;margin:4px 0;color:var(--muted)}
+#right-panel .source-panel-list {gap:0}
+#right-panel button.source-panel-row {display:flex;width:100%;align-items:center;min-height:29px;margin:0;gap:7px;padding:3px 5px;border:0;border-radius:4px;background:transparent;box-shadow:none;text-align:left}
+#right-panel .source-panel-row:hover,.dock-agent summary:hover {background:color-mix(in srgb,var(--text) 6%,transparent)}
+#right-panel .source-item-icon {background:none;border:0;width:19px;height:18px;flex:0 0 19px;color:var(--muted)}
+#right-panel .source-item-copy {min-width:0;flex:1;display:flex;align-items:center;gap:6px}
+#right-panel .source-item-title {font-size:12.5px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#right-panel .source-item-meta {font-size:11px;max-width:34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#right-panel .source-item-chevron {display:none}
 .dock-agent summary,.dock-env>summary {cursor:pointer;min-height:29px;font-size:12px;color:var(--text)}
 .dock-agent summary {display:flex;align-items:center;gap:7px;padding:0 5px}
 .dock-agent summary span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
@@ -75,7 +75,7 @@ body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open) > .rp-resize-han
 @container (max-width:539px){.diff-split-toggle {display:none}}
 #right-panel .canvas-diff-toolbar {flex-wrap:wrap;justify-content:flex-start;gap:7px;padding:3px 8px}
 .canvas-diff-toolbar select {max-width:12em;font:inherit;font-size:12px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:4px}
-:is(#right-panel,#sources-minimized-panel) :is(.source-panel-info-card,.source-panel-environment-card) {border:0;background:none;box-shadow:none;padding:0}
+#right-panel :is(.source-panel-info-card,.source-panel-environment-card) {border:0;background:none;box-shadow:none;padding:0}
 #right-panel .source-panel-empty {padding:5px 2px;font-size:12px}
 #right-panel .source-panel-icon-btn {width:27px;height:27px}
 
@@ -91,7 +91,7 @@ body:not(.pm-mobile-active) .topbar :is(#theme-toggle,#drawerToggle) {
 }
 
 /* Scoped design atoms from the approved Sources reference. Canvas and the chat keep their own styles. */
-body:not(.pm-mobile-active) :is(#sources-minimized-panel, #right-panel:not(.canvas-open)),
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open),
 dialog.pm-chat-sources {
   --sources-surface: var(--pm-pinned-chat-bg, var(--composer-bg, var(--panel-2)));
   --hover: color-mix(in srgb,var(--text) 5%,transparent); --press: color-mix(in srgb,var(--text) 9%,transparent); --sel: var(--t-accent-soft);
@@ -112,10 +112,6 @@ svg.i { width: 15px; height: 15px; flex: none; stroke: currentColor; fill: none;
 .ibtn { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; color: var(--muted); flex: none; }
 .ibtn:hover { background: var(--hover); color: var(--text); }
 .ibtn.on { color: var(--text); background: rgba(255,255,255,.07); }
-.ph2 { display: flex; align-items: center; gap: 4px; padding: 10px 10px 8px 14px; flex: none; }
-.ph2 strong { font-size: 14px; font-weight: 600; flex: 1; min-width: 0; }
-.scope-line { display: flex; align-items: center; gap: 6px; padding: 0 14px 6px; font-size: 11.5px; color: var(--faint); min-width: 0; }
-.scope-line b { font-weight: 500; color: var(--muted); }
 .sec { padding: 6px 6px 8px; }
 .sec + .sec { border-top: 1px solid var(--border); }
 .sh { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 8px; }
@@ -157,10 +153,6 @@ body.shot .pulse::before { animation: none; }
 @keyframes pl { 50% { box-shadow: 0 0 0 5px rgba(74,222,128,.05); } }
 .prog { height: 3px; border-radius: 2px; background: rgba(255,255,255,.07); overflow: hidden; margin-top: 4px; }
 .prog i { display: block; height: 100%; background: var(--agent); border-radius: 2px; }
-.jump { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 6px; border-top: 1px solid var(--border); flex: none; }
-.jump button { display: flex; flex-direction: column; align-items: center; padding: 5px 0 4px; border-radius: 7px; color: var(--muted); font-size: 11px; }
-.jump button b { font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.jump button:hover { background: var(--hover); color: var(--text); }
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); flex: none; }
 .tab { position: relative; padding: 7px 8px 9px; font-size: 12.5px; color: var(--muted); display: flex; gap: 5px; align-items: baseline; }
 .tab span { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -238,7 +230,7 @@ body.shot .pulse::before { animation: none; }
 .dock-agent .summary {overflow-wrap:anywhere}
 .provider-mark {display:inline-flex;align-items:center;flex:none;color:#d4d2d7}.provider-mark svg{display:block;width:15px;height:15px}.verb .provider-mark svg{width:12px;height:12px}.lineage-row .run-failed{color:var(--err)}.lineage-row .run-running{color:var(--text)}.run-meta{margin:0 0 8px;color:var(--muted);font-size:12px}.lineage-row .val{flex:none}
   .sec {margin:0} .dock-env>summary {list-style:none} .dock-env>summary::-webkit-details-marker{display:none}
-  .dock-env[open] .chev{transform:rotate(180deg)} .val,.scope-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .hint,.legend{margin:0}
+  .dock-env[open] .chev{transform:rotate(180deg)} .val{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .hint,.legend{margin:0}
   .dock-provider {width:15px;height:15px;flex:none;background:currentColor;mask:var(--mark) center/contain no-repeat} .dock-provider.claude{color:#d97757}
   .dock-agent>summary {list-style:none} .dock-agent>.x {margin:0 14px 6px 54px} .body {min-width:0} .r .lbl,.r .val,.sh h3{letter-spacing:normal}
   .source-panel-shell {background:var(--sources-surface,var(--panel))} #source-panel-body {padding:0; overflow:auto hidden;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#404040 transparent}
@@ -247,19 +239,18 @@ body.shot .pulse::before { animation: none; }
   #source-panel-tabs button span{font-size:11px;color:var(--faint)} #source-panel-tabs button.is-active{color:var(--text)} #source-panel-tabs button.is-active::after{content:'';position:absolute;inset:auto 8px 0;height:2px;background:var(--brand);border-radius:2px}
   #right-panel-topbar{padding:10px 10px 8px 14px;height:auto;min-height:0;border:0;background:none}.source-panel-heading {font:600 14px/1.4 'Segoe UI',sans-serif}.source-panel-actions{display:flex;align-items:center;gap:4px}
   .source-panel-actions :is(button.source-panel-icon-btn,button.source-panel-close-btn){display:grid;place-items:center;width:26px;height:26px;min-width:0;min-height:0;background:none;border:0;box-shadow:none;color:var(--muted);border-radius:7px;padding:0}
-  .source-panel-actions #canvas-toggle-btn{display:none}.scope-line{flex:none}
+  .source-panel-actions #canvas-toggle-btn{display:none}
 }
 body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open){background:var(--sources-surface,var(--panel));border-radius:16px}
-body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel));color:var(--text);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;padding:0;gap:0;max-height:min(760px,calc(100dvh - 80px));overflow:hidden;box-shadow:0 14px 36px rgba(0,0,0,.45)}
 #right-panel.canvas-open #right-panel-open-canvas {display:none}
 
 /* The outer shell theme otherwise overrides the reference surface with !important.
    #project-session-section (the project card) is listed too: themes.css paints it var(--bg),
    which left a dark band at the top of the themed Sources panel in project chats. */
-body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open),body:not(.pm-mobile-active) #right-panel:not(.canvas-open) :is(#source-panel-shell,#source-panel-tabs,#source-panel-body,#right-panel-topbar,#project-session-section),body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel)) !important}
+body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open),body:not(.pm-mobile-active) #right-panel:not(.canvas-open) :is(#source-panel-shell,#source-panel-tabs,#source-panel-body,#right-panel-topbar,#project-session-section){background:var(--sources-surface,var(--panel)) !important}
 body:not(.pm-mobile-active) #right-panel #source-panel-tabs .source-panel-tab.is-active {color:var(--text) !important}
 body:not(.pm-mobile-active) #right-panel #source-panel-tabs .source-panel-tab.is-active::after {display:block!important;content:'';position:absolute;inset:auto 8px 0;height:2px;width:auto;background:var(--brand)!important;opacity:1}
-body:not(.pm-mobile-active) :is(#right-panel:not(.canvas-open),#sources-minimized-panel) .sh h3 {font:500 11.5px/1.4 'Segoe UI',system-ui,sans-serif!important}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .sh h3 {font:500 11.5px/1.4 'Segoe UI',system-ui,sans-serif!important}
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .source-panel-tab[hidden] {display:none!important}
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent>summary.ev {display:grid;padding:6px 8px 7px 2px}
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent summary span{flex:initial;overflow:visible;white-space:normal}

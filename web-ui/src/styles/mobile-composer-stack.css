@@ -825,10 +825,7 @@ body.pm-mobile-active.pm-keyboard-open .pm-scroll-latest {
     transform: none !important;
     filter: none !important;
   }
-  .pm-trace-tool-summary .t-think-text::before,
-  .pm-trace-thought-summary .t-think-text::before {
-    display: none !important;
-  }
+  /* The live label's ::before fades instead: see refined-markdown.css. */
 }
 .pm-trace-tool-body .tool-activity-entry-summary {
   gap: 7px;

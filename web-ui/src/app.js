@@ -732,13 +732,6 @@ function _getRightPanelWidth() {
   return panel.offsetWidth || RIGHT_PANEL_W;
 }
 
-function _getSourcesMinimizedLayoutWidth() {
-  // The minimized Sources surface is a floating peek, not a second layout
-  // column. Keep this helper for older callers, but never reserve space for
-  // the overlay or shift the chat underneath it.
-  return 0;
-}
-
 // Tracks custom drag width; 0 means use the stylesheet default.
 let _sidebarDragW = 0;
 
@@ -777,7 +770,7 @@ function _syncPageViewPositions({ rightPanelW = null, centerColumn = true } = {}
         : SIDEBAR_DEFAULT_W;
   }
   const left = `${leftW}px`;
-  const rightW = (rightPanelW ?? _getRightPanelWidth()) + _getSourcesMinimizedLayoutWidth();
+  const rightW = rightPanelW ?? _getRightPanelWidth();
   const right = rightW > 0 ? `${rightW}px` : '0';
   // Page views glide with a sliding panel (same timing); otherwise they snap.
   const motion = getPanelMotionTiming(sidebar) || getPanelMotionTiming(document.getElementById('right-panel'));

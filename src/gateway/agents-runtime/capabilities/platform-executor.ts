@@ -1,5 +1,6 @@
 import { publicConnectionValue } from '../../../connections/serialize-public';
 import { getMCPManager } from '../../mcp-manager';
+import { mcpToolResult } from '../../mcp-tool-result';
 import { buildConnectorStatus } from '../../tool-builder';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../../extensions/runtime-registry';
@@ -111,11 +112,7 @@ export const platformCapabilityExecutor: CapabilityExecutor = {
           const { isManagedMcpToolAvailable } = await import('../../../connections/runtime.js');
           if (!isManagedMcpToolAvailable(serverId, toolName)) return { name, args, result: `MCP tool "${toolName}" is blocked by the connection tool-availability policy. Enable it from Plugins before use.`, error: true };
           const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
-          const text = mcpResult.content
-            .map((c: any) => c.text || c.data || '')
-            .join('\n')
-            .trim();
-          return { name, args, result: text || '(empty result)', error: !!mcpResult.isError };
+          return await mcpToolResult({ name, args, workspacePath }, mcpResult);
         } catch (mcpErr: any) {
           return { name, args, result: `MCP error (${serverId}/${toolName}): ${mcpErr.message}`, error: true };
         }

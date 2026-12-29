@@ -3962,8 +3962,8 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
 }
 
 /* Source-panel utility actions are icon affordances, not framed controls. */
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) :is(#source-panel-refresh, .source-panel-canvas-btn, #sources-minimized-panel .sources-minimized-header .source-panel-icon-btn),
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) :is(#source-panel-refresh, .source-panel-canvas-btn, #sources-minimized-panel .sources-minimized-header .source-panel-icon-btn):is(:hover, :focus-visible) {
+:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) :is(#source-panel-refresh, .source-panel-canvas-btn),
+:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) :is(#source-panel-refresh, .source-panel-canvas-btn):is(:hover, :focus-visible) {
   border: 0 !important;
   background: transparent !important;
   background-image: none !important;
@@ -4776,20 +4776,6 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-welcome {
     width: min(780px, 100%) !important;
   }
-}
-
-/* The minimized Sources peek belongs to the chat surface, not the titlebar. */
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sources-minimized-panel {
-  top: 50% !important;
-  transform: translateX(calc(100% + 28px)) translateY(-50%) !important;
-}
-
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sources-minimized-panel.is-visible {
-  transform: translateX(0) translateY(-50%) !important;
-}
-
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sources-minimized-panel.is-closing {
-  transform: translateX(calc(100% + 28px)) translateY(-50%) !important;
 }
 
 /* Keep the P1 empty canvas black all the way through the message surface. */

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,10 +7,10 @@ import { pathToFileURL } from 'node:url';
 
 const root = path.resolve('.');
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-process-health-'));
-const port = 18877;
-fs.writeFileSync(path.join(fixture, 'server.js'), `require('http').createServer((req,res)=>{res.writeHead(200,{'content-type':'text/plain'});res.end('healthy')}).listen(${port},'127.0.0.1');
-require('http').createServer((req,res)=>{res.writeHead(426);res.end()}).listen(${port + 1},'127.0.0.1');
-require('http').createServer((req,res)=>{res.writeHead(503);res.end()}).listen(${port + 2},'127.0.0.1')`);
+const portFile = path.join(fixture, 'listener.json');
+fs.writeFileSync(path.join(fixture, 'server.js'), `const http = require('http'), fs = require('fs');
+const listen = (status, body) => new Promise((resolve) => { const server = http.createServer((req,res)=>{res.writeHead(status,{'content-type':'text/plain'});res.end(body)}); server.listen(0,'127.0.0.1',()=>status ? resolve(server.address().port) : (resolve(server.address().port), server.close())); });
+Promise.all([listen(200,'healthy'),listen(426),listen(503),listen(0)]).then(([port,upgradePort,errorPort,closedPort])=>{fs.writeFileSync('listener.tmp',JSON.stringify({port,upgradePort,errorPort,closedPort,pid:process.pid}));fs.renameSync('listener.tmp','listener.json')});`);
 
 const supervisorModule = await import(pathToFileURL(path.join(root, 'dist/gateway/process/supervisor.js')).href);
 const executor = await import(pathToFileURL(path.join(root, 'dist/gateway/agents-runtime/subagent-executor.js')).href);
@@ -17,6 +18,19 @@ const supervisor = supervisorModule.getProcessSupervisor();
 const run = await supervisor.spawn({ command: 'node server.js', cwd: fixture, mode: 'background', captureOutput: true });
 try {
   let payload;
+  // Login shell startup can be slow on a cold Mac. This is separate from
+  // the short process_wait budget exercised after the server is listening.
+  const startupDeadline = Date.now() + 30_000;
+  let port, upgradePort, errorPort, closedPort, pid;
+  while (!port && Date.now() < startupDeadline) {
+    if (fs.existsSync(portFile)) {
+      ({ port, upgradePort, errorPort, closedPort, pid } = JSON.parse(fs.readFileSync(portFile, 'utf8')));
+      break;
+    }
+    if (supervisor.get(run.runId)?.state === 'exited') break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(port && pid, `fixture failed to start: ${supervisor.log(run.runId, 1000).stderr}`);
   const deadline = Date.now() + 5_000;
   do {
     const status = await executor.executeTool('process_status', { runId: run.runId, port, health_url: `http://127.0.0.1:${port}/` }, root, {}, 'workspace_health_test');
@@ -26,15 +40,16 @@ try {
   } while (Date.now() < deadline);
   assert.equal(payload.verdict, 'running_and_healthy');
   assert.equal(payload.service_health.status, 200);
-  // The owning process is only looked up on Windows.
-  if (process.platform === 'win32') assert.equal(payload.listening_socket.LocalPort, port);
+  const canProbe = process.platform === 'win32' ||
+    spawnSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof', ['-nP', '-iTCP:' + port, '-sTCP:LISTEN']).status === 0;
+  if (canProbe || payload.listening_socket) assert.deepEqual(payload.listening_socket, { LocalAddress: '127.0.0.1', LocalPort: port, OwningProcess: pid });
   assert.equal(payload.process.command, 'node server.js');
   assert.ok('stderr' in payload.recent_output);
   const verdict = async (args) => JSON.parse((await executor.executeTool('process_status', { runId: run.runId, ...args }, root, {}, 'workspace_health_test')).result).verdict;
-  assert.equal(await verdict({ port: port + 1 }), 'running_and_listening', 'a WebSocket-only port answers 426');
-  assert.equal(await verdict({ port: port + 1, health_url: `http://127.0.0.1:${port + 1}/` }), 'running_but_unhealthy', 'an explicit health URL is still judged');
-  assert.equal(await verdict({ port: port + 2 }), 'running_but_unhealthy', 'a server error is not healthy');
-  assert.equal(await verdict({ port: port + 3 }), 'running_but_unhealthy', 'nothing listening');
+  assert.equal(await verdict({ port: upgradePort }), 'running_and_listening', 'a WebSocket-only port answers 426');
+  assert.equal(await verdict({ port: upgradePort, health_url: `http://127.0.0.1:${upgradePort}/` }), 'running_but_unhealthy', 'an explicit health URL is still judged');
+  assert.equal(await verdict({ port: errorPort }), 'running_but_unhealthy', 'a server error is not healthy');
+  assert.equal(await verdict({ port: closedPort }), 'running_but_unhealthy', 'nothing listening');
   const waitStarted = Date.now();
   const boundedWait = await executor.executeTool('process_wait', { runId: run.runId, timeoutMs: 1000 }, root, {}, 'workspace_health_test');
   assert.equal(boundedWait.error, false);

@@ -7,12 +7,14 @@
 import { Ollama } from 'ollama';
 import type { LLMProvider, ChatMessage, ContentPart, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage } from './LLMProvider';
 import { stripCacheMarker } from './content-utils';
+import { pruneHistoryImages } from './history-image-prune';
 import { recoverLocalToolCalls } from './local-tool-calls';
+import { resolvePrimaryModelCapabilities } from '../gateway/vision-chat';
 
 /**
  * Coerce a message's content to a plain string.
  * Ollama 4B models do not support multimodal content arrays.
- * If a ContentPart[] somehow reaches this adapter, extract only the text parts.
+ * Extract only the text parts; pictures travel separately (imagesOf).
  */
 function contentToString(content: string | ContentPart[] | null): string {
   if (!content) return '';
@@ -24,6 +26,15 @@ function contentToString(content: string | ContentPart[] | null): string {
         .join('\n');
   // Strip the prompt-cache sentinel (Ollama has no caching API; it must not leak).
   return text.indexOf('␞') !== -1 ? stripCacheMarker(text) : text;
+}
+
+/** Ollama takes pictures as raw base64 beside the text, and rejects them for text-only models. */
+function imagesOf(content: string | ContentPart[] | null): string[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part: any) => {
+    const match = /^data:image\/[^,]*;base64,(.+)$/s.exec(String(part?.image_url?.url || ''));
+    return match ? [match[1]] : [];
+  });
 }
 
 function parseOllamaUsage(chunk: any): ModelUsage | undefined {
@@ -59,10 +70,11 @@ export class OllamaAdapter implements LLMProvider {
   async chat(messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {
     // Normalize all messages to string content before sending to Ollama.
     // Small models do not support ContentPart[] arrays.
-    const normalizedMessages = messages.map(m => ({
-      ...m,
-      content: contentToString(m.content),
-    }));
+    const hasVision = resolvePrimaryModelCapabilities({ providerId: this.id, model }).hasVision;
+    const normalizedMessages = pruneHistoryImages(messages).messages.map(m => {
+      const images = hasVision ? imagesOf(m.content) : [];
+      return { ...m, content: contentToString(m.content), ...(images.length ? { images } : {}) };
+    });
 
     const thinkCandidates = this.buildThinkCandidates(options?.think === 'persistent' ? undefined : options?.think);
     let lastError: any = null;

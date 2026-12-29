@@ -14,6 +14,11 @@ export async function snapshotAnalysisVisual(workspaceRoot: string, filePath: st
     bytes = await (await Jimp.read(bytes)).getBufferAsync(Jimp.MIME_PNG);
     extension = '.png';
   }
+  return saveAnalysisVisual(workspaceRoot, bytes, extension);
+}
+
+/** Content-addressed, so the same picture is stored once. */
+export async function saveAnalysisVisual(workspaceRoot: string, bytes: Buffer, extension: string) {
   const hash = createHash('sha256').update(bytes).digest('hex');
   const directory = path.join(workspaceRoot, 'downloads', 'media-analysis-previews');
   const snapshotPath = path.join(directory, `${hash}${extension}`);

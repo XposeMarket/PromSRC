@@ -157,8 +157,7 @@ body.chat-document-hidden .live-turn-tool-group .t-think-text::before { animatio
 .main-goal-action:focus-visible { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
 
 /* ── Sources panel: floating card ───────────────────────────────
-   The open drawer reads as the same floating surface as the minimized peek:
-   inset from the window edge, rounded, shadowed, no hard dock line. It stays
+   The open drawer reads as a floating surface: inset from the window edge, rounded, shadowed, no hard dock line. It stays
    in the flex flow so chat content is never hidden behind it. Only the Sources
    panel floats; canvas/browser mode (.canvas-open) stays docked. */
 body:not(.pm-mobile-active) .workspace > .right-panel.open:not(.canvas-open) {
@@ -223,16 +222,15 @@ body:not(.pm-mobile-active) .right-panel.open .source-panel-section{margin-top:1
 body:not(.pm-mobile-active) .right-panel.open .source-panel-section-title{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
 body:not(.pm-mobile-active) .right-panel.open .source-panel-subtitle { margin-bottom: 12px; }
 /* Header icon buttons stay flat: no outlined accent box around refresh/close. */
-body:not(.pm-mobile-active) :is(.right-panel, .sources-minimized-panel) :is(.source-panel-icon-btn, .source-panel-close-btn) {
+body:not(.pm-mobile-active) .right-panel :is(.source-panel-icon-btn, .source-panel-close-btn) {
   border-color: transparent !important;
   background: transparent !important;
   box-shadow: none !important;
 }
-body:not(.pm-mobile-active) :is(.right-panel, .sources-minimized-panel) :is(.source-panel-icon-btn, .source-panel-close-btn):is(:hover, :focus-visible) {
+body:not(.pm-mobile-active) .right-panel :is(.source-panel-icon-btn, .source-panel-close-btn):is(:hover, :focus-visible) {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 8%, transparent) !important;
 }
-.sources-minimized-card { border-color: color-mix(in srgb, var(--text) 7%, transparent); }
 
 /* ── Settings: model route rows ─────────────────────────────────
    Five ~80px columns truncated provider/model names ("claude-opus",
@@ -362,6 +360,16 @@ body:not(.pm-mobile-active) .background-spawn-chevron { display: none; }
 }
 body.chat-document-hidden:not(.pm-mobile-active) .thinking-dot,
 body:not(.pm-mobile-active) .chat-paint-paused .thinking-dot { animation-play-state: paused !important; }
+/* So do the current tool label and running icons. The dots are gone once a tool
+   starts, and these are then all that shows the turn is still working. */
+@media (min-width: 769px) and (prefers-reduced-motion: no-preference) {
+  body:not(.pm-mobile-active):not(.chat-document-hidden) #chat-messages.is-streaming .msg-shell:not(.chat-paint-paused) [data-live-stream-body]
+  .tool-activity-status-icon:is([data-status="running"], [data-status="preparing"]),
+  body:not(.pm-mobile-active):not(.chat-document-hidden) #chat-messages.is-streaming .msg-shell:not(.chat-paint-paused) [data-live-stream-body]
+  :is(.live-turn-tool-group[data-live-trace-current="1"] .t-think-text, .live-turn-compaction[data-status="compacting"] strong)::before {
+    animation-play-state: running !important;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   body:not(.pm-mobile-active) .thinking-dot { animation-play-state: paused !important; }
 }

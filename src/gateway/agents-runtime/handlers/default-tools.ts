@@ -45,25 +45,6 @@ export interface DefaultToolContext extends ReturnType<typeof createWorkspaceHel
 export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
  const { name, args, workspacePath, deps, sessionId, __dirname, resolveProposalExecutionTask, isDevSourceWriteApprovedSession, isGoalAutonomousApprovalBypass } = ctx;
  {
-        // Handle mcp__serverId__toolName calls
-        if (name.startsWith('mcp__')) {
-          const parts = name.split('__');
-          if (parts.length >= 3) {
-            const serverId = parts[1];
-            const toolName = parts.slice(2).join('__');
-            try {
-              const mcpResult = await getMCPManager().callTool(serverId, toolName, args ?? {}, deps);
-              const text = mcpResult.content
-                .map((c: any) => c.text || c.data || '')
-                .join('\n')
-                .trim();
-              return { name, args, result: text || '(empty result)', error: !!mcpResult.isError };
-            } catch (mcpErr: any) {
-              return { name, args, result: `MCP error (${serverId}/${toolName}): ${mcpErr.message}`, error: true };
-            }
-          }
-        }
-
         if (name === 'edit_proposal') {
           const fail = (result: string) => ({ name, args, result, error: true });
           const id = String(args.proposal_id || '').trim();
@@ -1548,21 +1529,23 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
             // restart once the gateway is quiet and wakes this chat after boot.
             const requester = {
               sessionId,
+              predecessorRuntimeId: deps.planRuntimeId,
               reason,
               continuation: String(args.continuation || '').trim().slice(0, 2000) || undefined,
               requestedAt: Date.now(),
             };
             if (args.force !== true && draining) {
-              await gracefulRestart({ ...ctx, queueRequester: requester });
+              const outcome = await gracefulRestart({ ...ctx, queueRequester: requester });
+              if (outcome === 'handoff_aborted' || outcome === 'spawn_failed') return { name, args, result: `Restart was not queued (${outcome}).`, error: true };
               return {
-                name, args,
+                name, args, extra: { restartQueued: true },
                 result: 'Restart queued on the new gateway; this turn is finishing on the previous process. It runs automatically, and this chat then gets one follow-up turn. Do NOT set timers or poll for this. End your turn now.',
                 error: false,
               };
             }
             if (args.force !== true && otherTurns.length) {
               const { pending, merged } = restartQueue.queueGatewayRestart({ ctx, requester });
-              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false };
+              return { name, args, result: restartQueue.queuedRestartMessage(pending, otherTurns, merged), error: false, extra: { restartQueued: true } };
             }
             // An immediate restart also satisfies any queued one: carry its
             // requesters so they still get their post-boot follow-up.

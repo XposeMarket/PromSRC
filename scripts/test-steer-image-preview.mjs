@@ -10,7 +10,7 @@ const identity = x => x;
 const context = vm.createContext({
   normalizeRecoveredTraceEntries: identity, normalizeProcessEntryForRender: identity,
   isHiddenRuntimeProcessEntry: no, isDesktopTraceThoughtType: no, isDesktopStartupStatusText: no,
-  isVisionInjectionStatusText: no, isBareThinkingLiveTraceText: no, liveTraceTextLooksLikeFinalAnswer: no,
+  isVisionInjectionStatusText: no, isBareThinkingLiveTraceText: no, finalAnswerMatcher: () => no,
   processEntriesForMessage: () => [], _normalizeMobileRecoveredTraceEntry: identity,
   _isMobileTransientReasoningTraceEntry: no, _isMobileHiddenRuntimeProcessEntry: no,
   _isMobileTraceThoughtType: no, _isMobileStartupStatusText: no, _isMobileVisionInjectionStatusText: no,

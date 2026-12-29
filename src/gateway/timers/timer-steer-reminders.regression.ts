@@ -69,6 +69,29 @@ async function main(): Promise<void> {
     return h as Harness;
   }
 
+  // A queued restart resumes its own plan, never as a steer into unrelated work.
+  {
+    let busy = true;
+    const flags: any[] = [];
+    const runner = new MainChatTimerRunner({
+      hasSteerableTurn: () => busy,
+      steerActiveTurn: () => assert.fail('plan resume must not become a steer'),
+      runInteractiveTurn: async (...args) => { flags.push(args[9]); return { type: 'final', text: 'checked' }; },
+    });
+    const timer = store.createMainChatTimer({ sessionId: 'chat_restart', instruction: 'Verify', dueAt: past(), origin: { restartQueueKey: 'queue:chat_restart:1', predecessorRuntimeId: 'prior' } });
+    await runner.tick();
+    assert.equal(flags.length, 0);
+    busy = false;
+    await runner.tick();
+    await waitFor(() => statusOf(timer.id) === 'completed', 'plan resume');
+    assert.deepEqual(flags, [{ syntheticTimer: true, predecessorRuntimeId: 'prior' }]);
+    const plain = store.createMainChatTimer({ sessionId: 'chat_restart', instruction: 'Verify', dueAt: past(), origin: { predecessorRuntimeId: 'untrusted' } });
+    await runner.tick();
+    await waitFor(() => statusOf(plain.id) === 'completed', 'ordinary timer');
+    assert.deepEqual(flags[1], { syntheticTimer: true });
+    runner.dispose();
+  }
+
   // 1. Mode parsing and storage stay inside the existing `delivery` record.
   assert.equal(store.parseMainChatTimerModeArg(undefined), undefined);
   assert.equal(store.parseMainChatTimerModeArg('notify'), 'notify');

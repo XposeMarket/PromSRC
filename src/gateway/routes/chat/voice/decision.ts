@@ -209,7 +209,7 @@ export function broadcastVoiceAgentToolEvent(sessionId: string, event: 'tool_cal
 // Last voice-agent screenshot preview per session. The realtime-tool HTTP endpoint
 // reads this so the mobile orb can overlay the capture directly from the response it
 // already awaits — independent of the broadcastWS relay reaching the mobile client.
-export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number; captureId?: number }>();
+export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number; captureId?: number; eventUrl?: string }>();
 
 // Both the websocket and HTTP response can read this staged copy. The tool
 // name and a short TTL alone cannot distinguish consecutive screenshots.
@@ -232,14 +232,15 @@ export function takeLastVoiceScreenshotPreview(sessionId: string, expectedTool =
   // Ignore stale captures (>30s) that weren't from this tool call.
   if (Date.now() - entry.at > 30_000) return null;
   const { dataUrl, mimeType, width, height, source } = entry;
-  return { dataUrl, mimeType, width, height, source };
+  // Realtime clients read `source` to the model as "Fresh <source> screenshot".
+  return { dataUrl, mimeType, width, height, source: source === 'media_analysis' ? 'connected tool' : source };
 }
 
 export function broadcastVoiceScreenshotPreview(
   sessionId: string,
-  source: 'browser' | 'desktop',
+  source: 'browser' | 'desktop' | 'media_analysis',
   tool: string,
-  shot: { base64?: string; mimeType?: string; width?: number; height?: number; captureId?: number } | null | undefined,
+  shot: { base64?: string; mimeType?: string; width?: number; height?: number; captureId?: number; eventUrl?: string } | null | undefined,
 ): void {
   const sid = String(sessionId || '').trim();
   const base64 = String(shot?.base64 || '').trim();
@@ -254,6 +255,7 @@ export function broadcastVoiceScreenshotPreview(
     source,
     tool: String(tool || '').trim(),
     at: Date.now(),
+    eventUrl: shot?.eventUrl,
   });
 }
 
@@ -269,7 +271,7 @@ export function emitLastVoiceScreenshotPreview(sessionId: string, tool: string):
     source: entry.source,
     tool: action,
     preview: {
-      dataUrl: entry.dataUrl,
+      dataUrl: entry.eventUrl || entry.dataUrl,
       mimeType: entry.mimeType,
       width: entry.width,
       height: entry.height,

@@ -177,7 +177,7 @@ async function extractTextPreview(absPath: string, mimeType: string, ext: string
 
 // Raw inputs above this are refused outright (decode cost); everything below is
 // downscaled/re-encoded to fit provider limits before it is attached.
-const MAX_RAW_VISION_INPUT_BYTES = 40 * 1024 * 1024;
+export const MAX_RAW_VISION_INPUT_BYTES = 40 * 1024 * 1024;
 
 /**
  * Resize/re-encode raw image attachments (inline base64 from mobile/desktop,
