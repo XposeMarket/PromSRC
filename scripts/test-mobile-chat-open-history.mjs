@@ -80,6 +80,7 @@ vm.runInContext(functions.join('\n'), ctx);
   assert.equal(keep([timed(1_000, 22_000), timed(1_200, 115_000)]), 1, 'overlapping work without a request id is one turn');
   assert.equal(keep([timed(1_000, 22_000), timed(1_000, 60 * 60_000)]), 1, 'overlap holds for a long turn too');
   assert.equal(keep([timed(1_000, 22_000), timed(22_000, 40_000)]), 2, 'turns that ran one after the other stay separate');
+  assert.equal(keep([timed(1_000, 22_000, { goalTurnId: 'a' }), timed(1_200, 25_000, { goalTurnId: 'b' })]), 2, 'overlap never joins distinct goal turns');
   assert.equal(keep([timed(1_000, 22_000, { _clientRequestId: 'a' }), timed(1_000, 22_000, { _clientRequestId: 'b' })]), 2, 'overlap never joins different requests');
   assert.equal(keep([{ role: 'ai', content: 'Done.' }, { role: 'ai', content: 'Done.' }]), 2, 'short generic replies stay separate');
   assert.equal(keep([{ role: 'ai', content: text, timestamp: 1 }, { role: 'ai', content: text, timestamp: 1 + 31 * 60_000 }]), 2, 'far apart in time stays separate');

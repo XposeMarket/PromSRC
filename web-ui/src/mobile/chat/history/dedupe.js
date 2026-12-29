@@ -375,9 +375,10 @@ const PM_MOBILE_DUPLICATE_REPLY_WINDOW_MS = 30 * 60 * 1000;
 // turn. This identifies timer and other gateway-started turns, which have no
 // request id.
 function _mobileReplyWorkOverlaps(previous, current) {
-  const start = Math.max(Number(previous.workStartedAt || 0), Number(current.workStartedAt || 0));
+  const a = Number(previous.workStartedAt);
+  const b = Number(current.workStartedAt);
   const end = Math.min(Number(previous.workEndedAt || 0), Number(current.workEndedAt || 0));
-  return Number(previous.workStartedAt || 0) > 0 && Number(current.workStartedAt || 0) > 0 && start < end;
+  return a > 0 && b > 0 && Math.max(a, b) < end;
 }
 
 function _mobileAdjacentRepliesAreSameTurn(previous, current) {
@@ -390,6 +391,9 @@ function _mobileAdjacentRepliesAreSameTurn(previous, current) {
   if (previousRequest && currentRequest && previousRequest !== currentRequest) return false;
   const savedId = row => row.messageId && !String(row.messageId).startsWith('mobile-request:');
   if (savedId(previous) && savedId(current) && previous.messageId !== current.messageId) return false;
+  const previousGoal = String(previous.goalTurnId || '').trim();
+  const currentGoal = String(current.goalTurnId || '').trim();
+  if (previousGoal && currentGoal && previousGoal !== currentGoal) return false;
   const sameWork = _mobileReplyWorkOverlaps(previous, current);
   if (!sameWork && !previousRequest && !currentRequest && !(previous.messageId && previous.messageId === current.messageId)) return false;
   const previousText = _mobileMessageCopyText(previous).replace(/\s+/g, ' ').trim();
