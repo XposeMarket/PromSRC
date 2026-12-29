@@ -762,6 +762,7 @@
       "run": "node scripts/test-mobile-stale-gateway-route-recovery.mjs",
       "seconds": 1
     },
+    { "name": "Verify mobile composer popover geometry and layering", "run": "node scripts/test-mobile-composer-popovers.mjs", "seconds": 1 },
     {
       "name": "Verify mobile chat recovery",
       "run": "node scripts/test-mobile-chat-recovery.mjs",
