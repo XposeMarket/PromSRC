@@ -16,7 +16,7 @@ import { takeOwnerVerification } from '../approval-actions';
 import { ownerSurfaceState } from '../routes/secure-access.router';
 import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
-import { ComputerHome, type ApprovalCard } from './home';
+import { HANDED_OVER, ComputerHome, type ApprovalCard } from './home';
 import { describeRule } from './placement';
 import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
 import { computersEnabled, setPlacementText } from './tool-def';
@@ -86,10 +86,12 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
 
 let starting: Promise<ComputerHome> | null = null;
 let ending: Promise<void> | null = null;
+let handedOver = false;
 export function getComputerHome(): Promise<ComputerHome> {
   if (!computersEnabled()) return Promise.reject(new ComputerError('disabled', 'Using other computers is turned off.'));
   // Turned on again while the last one is still closing: both would write the same records.
   if (ending) return ending.then(getComputerHome);
+  if (handedOver && !starting) return Promise.reject(new ComputerError('restarting', HANDED_OVER));
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
@@ -266,6 +268,13 @@ export function turnOffComputers(): Promise<void> {
     try { await home?.stopAll(); } finally { await home?.close(); }
   })().finally(() => { starting = null; ending = null; });
   return ending;
+}
+
+/** Before the new gateway starts, while this one still finishes running turns. The records are its own from then on. */
+export async function handOverComputers(): Promise<void> {
+  handedOver = true;
+  const home = await starting?.catch(() => null);
+  await home?.handOver();
 }
 
 /** Records settle and connections close before the gateway goes down. */
