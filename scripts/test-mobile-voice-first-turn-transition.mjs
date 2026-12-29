@@ -42,7 +42,7 @@ assert.match(
 );
 assert.match(
   chatMessageRenderer,
-  /m\.source === 'voice_agent_realtime' && m\.voiceRealtimeActive === true[\s\S]{0,320}const answerHtml = _renderMobileMarkdown\(b\.text, m\);[\s\S]{0,100}highlightMobileVoiceMarkdown\(answerHtml, m\.voiceRealtimeProgress\)/,
+  /m\.source === 'voice_agent_realtime' && m\.voiceRealtimeActive === true[\s\S]{0,320}const answerHtml = _renderMobileMarkdown\(goalCommandReplyText\(b\.text\), m\);[\s\S]{0,100}highlightMobileVoiceMarkdown\(answerHtml, m\.voiceRealtimeProgress\)/,
   'the extracted chat renderer must highlight spoken words in rendered Markdown while audio is playing',
 );
 assert.match(

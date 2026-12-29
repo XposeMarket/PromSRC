@@ -123,6 +123,14 @@ function _renderMobileGoalPlans(goal) {
   </div>`;
 }
 
+// The objective can be a whole handoff prompt: start with two lines of it.
+function _renderMobileOriginalGoal(sid, goal) {
+  const text = String(goal.goal || 'Untitled goal');
+  if (text.length <= 90 && !text.includes('\n')) return `<div><strong>Original goal</strong><span>${escapeHtml(text)}</span></div>`;
+  const open = __pmChat.goalOriginalOpen?.[sid] === true;
+  return `<div><strong>Original goal</strong><button type="button" class="pm-mobile-goal-original" data-mobile-goal-original aria-expanded="${open}"><span>${escapeHtml(text)}</span><b>${open ? 'Show less' : 'Show all'}</b></button></div>`;
+}
+
 function _setMobileSessionGoal(sessionId, goal) {
   const sid = String(sessionId || '').trim();
   if (!sid) return;
@@ -241,6 +249,7 @@ export function _renderMobileGoalPill(target, sessionId = '', options = {}) {
   target.hidden = false;
   target.setAttribute('data-status', status);
   target.dataset.expanded = expanded ? 'true' : 'false';
+  const scrollTop = target.querySelector('.pm-mobile-goal-details')?.scrollTop || 0;
   target.innerHTML = `
     <button type="button" class="pm-mobile-goal-pill" data-mobile-goal-toggle="${escapeHtml(sid)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="Toggle goal progress">
       <span class="pm-mobile-goal-pill-icon" aria-hidden="true"></span>
@@ -251,7 +260,7 @@ export function _renderMobileGoalPill(target, sessionId = '', options = {}) {
     ${expanded ? `
       <div class="pm-mobile-goal-details">
         <div><strong>Turns</strong><span>${escapeHtml(String(Number(goal.turnsUsed || 0)))}</span></div>
-        <div><strong>Original goal</strong><span>${escapeHtml(goal.goal || 'Untitled goal')}</span></div>
+        ${_renderMobileOriginalGoal(sid, goal)}
         <div><strong>Last judge reprompt</strong><span>${escapeHtml(judgeReprompt || 'No judge reprompt yet.')}</span></div>
         ${_renderMobileGoalDiagnostics(goal)}
         ${_renderMobileGoalPlans(goal)}
@@ -265,8 +274,18 @@ export function _renderMobileGoalPill(target, sessionId = '', options = {}) {
         </div>
       </div>
     ` : ''}`;
+  if (expanded && scrollTop) target.querySelector('.pm-mobile-goal-details').scrollTop = scrollTop;
+  target.querySelector('[data-mobile-goal-original]')?.addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    __pmChat.goalOriginalOpen = { [sid]: open };
+    button.setAttribute('aria-expanded', String(open));
+    button.querySelector('b').textContent = open ? 'Show less' : 'Show all';
+    try { window.__pmMobileGoalChanged?.({ sessionId: sid, event: 'details_toggled' }); } catch {}
+  });
   target.querySelector('[data-mobile-goal-toggle]')?.addEventListener('click', () => {
     try { pmHaptic?.(12); } catch {}
+    __pmChat.goalOriginalOpen = {};
     __pmChat.goalDetailsOpen[sid] = !__pmChat.goalDetailsOpen[sid];
     if (__pmChat.goalDetailsOpen[sid]) {
       const planState = _mobileMainPlanState(sid);

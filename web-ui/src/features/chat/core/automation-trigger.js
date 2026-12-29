@@ -17,6 +17,30 @@ export function automationTriggerLabel(row, sessionId) {
   return '';
 }
 
+// A message another Prometheus chat sent into this one (goal handoffs and
+// supervisor notes). The user did not write it, so chats show it closed.
+export function peerChatMessageLabel(row) {
+  if (row?.role !== 'user') return '';
+  if (!['peer_thread', 'Prometheus managed thread'].includes(row.channelLabel) && row.origin?.source !== 'peer_session') return '';
+  return String(row.workflowLabel || '').trim() || 'Message from another chat';
+}
+
+// Saved /goal replies repeat the whole objective. Newer gateways already send
+// the short form; this keeps older rows readable too.
+export function goalCommandReplyText(text) {
+  const value = String(text || '');
+  const reply = /^(?:([^\n]*\bmain-chat goal\b[^\n]*)\n)?Goal: ([\s\S]*)\n(Status: [a-z_]+\nTurns: \d+[\s\S]*)$/.exec(value);
+  if (!reply) return value;
+  const [, heading = '', goal, status] = reply;
+  if (/^(?:Revised and resumed|Resumed)\b/.test(heading)) {
+    const after = status.indexOf('\n\n');
+    return heading + (after < 0 ? '' : status.slice(after));
+  }
+  const line = goal.replace(/\s+/g, ' ').trim();
+  const short = line.length > 160 ? `${line.slice(0, 159)}...` : line;
+  return `${heading ? `${heading}\n` : ''}Goal: ${short}\n${status}`;
+}
+
 // Display only: keep delivery timestamps for ordering. Older jobs stored just
 // the local firing clock in the Run header; never infer an instant from it.
 export function scheduledTriggerClock(row, format) {
