@@ -239,7 +239,10 @@ export function createTelegramStreamingMessage(
     const bubble = currentBubble();
     const snapshot = accumulatedText;
     // Earlier bubbles are sealed. A rewrite there must be delivered as a fresh final.
-    if (bubble.offset && !snapshot.startsWith(confirmedPrefix.slice(0, bubble.offset))) return;
+    if (bubble.offset && !snapshot.startsWith(confirmedPrefix.slice(0, bubble.offset))) {
+      pendingChanged = false;
+      return;
+    }
     const slice = snapshot.slice(bubble.offset);
     const overflows = slice.length > maxChars;
     const part = overflows ? (options.splitText?.(slice) || slice.slice(0, maxChars)) : slice;

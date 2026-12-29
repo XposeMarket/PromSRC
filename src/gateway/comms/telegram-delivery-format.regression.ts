@@ -78,6 +78,19 @@ async function main(): Promise<void> {
     await replaced.end();
     assert.equal(replaced.undeliveredText(), 'New final');
 
+    let bubbles = 0;
+    const rotated = createTelegramStreamingMessage({
+      chatId: 1, maxChars: 10,
+      apiCall: async () => ({ message_id: ++bubbles }),
+    });
+    rotated.update('0123456789second');
+    await rotated.flush();
+    assert.equal(bubbles, 2);
+    rotated.update('Rewritten final');
+    await rotated.end();
+    assert.equal(bubbles, 2);
+    assert.equal(rotated.undeliveredText(), 'Rewritten final');
+
     // CI installs with --ignore-scripts, skipping ffprobe's executable-bit setup.
     if (process.platform !== 'win32') {
       const probe = resolveRuntimeBinary('ffprobe', { allowPathFallback: true });
