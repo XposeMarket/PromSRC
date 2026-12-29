@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,8 +16,31 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'release', 'release-public']);
 
+function auditGit(cwd: string, args: string[]): string {
+  // A caller's Git hook may point at a different checkout or index.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+}
+
 function assertNoForeignSkillStoreNamespace(repoRoot: string): void {
   const forbidden = ['claw', 'hub'].join('');
+  // Audit tracked files (even if now ignored) and new source files. Walking
+  // ignored runtime snapshots can read hundreds of thousands of old copies.
+  // Keep the directory walk for source archives and to avoid following links.
+  const key = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
+  const included = new Set<string>();
+  if (fs.existsSync(path.join(repoRoot, '.git'))) {
+    const paths = auditGit(repoRoot, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+    for (const file of paths.split('\0')) {
+      if (!file || !TEXT_EXTENSIONS.has(path.extname(file).toLowerCase())) continue;
+      let current = path.join(repoRoot, file);
+      while (current !== repoRoot && !included.has(key(current))) {
+        included.add(key(current));
+        current = path.dirname(current);
+      }
+    }
+    assert.ok(included.size, 'expected source files in the Git checkout');
+  }
   const stack = [repoRoot];
   const matches: string[] = [];
 
@@ -25,12 +49,13 @@ function assertNoForeignSkillStoreNamespace(repoRoot: string): void {
     let entries: fs.Dirent[] = [];
     try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
+      const file = path.join(current, entry.name);
+      if (included.size && !included.has(key(file))) continue;
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) stack.push(path.join(current, entry.name));
+        if (!SKIP_DIRS.has(entry.name)) stack.push(file);
         continue;
       }
       if (!entry.isFile() || !TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue;
-      const file = path.join(current, entry.name);
       let text = '';
       try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
       if (text.toLowerCase().includes(forbidden)) matches.push(path.relative(repoRoot, file));
@@ -38,6 +63,26 @@ function assertNoForeignSkillStoreNamespace(repoRoot: string): void {
   }
 
   assert.deepEqual(matches, [], `foreign skill-store namespace found in: ${matches.join(', ')}`);
+}
+
+function testGitScope(root: string): void {
+  const fixture = path.join(root, 'repo');
+  const marker = ['claw', 'hub'].join('');
+  const history = path.join(fixture, '.prometheus', 'history');
+  fs.mkdirSync(history, { recursive: true });
+  fs.writeFileSync(path.join(history, 'manifest.json'), JSON.stringify(marker));
+  auditGit(fixture, ['init', '-q']);
+  fs.writeFileSync(path.join(fixture, '.gitignore'), '/.prometheus/\n');
+  fs.writeFileSync(path.join(fixture, 'valid.ts'), 'export {};');
+  assertNoForeignSkillStoreNamespace(fixture);
+  const nested = path.join(fixture, 'src', '.prometheus');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, 'source.ts'), marker);
+  assert.throws(() => assertNoForeignSkillStoreNamespace(fixture), /foreign skill-store namespace found/);
+
+  fs.writeFileSync(path.join(nested, 'source.ts'), 'export {};');
+  auditGit(fixture, ['add', '-f', '.prometheus/history/manifest.json']);
+  assert.throws(() => assertNoForeignSkillStoreNamespace(fixture), /foreign skill-store namespace found/);
 }
 
 function run(): void {
@@ -76,6 +121,7 @@ function run(): void {
     assert.equal(legacyInstallState, path.join(root, '.prometheus', 'skill-state', 'lock.json'));
     assert.equal(resolveSkillLockFile(), legacyInstallState);
 
+    if (fs.existsSync(path.join(process.cwd(), '.git'))) testGitScope(root);
     assertNoForeignSkillStoreNamespace(process.cwd());
     console.log('storage ownership regression passed');
   } finally {
