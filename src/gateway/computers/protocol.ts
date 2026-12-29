@@ -32,7 +32,7 @@ export const LIMITS = {
 } as const;
 
 /** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
-export const FEATURES = ['projects/1', 'jobs/2', 'update/1'] as const;
+export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1'] as const;
 
 export type FileEntry = {
   path: string;

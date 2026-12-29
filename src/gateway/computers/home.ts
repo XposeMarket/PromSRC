@@ -15,6 +15,7 @@ import {
   blobFrames, canonicalJson, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, sha256, sign, verify,
   type Descriptor, type Health, type JobGrant, type JobSpec, type KeyPair, type Receipt, type Transcript,
 } from './protocol';
+import { AGENT_CONTROL_MS, ControlDesk, type ControlSurface } from './control-home';
 import { mono } from './executor';
 import { writeJson } from './json-file';
 import { HOME, pickRule, sameRule, type Rule, type Task } from './placement';
@@ -66,7 +67,7 @@ type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
 /** `since` is the same object while one yes follows another without a gap. After a gap it is a new one, and nothing from before counts under it. */
 type Access = { since: object; instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
 
-export type ApprovalCard = { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
+export type ApprovalCard = { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow' | 'control'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
   /** Who asked, when that is not a chat with the owner. */
   from?: string };
 export type HomeOptions = {
@@ -85,6 +86,8 @@ export type HomeOptions = {
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
   onRules?: (rules: Rule[], name: (deviceId: string) => string) => void;
+  /** The program that can see and use the screen of that kind of computer. */
+  screenHelper?: (descriptor: Descriptor) => { data: Buffer; sha256: string } | null;
   /** The program other computers should be running. */
   program?: () => { data: Buffer; sha256: string } | null;
   /** Tests shorten these. */
@@ -186,6 +189,7 @@ export class ComputerHome {
   private readonly pending = new Set<Pending>();
   /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
   private readonly permits = new Map<string, () => void>();
+  private readonly desk = new ControlDesk();
   /** One copy at a time per project and computer. */
   private readonly turns = new Map<string, Promise<unknown>>();
   workflows: Workflows;
@@ -246,10 +250,10 @@ export class ComputerHome {
 
   // ---- what callers can see ------------------------------------------------
 
-  list(): Array<Device & { online: boolean; blockedBy: Job | null; running: Job[]; health: Health | null }> {
+  list(): Array<Device & { online: boolean; blockedBy: Job | null; running: Job[]; health: Health | null; screen: { label: string; since: number } | null }> {
     return [...this.devices.values()].filter((device) => !device.removedAt).map((device) => ({
       ...device, online: this.online(device.id) !== null, blockedBy: this.blocker(device.id), running: this.running(device.id),
-      health: this.online(device.id) ? this.health.get(device.id) || null : null,
+      health: this.online(device.id) ? this.health.get(device.id) || null : null, screen: this.desk.holder(device.id),
     }));
   }
   job(id: string): Job | null {
@@ -349,6 +353,7 @@ export class ComputerHome {
     await this.save();
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
+      await this.endControl(device.id);
       await Promise.all(this.running(device.id).map((job) => this.cancel(job.id)));
     }
     this.options.audit?.('computer_changed', { computer: device.name, id: device.id, ...change });
@@ -401,8 +406,9 @@ export class ComputerHome {
   /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
   async endAccess(chatId: string, wanted: string): Promise<{ device: Device; had: boolean; stopping: Job | null }> {
     const device = this.find(wanted);
-    const had = this.accessLeft(chatId, device.id) > 0;
+    const had = this.accessLeft(chatId, device.id) > 0 || this.desk.check(chatId, device) !== null;
     this.forgetAccess(chatId, device.id);
+    if (this.desk.holder(device.id)?.chatId === chatId) await this.endControl(device.id, chatId); else this.desk.end(device.id, chatId);
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
@@ -544,6 +550,7 @@ export class ComputerHome {
     device.removedAt = Date.now();
     this.endPending((item) => item.deviceId === device.id, `Cancelled: ${device.name} was removed.`);
     for (const job of there) job.stopRequested = true;
+    this.desk.end(device.id);
     this.workflows.remove((grant) => grant.deviceId === device.id);
     this.rules = this.rules.filter((rule) => rule.deviceId !== device.id);
     await this.save();
@@ -780,6 +787,92 @@ export class ComputerHome {
     const next = (this.turns.get(key) || Promise.resolve()).catch(() => { /* reported to its caller */ }).then(work);
     this.turns.set(key, next);
     return next;
+  }
+
+  // ---- the screen and a browser there ---------------------------------------
+
+  /**
+   * One look, click or key press. It needs its own yes: a chat that may run
+   * commands there may still not watch the screen. The yes lasts as long as one
+   * for commands, or an hour for a schedule, an agent or other background work.
+   */
+  async control(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; purpose?: string; signal?: AbortSignal }): Promise<any> {
+    const device = this.find(input.computer);
+    const { caller, surface, params } = input;
+    const reach = (): Connection => {
+      if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was done there.`);
+      const connection = this.online(device.id);
+      if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was done, there or here.`);
+      return connection;
+    };
+    reach();
+    if (!device.descriptor.features?.includes('control/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    const who = caller.kind === 'chat' ? 'A chat' : caller.label;
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    try {
+      const { signal } = item.abort;
+      const standing = (): void => {
+        if (signal.aborted) throw signal.reason instanceof ComputerError ? signal.reason : new ComputerError('cancelled', 'Cancelled.');
+        if (item.ended()) throw new ComputerError('ended', `Cancelled: this chat stopped using ${device.name}.`);
+        reach();
+      };
+      let allowed = this.desk.check(caller.chatId, device);
+      if (!allowed) {
+        const { instanceId } = device.descriptor;
+        const ms = caller.kind === 'chat' ? this.options.accessMs ?? ACCESS_MS : Math.min(AGENT_CONTROL_MS, this.options.accessMs ?? ACCESS_MS);
+        const approved = await this.ask({
+          type: 'control', chatId: caller.chatId, title: `Let ${caller.kind === 'chat' ? 'this chat' : caller.label} see and use the screen of ${device.name}?`, summary: clip(input.purpose, 300) || `See and use the screen and a browser on ${device.name}.`,
+          detail: `Screen, mouse, keyboard and a separate browser window on ${device.name}`, from: caller.kind === 'chat' ? undefined : caller.label,
+          facts: [
+            `For ${duration(ms).replace(/^480 minutes$/, '8 hours').replace(/^60 minutes$/, '1 hour')}, it can see everything on that screen, click, type and open apps, as the person signed in there. This is not sandboxed. Pictures of the screen go to the model this chat uses.`,
+            'The browser window it opens has its own empty profile, so it is not signed in anywhere. It cannot type into password fields there.',
+            `Using the mouse or keyboard on ${device.name} pauses it. To end it, tell Prom to stop using ${device.name}, press Stop in Settings > Computers, or stop Prometheus there. Restarting Prometheus also ends it.`,
+            this.trustFacts(device)[1],
+          ],
+        }, signal);
+        if (!approved) { standing(); throw new ComputerError('not_approved', 'It was not approved, so nothing was seen or done there.'); }
+        this.options.progress?.(caller.chatId);
+        standing();
+        if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
+        this.desk.allow(caller.chatId, device, ms);
+        allowed = this.desk.check(caller.chatId, device)!;
+        this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: caller.kind === 'chat' ? undefined : caller.label });
+      }
+      const check = (): void => { standing(); allowed!(); };
+      const letGo = this.desk.take(caller.chatId, who, device);
+      try {
+        // What is typed is never written down.
+        this.options.audit?.('computer_screen_used', { computer: device.name, id: device.id, chatId: caller.chatId, action: `${surface} ${String(params.do)}` });
+        const helper = surface === 'screen' ? this.options.screenHelper?.(device.descriptor) || null : null;
+        const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256 }, { timeoutMs: 90_000, check });
+        const answer = await send().catch(async (error) => {
+          if (!helper || error?.code !== 'need_helper') throw error;
+          await reach().requests.ask('control.helper', { sha256: helper.sha256, data: helper.data.toString('base64') }, { timeoutMs: 120_000, check });
+          return send();
+        });
+        this.options.progress?.(caller.chatId);
+        // Not shown to a chat that may no longer see it.
+        check();
+        return answer;
+      } finally { letGo(); }
+    } finally { item.done(); }
+  }
+
+  /** Lets another chat have the screen. The owner's yes for this chat stays. */
+  async releaseControl(chatId: string, deviceId: string): Promise<void> {
+    if (this.desk.release(chatId, deviceId)) await this.closeControl(deviceId);
+  }
+
+  /** The owner's Stop, for whoever has the screen now. */
+  async endControl(deviceId: string, chatId?: string): Promise<void> {
+    this.desk.end(deviceId, chatId);
+    await this.closeControl(deviceId);
+  }
+
+  private async closeControl(deviceId: string): Promise<void> {
+    const connection = this.online(deviceId);
+    if (!connection?.device.descriptor.features?.includes('control/1')) return;
+    await connection.requests.ask('control.end', {}, { timeoutMs: 20_000 }).catch(() => { /* it lets go by itself when Home stops answering */ });
   }
 
   // ---- projects ------------------------------------------------------------

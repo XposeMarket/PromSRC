@@ -12,7 +12,7 @@ import { getOrchestrationConfig } from '../.././chat/shared';
 import { compactVoiceDispatchTitle } from '../.././chat/voice/dispatch';
 import { createVoiceNarrator, buildChatSteerContextBlock } from '../.././chat/voice/narrator';
 import { summarizeUnlockedToolCategories } from '../.././chat/voice/context';
-import { buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
+import { MEDIA_OBSERVATION_TOOLS, buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -2971,7 +2971,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
       return;
     }
-    if (['analyze_image', 'analyze_video', 'video_analyze_imported_video'].includes(toolName)) {
+    if (MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       let injected = toolResult?.data?.observation_mode !== 'direct';
       if (!toolResult?.error && toolResult?.data?.observation_mode === 'direct') {
         try {
@@ -2988,7 +2988,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
       const analysisPreviews = buildMediaAnalysisPreviewPayloads(toolName, toolResult);
       analysisPreviews.forEach((preview, index) => {
-        const isVideo = toolName !== 'analyze_image';
+        const isVideo = toolName !== 'analyze_image' && toolName !== 'computer_screen';
         sendSSE('vision_injected', {
           source: 'media_analysis', tool: toolName, preview,
           previewTitle: String(preview.title || (isVideo ? `Video analysis visual ${index + 1}` : 'Analyzed image')),
@@ -3268,7 +3268,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     toolResult: ToolResult,
     decision: PostActionObservationDecision,
   ): Promise<void> => {
-    if ((toolName === 'memory' && toolArgs.action === 'open') || ['analyze_image', 'analyze_video', 'video_analyze_imported_video'].includes(toolName)) {
+    if ((toolName === 'memory' && toolArgs.action === 'open') || MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       await maybeAppendVisionScreenshotForTool(toolName, toolResult, toolArgs);
       return;
     }

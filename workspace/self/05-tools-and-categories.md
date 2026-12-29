@@ -207,3 +207,6 @@ Core tool, offered only while `computers.enabled` is true. The placement rules a
 - Leaving `computer` out uses the rules (`set_rule`, by project folder, kind of task, or both). An offline or paused computer is an error, never a silent change of place.
 - Chats ask once per computer for up to 8 hours. Schedules, saved agents and background work ask for each run, unless the owner approved that schedule or agent with `allow` for one project on one computer. Results are saved under `computer-jobs/<job>/`.
 Rules and limits: [21](21-security-approvals-permissions.md), "Jobs on another computer".
+
+### computer_screen
+Core tool, offered with `computer_ops`. See and use another computer's screen (see, click, type, key, scroll, drag, focus, open) or a separate browser window there (browser_open, browser_see, browser_click, browser_type, browser_key, browser_scroll, browser_run, browser_close); `done` lets go. Every action returns a new picture, saved under `computer-jobs/screens/`. x and y are counted in the last picture; browser items also have a `ref` number. The browser part works while the screen is locked and gives text and items to models without vision. It needs its own owner approval, separate from `computer_ops`.
