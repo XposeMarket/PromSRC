@@ -46,4 +46,15 @@ for (const cmd of [
 
 assert.equal(stripQuotedLiterals(`a "b c" 'd' e`), `a "" '' e`);
 
+// Regression (2026-12-27): a polling loop with a deadline in its body was refused as "stress or
+// fork-bomb" with no hint that the same wait is allowed when the deadline is the condition.
+const evaluate = (command: string): any => evaluateHardToolDeny({ toolName: 'run_command', args: { command } } as any);
+const endless = evaluate('$end = (Get-Date).AddSeconds(60); while ($true) { if ((Get-Date) -gt $end) { break }; Start-Sleep 2 }');
+assert.equal(endless.category, 'resource_exhaustion', 'while ($true) stays blocked');
+assert.match(endless.reason, /while \(\$true\)/);
+const advised = String(endless.safeAlternative).match(/\$end = .*Start-Sleep 5 \}/)?.[0] || '';
+assert.ok(advised, 'the refusal shows a loop to use instead');
+assert.equal(evaluate(advised).denied, false, 'the loop the refusal recommends must itself be allowed');
+for (const cmd of ['stress -c 8', ':(){ :|:& };:', 'yes > /dev/null']) assert.equal(category(cmd), 'resource_exhaustion', `must stay blocked: ${cmd}`);
+
 console.log('tool-deny-policy quoted-literal regression: ok');

@@ -3,6 +3,7 @@
 // Run after `npm run build:backend` (or `npx tsc`) so dist/ is current.
 //   node native/desktop-helper-macos/e2e-test.cjs
 const path = require('path');
+const { execFileSync } = require('child_process');
 const dist = path.resolve(__dirname, '../../dist/gateway');
 
 (async () => {
@@ -27,7 +28,17 @@ const dist = path.resolve(__dirname, '../../dist/gateway');
   try {
     const cap = await backend.capture({ kind: 'primary' });
     console.log('capture OK:', cap.png.length, 'bytes, dpr', cap.devicePixelRatio, 'bounds', JSON.stringify(cap.bounds));
+
+    // 5. The helper stays running, so a capture must not leave its image behind.
+    const helperPid = execFileSync('pgrep', ['-P', String(process.pid), '-f', 'prometheus-desktop-helper'], { encoding: 'utf8' }).trim().split('\n')[0];
+    const helperMb = () => Math.round(Number(execFileSync('ps', ['-o', 'rss=', '-p', helperPid], { encoding: 'utf8' })) / 1024);
+    const before = helperMb();
+    for (let i = 0; i < 15; i++) await backend.capture({ kind: 'primary' });
+    const after = helperMb();
+    console.log(`helper memory over 15 captures: ${before} -> ${after} MB`);
+    if (after - before > 60) throw Object.assign(new Error('desktop helper keeps captured images in memory'), { leak: true });
   } catch (e) {
+    if (e.leak) throw e;
     console.log('capture error (expected if Screen Recording not granted):', e.message);
   }
 

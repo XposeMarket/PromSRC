@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const root = path.resolve(import.meta.dirname, '..');
 const files = [path.join(root, 'web-ui', 'index.html')];
 (function walk(dir) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {

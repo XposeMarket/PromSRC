@@ -51,11 +51,24 @@
   height: 7px;
   border-radius: 999px;
   background: var(--goal-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--goal-accent) 18%, transparent);
+  position: relative;
 }
-.main-goal-strip[data-status="active"] .main-goal-dot { animation: main-goal-pulse 2.4s ease-in-out infinite; }
-@keyframes main-goal-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--goal-accent) 6%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .main-goal-strip[data-status="active"] .main-goal-dot { animation: none; } }
+/* Composite the 13→17px halo instead of repainting a shadow every frame. */
+.main-goal-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: var(--goal-accent);
+  pointer-events: none;
+  opacity: .18;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .main-goal-strip[data-status="active"] .main-goal-dot::after { animation: main-goal-pulse 2.4s ease-in-out infinite; }
+}
+@keyframes main-goal-pulse { 50% { transform: scale(1.3077); opacity: .06; } }
+body.chat-document-hidden .main-goal-dot::after,
+body.chat-document-hidden .live-turn-tool-group .t-think-text::before { animation-play-state: paused !important; }
 .main-goal-title {
   min-width: 0;
   flex: 1 1 auto;

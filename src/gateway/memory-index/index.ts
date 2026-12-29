@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { getConfig } from '../../config/config.js';
 import { refreshOperationalIndex, searchOperationalLayer, getOperationalRecord, getRelatedOperationalRecords } from './operational.js';
 import { parseMemoryNoteDocument } from './memory-note.js';
+import { writeIndexSnapshot } from './snapshot-writer.js';
 import { renderMemoryIdsForPrompt, sanitizeMemoryRecallText } from './memory-recall.js';
 import {
   backfillMemoryEmbeddingsInWorker,
@@ -19,6 +20,7 @@ import {
   backfillSqliteMemoryEmbeddings,
   getRelatedSqliteMemory,
   getSqliteMemoryDisabledState,
+  getSqliteMemoryStatus,
   getSqliteMemoryGraphSnapshot,
   readSqliteMemoryRecord,
   removeSqliteEvidenceSource,
@@ -300,10 +302,6 @@ function idxPaths(workspacePath: string) {
   return { root, store: path.join(root, 'store.json'), manifest: path.join(root, 'manifest.json'), readme: path.join(root, 'README.md') };
 }
 
-function sqliteIndexPath(workspacePath: string): string {
-  return path.join(workspacePath, 'audit', '_index', 'memory', 'memory.sqlite');
-}
-
 function readIndexStatsFromLightFiles(workspacePath: string, fallbackUpdatedAt?: string): { totalRecords: number; totalChunks: number; updatedAt: string } {
   const { manifest: manifestPath, readme } = idxPaths(workspacePath);
   const manifest = readJson<Manifest>(manifestPath, { version: INDEX_VERSION, updatedAt: fallbackUpdatedAt || new Date(0).toISOString(), lastRunAtMs: 0, files: {} });
@@ -387,18 +385,8 @@ function readJson<T>(p: string, fallback: T): T { try { return fs.existsSync(p) 
 function writeJson(p: string, data: unknown): void { ensureDir(path.dirname(p)); fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf-8'); }
 function writeMemoryStore(p: string, store: Store): void {
   assertMemoryStoreWithinBounds(store);
-  let serialized: string;
-  try {
-    serialized = JSON.stringify(store, null, 2);
-  } catch (error: any) {
-    throw new Error(`Memory index store could not be serialized within safe bounds: ${String(error?.message || error)}`);
-  }
-  const bytes = Buffer.byteLength(serialized, 'utf8');
-  if (bytes > MEMORY_STORE_MAX_FILE_BYTES) {
-    throw new Error(`Memory index store would be ${bytes} bytes; safety limit is ${MEMORY_STORE_MAX_FILE_BYTES}.`);
-  }
   ensureDir(path.dirname(p));
-  fs.writeFileSync(p, serialized, 'utf-8');
+  writeIndexSnapshot(p, store, MEMORY_STORE_MAX_FILE_BYTES);
 }
 
 function resetOversizedGeneratedStore(storePath: string, manifestPath: string): boolean {
@@ -444,12 +432,14 @@ export function assertMemoryStoreWithinBounds(store: Pick<Store, 'records' | 'ch
       throw new Error(`Memory index chunk text exceeds the ${MEMORY_STORE_MAX_CHUNK_TEXT_CHARS}-character safety limit.`);
     }
   }
-  const tokenEntries = Object.entries(store.tokenIndex || {});
-  if (tokenEntries.length > MEMORY_STORE_MAX_TOKEN_KEYS) {
-    throw new Error(`Memory index contains ${tokenEntries.length} token keys; safety limit is ${MEMORY_STORE_MAX_TOKEN_KEYS}.`);
+  const tokenIndex = store.tokenIndex || {};
+  const tokenKeys = Object.keys(tokenIndex);
+  if (tokenKeys.length > MEMORY_STORE_MAX_TOKEN_KEYS) {
+    throw new Error(`Memory index contains ${tokenKeys.length} token keys; safety limit is ${MEMORY_STORE_MAX_TOKEN_KEYS}.`);
   }
   let postings = 0;
-  for (const [, ids] of tokenEntries) {
+  for (const key of tokenKeys) {
+    const ids = tokenIndex[key];
     postings += Array.isArray(ids) ? ids.length : 0;
     if (postings > MEMORY_STORE_MAX_TOKEN_POSTINGS) {
       throw new Error(`Memory index token postings exceed the ${MEMORY_STORE_MAX_TOKEN_POSTINGS} safety limit.`);
@@ -605,13 +595,17 @@ function tsFrom(relPath: string, st: fs.Stats, obj: any): number {
   return st.mtimeMs;
 }
 function day(tsMs: number): string { try { return new Date(tsMs).toISOString().slice(0, 10); } catch { return ''; } }
-function listFilesRecursive(rootDir: string): string[] {
+function listFilesRecursive(rootDir: string, excludeDir?: string): string[] {
   if (!fs.existsSync(rootDir)) return [];
   const out: string[] = []; const stack = [rootDir];
   while (stack.length) {
     const cur = stack.pop() as string;
     let ents: fs.Dirent[] = []; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
-    for (const e of ents) { const abs = path.join(cur, e.name); if (e.isDirectory()) stack.push(abs); else if (e.isFile()) out.push(abs); }
+    for (const e of ents) {
+      const abs = path.join(cur, e.name);
+      if (e.isDirectory() && abs !== excludeDir) stack.push(abs);
+      else if (e.isFile()) out.push(abs);
+    }
   }
   return out;
 }
@@ -728,19 +722,6 @@ function parseContent(abs: string, relPath: string): { text: string; parsed?: an
     } catch { return { text: raw }; }
   }
   return { text: raw };
-}
-function removeChunkIndex(tokenIndex: Record<string, string[]>, chunk: ChunkItem): void {
-  for (const t of new Set(chunk.terms)) {
-    const arr = tokenIndex[t]; if (!arr) continue;
-    if (!Array.isArray(arr)) { delete tokenIndex[t]; continue; }
-    const next = arr.filter((x) => x !== chunk.id); if (next.length) tokenIndex[t] = next; else delete tokenIndex[t];
-  }
-}
-function addChunkIndex(tokenIndex: Record<string, string[]>, chunk: ChunkItem): void {
-  for (const t of new Set(chunk.terms)) {
-    if (!Array.isArray(tokenIndex[t])) tokenIndex[t] = [];
-    if (!tokenIndex[t].includes(chunk.id)) tokenIndex[t].push(chunk.id);
-  }
 }
 
 export function buildBoundedTokenIndex(chunks: Record<string, Pick<ChunkItem, 'id' | 'terms'>>): Record<string, string[]> {
@@ -1027,6 +1008,8 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
   const shouldSyncSqlite = options?.syncSqlite !== false;
   const resetOversizedStore = resetOversizedGeneratedStore(storePath, manifestPath);
   const manifest = readJson<Manifest>(manifestPath, { version: INDEX_VERSION, updatedAt: new Date(0).toISOString(), lastRunAtMs: 0, files: {} });
+  // A manifest without its generated store must not suppress re-indexing.
+  if (!fs.existsSync(storePath)) { manifest.files = {}; manifest.lastRunAtMs = 0; }
   memoryMark('manifest loaded');
   const minIntervalMs = Math.max(0, Number(options?.minIntervalMs ?? 20000));
   if (!resetOversizedStore && !options?.force && now - Number(manifest.lastRunAtMs || 0) < minIntervalMs) {
@@ -1035,8 +1018,11 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
     return { indexedFiles: 0, skippedFiles: 0, removedFiles: 0, deferredFiles: 0, ...stats };
   }
   const sourceFiles = new Map<string, string>();
+  // Verbatim tool output is an out-of-band audit artifact, not a memory
+  // document. Keep its indexed observation metadata and on-demand raw reader.
+  const rawToolOutput = path.join(auditRoot, 'chats', 'tool-observations', 'raw');
   for (const d of ROOT_DIRS) {
-    for (const abs of listFilesRecursive(path.join(auditRoot, d))) {
+    for (const abs of listFilesRecursive(path.join(auditRoot, d), rawToolOutput)) {
       const relPath = rel(abs, auditRoot);
       if (!relPath || relPath.startsWith('_index/') || relPath.endsWith('/INDEX.md') || relPath.endsWith('/README.md')) continue;
       sourceFiles.set(relPath, abs);
@@ -1083,18 +1069,22 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
   };
   changed.sort((a, b) => refreshPriority(b) - refreshPriority(a)
     || (changedMtimeMs.get(b) || 0) - (changedMtimeMs.get(a) || 0));
-  let nowChanges = changed.slice(0, maxChanged);
+  // At capacity, new files cannot fit. Give existing entries their turn
+  // before slicing the batch, or a backlog of new files can starve updates.
+  const atCapacity = removed === 0 && (Object.keys(manifest.files).length >= MEMORY_STORE_MAX_RECORDS
+    || Object.values(manifest.files).reduce((n, entry) => n + (entry.chunkIds?.length || 0), 0) >= MEMORY_STORE_MAX_CHUNKS);
+  let nowChanges = (atCapacity ? changed.filter(key => manifest.files[key]) : changed).slice(0, maxChanged);
   let deferred = Math.max(0, changed.length - nowChanges.length);
-  if (removed === 0 && nowChanges.length === 0) {
+  const unchanged = () => {
     manifest.lastRunAtMs = now;
     manifest.updatedAt = manifest.updatedAt || nowIso;
     writeJson(manifestPath, manifest);
     if (shouldSyncSqlite && fs.existsSync(storePath)) {
       // Sync SQLite if the DB is missing OR exists but is empty (e.g. created by getCachedDb but never populated)
-      const sqliteDbPath = sqliteIndexPath(workspacePath);
-      const sqliteMissing = !fs.existsSync(sqliteDbPath);
-      const sqliteEmpty = !sqliteMissing && (() => { try { const r = searchSqliteMemoryIndex(workspacePath, { query: '_', limit: 1 }); return !r || (r.stats?.records ?? 0) === 0; } catch { return true; } })();
-      if (sqliteMissing || sqliteEmpty) {
+      // A synthetic search can rank candidates and populate a read cache.
+      // Check counts directly; don't parse a huge fallback if SQLite is disabled.
+      const status = getSqliteMemoryStatus(workspacePath);
+      if (status.available && !status.records && Object.keys(manifest.files).length) {
         const store = readMemoryStore(storePath, { version: INDEX_VERSION, updatedAt: manifest.updatedAt || nowIso, records: {}, chunks: {}, tokenIndex: {}, relations: [] });
         try { syncSqliteMemoryIndex(workspacePath, store); } catch { /* non-fatal: JSON index remains the fallback */ }
         scheduleAutomaticEmbeddingBackfill(workspacePath);
@@ -1105,7 +1095,8 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
     const stats = readIndexStatsFromLightFiles(workspacePath, manifest.updatedAt);
     memoryMark('no-op refresh complete');
     return { indexedFiles: 0, skippedFiles: skipped, removedFiles: 0, deferredFiles: deferred, ...stats };
-  }
+  };
+  if (removed === 0 && nowChanges.length === 0) return unchanged();
   let store: Store;
   try {
     store = readMemoryStore(storePath, { version: INDEX_VERSION, updatedAt: new Date(0).toISOString(), records: {}, chunks: {}, tokenIndex: {}, relations: [] });
@@ -1118,30 +1109,40 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
     store = { version: INDEX_VERSION, updatedAt: new Date(0).toISOString(), records: {}, chunks: {}, tokenIndex: {}, relations: [] };
   }
   memoryMark('store loaded');
+  // A changed snapshot always rebuilds these two derived collections in full.
+  // Do not mutate their old postings or keep both generations live at once.
+  store.tokenIndex = Object.create(null);
+  store.relations = [];
   let currentChunkTextChars = Object.values(store.chunks).reduce((sum, chunk) => sum + String(chunk?.text || '').length, 0);
+  let recordCount = Object.keys(store.records).length;
+  let chunkCount = Object.keys(store.chunks).length;
+  function removeEntry(ent?: ManifestEntry) {
+    if (!ent) return;
+    for (const cid of ent.chunkIds || []) {
+      const chunk = store.chunks[cid];
+      if (!chunk) continue;
+      currentChunkTextChars -= String(chunk.text || '').length;
+      delete store.chunks[cid];
+      chunkCount--;
+    }
+    if (store.records[ent.recordId]) { delete store.records[ent.recordId]; recordCount--; }
+  }
   for (const oldRel of removedRels) {
-    const ent = manifest.files[oldRel];
-    for (const cid of ent?.chunkIds || []) { const c = store.chunks[cid]; if (c) { removeChunkIndex(store.tokenIndex, c); delete store.chunks[cid]; } }
-    if (ent?.recordId) delete store.records[ent.recordId];
+    removeEntry(manifest.files[oldRel]);
     delete manifest.files[oldRel];
   }
   for (let changeIndex = 0; changeIndex < nowChanges.length; changeIndex += 1) {
     const relPath = nowChanges[changeIndex];
     const abs = sourceFiles.get(relPath) || path.join(auditRoot, relPath); const st = fs.statSync(abs);
     const prev = manifest.files[relPath];
+    if (!prev && (recordCount >= MEMORY_STORE_MAX_RECORDS || chunkCount >= MEMORY_STORE_MAX_CHUNKS)) {
+      deferred++;
+      continue; // A later replacement may still fit, even in a full store.
+    }
     const parsed = parseContent(abs, relPath);
     if (!parsed || !norm(parsed.text)) {
-      if (prev) {
-        for (const cid of prev.chunkIds || []) {
-          const c = store.chunks[cid];
-          if (c) {
-            currentChunkTextChars -= String(c.text || '').length;
-            removeChunkIndex(store.tokenIndex, c);
-            delete store.chunks[cid];
-          }
-        }
-        delete store.records[prev.recordId];
-      }
+      if (!prev) { skipped++; continue; }
+      removeEntry(prev);
       delete manifest.files[relPath];
       indexed += 1;
       continue;
@@ -1170,33 +1171,34 @@ export function refreshMemoryIndexFromAudit(workspacePath: string, options?: Mem
       ? sanitizeMemoryRecallText(parsed.text)
       : renderMemoryIdsForPrompt(parsed.text);
     const chunks = makeChunks(rec, recallText);
-    const previousChunkCount = prev?.chunkIds?.length || 0;
+    const previousChunkCount = (prev?.chunkIds || []).filter(cid => store.chunks[cid]).length;
     const previousChunkTextChars = (prev?.chunkIds || []).reduce(
       (sum, cid) => sum + String(store.chunks[cid]?.text || '').length,
       0,
     );
     const nextChunkTextChars = chunks.reduce((sum, chunk) => sum + String(chunk.text || '').length, 0);
-    const projectedRecords = Object.keys(store.records).length + (prev?.recordId && store.records[prev.recordId] ? 0 : 1);
-    const projectedChunks = Object.keys(store.chunks).length - previousChunkCount + chunks.length;
+    const projectedRecords = recordCount + (prev?.recordId && store.records[prev.recordId] ? 0 : 1);
+    const projectedChunks = chunkCount - previousChunkCount + chunks.length;
     const projectedChunkTextChars = currentChunkTextChars - previousChunkTextChars + nextChunkTextChars;
     if (
       projectedRecords > MEMORY_STORE_MAX_RECORDS
       || projectedChunks > MEMORY_STORE_MAX_CHUNKS
       || projectedChunkTextChars > MEMORY_STORE_MAX_CHUNK_TEXT_CHARS
     ) {
-      deferred += nowChanges.length - changeIndex;
-      break;
+      deferred++;
+      continue;
     }
-    if (prev) {
-      for (const cid of prev.chunkIds || []) { const c = store.chunks[cid]; if (c) { removeChunkIndex(store.tokenIndex, c); delete store.chunks[cid]; } }
-      delete store.records[prev.recordId];
-    }
+    removeEntry(prev);
     store.records[recId] = rec;
-    for (const c of chunks) { store.chunks[c.id] = c; addChunkIndex(store.tokenIndex, c); }
+    recordCount++;
+    for (const c of chunks) store.chunks[c.id] = c;
+    chunkCount += chunks.length;
     currentChunkTextChars = projectedChunkTextChars;
     manifest.files[relPath] = { mtimeMs: st.mtimeMs, size: st.size, recordId: recId, chunkIds: chunks.map((c) => c.id) };
     indexed += 1;
   }
+  // A capacity-only pass should not rewrite the whole JSON/graph/SQLite set.
+  if (indexed === 0 && removed === 0 && fs.existsSync(storePath)) return unchanged();
   memoryMark(`changes indexed (${indexed})`);
   store.tokenIndex = buildBoundedTokenIndex(store.chunks);
   assertMemoryStoreWithinBounds(store);

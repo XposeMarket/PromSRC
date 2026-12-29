@@ -11,6 +11,7 @@ import { addPersistentAllowedPaths, addSessionAllowedPaths } from './path-permis
 import { getApprovalQueue, registerApprovalResolutionListener, type ApprovalRecord } from './verification-flow';
 import { markCoordinatedDevApplyBatch } from './dev-edit-coordinator';
 import { getDevSourceEditContinuation, upsertDevSourceEditContinuation } from './dev-source-approvals';
+import { processSingleton } from './runtime/process-singleton';
 import { appendJournal, loadTask, updateResumeContext, updateTaskStatus } from './tasks/task-store';
 
 export interface ResolveApprovalDecisionInput {
@@ -18,12 +19,15 @@ export interface ResolveApprovalDecisionInput {
   decision: 'approved' | 'rejected';
   resolvedBy?: string;
   grantScope?: CommandPermissionScope | '';
+  /** The request carried owner proof (owner phone, or the desktop's native approval window). */
+  ownerVerified?: boolean;
 }
 
 export interface ResolveApprovalDecisionResult {
   success: boolean;
   statusCode: number;
   error?: string;
+  code?: string;
   decision?: 'approved' | 'rejected';
   approval?: ApprovalRecord;
   permissionGrant?: any;
@@ -31,8 +35,15 @@ export interface ResolveApprovalDecisionResult {
   requiresChatResume?: boolean;
 }
 
+const ownerVerifiedApprovals = processSingleton('owner-verified-approvals', () => new Set<string>());
+/** True once, for an approval that was granted with owner proof. Other ways of resolving a card never count. */
+export function takeOwnerVerification(approvalId: string): boolean {
+  return ownerVerifiedApprovals.delete(approvalId);
+}
+
 function isOneShotApproval(approval: ApprovalRecord): boolean {
   return approval.approvalKind === 'elevated_command'
+    || approval.approvalKind === 'remote_computer'
     || approval.approvalKind === 'dev_source_edit'
     || approval.approvalKind === 'dev_apply_live'
     || approval.toolName === 'request_dev_source_edit'
@@ -84,6 +95,15 @@ export function resolveApprovalDecision(input: ResolveApprovalDecisionInput): Re
     };
   }
 
+  if (decision === 'approved' && approval.approvalKind === 'remote_computer' && input.ownerVerified !== true) {
+    return {
+      success: false,
+      statusCode: 403,
+      code: 'OWNER_APPROVAL_REQUIRED',
+      error: 'Approve this in the Prometheus desktop app, or on a phone allowed to give owner approvals (Settings > Connections on the desktop).',
+    };
+  }
+
   const pathAccessPaths = decision === 'approved' ? requestedPathAccessPaths(approval) : [];
   if (pathAccessPaths.length) {
     try {
@@ -110,7 +130,10 @@ export function resolveApprovalDecision(input: ResolveApprovalDecisionInput): Re
   const hadLiveWaiter = typeof (queue as any).hasResolveCallback === 'function'
     ? (queue as any).hasResolveCallback(approvalId)
     : false;
+  const ownerApproved = decision === 'approved' && approval.approvalKind === 'remote_computer' && hadLiveWaiter;
+  if (ownerApproved) ownerVerifiedApprovals.add(approvalId);
   const resolved = queue.resolve(approvalId, decision === 'approved', resolvedBy);
+  if (ownerApproved) ownerVerifiedApprovals.delete(approvalId);
   if (!resolved) {
     return { success: false, statusCode: 409, error: 'Approval could not be resolved' };
   }
@@ -142,6 +165,10 @@ export function resolveApprovalDecision(input: ResolveApprovalDecisionInput): Re
     } catch (err: any) {
       resumePrompt = `The command approval "${approval.id}" was approved after restart, but Prometheus could not restore the command permission automatically: ${String(err?.message || err)}. Continue from the checkpoint and request a fresh approval only if needed.`;
     }
+  }
+
+  if (decision === 'approved' && !hadLiveWaiter && approval.approvalKind === 'remote_computer') {
+    resumePrompt = `The approval "${approval.id}" for another computer was answered after a gateway restart, so nothing was run. If it is still needed, ask again with computer_ops.`;
   }
 
   if (decision === 'approved' && !hadLiveWaiter && approval.approvalKind === 'elevated_command') {

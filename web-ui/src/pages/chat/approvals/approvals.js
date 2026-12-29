@@ -1,6 +1,7 @@
 // Approval cards: render, update and resolve.
 import { renderContentReview } from '../../../components/ContentReview.js';
 import { api } from '../../../api.js';
+import { remoteComputerCard, sendApproval } from '../../../features/approvals/owner-approval.js';
 import { escHtml, showToast } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
 import { loadProcessRunCards } from '../../../features/chat/optional/chat-detail-runtime.js';
@@ -51,6 +52,9 @@ function summarizeApprovalForHumans(record = {}, fallback = {}) {
   const devSourceEdit = record.devSourceEdit || fallback.devSourceEdit || null;
   const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
   const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
+
+  const remote = remoteComputerCard(record) || remoteComputerCard(fallback);
+  if (remote) return { title: remote.title, summary: remote.summary, detail: '' };
 
   if (approvalKind === 'elevated_command') {
     const command = String(args.command || record.command || '').trim();
@@ -168,7 +172,15 @@ function humanizeApprovalReason(reason = '') {
   return text;
 }
 
+/** Everything the owner is agreeing to, the same on every desktop card. */
+function renderRemoteComputerDetails(remote) {
+  return `<div class="chat-approval-scope"><span>${escHtml(remote.label)}</span></div><pre class="chat-approval-command">${escHtml(remote.detail)}</pre>
+    <ul class="chat-approval-plan">${remote.facts.map((fact) => `<li>${escHtml(fact)}</li>`).join('')}</ul>
+    ${remote.files.length ? `<details class="chat-approval-technical"><summary>Files sent</summary><pre class="chat-approval-command">${escHtml(remote.files.join('\n'))}</pre></details>` : ''}`;
+}
+
 function renderSessionApprovalCard(item) {
+  const remote = remoteComputerCard(item);
   const risk = getApprovalRiskLevel(item.riskScore ?? 0);
   const palette = SESSION_APPROVAL_RISK_COLORS[risk] || SESSION_APPROVAL_RISK_COLORS.medium;
   const systems = Array.isArray(item.affectedSystems) ? item.affectedSystems : [];
@@ -191,8 +203,9 @@ function renderSessionApprovalCard(item) {
         <span style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;background:${palette.badge};color:${palette.text};text-transform:uppercase;letter-spacing:0.05em">risk ${item.riskScore ?? '?'}</span>
       </div>
     </div>
-    ${item.summary ? `<div style="font-size:11px;color:${palette.text};margin-bottom:6px;line-height:1.4;opacity:0.9">${escHtml(String(item.summary).slice(0, 180))}</div>` : ''}
+    ${item.summary ? `<div style="font-size:11px;color:${palette.text};margin-bottom:6px;line-height:1.4;opacity:0.9">${escHtml(remote ? remote.summary : String(item.summary).slice(0, 180))}</div>` : ''}
     ${pathAccessPaths.length ? `<div style="font-size:10px;color:${palette.text};margin:-2px 0 7px;line-height:1.35"><strong>Path access:</strong><br>${pathAccessPaths.slice(0, 8).map((value) => escHtml(value)).join('<br>')}</div>` : ''}
+    ${remote ? renderRemoteComputerDetails(remote) : ''}
     ${item.command ? `<pre style="margin:0 0 8px;background:rgba(255,255,255,0.82);border:1px solid ${palette.border};border-radius:8px;padding:8px;font-size:10px;color:${palette.strongText || palette.text};white-space:pre-wrap;word-break:break-word;font-family:'IBM Plex Mono',monospace">${escHtml(String(item.command).slice(0, 300))}</pre>` : ''}
     ${item.scopedTarget ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.3">Scope: ${escHtml(String(item.scopedTarget).slice(0, 140))}</div>` : ''}
     ${Array.isArray(item.devSourceEdit?.allowedFiles) && item.devSourceEdit.allowedFiles.length ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.35">Files: ${item.devSourceEdit.allowedFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
@@ -247,6 +260,7 @@ function normalizeChatApprovalRecord(record = {}, fallback = {}) {
     pathAccess,
     devSourceEdit: record.devSourceEdit || fallback.devSourceEdit || null,
     finalAction: record.finalAction || fallback.finalAction || null,
+    remoteComputer: record.remoteComputer || fallback.remoteComputer || null,
     oneShot: record.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isFinalAction,
     status: status || 'pending',
     resolvedAt: String(record.resolvedAt || fallback.resolvedAt || '').trim(),
@@ -342,7 +356,8 @@ export function renderInlineApprovalRequest(item) {
   const devExpectedWorkflow = Array.isArray(devPlan?.expectedWorkflow)
     ? devPlan.expectedWorkflow
     : (Array.isArray(devPlan?.expected_workflow) ? devPlan.expected_workflow : []);
-  const showTechnicalDetails = Boolean(technicalText || approval.reason || systems.length || approval.scopedTarget);
+  const remote = remoteComputerCard(approval);
+  const showTechnicalDetails = !remote && Boolean(technicalText || approval.reason || systems.length || approval.scopedTarget);
   return `<div class="chat-approval-card chat-approval-card-${risk} chat-approval-card-${escHtml(statusLabel)} ${pending ? 'chat-approval-card-pending' : 'chat-approval-card-resolved'}" data-approval-id="${escHtml(approval.id)}">
     <div class="chat-approval-head">
       <div>
@@ -357,6 +372,7 @@ export function renderInlineApprovalRequest(item) {
     ${renderContentReview(approval)}
     ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
     ${approval.humanDetail ? `<div class="chat-approval-subdetail">${escHtml(approval.humanDetail)}</div>` : ''}
+    ${remote ? renderRemoteComputerDetails(remote) : ''}
     ${pending && devPlan?.reasoning ? `<div class="chat-approval-scope"><span>Reasoning</span>${escHtml(String(devPlan.reasoning))}</div>` : ''}
     ${pending && (devPlan?.currentState || devPlan?.fix) ? `<div class="chat-approval-scope"><span>Fix</span>${[
       devPlan.currentState ? `Current: ${String(devPlan.currentState)}` : '',
@@ -660,11 +676,12 @@ async function _loadSessionApprovalsNow() {
       .filter((a) => String(a.sourceSessionId || a.sessionId || '').trim() === currentSessionId)
       .map((a) => ({
         id: a.id,
-        title: a.approvalKind === 'dev_source_edit' || a.toolName === 'request_dev_source_edit' ? 'Dev source edit approval' : (a.approvalKind === 'final_action' || a.toolName === 'request_final_action_approval' ? 'Final action approval' : (a.toolName === 'run_command' ? 'Command approval' : 'Tool approval')),
+        title: a.remoteComputer ? a.remoteComputer.title : a.approvalKind === 'dev_source_edit' || a.toolName === 'request_dev_source_edit' ? 'Dev source edit approval' : (a.approvalKind === 'final_action' || a.toolName === 'request_final_action_approval' ? 'Final action approval' : (a.toolName === 'run_command' ? 'Command approval' : 'Tool approval')),
         summary: a.reason || a.summary || '',
         riskScore: a.riskScore ?? 0,
         affectedSystems: a.affectedSystems || [],
         command: a.command || a.scopedAction || '',
+        remoteComputer: a.remoteComputer || null,
         scopedTarget: a.scopedTarget || '',
         commandBoundary: a.commandBoundary || null,
         pathAccess: a.pathAccess || null,
@@ -723,9 +740,7 @@ async function _loadSessionApprovalsNow() {
 
 export async function resolveSessionApproval(id, action, endpoint, grantScope = '') {
   try {
-    const method = 'POST';
-    const body = JSON.stringify(grantScope ? { grantScope } : {});
-    const result = await api(endpoint, { method, body });
+    const result = await sendApproval(endpoint, JSON.stringify(grantScope ? { grantScope } : {}));
     await loadSessionApprovals({ force: true });
     if (window.currentMode === 'proposals' && typeof window.loadProposals === 'function') window.loadProposals();
     if (window.currentMode === 'approvals' && typeof window.loadApprovals === 'function') window.loadApprovals();

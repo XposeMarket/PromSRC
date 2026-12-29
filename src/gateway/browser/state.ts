@@ -14,6 +14,7 @@
 
 import { BrowserSession, InHouseBrowserSession, BrowserProfileKind, BrowserSessionMetadata, BrowserInteractionState, BrowserTeachSessionSnapshot } from './types.js';
 import { BrowserLiveSelectionTracker } from './snapshot-format.js';
+import { normalizeBrowserSessionId } from '../browser-session-identity.js';
 
 // --- Session Management --------------------------------------------------------
 
@@ -33,8 +34,8 @@ export const userChromeRelayUnsubscribers: Map<string, () => void> = new Map();
 export const userChromeTabLocks: Map<number, string> = new Map();
 
 // --- Browser Vision Screenshot Cache -----------------------------------------
-// Stores the last browser_vision_screenshot result per session so chat.router.ts
-// can inject it as a role:'user' vision message (OpenAI doesn't support images in tool messages).
+// Chat receives a capture handle, not pixels in the tool result. Only the
+// matching request can supply the preview and synthetic user image.
 export interface BrowserVisionScreenshotCacheEntry {
   base64: string;
   width: number;
@@ -49,26 +50,91 @@ export interface BrowserVisionScreenshotCacheEntry {
   ts?: number;
 }
 
-export const _lastBrowserScreenshot: Map<string, BrowserVisionScreenshotCacheEntry & { ts: number }> = new Map();
+export type BrowserVisionScreenshot = BrowserVisionScreenshotCacheEntry & { captureId: number };
 
-export function setLastBrowserScreenshot(sessionId: string, data: BrowserVisionScreenshotCacheEntry): void {
-  _lastBrowserScreenshot.set(sessionId, { ...data, ts: Date.now() });
+interface BrowserCapture {
+  captureId: number;
+  tabId?: string;
+  profile?: string;
+  page?: BrowserSession['page'];
+  url: string;
+  frame?: BrowserVisionScreenshot;
+  coordinates?: Pick<BrowserVisionScreenshot, 'coordinateScale' | 'normalized'>;
+  ts?: number;
 }
 
-export function getLastBrowserScreenshot(sessionId: string): BrowserVisionScreenshotCacheEntry | null {
-  const entry = _lastBrowserScreenshot.get(sessionId);
-  if (!entry) return null;
-  // Expire after 60 seconds � stale screenshots are useless
-  if (Date.now() - entry.ts > 60_000) {
-    _lastBrowserScreenshot.delete(sessionId);
+// A pending/failed request supersedes the previous image immediately. Keep a
+// tombstone until session cleanup: stale image coordinates must not become CSS.
+export const _lastBrowserScreenshot = new Map<string, BrowserCapture | null>();
+let nextCaptureId = 0;
+
+export function invalidateBrowserScreenshot(sessionId: string): void {
+  const key = normalizeBrowserSessionId(sessionId);
+  if (_lastBrowserScreenshot.has(key)) _lastBrowserScreenshot.set(key, null);
+}
+
+export function beginBrowserScreenshot(sessionId: string): number {
+  const key = normalizeBrowserSessionId(sessionId);
+  const native = inHouseSessions.get(key);
+  const page = native ? undefined : sessions.get(key)?.page;
+  const captureId = ++nextCaptureId;
+  _lastBrowserScreenshot.set(key, {
+    captureId, tabId: native?.activeTabId, profile: native?.profileId, page,
+    url: native?.url ?? page?.url() ?? '',
+  });
+  return captureId;
+}
+
+function currentCapture(sessionId: string, captureId?: number): BrowserCapture | null {
+  const key = normalizeBrowserSessionId(sessionId);
+  const entry = _lastBrowserScreenshot.get(key);
+  if (!entry || (captureId !== undefined && entry.captureId !== captureId)) return null;
+  const native = inHouseSessions.get(key);
+  const page = sessions.get(key)?.page;
+  const matches = native
+    ? entry.tabId && native.activeTabId === entry.tabId && native.profileId === entry.profile && native.url === entry.url
+    : page && entry.page === page && page.url() === entry.url;
+  if (!matches || (entry.ts !== undefined && Date.now() - entry.ts > 60_000)) {
+    invalidateBrowserScreenshot(key);
     return null;
   }
-  const { ts, ...rest } = entry;
-  return rest;
+  return entry;
+}
+
+export function isCurrentBrowserScreenshot(sessionId: string, captureId: number): boolean {
+  return !!currentCapture(sessionId, captureId);
+}
+
+export function setLastBrowserScreenshot(sessionId: string, data: BrowserVisionScreenshotCacheEntry, captureId: number): BrowserVisionScreenshot | null {
+  const entry = currentCapture(sessionId, captureId);
+  if (!entry || !data.base64) return null;
+  entry.ts = Date.now();
+  entry.coordinates = { normalized: data.normalized, coordinateScale: data.coordinateScale };
+  entry.frame = { ...data, captureId };
+  return entry.frame;
+}
+
+export function getLastBrowserScreenshot(sessionId: string, captureId?: number): BrowserVisionScreenshot | null {
+  return currentCapture(sessionId, captureId)?.frame ?? null;
+}
+
+export function takeBrowserScreenshot(sessionId: string, captureId: number): BrowserVisionScreenshot | null {
+  const entry = currentCapture(sessionId, captureId);
+  if (!entry?.frame) return null;
+  const frame = entry.frame;
+  delete entry.frame; // Delivery is one-shot; input still needs the scale, not the pixels.
+  return frame;
+}
+
+export function browserScreenshotForInput(sessionId: string) {
+  const entry = currentCapture(sessionId);
+  if (entry?.coordinates) return { ...entry.coordinates, captureId: entry.captureId, tabId: entry.tabId };
+  // Direct CSS input remains valid when no screenshot was ever requested.
+  return _lastBrowserScreenshot.has(normalizeBrowserSessionId(sessionId)) ? null : undefined;
 }
 
 export function clearLastBrowserScreenshot(sessionId: string): void {
-  _lastBrowserScreenshot.delete(sessionId);
+  _lastBrowserScreenshot.delete(normalizeBrowserSessionId(sessionId));
 }
 
 export interface BrowserDownloadRecord {

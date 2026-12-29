@@ -211,7 +211,9 @@ func handleLine(_ line: String) {
     }
 }
 
-// Main loop: read newline-delimited requests until stdin closes.
+// Main loop: read newline-delimited requests until stdin closes. There is no
+// AppKit run loop here to drain autoreleased objects, so each request needs its
+// own pool: without it every capture kept its image, about 20 MB per screenshot.
 while let line = readLine(strippingNewline: true) {
-    handleLine(line)
+    autoreleasepool { handleLine(line) }
 }

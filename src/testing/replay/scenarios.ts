@@ -673,6 +673,33 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'spread-out-repeats-are-offered-the-acknowledgement-tool',
+    kind: 'contract',
+    contract: 'A repeat held after other work in between is still offered tool_loop_continue, the tool its message names.',
+    input: {
+      message: 'Check the server between other jobs',
+      toolFilter: ['workspace_run'],
+      tools: { workspace_run: () => ({ result: '[exit 0]\nstill down' }) },
+      script: [
+        // Five other calls between checks keep the loop detector's 20-call window below its warning.
+        ...Array.from({ length: 5 }, (_, i) => ({ toolCalls: [
+          NEXT_JOB,
+          ...Array.from({ length: 5 }, (_, j) => ({ name: 'workspace_run', args: { action: 'run', command: `node other-${i}-${j}.js` } })),
+        ] })),
+        { toolCalls: [NEXT_JOB] },
+        { toolCalls: [{ name: 'tool_loop_continue', args: { tool_name: NEXT_JOB.name, args: NEXT_JOB.args, reason: 'The user asked to keep checking.' } }] },
+        { toolCalls: [NEXT_JOB] },
+        { text: 'Checked.' },
+      ],
+    },
+    check(run) {
+      assert.ok(!run.provider.requests[5].toolNames.includes('tool_loop_continue'), 'precondition: no gate yet');
+      assert.match(lastToolResultText(run.provider.requests[6]), /already ran .*tool_loop_continue/);
+      assert.ok(run.provider.requests[6].toolNames.includes('tool_loop_continue'), 'the named tool is offered');
+      assert.equal(run.dispatched.length, 31, 'five rounds of six, then one more after the acknowledgement');
+    },
+  },
+  {
     id: 'parallel-rounds-are-not-idle',
     kind: 'contract',
     contract: 'Rounds whose calls all ran as one parallel batch count as work; a long run of them does not end the turn.',

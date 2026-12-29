@@ -120,6 +120,20 @@ interface FlowState {
   web?: boolean;
 }
 
+type TokenResponse =
+  | { data: Record<string, any> }
+  | { error: string; reauth: boolean };
+
+// Only known codes may reach the UI or vault. Provider descriptions, arbitrary
+// error values and JSON parse exceptions can all contain credential material.
+const REAUTH_ERRORS = new Set([
+  'invalid_grant', 'invalid_client', 'unauthorized_client', 'bad_refresh_token', 'incorrect_client_credentials',
+]);
+const PUBLIC_TOKEN_ERRORS = new Set([
+  ...REAUTH_ERRORS, 'bad_verification_code', 'redirect_uri_mismatch', 'invalid_request',
+  'invalid_scope', 'unsupported_grant_type', 'temporarily_unavailable', 'server_error',
+]);
+
 const FLOW_TTL_MS = 10 * 60 * 1000;
 const activeFlows = new Map<string, FlowState>();
 
@@ -303,38 +317,25 @@ export abstract class OAuthConnector {
       grant_type: 'refresh_token',
       refresh_token: existing.refresh_token,
     });
-    const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded' };
     const webCreds = existing.oauth_client === 'web' ? this.webClientCredentials() : null;
     if (existing.oauth_client === 'web' && !webCreds) {
       throw new Error(`${this.cfg.name} web sign-in client is no longer configured. Reconnect ${this.cfg.name} in the Connections panel.`);
     }
-    this.applyClientAuthentication(body, headers, webCreds);
-    this.decorateTokenBody(body);
-    const res = await fetch(this.cfg.tokenUrl, {
-      method: 'POST',
-      headers,
-      body: body.toString(),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      let code = '';
-      try { code = String(JSON.parse(text)?.error || ''); } catch { /* non-JSON body */ }
-      // 400/401 from a token endpoint means the grant itself is dead
-      // (invalid_grant: revoked, expired, password change, app in testing mode).
-      // Retrying cannot fix it, so persist the state and say what to do.
-      if (res.status === 400 || res.status === 401 || /invalid_grant|invalid_client|unauthorized_client/.test(code)) {
-        const reason = `${code || `HTTP ${res.status}`}: authorization expired or was revoked`;
+    const response = await this.requestTokens(body, webCreds);
+    if ('error' in response) {
+      if (response.reauth) {
+        const reason = `${response.error}: authorization expired or was revoked`;
         if (this.isCurrentGrant(existing)) {
           try { getVault(this.configDir).set(this.vaultKey(), JSON.stringify({ ...existing, reauth_required_at: Date.now(), reauth_reason: reason }), `oauth:reauth:${this.cfg.id}`); } catch { /* best effort */ }
         }
         throw new Error(`${this.cfg.name} needs to be reconnected: the saved login was rejected (${reason}). Reconnect ${this.cfg.name} in the Connections panel.`);
       }
-      throw new Error(`${this.cfg.name} token refresh failed (HTTP ${res.status}${code ? `, ${code}` : ''}). This may be temporary; retry shortly.`);
+      throw new Error(`${this.cfg.name} token refresh failed (${response.error}). This may be temporary; retry shortly.`);
     }
-    const data = await res.json() as any;
+    const { data } = response;
     const tokens: ConnectorTokens = {
       ...existing,
-      access_token: data.access_token || existing.access_token,
+      access_token: data.access_token,
       refresh_token: data.refresh_token || existing.refresh_token,
       expires_at: Date.now() + (data.expires_in || 3600) * 1000,
     };
@@ -367,6 +368,36 @@ export abstract class OAuthConnector {
 
   /** Provider-specific token-endpoint body tweaks (code exchange and refresh). */
   protected decorateTokenBody(_body: URLSearchParams): void { /* default: none */ }
+
+  /** Code exchange and refresh must negotiate and validate the same token format. */
+  private async requestTokens(body: URLSearchParams, client: { clientId: string; clientSecret: string } | null): Promise<TokenResponse> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' };
+    this.applyClientAuthentication(body, headers, client);
+    this.decorateTokenBody(body);
+    const res = await fetch(this.cfg.tokenUrl, { method: 'POST', headers, body: body.toString() });
+    const text = (await res.text().catch(() => '')).trim();
+    let data: Record<string, any> | undefined;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // GitHub defaults to form encoding and may return an OAuth error with HTTP 200.
+      if (/^[a-z_]+=/.test(text)) data = Object.fromEntries(new URLSearchParams(text));
+    }
+    // TikTok can use 'ok' as its success sentinel. Otherwise an OAuth error
+    // takes precedence even if the response also contains an access token.
+    if (!res.ok || (data?.error && data.error !== 'ok')) {
+      const code = typeof data?.error === 'string' ? data.error : '';
+      const fallback = res.ok ? 'provider error' : `HTTP ${res.status}`;
+      return {
+        error: PUBLIC_TOKEN_ERRORS.has(code) ? code : fallback,
+        reauth: res.status === 400 || res.status === 401 || REAUTH_ERRORS.has(code),
+      };
+    }
+    if (typeof data?.access_token !== 'string' || !data.access_token.trim()) {
+      return { error: 'no access token', reauth: false };
+    }
+    return { data };
+  }
 
   /**
    * Save a provider access token the user generated directly (Meta App
@@ -579,39 +610,29 @@ export abstract class OAuthConnector {
 
     if (flow.processing) return { success: false, error: 'OAuth callback already in progress.' };
     flow.processing = true;
+    try {
+      return await this.exchangeCode(code, flow);
+    } finally {
+      // A failed exchange must allow a new attempt, but never cancel a replacement flow.
+      if (activeFlows.get(this.cfg.id) === flow) activeFlows.delete(this.cfg.id);
+    }
+  }
+
+  private async exchangeCode(code: string, flow: FlowState): Promise<OAuthCallbackResult> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       redirect_uri: this.redirectFor(!!flow.web),
     });
-    const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded' };
     const flowWebCreds = flow.web ? this.webClientCredentials() : null;
     if (flow.web && !flowWebCreds) {
-      activeFlows.delete(this.cfg.id);
       return { success: false, error: `${this.cfg.name} web sign-in client was removed during sign-in. Click Connect again.` };
     }
-    this.applyClientAuthentication(body, headers, flowWebCreds);
     if (flow.verifier) body.set('code_verifier', flow.verifier);
-    this.decorateTokenBody(body);
-
-    const res = await fetch(this.cfg.tokenUrl, {
-      method: 'POST',
-      headers,
-      body: body.toString(),
-    });
-
-    if (!res.ok) {
-      await res.text().catch(() => '');
-      activeFlows.delete(this.cfg.id);
-      return { success: false, error: `Token exchange failed (${res.status}).` };
-    }
-
-    const data = await res.json() as any;
+    const response = await this.requestTokens(body, flowWebCreds);
     if (activeFlows.get(this.cfg.id) !== flow) return { success: false, error: 'OAuth session cancelled or replaced.' };
-
-    if (!data?.access_token || typeof data.access_token !== 'string') {
-      return { success: false, error: 'Token exchange returned no access token.' };
-    }
+    if ('error' in response) return { success: false, error: `Token exchange failed (${response.error}).` };
+    const { data } = response;
 
     if (flow.nonce) {
       const idTokenNonce = this.readIdTokenNonce(data.id_token);
@@ -639,7 +660,6 @@ export abstract class OAuthConnector {
       return { success: false, error: 'OAuth account mismatch — the selected provider account did not authorize this connection.' };
     }
     if (activeFlows.get(this.cfg.id) !== flow) return { success: false, error: 'OAuth session cancelled or replaced.' };
-    activeFlows.delete(this.cfg.id);
     this.saveIncomingTokens(tokens);
 
     return { success: true, account_email: tokens.account_email };

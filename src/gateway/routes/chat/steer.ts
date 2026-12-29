@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { getExternalAgentAdapter } from '../../external-agents/registry';
+import { getSessionExternalAgent } from '../../session';
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../../chat/manual-compact-state';
 import { chatVoiceEnabled } from './voice/chat-work';
 import type { Router, RequestHandler } from 'express';
@@ -301,7 +304,7 @@ router.post('/api/bg-tasks/:id/turn/steer', async (req, res) => {
   res.status(status).json(status === 200 ? { success: true } : { success: false, error: 'Delivery not confirmed. Check Activity before sending again.' });
 });
 
-router.post('/api/chat/steer', (req, res) => {
+router.post('/api/chat/steer', async (req, res) => {
   if (isMobileQueueRequestId(String(req.body?.clientSteerId || '').trim().slice(0, 160))) {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
     return;
@@ -318,7 +321,42 @@ router.post('/api/chat/steer', (req, res) => {
       return;
     }
   }
-  const result = applyChatSteer(req.body || {}, deps.getMainChatStream, { notifyWaiters: !correction });
+  const body = req.body || {};
+  const sessionId = String(body.sessionId || 'default').trim() || 'default';
+  const stream = deps.getMainChatStream(sessionId);
+  // Connected Codex runs outside the native model loop and cannot drain its inbox.
+  if (stream?.active && getSessionExternalAgent(sessionId)?.agentId === 'codex') {
+    const message = String(body.message || body.text || '').trim();
+    const runtimeId = stream.runtimeId;
+    const expected = String(body.expectedRuntimeId || body.runtimeId || '').trim();
+    if (correction && getSession(sessionId).history.some((entry: any) =>
+      entry.role === 'user' && entry.clientSteerId === body.clientSteerId)) {
+      const prior = applyChatSteer(body, deps.getMainChatStream);
+      res.status(prior.status).json(prior.body);
+      return;
+    }
+    const adapter = getExternalAgentAdapter('codex');
+    if (!runtimeId || (expected && expected !== runtimeId) || !adapter?.steerTurn
+      || !message || isCompactCommand(message) || manualCompactions.has(sessionId)
+      || body.attachments?.length || body.attachmentPreviews?.length) {
+      res.status(409).json({ success: false, error: 'Steering requires a live Codex turn and a text-only message.' });
+      return;
+    }
+    try {
+      await adapter.steerTurn(sessionId, message);
+    } catch (error) {
+      res.status(409).json({ success: false, error: error instanceof Error ? error.message : 'Codex refused the steer.' });
+      return;
+    }
+    const result = applyChatSteer({ ...body, expectedRuntimeId: runtimeId }, deps.getMainChatStream, {
+      notifyWaiters: false,
+      acceptedEvent: { id: randomUUID(), sessionId, message, createdAt: Date.now(), source: 'codex' },
+    });
+    // A completion can race the acknowledgement. Never requeue an accepted message.
+    res.status(200).json(result.status === 200 ? result.body : { ok: true, success: true, runtimeId });
+    return;
+  }
+  const result = applyChatSteer(body, deps.getMainChatStream, { notifyWaiters: !correction });
   res.status(result.status).json(result.body);
 });
 

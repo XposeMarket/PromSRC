@@ -48,7 +48,9 @@ export function renderAssistantWorkTimer(msg, { active = false, startedAt = 0, t
 export function syncAssistantWorkTimer() {
   const thinking = isSessionThinking(window.activeChatSessionId);
   document.getElementById('chat-messages')?.classList.toggle('is-streaming', thinking);
-  const active = !document.hidden && !window.__promSidePaneSuspended && thinking;
+  const hidden = Boolean(document.hidden || window.__promSidePaneSuspended);
+  document.body?.classList?.toggle('chat-document-hidden', hidden);
+  const active = !hidden && thinking;
   if (active) {
     if (!window._assistantWorkTimer) {
       window._assistantWorkTimer = setInterval(() => {

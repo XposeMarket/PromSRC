@@ -4,7 +4,7 @@ import { checkScheduleReasoning, scheduleReasoningFits } from './schedule-reason
 import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../../config/config';
-import { getNextRun, type CronJob } from './cron-scheduler';
+import { getNextRun, normalizeScriptProject, type CronJob } from './cron-scheduler';
 import {
   loadRunLog,
   loadScheduleMemory,
@@ -121,6 +121,7 @@ function summarizeJob(job: CronJob): Record<string, any> {
   return {
     id: job.id,
     name: job.name,
+    ...(job.kind === 'script' ? { project_id: job.project_id ?? null } : {}),
     type: job.type,
     status: job.status,
     enabled: job.enabled !== false,
@@ -584,6 +585,10 @@ export function scheduleJobPatchTool(scheduler: SchedulerLike, args: any): Sched
   if (action !== 'preview' && action !== 'apply') return { success: false, error: 'schedule_job_patch action must be preview or apply' };
 
   const { patch, errors } = buildSchedulePatch(args);
+  if (args.project_id !== undefined) {
+    try { patch.project_id = normalizeScriptProject(args.project_id, job.kind); }
+    catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
+  }
   if (errors.length) return { success: false, error: errors.join(' ') };
   // Same reasoning rule as updateJob, applied here so the preview shows it: a new level must fit the
   // job's resulting model, and a model change drops a stored level the new model does not offer.
@@ -614,6 +619,9 @@ export function scheduleJobPatchTool(scheduler: SchedulerLike, args: any): Sched
   }
   let updated = scheduler.updateJob(job.id, patch as Partial<CronJob>);
   if (!updated) return { success: false, error: `Job not found: ${job.id}` };
+  if (updated.kind === 'script' && 'project_id' in patch) {
+    return { success: true, message: `Applied ${changes.length} change(s) to script schedule.`, data: { job: summarizeJob(updated), changes } };
+  }
   if (String((updated as any).team_id || '').trim()) {
     return {
       success: true,
@@ -825,7 +833,7 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
   const includeRaw = Array.isArray(args?.include)
     ? args.include.map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean)
     : [];
-  // Default: every section on. `include` narrows to the requested sections.
+  // Extra joins are opt-in; an agent filter or output request needs the agent view.
   const wants = (section: string): boolean => includeRaw.includes(section);
   const withOutputs = wants('outputs');
 
@@ -876,9 +884,11 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
 
   // ── Agent-centric joined view: roster ⨝ jobs ⨝ tasks ⨝ recent output ──────
   let agents: Array<Record<string, any>> | undefined;
-  if (wants('agents')) {
+  let agentCount: number | undefined;
+  if (wants('agents') || agentFilter || withOutputs) {
     const roster = getAgents().filter((a: any) => !agentFilter || a.id === agentFilter);
-    agents = roster.map((a: any) => {
+    agentCount = roster.length;
+    agents = roster.slice(0, limit).map((a: any) => {
       const agentJobs = allJobs.filter((j) => String(j.subagent_id || '') === a.id);
       const agentJobIds = new Set(agentJobs.map((j) => j.id));
       const agentTasks = allTasks.filter(
@@ -917,9 +927,12 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
 
   // ── Team-centric joined view: team ⨝ members ⨝ jobs ⨝ recent tasks ────────
   let teams: Array<Record<string, any>> | undefined;
+  let teamCount: number | undefined;
   if (wants('teams') && !agentFilter) {
     const roster = getAgents();
-    teams = listManagedTeams().map((t: any) => {
+    const allTeams = listManagedTeams();
+    teamCount = allTeams.length;
+    teams = allTeams.slice(0, limit).map((t: any) => {
       const memberIds: string[] = Array.isArray(t.subagentIds) ? t.subagentIds : [];
       const members = memberIds.map((id) => {
         const a = roster.find((r: any) => r.id === id);
@@ -952,8 +965,8 @@ export function automationDashboardTool(scheduler: SchedulerLike, args: any): Sc
       acc[status] = (acc[status] || 0) + 1;
       return acc;
     }, {}),
-    agents: agents ? agents.length : undefined,
-    teams: teams ? teams.length : undefined,
+    agents: agentCount,
+    teams: teamCount,
     watches: watches.length,
     managedThreads: managedThreads.length,
     events: events.length,
