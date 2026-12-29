@@ -986,7 +986,7 @@
     {
       "name": "Verify desktop reasoning summary streaming",
       "needs": ["web-ui"],
-      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs"],
+      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs", "node scripts/test-desktop-thinking-bubbles.mjs"],
       "seconds": 1
     },
     {
