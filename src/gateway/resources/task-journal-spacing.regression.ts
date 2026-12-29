@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     // A reader gets the newest line without waiting.
     step('a'); clock.tick(1); step('a'); clock.tick(1);
     const id = store.debugState().resources.find((r: any) => r.locator?.taskId === 'a').id;
-    step('b'); clock.tick(1);
+    step('b'); clock.tick(1); step('b'); clock.tick(1);
     syncs = [];
     const text = store.getThreadResourceContent('thread_a', id).text || '';
     assert.deepEqual(syncs, ['a:running'], 'reading one journal does not flush other running tasks');
@@ -58,7 +58,7 @@ async function main(): Promise<void> {
     step('a', 'complete'); clock.tick(1);
     assert.deepEqual(syncs, ['a:complete']);
     clock.tick(60_000);
-    assert.deepEqual(syncs, ['a:complete']);
+    assert.deepEqual(syncs, ['a:complete', 'b:running'], 'the unrelated pending journal still flushes at its deadline');
 
     // Handoff and exit drain whatever still waits.
     step('b'); clock.tick(1); step('b'); clock.tick(1);
