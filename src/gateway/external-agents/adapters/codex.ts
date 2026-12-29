@@ -9,6 +9,7 @@
  *
  * Never reads Codex auth files. Verification uses Codex's own `account/read`.
  */
+import { externalAgentEnv } from '../child-env';
 import fs from 'fs';
 import path from 'path';
 
@@ -216,7 +217,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
     const client: JsonRpcStdioClient = new JsonRpcStdioClient({
       command: cmd.command,
       args: [...cmd.args, 'app-server'],
-      env: this.options.env || process.env,
+      env: externalAgentEnv(this.options.env),
       label: 'Codex',
       onNotification: (method, params) => this.onNotification(runtime, method, params),
       onServerRequest: (request) => { void this.onServerRequest(runtime, request); },
