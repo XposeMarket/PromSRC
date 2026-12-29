@@ -34,7 +34,7 @@ const STYLE_DEFINITIONS = Object.freeze({
       id: 'pm-mobile-composer-stack-style',
       file: 'mobile-composer-stack.css',
       layer: 'components',
-      version: 'pm-v311-2026-12-01-question-step-arrows',
+      version: 'pm-v312-2026-12-27-working-label-fade',
       attribute: 'data-prom-mobile-composer-stack-style',
     }),
     Object.freeze({

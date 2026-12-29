@@ -119,6 +119,7 @@ function listNativeCategoryTools(): ToolCatalogEntry[] {
 }
 
 const CATALOG_TTL_MS = 5_000;
+let externalCache: { at: number; entries: ToolCatalogEntry[] } | null = null;
 let catalogCache: { at: number; entries: ToolCatalogEntry[] } | null = null;
 
 function argSummary(parameters: any): string {
@@ -139,8 +140,13 @@ function oneLine(text: string, max = 140): string {
 }
 
 export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalogEntry[] {
+  return collectCatalog(options.force, false);
+}
+
+function collectCatalog(force: boolean | undefined, externalOnly: boolean): ToolCatalogEntry[] {
   const now = Date.now();
-  if (!options.force && catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return catalogCache.entries;
+  if (!force && catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return catalogCache.entries;
+  if (externalOnly && externalCache && now - externalCache.at < CATALOG_TTL_MS) return externalCache.entries;
   const entries: ToolCatalogEntry[] = [];
   const seen = new Set<string>();
   const push = (entry: ToolCatalogEntry) => {
@@ -199,15 +205,23 @@ export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalog
     }
   } catch { /* composites dir may not exist */ }
 
+  // Native tools are appended last and never displace an external entry.
+  // A prompt summary must never seed the full search or dispatch cache.
+  if (externalOnly) {
+    externalCache = { at: now, entries };
+    return entries;
+  }
   try {
     for (const entry of listNativeCategoryTools()) push(entry);
   } catch { /* tool builder unavailable in isolated callers */ }
 
+  externalCache = null;
   catalogCache = { at: now, entries };
   return entries;
 }
 
 export function invalidateToolCatalog(): void {
+  externalCache = null;
   catalogCache = null;
 }
 
@@ -241,7 +255,7 @@ export function searchToolCatalog(query: string, limit = 8, catalog = buildToolC
 }
 
 /** Short prompt/status line: which groups are searchable right now. */
-export function summarizeToolCatalog(catalog = buildToolCatalog()): string {
+export function summarizeToolCatalog(catalog = collectCatalog(false, true)): string {
   // Native category tools are already described by the [TOOLS] category menu.
   const external = catalog.filter((entry) => entry.source !== 'native');
   if (!external.length) return '';

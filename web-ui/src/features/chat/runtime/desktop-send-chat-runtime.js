@@ -185,6 +185,10 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     const sendBtn = document.getElementById('send-btn');
     if (typeof waitForChatFileStaging === 'function') await waitForChatFileStaging();
     if (options.composerSessionId && window.activeChatSessionId !== options.composerSessionId) return;
+    const { reply } = options;
+    if (reply && (!reply.current() || reply.sessionId !== options.sessionIdOverride || !getChatSessionById(reply.sessionId)
+      || hasPendingPrometheusQuestion(reply.sessionId) || getSessionStreamState(reply.sessionId)?.pendingApprovals?.some(a => (a.status || 'pending') === 'pending')
+      || isSessionThinking(reply.sessionId) || getSessionQueuedPrompts(reply.sessionId).length)) return false;
     const queuedTurn = queuedMessage == null ? null : normalizeQueuedChatTurn(queuedMessage);
     const raw = queuedTurn ? queuedTurn.message : getChatComposerValue();
     const message = String(raw || '').trim();
@@ -203,6 +207,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     if (options.onVoiceEvent && (compactBlockReason || !options.voiceCurrent() || !options.voiceRow ||
       !getChatSessionById(options.voiceSessionId)?.history?.includes(options.voiceRow))) return false;
     if (compactBlockReason) {
+      if (reply) return false;
       if (queuedTurn && !Number.isInteger(options.reuseExistingUserIndex)) {
         getSessionQueuedPrompts(String(options.sessionIdOverride || '').trim() || window.activeChatSessionId).unshift(queuedTurn);
         updateQueuedPromptUI();
@@ -239,7 +244,8 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ? acquireChatSendLock(thisSessionId, message)
       : { key: '', at: Date.now() };
     if (!sendLock) return;
-    const clientRequestId = String(options.clientRequestId || '').trim() || newChatClientRequestId(thisSessionId);
+    const clientRequestId = reply?.clientRequestId || String(options.clientRequestId || '').trim() || newChatClientRequestId(thisSessionId);
+    if (reply) reply.clientRequestId = clientRequestId;
     const markChatPerformance = (name, details = {}) => {
       try {
         window.__PROM_PERF_MARK?.(name, {
@@ -487,7 +493,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     // Ctrl/Cmd+Enter passes the opposite of the busy-composer setting for this one message.
     const busyOverride = normalizeBusySendOverride(options.busyAction);
     if (isSessionThinking(thisSessionId)) {
-      if (options.onVoiceEvent) {
+      if (options.onVoiceEvent || reply) {
         releaseChatSendLock(sendLock);
         forgetLocalMainChatRequest(thisSessionId, clientRequestId);
         return false;
@@ -568,7 +574,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ? designSelectionToAttachmentPreview()
       : null;
     const highlightedTextAttachmentPreview = highlightedTextToAttachmentPreview();
-    const contextualAttachmentPreviews = options.onVoiceEvent ? [] : [designAttachmentPreview, highlightedTextAttachmentPreview].filter(Boolean);
+    const contextualAttachmentPreviews = options.onVoiceEvent || reply ? [] : [designAttachmentPreview, highlightedTextAttachmentPreview].filter(Boolean);
     let filesToUpload = [];
     const queuedFiles = queuedTurn ? queuedTurn.files : [];
     if (!options.onVoiceEvent && (queuedFiles.length || (!queuedTurn && pendingChatFiles.length))) {
@@ -832,8 +838,8 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       role: m.role === 'user' ? 'user' : 'assistant',
       content: m.content
     }));
-    const combinedCallerContext = buildCombinedCallerContext(messageWithFiles);
-    const realtimeInterruptCallerContext = options.onVoiceEvent ? '' : await finalizeRealtimeVoicePlaybackInterruptContext(messageWithFiles);
+    const combinedCallerContext = reply ? '' : buildCombinedCallerContext(messageWithFiles);
+    const realtimeInterruptCallerContext = options.onVoiceEvent || reply ? '' : await finalizeRealtimeVoicePlaybackInterruptContext(messageWithFiles);
     const realtimeAgentDispatchContext = realtimeAgentDispatch
       ? [
         '[REALTIME_AGENT_HANDOFF]',
@@ -854,7 +860,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ].join('\n')
       : '';
     const turnCallerContext = [combinedCallerContext, realtimeInterruptCallerContext, desktopVoiceAgentHandoffContext, realtimeAgentDispatchContext, realtimeAgentChatHandoffContext].filter(Boolean).join('\n\n') || undefined;
-    if (designMultiSelectedElements.length) clearDesignMultiSelection();
+    if (!reply && designMultiSelectedElements.length) clearDesignMultiSelection();
 
 		  const allSteps = [];
 		  let finalReply = '';
@@ -1958,7 +1964,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         if (uploadAbortController?.signal.aborted) returnUnsentToComposer(thisSessionId, message, filesToUpload);
         else restoreDesktopComposerAfterFailedSend(thisSessionId, message);
       }
-      if (heldByMobileBacklog && queuedTurn) getSessionQueuedPrompts(thisSessionId).unshift(queuedTurn);
+      if (heldByMobileBacklog && queuedTurn && !reply) getSessionQueuedPrompts(thisSessionId).unshift(queuedTurn);
       try { window.pmClearTurnModelOverride?.(thisSessionId); } catch {}
       persistTurnThinkingToProcess();
       const pageLifecycleDisconnected = window._desktopPageLifecycleDisconnectedSessions?.[thisSessionId] === true;
@@ -1966,7 +1972,13 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         || turnAbortController?.signal?.aborted
         || streamState.abortRequested === true
         || /abort/i.test(String(err?.message || err || '')));
-      if (heldByMobileBacklog) {
+      if (reply && !chatRequestAccepted) {
+        // The question owns retry. Leave the composer and its staged files alone.
+        const optimistic = sessionHistoryRef.indexOf(userTurnMessage);
+        if (optimistic >= 0) sessionHistoryRef.splice(optimistic, 1);
+        addProcessEntry('warn', 'Reply not confirmed. Retry from the question.');
+        renderIfViewingThisSession();
+      } else if (heldByMobileBacklog) {
         if (reuseExistingUserIndex < 0) {
           const optimisticIndex = sessionHistoryRef.indexOf(userTurnMessage);
           if (optimisticIndex >= 0) sessionHistoryRef.splice(optimisticIndex, 1);

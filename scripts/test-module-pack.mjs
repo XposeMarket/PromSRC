@@ -152,6 +152,20 @@ try {
     assert.ok(cachedRun.stats.codeCacheHits >= 3, `code cache hits: ${JSON.stringify(cachedRun.stats)}`);
     assert.equal(cachedRun.stats.codeCacheRejected, 0);
     assert.deepEqual(cachedRun.out, disk.out, 'code-cached modules behave identically');
+    // import() keeps working on a boot that reads the code cache (Node 20 drops
+    // the import() loader of a script compiled from cached data).
+    const importer = write('app/importer.js', "require('./lib'); const viaFunction = new Function('return import(\"node:os\")'); module.exports = () => Promise.all([import('node:os'), viaFunction()]);\n");
+    buildModulePack(root);
+    for (const boot of ['first', 'cached']) {
+      const child = spawnSync(process.execPath, ['-e', [
+        `const hook = require(${JSON.stringify(hookPath)});`,
+        `const load = require(${JSON.stringify(importer)});`,
+        `hook.writeModuleCodeCacheNow();`,
+        `load().then(() => process.stdout.write(JSON.stringify(hook.getModulePackStats())), (e) => { console.error(e.code); process.exit(1); });`,
+      ].join('\n')], { env: { ...process.env, ...writer }, encoding: 'utf8' });
+      assert.equal(child.status, 0, `import() on the ${boot} boot: ${child.stderr}`);
+      if (boot === 'cached') assert.ok(JSON.parse(child.stdout).codeCacheHits >= 1, 'other modules still use the code cache');
+    }
     // Same-length source change with the SAME mtime + repack: V8 alone would
     // accept the old bytecode (it only checks length), and so would a size+mtime
     // key. The digest key must force a recompile.

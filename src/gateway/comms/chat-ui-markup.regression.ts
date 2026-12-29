@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { stripChatUiMarkup } from './chat-ui-markup.js';
+import { stripChatUiMarkup, textChannelFollowups } from './chat-ui-markup.js';
 import { sanitizeFinalReply } from './reply-processor.js';
 
 // Real GPT reply that rendered with raw ** and a missing "LM Studio" label on mobile.
@@ -37,5 +37,10 @@ assert.equal(stripChatUiMarkup(fenced), 'see A\n```jsx\n<row><Entity value="B"/>
 
 // Wired into the final-reply sanitizer (channels + saved history for new turns).
 assert.equal(sanitizeFinalReply('Use <Entity value="Ollama"/> today.'), 'Use Ollama today.');
+const footer = 'Done.\n\n```followups\n{"questions":[{"text":"Where?","choices":["Here","There"]}],"items":["Map"]}';
+assert.equal(textChannelFollowups(footer), 'Done.');
+assert.equal(textChannelFollowups(footer + '\n```'), 'Done.\n\nWhere? (Here / There)');
+assert.equal(textChannelFollowups(fenced), fenced);
+assert.equal(textChannelFollowups('```followups\n{"questions":[{"text":"Which?","choices":[{"label":"A","reply":"Expanded A."},{"label":"B","reply":"Expanded B."}]}]}\n```'), 'Which? (A / B)');
 
 console.log('chat-ui-markup regression: ok');

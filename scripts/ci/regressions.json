@@ -18,6 +18,7 @@
     }
   },
   "regressions": [
+    { "name": "Background agents get their own chat row with an honest state", "run": "node scripts/test-agent-spawn-rows.mjs", "seconds": 1 },
     { "name": "Status scans skip unchanged settled worker histories", "run": "node --require tsx/cjs scripts/test-settled-receipt-scan.cjs", "seconds": 6 },
     { "name": "Coalesce concurrent gateway meter polls and bound cold session reads", "run": "node scripts/test-gateway-poll-load.cjs", "seconds": 6, "related": ["src/gateway/routes/chat/sessions.ts", "src/gateway/routes/chat/context-window.ts"] },
     { "name": "Desktop Sources dock layout, scoping and draft preservation", "run": "node scripts/test-desktop-sources-dock.mjs", "seconds": 4, "related": ["web-ui/src/pages/chat/sources/source-panel.js", "web-ui/src/styles/desktop-sources-dock.css"] },
@@ -547,6 +548,7 @@
       "name": "Verify desktop multi-chat and composer contracts (2 of 4)",
       "run": [
         "node scripts/test-desktop-rhythm.mjs",
+        "node scripts/test-working-indicators.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
