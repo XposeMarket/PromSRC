@@ -1,3 +1,4 @@
+import { probeServiceHealth, serviceVerdict } from '../../process/service-health';
 import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
@@ -1479,17 +1480,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const denied = agentProcessAccessError(run, sessionId, name);
           if (denied) return { name, args, result: denied, error: true };
           const log = supervisor.log(runId, Math.max(500, Math.min(20_000, Number(args.max_chars || 4000))));
-          const healthUrl = String(args.health_url || (args.port ? `http://127.0.0.1:${Number(args.port)}/` : '')).trim();
-          let health: any = null;
-          if (healthUrl) {
-            const started = Date.now();
-            try {
-              const response = await fetch(healthUrl, { signal: AbortSignal.timeout(Math.max(250, Math.min(15_000, Number(args.health_timeout_ms || 3000)))) });
-              health = { healthy: response.ok, url: healthUrl, status: response.status, status_text: response.statusText, latency_ms: Date.now() - started };
-            } catch (error: any) {
-              health = { healthy: false, url: healthUrl, latency_ms: Date.now() - started, error: String(error?.cause?.message || error?.message || error) };
-            }
-          }
+          const askedHealthUrl = String(args.health_url || '').trim();
+          const healthUrl = askedHealthUrl || (args.port ? `http://127.0.0.1:${Number(args.port)}/` : '');
+          const health = healthUrl
+            ? await probeServiceHealth(healthUrl, !!askedHealthUrl, Math.max(250, Math.min(15_000, Number(args.health_timeout_ms || 3000))))
+            : null;
           let portOwner: any = null;
           if (process.platform === 'win32' && Number(args.port) > 0) {
             try {
@@ -1520,7 +1515,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
-            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
+            verdict: serviceVerdict(run.state, health),
           }, null, 2), error: false };
         }
         return { name, args, result: JSON.stringify({ runs: filterRunsForAgent(supervisor.list(Number(args.limit || 20)), sessionId) }, null, 2), error: false };
