@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { createInterface } from 'readline';
+import { Socket } from 'node:net';
 import path from 'path';
 import fs from 'fs';
 
@@ -23,6 +24,10 @@ function connect() {
   const closed = () => { fault = 'Desktop activity indicator unavailable. Input was not sent. '+diagnostic; for (const done of [...pending.values()]) done('ERROR'); };
   proc.once('exit',closed); proc.once('error',closed); proc.stdin.on('error',closed);
   createInterface({input:proc.stdout}).on('line',line=>{const [id,status]=line.trim().split(' ');pending.get(Number(id))?.(status);});
+  // The acknowledgment timer keeps pending input alive. An idle indicator must
+  // not keep a finished client running. Closing stdin lets the helper shut down.
+  proc.unref();
+  for (const pipe of proc.stdio) if (pipe instanceof Socket) pipe.unref();
   return proc;
 }
 let foregroundUntil = 0;
