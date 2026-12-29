@@ -688,6 +688,12 @@ hookBus.register('gateway:startup', async ({ workspacePath }) => {
   } catch (err: any) {
     console.warn('[RuntimeRecovery] Post-BOOT main-chat goal auto-resume failed:', err?.message || err);
   }
+  // Goals whose turn was still finishing in the previous gateway follow one by one.
+  const { setGoalHandoverHandler } = require('../runtime/gateway-handoff-bridge') as typeof import('../runtime/gateway-handoff-bridge');
+  setGoalHandoverHandler((sessionIds) => {
+    const resumed = _resumeMainChatGoalsAfterBoot?.(sessionIds) || [];
+    if (resumed.length) console.log(`[RuntimeRecovery] Took over ${resumed.length} main-chat goal(s) from the previous gateway.`);
+  });
 });
 
 // --- Hook: command:new -> snapshot session before reset -----------------------
