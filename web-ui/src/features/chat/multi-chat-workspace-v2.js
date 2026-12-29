@@ -151,6 +151,13 @@ function currentMainSessionId() {
   return clean(window.activeChatSessionId || window.state?.activeChatSessionId || window.agentSessionId);
 }
 
+// The blank page shown while startup looks up the remembered chat
+// (loadChatSessions). It becomes an ordinary draft if that chat is gone, or as
+// soon as it holds a message.
+function isStartupPlaceholder(sessionId) {
+  return sessionId === window.__PROM_STARTUP_PLACEHOLDER_SESSION_ID && !sessionRecord(sessionId) && !isSessionRunning(sessionId);
+}
+
 function isSessionRunning(sessionId) {
   const sid = clean(sessionId);
   return !!sid && window._sessionThinking?.[sid] === true;
@@ -991,6 +998,7 @@ function syncNativeSideState() {
 function syncMainSession() {
   const sid = currentMainSessionId();
   if (!sid) return;
+  if (isStartupPlaceholder(sid)) { renderTabStrip(); return; }
   const previous = state.mainSessionId;
   if (sid !== previous) {
     state.mainSessionId = sid;

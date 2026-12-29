@@ -16,6 +16,7 @@ import { sanitizeChatMessageForDurableStorage, saveChatSessions } from '../sessi
 import { applyAutoSessionTitleOnce } from '../session/session-titles.js';
 import { renderChatMessages } from './timeline.js';
 import { copyTextToClipboard } from './generated-media.js';
+import { withoutFollowups } from '../../../cards/card-utils.js';
 import { sendChat } from '../composer/send.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
@@ -29,7 +30,7 @@ function cloneChatMessageForBranch(msg) {
 }
 
 function getMessageCopyText(msg) {
-  return String(msg?.content || '').trim();
+  return msg?.role === 'user' ? String(msg.content || '').trim() : withoutFollowups(msg?.content);
 }
 
 export function isVoiceAgentWorkerHandoffMessage(msg) {

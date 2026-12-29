@@ -3,6 +3,7 @@ import { createMobileVoiceRealtimeRuntime } from './mobile-voice-realtime-runtim
 import { voiceInput } from '../voice/voice-input.js';
 export function createMobileVoiceRuntime(context = {}) {
   const {
+    withoutFollowups,
     ICONS,
     MOBILE_CHAT_SESSION_ID,
     PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
@@ -2891,7 +2892,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   function _cleanVoiceSpeechText(text) {
-    const value = String(text || '')
+    const value = withoutFollowups(text)
       .replace(/[^\x20-\x7E]/g, '')
       .replace(/(^|\s)[!?.,;:()[\]{}"'`~@#$%^&*_+=|\\/<>-]+(?=\s|$)/g, ' ')
       .replace(/\s+/g, ' ')

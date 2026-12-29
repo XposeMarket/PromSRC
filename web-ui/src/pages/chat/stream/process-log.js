@@ -567,6 +567,13 @@ export function renderProcessLog() {
   const el = document.getElementById('process-log');
   if (!el) return;
   setupProcessAndRightScrollTracking();
+  // The Sources panel replaced this log; its container is kept, hidden, for old
+  // callers. Rebuilding up to 500 rows per tool event there was a third of the
+  // page's DOM and never on screen. The data stays in window.processLogEntries.
+  if (el.closest('[hidden]')) {
+    if (el.firstChild) el.textContent = '';
+    return;
+  }
   const shouldFollow = window.processLogAutoFollow || window.isThinking;
 
   if (window.processLogEntries.length === 0) {

@@ -95,6 +95,7 @@
     { "name": "Verify the composer plugin list derives no vault key on the main thread after a restart", "run": "npx tsx src/gateway/chat/plugin-references-cold.regression.ts", "seconds": 4 },
     { "name": "Verify native tool activation and desktop OCR parity", "fixtures": ["web-ui/index.html"], "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 2 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 10 },
+    { "name": "Verify the desktop plan card never covers the newest chat text", "run": "node scripts/test-desktop-plan-clearance.mjs", "seconds": 7 },
     {
       "name": "Verify mobile microphone PCM conversion",
       "run": "node scripts/test-mobile-capture-pcm.mjs",
@@ -160,6 +161,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify Intel Mac ONNX pin, packaging boundary and CPU inference",
+      "run": "node --test scripts/intel-mac-onnx/runtime.test.cjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify imported HyperFrames catalog runtime selection",
       "run": ["npx tsx scripts/test-hyperframes-import-runtime.ts", "node scripts/test-hyperframes-feature-loader.mjs"],
       "seconds": 2
@@ -167,6 +173,11 @@
     {
       "name": "Verify release workflow and updater manifests",
       "run": "node scripts/test-release-pipeline.mjs",
+      "seconds": 1
+    },
+    {
+      "name": "Verify public macOS release layout, architecture and runtime probes",
+      "run": "node --test scripts/test-verify-macos-release.mjs",
       "seconds": 1
     },
     {
@@ -534,6 +545,7 @@
       "name": "Verify desktop multi-chat and composer contracts (2 of 4)",
       "run": [
         "node scripts/test-desktop-rhythm.mjs",
+        "node scripts/test-working-indicators.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
@@ -551,6 +563,7 @@
         "node scripts/test-sidebar-unread-dot.mjs",
         "node scripts/test-mobile-drawer-rhythm.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
+        "node scripts/test-streaming-redraw.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs"
       ],
       "needs": ["web-ui"],
@@ -660,6 +673,16 @@
         "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
       ],
       "seconds": 1
+    },
+    {
+      "name": "Verify a source checkout serves its bundled desktop UI only while it matches the sources",
+      "run": "npm run test:local-web-ui",
+      "seconds": 8
+    },
+    {
+      "name": "Verify a launch keeps exactly the saved chat tabs",
+      "run": "node scripts/test-startup-chat-tabs.mjs",
+      "seconds": 8
     },
     {
       "name": "Verify August 12 mobile Liquid Glass restore",
@@ -976,7 +999,7 @@
     {
       "name": "Verify desktop reasoning summary streaming",
       "needs": ["web-ui"],
-      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs"],
+      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs", "node scripts/test-desktop-thinking-bubbles.mjs"],
       "seconds": 1
     },
     {
@@ -1021,6 +1044,16 @@
       "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership)",
       "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts",
       "seconds": 3
+    },
+    {
+      "name": "Compiled modules load without comments or two-byte source and behave the same",
+      "run": "node scripts/test-compact-dist.mjs",
+      "seconds": 2
+    },
+    {
+      "name": "Fast backend build writes the modules tsc writes and repeats only changed files",
+      "run": "node scripts/test-transpile-backend.mjs",
+      "seconds": 6
     },
     {
       "name": "Verify post-listen warmups wait for the UI's first request burst",

@@ -67,19 +67,47 @@ export function stars(rating) {
   return `<span class="pc-stars" aria-label="${esc(n.toFixed(1))} out of 5">★ ${esc(n.toFixed(1))}</span>`;
 }
 
-/**
- * Send a follow-up as the user from inside a card. Desktop exposes
- * window.sendChat, mobile exposes window.__pmMobileSendMessage.
- */
-export function sendCardFollowUp(prompt, onAccepted) {
+// Stamp the owner at render time, not when a potentially stale button is tapped.
+export function replyMessageKey(message) {
+  // The mobile runtime adds a synthetic messageId to a detached render copy.
+  // Its source thread still has only the request id and the row timestamp.
+  const id = message?.messageId || message?.turnId || message?.id;
+  if (id && !String(id).startsWith('mobile-request:')) return String(id);
+  const request = message?._clientRequestId || message?.clientRequestId;
+  const time = message?.timestamp || message?.workStartedAt;
+  return request ? JSON.stringify([request, time, message.workflowPart]) : String(time || id || '');
+}
+
+export function replyOwner(sessionId, message, gatewayId = '') {
+  const key = replyMessageKey(message);
+  return sessionId && key ? ` data-reply-session="${esc(sessionId)}" data-reply-message="${esc(key)}" data-reply-gateway="${esc(gatewayId)}"` : '';
+}
+
+export function withoutFollowups(text) {
+  return String(text || '').replace(/^[ \t]*```followups[ \t]*\r?\n[\s\S]*?(?:```|(?![\s\S]))/gm, '').trim();
+}
+
+/** Dispatch is not acceptance. Mobile starts a background stream; desktop
+ * awaits its completion. Both acknowledge via a callback on admission. */
+export function sendCardFollowUp(prompt, onAccepted, reply, onRejected) {
   const text = String(prompt || '').trim();
   if (!text || typeof window === 'undefined') return false;
+  let settled = false;
+  const accept = () => { if (!settled) { settled = true; onAccepted?.(); } };
+  const reject = () => { if (!settled) { settled = true; onRejected?.(); } };
   try {
-    if (typeof window.__pmMobileSendMessage === 'function') { window.__pmMobileSendMessage(text, { fromCard: true, attachments: [], onCardAccepted: onAccepted }); return true; }
-    if (typeof window.sendChat === 'function') { window.sendChat(text); onAccepted?.(); return true; }
-  } catch (error) {
-    console.warn('[prom-cards] follow-up send failed', error);
-  }
+    if (typeof window.__pmMobileSendMessage === 'function') {
+      const sending = window.__pmMobileSendMessage(text, { fromCard: true, attachments: [], onCardAccepted: accept,
+        ...(reply && { reply, onCardRejected: reject, selectedSkillIds: [], selectedSkillRefs: [] }) });
+      Promise.resolve(sending).then(started => { if (reply && !started) reject(); }, reject);
+      return true;
+    }
+    if (typeof window.sendChat === 'function') {
+      const sending = window.sendChat(text, { onAccepted: accept, ...(reply && { reply, sessionIdOverride: reply.sessionId }) });
+      Promise.resolve(sending).then(reject, reject);
+      return true;
+    }
+  } catch { reject(); }
   return false;
 }
 

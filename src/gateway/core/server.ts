@@ -51,6 +51,7 @@ import { handleCreativeCommandAck, handleCreativeCommandResult, markCreativeBrid
 import { isProviderStatusChecking, readProviderStatusCache } from '../provider-status';
 import { readCachedGpuInfo } from '../gpu-detector';
 import { resolveStaticAssetSourceFallback } from './static-asset-source-fallback';
+import { getLocalWebUiRoot, trySendLocalWebUi } from './local-web-ui';
 
 let modelRuntimeStatusCache: any | null = null;
 let modelRuntimeStatusCheckedAt = 0;
@@ -311,7 +312,7 @@ export function sendRawFile(req: http.IncomingMessage, res: http.ServerResponse,
   }
 }
 
-function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+export function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResponse, root = resolvePrometheusRoot()): boolean {
   const method = String(req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return false;
   const rawUrl = String(req.url || '/');
@@ -332,11 +333,10 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   }
   if (pathname.includes('\0')) return false;
 
-  const root = resolvePrometheusRoot();
-  const webUiRoot = isPublicDistributionBuild() && hasPublicWebUiBuild()
-    ? getPublicWebUiRoot()
+  const publicRoot = getPublicWebUiRoot(root);
+  const webUiRoot = isPublicDistributionBuild() && hasPublicWebUiBuild(root)
+    ? publicRoot
     : path.join(root, 'web-ui');
-  const publicRoot = getPublicWebUiRoot();
   const candidates: Array<{ root: string; file: string }> = [];
 
   const push = (candidateRoot: string, relPath: string) => {
@@ -345,9 +345,11 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   };
 
   if ((pathname === '/' || pathname === '/index.html') && mobileDocumentRequested) {
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname === '/' || pathname === '/index.html') {
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'index.html')) return true;
     push(webUiRoot, 'index.html');
   } else if (pathname === '/mobile-v2' || pathname.startsWith('/mobile-v2/')) {
     // Mobile V2 was retired; /mobile is the only mobile client. Send old
@@ -360,10 +362,15 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   } else if (pathname === '/mobile' || pathname.startsWith('/mobile/')) {
     // Mobile has a dedicated document so it never parses the desktop shell or
     // desktop styles. Keep index.html as a source/distribution rollback path.
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname.startsWith('/src/')) {
     push(webUiRoot, pathname);
+  } else if (pathname.startsWith('/build/')) {
+    push(webUiRoot, pathname);
+    // Also after an edit: a page opened from the bundle still loads parts on demand.
+    if (webUiRoot !== publicRoot) push(path.join(getLocalWebUiRoot(root), 'build'), pathname.slice('/build/'.length));
   } else if (pathname.startsWith('/static/')) {
     push(publicRoot, pathname);
     push(webUiRoot, pathname);

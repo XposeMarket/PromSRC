@@ -1592,8 +1592,8 @@ ${teamsRouting}${modelRouting}${backgroundHint}`;
   try {
     // Cheap (5s-cached) catalog summary so the model knows which connected
     // apps are reachable through tool_search/tool_call without loading them.
-    const { buildToolCatalog, summarizeToolCatalog } = require('./tool-search');
-    const summary = summarizeToolCatalog(buildToolCatalog());
+    const { summarizeToolCatalog } = require('./tool-search');
+    const summary = summarizeToolCatalog();
     if (summary) {
       toolSearchHint = `\n\n[TOOL_SEARCH] Connected apps/MCP/composites reachable without activating a category: ${summary}. Use tool_search({query}) then tool_call({name, arguments}). Loaded connector wrappers (connector_<app>, x_*, vercel_ops) can be called directly.`;
     }

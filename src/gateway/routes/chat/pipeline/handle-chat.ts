@@ -120,6 +120,7 @@ import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web
 import { resolveThinkForProvider } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
+import { textChannelFollowups } from '../../../comms/chat-ui-markup';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
 import type { ExecutionMode } from '../../chat.router';
 import type { ReasoningOptions } from '../../chat.router';
@@ -4972,6 +4973,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         finalText = finalText.split(/\n+/)[0].slice(0, 220).trim();
       }
       finalText = sanitizeFinalReply(finalText, { preflightReason: preflightReasonForTurn });
+      if (/^(?:telegram|discord|whatsapp|cli)_/.test(sessionId)) finalText = textChannelFollowups(finalText);
       if (isGrokGeneration) {
         finalText = trimGrokRunawayRepetition(finalText);
       }

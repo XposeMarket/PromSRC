@@ -10,7 +10,12 @@
        can become zero: do not let the flex algorithm shrink its placeholder. */
     flex-shrink: 0;
   }
-  body:not(.pm-mobile-active) #chat-messages .msg-shell:not(:has([data-live-stream-body], iframe, canvas, video, input, textarea, [contenteditable])) {
+  /* Only for a history the reader has expanded well past the normal window
+     (timeline.js sets the class). While any row uses content-visibility: auto,
+     Chromium runs style, layout and paint on the main thread for every frame of
+     every animation, even transform-only ones: a working chat then cost about
+     10% of a core on an Intel MacBook just to move its status dots. */
+  body:not(.pm-mobile-active) #chat-messages.has-deep-history .msg-shell:not(:has([data-live-stream-body], iframe, canvas, video, input, textarea, [contenteditable])) {
     content-visibility: auto;
     contain-intrinsic-size: auto 160px;
   }
