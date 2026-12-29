@@ -14,6 +14,10 @@ assert.equal(find(base, [wsl, installed]), installed, 'Git Bash comes before the
 assert.equal(find(base, [wsl, perUser]), perUser);
 assert.equal(find(base, [wsl, 'D:\\Tools\\Git\\cmd\\git.exe', 'D:\\Tools\\Git\\bin\\bash.exe']), 'D:\\Tools\\Git\\bin\\bash.exe', 'found beside git on PATH');
 assert.equal(find({ PATH: 'D:\\Git\\mingw64\\bin' }, ['D:\\Git\\mingw64\\bin\\git.exe', 'D:\\Git\\bin\\bash.exe']), 'D:\\Git\\bin\\bash.exe');
+const besideGit = ['D:\\Tools\\Git\\cmd\\git.exe', 'D:\\Tools\\bin\\bash.exe'];
+assert.equal(find(base, [wsl, ...besideGit]), wsl, 'a bash.exe outside the Git folder is not picked up');
+assert.equal(find(base, besideGit), null);
+assert.equal(find({ Path: 'D:\\shims' }, ['D:\\shims\\git.exe', 'D:\\bin\\bash.exe']), null, 'a git shim says nothing about bash');
 assert.equal(find(base, [wsl]), wsl, 'a computer with only WSL keeps working');
 assert.equal(find(base, []), null);
 
