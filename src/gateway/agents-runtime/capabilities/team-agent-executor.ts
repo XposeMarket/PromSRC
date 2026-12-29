@@ -1684,6 +1684,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
       case 'set_current_model': {
         const modelRef = String(args?.model || '').trim();
         const reason = String(args?.reason || '').trim();
+        const reasoningEffort = String(args?.reasoning_effort ?? args?.reasoning ?? '').trim();
         if (!modelRef) {
           return { name, args, result: 'ERROR: model is required. Format: "provider/model" e.g. "xai/grok-4.3" or "openai_codex/gpt-5.5"', error: true };
         }
@@ -1693,7 +1694,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         }
 
         try {
-          switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, parsed);
+          const route = switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, { ...parsed, reasoningEffort });
           const chatRouteUpdated = true;
           return {
             name,
@@ -1703,6 +1704,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
               current_model: `${parsed.providerId}/${parsed.model}`,
               provider: parsed.providerId,
               model: parsed.model,
+              reasoning_effort: route.reasoningEffort || null,
               reason: reason || null,
               chat_route_updated: chatRouteUpdated,
               note: 'Only this chat changed. The new route takes effect next turn.',
