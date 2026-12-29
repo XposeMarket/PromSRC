@@ -725,7 +725,7 @@ const heartbeatRunner = new HeartbeatRunner({
     handleChat(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter),
   getMainSessionId: () => getLastMainSessionId() || 'default',
   broadcast: broadcastWS,
-  deliverChannels: async (text: string) => { sendTeamNotificationToChannels(text); },
+  deliverChannels: async (text: string) => { sendTeamNotificationToChannels(text, undefined, true); },
   reviewAllTeams: async () => {
     const teams = listManagedTeams();
     let reviewed = 0; let failed = 0;

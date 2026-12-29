@@ -23,6 +23,8 @@
  * The caller is responsible for detecting DM chats (msg.chat.type === 'private').
  */
 
+import { reopenCodeFence, telegramHtmlToPlain } from './telegram-format';
+
 const TELEGRAM_HARD_MAX_CHARS = 4096;
 const DEFAULT_MAX_CHARS = 4000;
 const DEFAULT_THROTTLE_MS = 1000;
@@ -57,6 +59,8 @@ export interface TelegramStreamingMessageOptions {
    * parse_mode. If omitted, text is sent as-is with no parse_mode.
    */
   renderText?: (text: string) => TelegramStreamRender;
+  /** Where to end a bubble that is over maxChars: returns the leading part of the raw text. */
+  splitText?: (text: string) => string;
   /** Optional logger for verbose diagnostics. */
   log?: (msg: string) => void;
   /** Optional warning logger. */
@@ -95,7 +99,9 @@ export interface TelegramStreamingMessage {
   abort: () => void;
   /** Number of distinct message bubbles created so far (1 = single bubble). */
   bubbleCount: () => number;
-  /** True if any text has been committed to Telegram. */
+  /** Raw text that no confirmed message contains, for the caller to send another way. */
+  undeliveredText: () => string;
+  /** True once a real message, not just a draft preview, reached Telegram. */
   hasCommitted: () => boolean;
   /** Snapshot of the last text actually delivered (across all bubbles). */
   lastDeliveredText: () => string;
@@ -137,6 +143,7 @@ export function createTelegramStreamingMessage(
   let accumulatedText = '';
   let pendingChanged = false; // true when accumulatedText differs from the last commit
   let lastDeliveredText = '';
+  let confirmedPrefix = ''; // raw characters in real messages; draft previews do not count
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastCommittedAt = 0;
   let inFlight: Promise<void> | undefined;
@@ -168,10 +175,12 @@ export function createTelegramStreamingMessage(
    * Handles three cases:
    *   1. First commit for the current bubble → sendMessage, capture id
    *   2. Subsequent commit while still within maxChars → editMessageText
-   *   3. Commit would push us past maxChars → seal current bubble (leave it
-   *      at its last committed state), rotate to a new bubble, sendMessage
-   *      the overflow text into that bubble. The caller's onMessageRotated
-   *      hook fires between the seal and the new send.
+   *   3. Raw text past maxChars → commit the leading part, seal the bubble and
+   *      rotate. The next commit sends the rest into a new bubble. The caller's
+   *      onMessageRotated hook fires after the seal.
+   *
+   * Limits and offsets count RAW text. Rendered HTML is longer, and Telegram
+   * does not count its tags.
    */
   const commit = async (): Promise<void> => {
     if (aborted) return;
@@ -180,7 +189,9 @@ export function createTelegramStreamingMessage(
     // On the final commit (stopped=true) we fall through to the normal
     // sendMessage path below so the reply lands in chat history.
     if (draftActive && !stopped) {
-      const rendered = render(accumulatedText);
+      const snapshot = accumulatedText;
+      // A preview holds one message, so a long reply shows its newest part.
+      const rendered = render(reopenCodeFence(snapshot.slice(0, -maxChars)) + snapshot.slice(-maxChars));
       const text = rendered.text.trimEnd();
       if (!text) {
         pendingChanged = false;
@@ -199,20 +210,19 @@ export function createTelegramStreamingMessage(
         lastCommittedAt = Date.now();
         return;
       }
-      const safeText = text.length > TELEGRAM_HARD_MAX_CHARS ? text.slice(0, TELEGRAM_HARD_MAX_CHARS) : text;
       const body: Record<string, unknown> = {
         chat_id: options.chatId,
         draft_id: draftId,
-        text: safeText,
+        text,
       };
       if (rendered.parseMode) body.parse_mode = rendered.parseMode;
       if (options.messageThreadId) body.message_thread_id = options.messageThreadId;
       try {
         await options.apiCall('sendMessageDraft', body);
-        draftLastSentText = safeText;
+        draftLastSentText = text;
         draftLastSentParseMode = rendered.parseMode;
-        lastDeliveredText = safeText;
-        pendingChanged = accumulatedText.trimEnd() !== safeText;
+        lastDeliveredText = text;
+        pendingChanged = accumulatedText !== snapshot;
         lastCommittedAt = Date.now();
         return;
       } catch (err: any) {
@@ -227,11 +237,34 @@ export function createTelegramStreamingMessage(
 
     // ── Edit-based path (default, and draft fallback) ────────────────────────
     const bubble = currentBubble();
-    const slice = accumulatedText.slice(bubble.offset);
-    const rendered = render(slice);
+    const snapshot = accumulatedText;
+    // Earlier bubbles are sealed. A rewrite there must be delivered as a fresh final.
+    if (bubble.offset && !snapshot.startsWith(confirmedPrefix.slice(0, bubble.offset))) return;
+    const slice = snapshot.slice(bubble.offset);
+    const overflows = slice.length > maxChars;
+    const part = overflows ? (options.splitText?.(slice) || slice.slice(0, maxChars)) : slice;
+    const rendered = render(reopenCodeFence(snapshot.slice(0, bubble.offset)) + part);
     const text = rendered.text.trimEnd();
+    const landed = async (delivered: string): Promise<void> => {
+      lastDeliveredText = snapshot.slice(0, bubble.offset) + delivered;
+      confirmedPrefix = snapshot.slice(0, bubble.offset + part.length);
+      lastCommittedAt = Date.now();
+      pendingChanged = overflows || accumulatedText !== snapshot;
+      if (!overflows) return;
+      bubble.sealed = true;
+      bubbles.push({
+        messageId: undefined,
+        lastSentText: '',
+        lastSentParseMode: undefined,
+        offset: bubble.offset + part.length,
+        sealed: false,
+      });
+      try { await options.onMessageRotated?.(bubble.messageId); } catch (err) {
+        options.warn?.(`onMessageRotated threw: ${String(err)}`);
+      }
+    };
     if (!text) {
-      pendingChanged = false;
+      await landed(''); // nothing visible in this part
       return;
     }
 
@@ -247,37 +280,9 @@ export function createTelegramStreamingMessage(
       return;
     }
 
-    // Overflow → seal current bubble, rotate to a new one.
-    if (text.length > maxChars && bubble.lastSentText) {
-      bubble.sealed = true;
-      const finalizedId = bubble.messageId;
-      if (options.onMessageRotated) {
-        try { await options.onMessageRotated(finalizedId); } catch (err) {
-          options.warn?.(`onMessageRotated threw: ${String(err)}`);
-        }
-      }
-      bubbles.push({
-        messageId: undefined,
-        lastSentText: '',
-        lastSentParseMode: undefined,
-        // The new bubble carries what already landed in the old one as the
-        // starting offset, so its first commit doesn't re-include text the
-        // user already saw.
-        offset: bubble.offset + bubble.lastSentText.length,
-        sealed: false,
-      });
-      // Recurse with the rotated bubble — its slice will be smaller now.
-      return commit();
-    }
-
-    // Single-bubble overflow case (first commit of a bubble is already too long).
-    // Hard-truncate so we don't get rejected. This is an edge case; typically
-    // the stream catches overflow long before this point.
-    const safeText = text.length > maxChars ? text.slice(0, maxChars) : text;
-
     // Nothing new to send (text == lastSentText).
-    if (safeText === bubble.lastSentText && rendered.parseMode === bubble.lastSentParseMode) {
-      pendingChanged = false;
+    if (text === bubble.lastSentText && rendered.parseMode === bubble.lastSentParseMode) {
+      await landed(text);
       return;
     }
 
@@ -286,7 +291,7 @@ export function createTelegramStreamingMessage(
         // First commit for this bubble → sendMessage.
         const body: Record<string, unknown> = {
           chat_id: options.chatId,
-          text: safeText,
+          text,
         };
         if (options.messageThreadId) body.message_thread_id = options.messageThreadId;
         if (options.replyToMessageId && bubbles.length === 1) {
@@ -303,39 +308,27 @@ export function createTelegramStreamingMessage(
         const body: Record<string, unknown> = {
           chat_id: options.chatId,
           message_id: bubble.messageId,
-          text: safeText,
+          text,
         };
         if (rendered.parseMode) body.parse_mode = rendered.parseMode;
         await options.apiCall('editMessageText', body);
       }
-      bubble.lastSentText = safeText;
+      bubble.lastSentText = text;
       bubble.lastSentParseMode = rendered.parseMode;
-      lastDeliveredText = accumulatedText.slice(0, bubble.offset) + safeText;
-      pendingChanged = accumulatedText.slice(bubble.offset).trimEnd() !== safeText;
-      lastCommittedAt = Date.now();
+      await landed(text);
     } catch (err: any) {
       const msg = String(err?.message || err);
       // Treat "message is not modified" as a successful no-op (Telegram returns
       // an error when you edit with identical content; harmless).
       if (/message is not modified/i.test(msg)) {
-        bubble.lastSentText = safeText;
+        bubble.lastSentText = text;
         bubble.lastSentParseMode = rendered.parseMode;
-        pendingChanged = false;
-        lastCommittedAt = Date.now();
+        await landed(text);
         return;
       }
       // Try a HTML→plain fallback if we tried HTML and it failed at parse time.
       if (rendered.parseMode === 'HTML' && /parse|entity|tag/i.test(msg)) {
-        const plain = safeText
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<\/p>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'")
-          .trimEnd();
+        const plain = telegramHtmlToPlain(text).trimEnd();
         if (plain && plain !== bubble.lastSentText) {
           try {
             if (bubble.messageId === undefined) {
@@ -355,9 +348,7 @@ export function createTelegramStreamingMessage(
             }
             bubble.lastSentText = plain;
             bubble.lastSentParseMode = undefined;
-            lastDeliveredText = accumulatedText.slice(0, bubble.offset) + plain;
-            pendingChanged = false;
-            lastCommittedAt = Date.now();
+            await landed(plain);
             return;
           } catch (err2: any) {
             options.warn?.(`stream plain-fallback failed: ${err2?.message || err2}`);
@@ -503,7 +494,13 @@ export function createTelegramStreamingMessage(
     end,
     abort,
     bubbleCount: () => bubbles.length,
-    hasCommitted: () => bubbles.some(b => b.messageId !== undefined) || draftLastSentText !== '',
+    hasCommitted: () => hasRealMessage(),
+    undeliveredText: () => {
+      // A rewritten final may share no characters with the last successful edit.
+      if (!accumulatedText.startsWith(confirmedPrefix)) return accumulatedText;
+      const rest = accumulatedText.slice(confirmedPrefix.length);
+      return rest.trim() ? reopenCodeFence(confirmedPrefix) + rest : '';
+    },
     lastDeliveredText: () => lastDeliveredText,
   };
 }
