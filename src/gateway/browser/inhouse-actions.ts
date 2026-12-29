@@ -77,13 +77,25 @@ export async function browserOpenInHouse(
   }
 }
 
+/** Moves this session to the tab its last reply came from, only if Electron names it as this session's active tab. */
+async function followInHouseTabSwitch(sessionId: string, fromTabId: string, toTabId: string): Promise<boolean> {
+  if (!fromTabId || !toTabId || fromTabId === toTabId) return false;
+  const live: any = await callInHouseBrowser('state', { sessionId }).catch(() => null);
+  if (live?.sessionId !== sessionId || live.attached !== true || live.activeTabId !== toTabId) return false;
+  const current = getInHouseSession(sessionId);
+  // Someone moved it meanwhile, or it is another profile: leave it alone.
+  if (!current || current.activeTabId !== fromTabId || (live.profile && live.profile !== current.profileId)) return false;
+  upsertInHouseSession(sessionId, live);
+  return true;
+}
+
 /**
  * In-app snapshot. publish (default true) = this text is returned to the agent:
  * its rows become the refs the agent may act on, and it counts as observing
  * the tab. publish:false is an internal read (e.g. scroll-collect, which
  * returns only deltas): it never widens or replaces the published rows.
  */
-export async function browserSnapshotInHouse(sessionId: string, options: { publish?: boolean } = {}): Promise<string> {
+export async function browserSnapshotInHouse(sessionId: string, options: { publish?: boolean; followed?: boolean } = {}): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   // Recovery first: a session with no gateway mapping (e.g. after a restart) takes
   // Electron's tab during recovery. The origin is pinned AFTER recovery and BEFORE the
@@ -108,6 +120,11 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
     const replyTabId = String(result?.tabId || '').trim();
     const activeAtReply = String(getInHouseSession(resolved)?.activeTabId || '').trim();
     if (!originTabId || replyTabId !== originTabId || activeAtReply !== originTabId) {
+      // The page itself can switch tabs (a sign-in popup opened or closed) without the gateway
+      // hearing of it. This reply stays rejected; a new snapshot is taken of the tab Electron confirms.
+      if (!options.followed && activeAtReply === originTabId && await followInHouseTabSwitch(resolved, originTabId, replyTabId)) {
+        return browserSnapshotInHouse(resolved, { ...options, followed: true });
+      }
       return `ERROR: In-house browser snapshot is not from the active tab (origin=${originTabId || 'unknown'}, reply=${replyTabId || 'unknown'}, active=${activeAtReply || 'unknown'}); nothing was published. Retry browser_observe(action:"snapshot").`;
     }
     const inHouse = upsertInHouseSession(resolved, result);
