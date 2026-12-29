@@ -337,6 +337,7 @@
       "run": "npm run test:goal-completion-check",
       "seconds": 15
     },
+    { "name": "Verify Goal recovery, and that a Goal moves to the new gateway after a restart", "run": "npx tsx src/gateway/goal-empty-recovery.regression.ts", "seconds": 8 },
     {
       "name": "Verify durable main-chat goal user stop",
       "run": "npm run test:goal-stop-recovery",

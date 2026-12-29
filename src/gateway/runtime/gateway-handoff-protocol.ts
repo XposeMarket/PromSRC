@@ -27,7 +27,8 @@ export type GatewayHandoffControlOp =
   | 'runtime_abort'
   | 'runtime_steer'
   | 'task_pause'
-  | 'task_cancel';
+  | 'task_cancel'
+  | 'goal_command';
 
 /**
  * A bounded copy of LiveRuntimeSnapshot. The registry type is not imported so
