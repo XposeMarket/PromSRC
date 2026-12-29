@@ -721,7 +721,7 @@ async function main(): Promise<void> {
     const passedOn: string[] = [];
     const next = new GatewayHandoffClient({
       manifest: { version: 1, hostPid: process.pid, processStartedAt: 1, socketPath: middle.socketPath, startedAt: 1, reason: 'x', runtimeIds: [] },
-      adapter: { ...unusedAdapter(), broadcast: (data: any) => { if (data.event === 'handed_over') passedOn.push(data.sessionId); } },
+      adapter: { ...unusedAdapter(), syncHostRuntimes: () => undefined, broadcast: (data: any) => { if (data.event === 'handed_over') passedOn.push(data.sessionId); } },
     });
     assert.ok(await next.connect());
     await waitFor(() => passedOn.length > 0, 2_000, 'the next gateway hears about the Goal');
