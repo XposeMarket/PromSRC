@@ -127,6 +127,7 @@ Platform details, signing, and release QA:
 | `npm run electron` | Run the desktop app from source |
 | `npm run gateway` | Start the gateway + web UI |
 | `npm run build:backend` | Compile TypeScript and copy runtime assets into `dist/` |
+| `npm run build:backend:fast` | The same modules without type checking, recompiling only changed files. The desktop app and gateway then run `dist/` instead of `src/` through tsx, with about half the memory, until the next source edit |
 | `npm run start:compiled` | Run the compiled CLI from `dist/` |
 | `npm run sync:web-ui` | Rebuild and check the web UI bundle |
 | `npm run lint` | ESLint over `src/` |

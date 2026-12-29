@@ -17,7 +17,7 @@ import {
   type ExternalAgentVerifyResult,
 } from './types';
 
-type ManagedAdapter = ExternalAgentAdapter & { closeIdle?: () => Promise<boolean>; activeTurnCount?: () => number };
+type ManagedAdapter = ExternalAgentAdapter & { closeIdle?: () => Promise<boolean>; activeTurnCount?: () => number; releaseForHandoff?: () => void };
 
 const adapters = new Map<ExternalAgentId, ManagedAdapter>();
 const detection = new Map<ExternalAgentId, { found: boolean; at: number }>();
@@ -189,6 +189,12 @@ export function registerLiveExternalTurn(id: ExternalAgentId, abort: () => void)
   set.add(abort);
   liveTurnAborts.set(id, set);
   return () => { set.delete(abort); };
+}
+
+/** Restart handover: idle agent processes close now, busy ones when their turn ends. Running turns are untouched. */
+export function releaseExternalAgentsForHandoff(): void {
+  // listExternalAgentAdapters() creates them all, so one first used after the handover knows about it too.
+  for (const adapter of listExternalAgentAdapters()) adapter.releaseForHandoff?.();
 }
 
 /** Gateway exit: cancel every pending request and stop every child process. */

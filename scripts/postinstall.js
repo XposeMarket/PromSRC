@@ -113,6 +113,16 @@ function run() {
 }
 
 run();
+// This is a separate, locked dependency tree, never a rewrite of root node_modules.
+// Do not run the upstream installer (the CPU binding ships in the tarball).
+if (process.platform === 'darwin' && process.arch === 'x64') {
+  try {
+    require('./intel-mac-onnx/runtime.cjs').install();
+  } catch (error) {
+    // Image extraction is optional for source users. Packaging must fail closed.
+    console.warn('[intel-mac-onnx] Local image extraction unavailable. Retry: node scripts/intel-mac-onnx/runtime.cjs');
+  }
+}
 ensurePublicWebUi();
 
 // generated/public-web-ui is untracked build output. A fresh clone has none, and the

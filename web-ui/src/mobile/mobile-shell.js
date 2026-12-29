@@ -795,7 +795,7 @@ function _isDrawerHiddenRuntimeSession(session) {
   return _isDrawerSideChatSession(session) || _isDrawerBackgroundAgentSession(session);
 }
 
-async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
+async function _loadDrawerSessionPage({ loadSessions, reset = false, onGatewayPage } = {}) {
   const state = _drawerPageStateFor();
   if (state.loading) return state.pending || state;
   if (!reset && state.initialized && !state.hasMore) return state;
@@ -807,7 +807,7 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
       const loader = loadSessions?.loadPage;
       let page;
       if (typeof loader === 'function') {
-        page = await loader({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, offsets: reset ? undefined : state.offsets, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
+        page = await loader({ onGatewayPage, limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, offsets: reset ? undefined : state.offsets, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
       } else if (typeof loadSessions === 'function') {
         const data = await loadSessions({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
         const list = Array.isArray(data?.sessions)
@@ -835,8 +835,10 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
           .filter((session) => !_isDrawerHiddenRuntimeSession(session)),
       );
       _syncPinnedCacheFromSessions(incoming);
-      const seen = new Set(reset ? [] : state.sessions.map((s) => String(s?.id || '')));
-      const merged = reset ? [] : state.sessions.slice();
+      // Replace provisional first-page rows with the final cross-computer order.
+      const merged = reset || !state.initialized ? [] : state.sessions.slice();
+      const seen = new Set(merged.map(s => String(s?.id || '')));
+      state.unreachable = page?.gateways?.length === 0;
       for (const session of incoming) {
         const id = String(session?.id || '');
         if (!id || seen.has(id)) continue;
@@ -2070,7 +2072,8 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
   if (!head || !sessionList || typeof loadSessions !== 'function') return;
   const scope = _currentProjectScope();
   if (_projectScope !== scope) { _clearDrawerProjects(); _projectScope = scope; }
-  const isCurrent = () => renderSeq === _drawerRenderSeq && renderDrawer === _drawerEl
+  const requestedPage = _drawerPageStateFor();
+  const isCurrent = () => requestedPage === _drawerPageStateFor() && renderSeq === _drawerRenderSeq && renderDrawer === _drawerEl
     && scope === _projectScope && scope === _currentProjectScope();
   const scrollEl = renderDrawer?.querySelector('.pm-drawer-scroll') || renderDrawer;
   const preservedScrollTop = preserveScroll ? Math.max(0, Number(scrollEl?.scrollTop) || 0) : null;
@@ -2094,9 +2097,22 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       _renderDrawerSearchState({ onOpenSession, loadSessions, searchSessions, onNewChat });
       return;
     }
+    const enriched = new Set();
+    function onGatewayPage({ gateway, sessions, activeSessionIds }) {
+      if (!isCurrent() || _drawerSearch || requestedPage.initialized) return;
+      requestedPage.projectsResolved ??= new Set();
+      requestedPage.projectRuns ??= new Map();
+      requestedPage.projectRuns.set(gateway.gatewayId, activeSessionIds);
+      const incoming = _hydrateDrawerSessionStates(sessions.filter(s => !_isDrawerHiddenRuntimeSession(s)));
+      _syncPinnedCacheFromSessions(incoming);
+      requestedPage.sessions.push(...incoming);
+      renderContent();
+      enrich(gateway.gatewayId);
+    }
     // Paint chats before waiting on optional project lists or older pins.
-    if (!_drawerPageStateFor().initialized) {
-      await _loadDrawerSessionPage({ loadSessions });
+    if (!requestedPage.initialized) {
+      if (!sessionList.querySelector('[data-session-id]')) sessionList.innerHTML = '<div class="pm-session-empty">Loading...</div>';
+      await _loadDrawerSessionPage({ loadSessions, onGatewayPage });
       const depthKey = _drawerSessionView === 'settled' ? 'settled' : 'all';
       const keepDepth = Number(_drawerKeepDepth[depthKey] || 0);
       let guard = 0;
@@ -2109,7 +2125,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       }
     }
     if (!isCurrent()) return;
-    const renderContent = () => {
+    function renderContent() {
       if (!isCurrent() || _drawerSearch || _sessLift) return;
       // Rebuilding the list mid long-press detaches the held row (popover
       // then anchors to a 0x0 rect at the top and the lift never attaches).
@@ -2124,7 +2140,8 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       head.innerHTML = '<div class="pm-drawer-section-title">' + (_drawerSessionView === 'settled' ? 'Settled' : 'Sessions') + '</div>';
       _renderDrawerProjects();
       sessionList.innerHTML = _sessionPageHtml(pageState, 'No chats yet.');
-      _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, _drawerPinnedSessions);
+      const pins = _drawerPinnedSessions?.filter(s => pageState.projectRuns?.has(s.gatewayId || ''));
+      _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, pins);
       _wireDrawerInfiniteScroll({ loadSessions, onOpenSession, searchSessions, onNewChat });
       _syncDrawerPriorityUi();
       _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSessions, onNewChat });
@@ -2134,21 +2151,22 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
 
     // Enrich the already-visible list as each optional request completes.
     // A late response from an old drawer render must not overwrite the new one.
-    if (_drawerSessionView !== 'settled') {
-      const requestedPage = _drawerPageStateFor();
-      for (const gatewayId of requestedPage.projectRuns?.keys() || []) {
-        _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
+    for (const gatewayId of requestedPage.projectRuns?.keys() || []) enrich(gatewayId);
+    function enrich(gatewayId) {
+      if (_drawerSessionView === 'settled' || enriched.has(gatewayId)) return;
+      enriched.add(gatewayId);
+      _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
           if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor() || !requestedPage.projectRuns.has(gatewayId)) return;
           _projectSnapshots.set(gatewayId, projects);
           requestedPage.projectsResolved.add(gatewayId);
           renderContent();
         }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
-      }
       _migrateLegacyPinnedSessionsToServer()
-        .then(() => requestedPage.projectRuns?.has('') ? loadMobilePinnedSessions() : loadMobileGatewayPinnedSessions({ state: 'active' }))
+        .then(() => gatewayId ? loadMobileGatewayPinnedSessions({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
         .then((remotePinned) => {
-          if (!isCurrent() || requestedPage !== _drawerPageStateFor() || !Array.isArray(remotePinned)) return;
-          _drawerPinnedSessions = _hydrateDrawerSessionStates(remotePinned.filter(s => requestedPage.projectRuns?.has(s.gatewayId || '')));
+          if (!isCurrent() || !requestedPage.projectRuns.has(gatewayId) || !Array.isArray(remotePinned)) return;
+          const otherPins = (_drawerPinnedSessions || []).filter(s => (s.gatewayId || '') !== gatewayId);
+          _drawerPinnedSessions = [...otherPins, ..._hydrateDrawerSessionStates(remotePinned)];
           _syncPinnedCacheFromSessions(_drawerPinnedSessions);
           renderContent();
         })
@@ -2191,6 +2209,7 @@ function _isActiveDrawerSession(sessionId) {
 function _sessionPageHtml(pageState, emptyText) {
   const sessions = Array.isArray(pageState?.sessions) ? pageState.sessions : [];
   if (!sessions.length && pageState?.loading) return '<div class="pm-session-empty">Loading...</div>';
+  if (!sessions.length && pageState?.unreachable) return '<div class="pm-session-empty">Selected computers unavailable. Pull down to retry.</div>';
   if (!sessions.length && pageState?.error) return '<div class="pm-session-empty">Could not load sessions.</div>';
   // Filter out pinned sessions — they appear in the dedicated pinned section above
   const projectSessionIds = new Set(_drawerProjects.flatMap((project) => (project.sessions || []).map((session) => String(session?.id || ''))));

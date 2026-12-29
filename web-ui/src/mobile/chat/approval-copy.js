@@ -2,6 +2,7 @@
 import { escapeHtml } from '../mobile-shell.js';
 import { pmToast } from '../mobile-feedback.js';
 import { formatMobileChatTime as _formatChatTime } from '../mobile-format.js';
+import { remoteComputerCard } from '../../features/approvals/owner-approval.js';
 import {
   loadMobileProcessRuns, loadMobileProcessRunLog, rerunMobileProcessRun, killMobileProcessRun, submitMobileProcessInput,
 } from '../mobile-api.js';
@@ -24,6 +25,8 @@ export function _pmHumanApproval(approval = {}) {
   const isDevSource = kind === 'dev_source_edit' || tool === 'request_dev_source_edit';
   const isDevApply = kind === 'dev_apply_live' || tool === 'prom_apply_dev_changes';
   const isFinalAction = kind === 'final_action' || tool === 'request_final_action_approval';
+  const remote = remoteComputerCard(approval);
+  if (remote) return remote;
   if (isFinalAction) {
     const actionKind = String(finalAction?.actionKind || args.action_kind || 'continue').trim();
     const target = String(finalAction?.targetLabel || args.target_label || 'final action').trim();

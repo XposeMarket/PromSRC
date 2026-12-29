@@ -52,4 +52,10 @@ async function main(): Promise<void> {
   console.log('memory-tool-latency regression: PASS');
 }
 
-main().then(() => process.exit(0), (err) => { console.error(err); process.exit(1); });
+// Production deliberately unrefs the search budget. In this standalone fixture
+// there is no server handle, so Node could exit 0 before the first assertion.
+const deadline = setTimeout(() => {
+  console.error('memory-tool-latency regression stalled before completion');
+  process.exit(1);
+}, 10_000);
+main().then(() => clearTimeout(deadline), (err) => { console.error(err); process.exit(1); });

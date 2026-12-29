@@ -25,10 +25,12 @@ const TEXT_EXTENSIONS = new Set([
   '.webmanifest',
 ]);
 const args = new Set(process.argv.slice(2));
+// --local: the desktop and phone UI for this source checkout itself, see buildLocal().
+const LOCAL = args.has('--local');
 const outRootIndex = process.argv.indexOf('--out-root');
 const OUT_ROOT = outRootIndex >= 0
   ? path.resolve(process.argv[outRootIndex + 1] || '')
-  : DEFAULT_OUT_ROOT;
+  : (LOCAL ? path.join(ROOT, 'generated', 'local-web-ui') : DEFAULT_OUT_ROOT);
 const BUILD_ROOT = path.join(OUT_ROOT, 'build');
 const MANIFEST_PATH = path.join(OUT_ROOT, 'asset-manifest.json');
 const CHECK_ONLY = args.has('--check');
@@ -143,20 +145,17 @@ function findOutputForEntry(metafile, entryPath) {
 }
 
 function importPublicPath(outputKey, importedPath) {
-  const outputAbsolute = absoluteOutputPath(outputKey);
-  // esbuild's metafile records internal imports as output keys relative to the
-  // working directory, while emitted source uses paths relative to the owning
-  // chunk. Accept both representations.
-  const importAbsolute = importedPath.startsWith('.')
-    ? path.resolve(path.dirname(outputAbsolute), importedPath)
-    : absoluteOutputPath(importedPath);
-  return publicPath(importAbsolute);
+  return publicPath(importedOutputAbsolute(outputKey, importedPath));
 }
 
+// esbuild's metafile records internal imports as output keys relative to the
+// working directory (starting with ../ when --out-root is outside the checkout),
+// while emitted source uses paths relative to the owning chunk. Accept both.
 function importedOutputAbsolute(outputKey, importedPath) {
-  return importedPath.startsWith('.')
-    ? path.resolve(path.dirname(absoluteOutputPath(outputKey)), importedPath)
-    : absoluteOutputPath(importedPath);
+  const fromRoot = absoluteOutputPath(importedPath);
+  return !importedPath.startsWith('.') || fromRoot.startsWith(OUT_ROOT + path.sep)
+    ? fromRoot
+    : path.resolve(path.dirname(absoluteOutputPath(outputKey)), importedPath);
 }
 
 function staticImportClosure(metafile, outputKey, options = {}) {
@@ -218,6 +217,9 @@ async function extractInlineScripts(html, documentName, moduleOutputs) {
 
     scriptIndex += 1;
     const rewritten = replaceModuleSpecifiers(match[2], moduleOutputs);
+    // Moved to /build/inline, a relative address would no longer resolve.
+    const unresolved = rewritten.match(/\bimport\(\s*['"]\.[^'"]*['"]/);
+    if (unresolved) throw new Error(`[web-production] ${documentName}.html: ${unresolved[0]}) is not a build entry. Add it to SHELL_IMPORTS.`);
     const transformed = await esbuild.transform(rewritten, {
       loader: 'js',
       format: scriptType === 'module' ? 'esm' : undefined,
@@ -291,10 +293,12 @@ async function buildDocument({ sourceName, jsSource, cssSource, jsMetafile, cssM
   if (preloadMarkup) {
     html = html.replace(`<script type="module" src="${jsPath}">`, `${preloadMarkup}\n<script type="module" src="${jsPath}">`);
   }
-  html = html.replace(
-    '</head>',
-    '<script>window.PROMETHEUS_PUBLIC_BUILD = true;</script>\n</head>',
-  );
+  if (!LOCAL) {
+    html = html.replace(
+      '</head>',
+      '<script>window.PROMETHEUS_PUBLIC_BUILD = true;</script>\n</head>',
+    );
+  }
   html = await extractInlineScripts(html, documentName, moduleOutputs);
   fs.writeFileSync(path.join(OUT_ROOT, sourceName), html.replace(/\r\n/g, '\n'), 'utf8');
   return { html: `/${sourceName}`, js: jsPath, css: cssPath, modulePreloads: preloads };
@@ -402,6 +406,69 @@ function validateManifest() {
   return manifest;
 }
 
+// A module finds the styles and images next to it through import.meta.url. In a
+// bundle that is the address of a shared chunk, so those files were not found:
+// packaged apps showed the open-chat tabs without their stylesheet. Give each
+// module the address of its own source copy, which both servers have.
+const moduleAddresses = {
+  name: 'module-addresses',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]web-ui[\\/]src[\\/].*\.js$/ }, (args) => {
+      const source = fs.readFileSync(args.path, 'utf8');
+      if (!source.includes('import.meta.url')) return undefined;
+      const relative = toPosix(path.relative(path.join(WEB_UI_ROOT, 'src'), args.path));
+      const address = JSON.stringify(`${LOCAL ? '/src' : '/static'}/${relative}`);
+      return { contents: source.replaceAll('import.meta.url', `new URL(${address}, location.origin).href`), loader: 'js' };
+    });
+  },
+};
+// Shared by both builds.
+const common = {
+  absWorkingDir: ROOT,
+  bundle: true,
+  legalComments: 'none',
+  loader: {
+    '.gif': 'file',
+    '.jpeg': 'file',
+    '.jpg': 'file',
+    '.png': 'file',
+    '.svg': 'file',
+    '.webp': 'file',
+    '.woff': 'file',
+    '.woff2': 'file',
+  },
+  logLevel: 'warning',
+  metafile: true,
+  minify: true,
+  outdir: BUILD_ROOT,
+  platform: 'browser',
+  target: ['chrome120', 'safari16.4'],
+  write: true,
+};
+const JS_OUTPUT = {
+  entryNames: 'entries/[name]-[hash]',
+  chunkNames: 'chunks/[name]-[hash]',
+  assetNames: 'media/[name]-[hash]',
+  external: ['/assets/*', '/vendor/*'],
+  format: 'esm',
+  plugins: [moduleAddresses],
+  splitting: true,
+  treeShaking: true,
+};
+const CSS_OUTPUT = {
+  entryNames: 'styles/[name]-[hash]',
+  assetNames: 'media/[name]-[hash]',
+  external: ['/assets/*'],
+};
+
+// index.html's classic scripts import these before app.js owns the page router.
+// Expose each as an addressable lazy entry, outside the desktop boot closure.
+const SHELL_IMPORTS = {
+  settings: path.join(WEB_UI_ROOT, 'src', 'pages', 'SettingsPage.js'),
+  'settings-mobile-nav': path.join(WEB_UI_ROOT, 'src', 'settings', 'settings-mobile-nav.js'),
+  'settings-return': path.join(WEB_UI_ROOT, 'src', 'settings-return.js'),
+};
+
 async function buildProduction() {
   fs.mkdirSync(OUT_ROOT, { recursive: true });
   fs.rmSync(BUILD_ROOT, { recursive: true, force: true });
@@ -410,48 +477,17 @@ async function buildProduction() {
   const jsEntries = {
     desktop: path.join(WEB_UI_ROOT, 'src', 'desktop-entry.js'),
     mobile: path.join(WEB_UI_ROOT, 'src', 'mobile', 'mobile-entry.js'),
-    // Settings is invoked by the synchronous desktop shell shim before app.js
-    // owns the page router, so expose it as an addressable lazy production
-    // entry without putting it in the desktop boot closure.
-    settings: path.join(WEB_UI_ROOT, 'src', 'pages', 'SettingsPage.js'),
+    ...SHELL_IMPORTS,
   };
   const cssEntries = {
     desktop: path.join(WEB_UI_ROOT, 'src', 'styles', 'desktop-entry.css'),
     mobile: path.join(WEB_UI_ROOT, 'src', 'styles', 'mobile-entry.css'),
   };
 
-  const common = {
-    absWorkingDir: ROOT,
-    bundle: true,
-    legalComments: 'none',
-    loader: {
-      '.gif': 'file',
-      '.jpeg': 'file',
-      '.jpg': 'file',
-      '.png': 'file',
-      '.svg': 'file',
-      '.webp': 'file',
-      '.woff': 'file',
-      '.woff2': 'file',
-    },
-    logLevel: 'warning',
-    metafile: true,
-    minify: true,
-    outdir: BUILD_ROOT,
-    platform: 'browser',
-    target: ['chrome120', 'safari16.4'],
-    write: true,
-  };
   const jsResult = await esbuild.build({
     ...common,
+    ...JS_OUTPUT,
     entryPoints: jsEntries,
-    entryNames: 'entries/[name]-[hash]',
-    chunkNames: 'chunks/[name]-[hash]',
-    assetNames: 'media/[name]-[hash]',
-    external: ['/assets/*', '/vendor/*'],
-    format: 'esm',
-    splitting: true,
-    treeShaking: true,
   });
   const generatedFontCssPath = path.join(OUT_ROOT, 'static', 'styles', 'fonts.css');
   const generatedFontCss = fs.existsSync(generatedFontCssPath)
@@ -459,11 +495,9 @@ async function buildProduction() {
     : '';
   const cssResult = await esbuild.build({
     ...common,
+    ...CSS_OUTPUT,
     entryPoints: cssEntries,
-    entryNames: 'styles/[name]-[hash]',
-    assetNames: 'media/[name]-[hash]',
     banner: { css: generatedFontCss },
-    external: ['/assets/*'],
   });
   const metafile = mergedMetafile(jsResult.metafile, cssResult.metafile);
   const moduleOutputs = entryPointOutputMap(jsResult.metafile);
@@ -526,5 +560,59 @@ async function buildProduction() {
   return manifest;
 }
 
-if (CHECK_ONLY) validateManifest();
+// A source checkout can serve its own UI bundled instead of as ~320 files for
+// the desktop and ~230 for a phone, which about halves the time until either is
+// usable. The gateway uses this copy only while every file listed in
+// local-build.json is unchanged (src/gateway/core/local-web-ui.ts). Names stay
+// readable for debugging. Packaged apps are not affected.
+// mobile-entry.css puts the phone styles in cascade layers; mobile.html links the
+// same files without them, so some rules win differently. The local copy follows
+// mobile.html: bundling must not change how a checkout looks.
+const phoneDocumentStyles = {
+  name: 'phone-document-styles',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]mobile-entry\.css$/ }, (args) => {
+      const html = fs.readFileSync(path.join(WEB_UI_ROOT, 'mobile.html'), 'utf8');
+      const files = [...html.matchAll(/<link rel="stylesheet" href="\/src\/styles\/([^"?]+)[^"]*">/g)].map((match) => match[1]);
+      if (!files.length) throw new Error('[web-local] mobile.html links no styles.');
+      return { contents: files.map((file) => `@import './${file}';`).join('\n'), loader: 'css', resolveDir: path.dirname(args.path) };
+    });
+  },
+};
+
+async function buildLocal() {
+  const startedAt = Date.now();
+  fs.mkdirSync(BUILD_ROOT, { recursive: true });
+  const source = (...parts) => path.join(WEB_UI_ROOT, 'src', ...parts);
+  const jsEntries = { desktop: source('desktop-entry.js'), mobile: source('mobile', 'mobile-entry.js'), ...SHELL_IMPORTS };
+  const cssEntries = { desktop: source('styles', 'desktop-entry.css'), mobile: source('styles', 'mobile-entry.css') };
+  const local = { ...common, logLevel: 'error', minify: false };
+  const [js, css] = await Promise.all([
+    esbuild.build({ ...local, ...JS_OUTPUT, entryPoints: jsEntries }),
+    esbuild.build({ ...local, ...CSS_OUTPUT, entryPoints: cssEntries, plugins: [phoneDocumentStyles] }),
+  ]);
+  const moduleOutputs = entryPointOutputMap(js.metafile);
+  const document = (name, sourceName) => buildDocument({
+    sourceName, jsSource: jsEntries[name], cssSource: cssEntries[name], jsMetafile: js.metafile, cssMetafile: css.metafile, moduleOutputs,
+  });
+  const entries = { desktop: await document('desktop', 'index.html'), mobile: await document('mobile', 'mobile.html') };
+  const metafile = mergedMetafile(js.metafile, css.metafile);
+  const inputs = [...new Set(['web-ui/index.html', 'web-ui/mobile.html', 'web-ui/src/theme-registry.js', ...Object.keys(metafile.inputs)])].sort(compareText)
+    .map((file) => {
+      const stat = fs.statSync(path.join(ROOT, file));
+      if (stat.mtimeMs >= startedAt) throw new Error(`[web-local] ${file} changed during the build. Run it again.`);
+      return [file, stat.size, stat.mtimeMs];
+    });
+  // A window opened from the previous build may still load parts of it on demand.
+  const kept = new Set(Object.keys(metafile.outputs).map(absoluteOutputPath));
+  for (const file of walkFiles(BUILD_ROOT)) {
+    if (!kept.has(file) && startedAt - fs.statSync(file).mtimeMs > 7 * 86_400_000) fs.rmSync(file);
+  }
+  // Written last: until then the gateway keeps comparing against the old list.
+  fs.writeFileSync(path.join(OUT_ROOT, 'local-build.json'), JSON.stringify({ entries, inputs }));
+  console.log(`[web-local] ${inputs.length} files -> ${Object.keys(js.metafile.outputs).length} modules in ${Date.now() - startedAt} ms`);
+}
+
+if (LOCAL) await buildLocal();
+else if (CHECK_ONLY) validateManifest();
 else await buildProduction();

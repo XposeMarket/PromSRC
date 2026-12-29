@@ -389,6 +389,10 @@ function install(): void {
   let fresh: string | null = null;
   let loadResolvePending = false;
   const M = Module as any;
+  // Node remembers every path it has resolved and never looks at the disk for
+  // it again. Do the same while the module stays loaded: a require() inside a
+  // hot function otherwise paid for two stats on every call.
+  const resolvedTargets = new Map<string, string>();
   const originalLoad = M._load;
   M._load = function loadWithModulePack(this: any) {
     loadResolvePending = true;
@@ -403,8 +407,11 @@ function install(): void {
     // directory only: never a sibling X.js. Leave those to Node.
     if (fd !== null && typeof request === 'string' && parent && typeof parent.filename === 'string' && !options?.paths
       && (request.startsWith('./') || request.startsWith('../')) && !/(?:[\\/]|(?:^|[\\/])\.\.?)$/.test(request)) {
-      const hit = packedTarget(path.resolve(path.dirname(parent.filename), request));
-      if (hit) { if (fromLoad) fresh = hit; return hit; }
+      const base = path.resolve(path.dirname(parent.filename), request);
+      const known = resolvedTargets.get(base);
+      if (known && M._cache[known]) return known;
+      const hit = packedTarget(base);
+      if (hit) { resolvedTargets.set(base, hit); if (fromLoad) fresh = hit; return hit; }
     }
     return originalResolve.apply(this, arguments as any);
   };

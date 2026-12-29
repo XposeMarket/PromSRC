@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-const directory = await mkdtemp(path.join(os.tmpdir(), 'prom cli mission '));
+const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'prom cli mission '));
 const bin = fileURLToPath(new URL('../bin/prometheus.js', import.meta.url));
 let stream = '';
 let request;

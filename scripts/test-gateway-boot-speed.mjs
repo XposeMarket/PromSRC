@@ -194,7 +194,16 @@ try {
   assert.ok(!fs.existsSync(lockFile), 'the winner released the lock');
 
   // The build pipeline: a failing step leaves no completion stamp and releases the lock.
-  const { runBackendBuild } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-backend.mjs')).href);
+  const { runBackendBuild, compilerArgs } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-backend.mjs')).href);
+  assert.deepEqual(compilerArgs([]), [require.resolve('typescript/bin/tsc')]);
+  assert.throws(() => compilerArgs(['--ts7=bad'], ''), /Local builds only/);
+  const native = path.join(root, 'typescript');
+  write('typescript/package.json', JSON.stringify({ name: 'typescript', version: '7.1.2' }));
+  assert.deepEqual(compilerArgs(['--ts7', native], ''), [path.join(native, 'bin', 'tsc'), '--moduleResolution', 'bundler']);
+  assert.throws(() => compilerArgs(['--ts7', native], 'true'), /Local builds only/);
+  assert.throws(() => compilerArgs(['--ts7', './untrusted'], ''), /absolute path/);
+  write('other/package.json', JSON.stringify({ name: 'typescript', version: '5.3.3' }));
+  assert.throws(() => compilerArgs(['--ts7', path.join(root, 'other')], ''), /Expected typescript/);
   write('ok-step.js', 'process.exit(0)');
   write('fail-step.js', 'process.exit(7)');
   assert.equal(runBackendBuild(root, [['ok-step.js'], ['fail-step.js'], ['ok-step.js']]), 7);
@@ -218,6 +227,45 @@ try {
   assert.ok(!fs.existsSync(path.join(root, 'dist', 'gateway', 'retired-module.js')));
   assert.ok(!fs.existsSync(completeFile), 'pruning output must invalidate the completed build');
   assert.equal(freshness.checkCompiledBuildFreshness(root).fresh, false);
+
+  // Exercise the actual orchestrator with tiny independent build steps.
+  const plan = JSON.parse(read('package.json')).scripts;
+  write('scripts/build.mjs', read('scripts/build.mjs'));
+  write('pool.cjs', `const os = require('node:os');
+    os.availableParallelism = () => 8;
+    os.freemem = () => 8 * 1024 ** 3;
+    require('node:module').syncBuiltinESMExports();`);
+  const steps = ['build-backend.mjs', 'build-thinking-orb.mjs', 'prepare-public-build.js',
+    'check-public-web-ui-sync.js', 'check-web-ui-names.mjs', 'test-theme-tokens.mjs', 'test-mobile-theme-tone-parity.mjs'];
+  for (const step of steps) write('scripts/' + step, `
+    console.log('step:' + '${step}');
+    if (process.env.FAIL_STEP.split(',').includes('${step}')) process.exit(7);
+  `);
+  write('npm.cjs', "console.log('fallback:' + process.argv.at(-1))");
+  const exercise = (overrides, fail = '') => {
+    write('package.json', JSON.stringify({ scripts: { ...plan, ...overrides } }));
+    const r = spawnSync(process.execPath, ['-r', './pool.cjs', 'scripts/build.mjs'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, npm_execpath: path.join(root, 'npm.cjs'), FAIL_STEP: fail },
+    });
+    assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
+    return r.stdout + r.stderr;
+  };
+  const output = exercise({});
+  for (const step of steps) assert.equal(output.split('step:' + step).length, 2, output);
+  assert.ok(output.indexOf('step:build-thinking-orb') < output.indexOf('step:prepare-public-build'));
+  assert.ok(output.indexOf('step:prepare-public-build') < output.indexOf('step:check-public-web-ui-sync'));
+  assert.doesNotMatch(exercise({}, 'prepare-public-build.js'), /step:check-public-web-ui-sync/);
+  assert.match(exercise({}, 'check-web-ui-names.mjs'), /step:check-public-web-ui-sync/);
+  const both = exercise({}, 'prepare-public-build.js,check-web-ui-names.mjs');
+  assert.match(both, /Web step failed: scripts\/prepare-public-build/);
+  assert.match(both, /Web step failed: scripts\/check-web-ui-names/);
+  const invalid = spawnSync(process.execPath, ['scripts/build.mjs', '--ts7=bad'], { cwd: root, encoding: 'utf8' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Usage: npm run build/);
+  const hooks = exercise({ 'prebuild:backend': 'custom', 'postsync:web-ui': 'custom' });
+  assert.match(hooks, /fallback:build:backend/);
+  assert.match(hooks, /fallback:build:web/);
+  assert.doesNotMatch(hooks, /step:/);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
@@ -295,6 +343,8 @@ assert.match(startup, /if \(changed\) cm2\.updateConfig\(patch as any\);/);
 // The empty-catalog recovery reads the catalog, so a fixed timer that fired mid-warm forced the
 // whole skill scan synchronously (~1.3 s event-loop stall right after every restart).
 assert.doesNotMatch(server, /setTimeout\(\(\) => \{ try \{ recoverSkillsIfEmpty\(\); \} catch \{\} \}, \d/, 'no fixed-delay skill recovery that can fire mid-warm');
+assert.doesNotMatch(server, /setTimeout\(recoverSkillsAfterWarm,/, 'the late skill recovery never reads a cold catalog');
+assert.match(server, /setTimeout\(\(\) => \{ void skillsManager\.ensureCatalogReady\(\)\.then\(recoverSkillsAfterWarm,/, 'the late skill recovery waits for the sliced warm');
 assert.match(server, /warmInBackground\(\(count, ms\) => \{[\s\S]{0,200}recoverSkillsAfterWarm\(\)/, 'skill recovery runs when the sliced warm completes');
 
 // Desktop cold start (Dec 10 2026): the listener never idles on child-worker boot,

@@ -5,7 +5,7 @@ import path from 'path';
 // Capture once so a repeatedly overwritten screenshot (latest-frame.bmp) does
 // not change underneath either the vision request or its saved tool preview.
 export async function snapshotAnalysisVisual(workspaceRoot: string, filePath: string) {
-  let bytes = await fs.readFile(filePath);
+  let bytes: Buffer = await fs.readFile(filePath);
   let extension = path.extname(filePath).toLowerCase();
   // Vita's RGB565 bridge exports BMP. Vision APIs accept PNG; lossless PNG
   // also avoids sending the much larger uncompressed bitmap on every turn.

@@ -22,7 +22,7 @@ let largestBody = 0;
 app.use(express.json({ limit: '50mb', verify: (_req, _res, buf) => { largestBody = Math.max(largestBody, buf.length); } }));
 app.get('/', (_req, res) => res.type('html').send('<!doctype html><title>upload</title>'));
 app.get('/chunked-upload.js', (_req, res) => res.type('js').send(readFileSync(new URL('../web-ui/src/features/chat/core/chunked-upload.js', import.meta.url), 'utf8')));
-app.use(express.static(new URL('../web-ui/src/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')));
+app.use(express.static(join(import.meta.dirname, '..', 'web-ui', 'src')));
 app.post('/api/canvas/upload-chunk', async (req, res) => {
   calls += 1;
   if (mode === 'old') { res.status(404).send('Cannot POST'); return; }

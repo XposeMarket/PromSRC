@@ -38,8 +38,8 @@ function ineligibleReason(sid: string): string {
   // A just-created mobile chat isn't indexed until its first message is written.
   const session = summary || getSession(sid);
   if (summary?.settled || session.settledAt) return 'This chat is settled, so it can’t hold queued messages.';
-  if (session.voiceRoom) return 'Voice rooms can’t hold queued messages.';
-  if (session.channel !== 'web' && session.channel !== 'mobile') return 'Queued messages only work in regular chats, not automation or channel chats.';
+  // The session's original channel doesn't determine who owns a mobile follow-up.
+  if (session.voiceRoom || session.channel === 'voice_room') return 'Voice rooms can’t hold queued messages.';
   return '';
 }
 
@@ -155,7 +155,9 @@ export function registerMobileMainChatQueue(router: Router, deps: {
   async function drain(sid: string): Promise<void> {
     if (!writable() || draining.has(sid) || store().list(sid).paused
       || listInterruptedRuntimes().some((entry) => entry.kind === 'main_chat' && entry.sessionId === sid)
-      || deps.isBusy(sid)) return;
+      || deps.isBusy(sid)
+      // Scheduled writers may not hold the interactive turn lease.
+      || listLiveRuntimes().some(entry => entry.sessionId === sid && (entry.kind === 'cron' || entry.kind === 'scheduled_task'))) return;
     if (!eligibleSession(sid)) { pauseMobileMainChatQueue(sid, 'chat_unavailable'); return; }
     const lease = mainChatTurnCoordinator.tryAcquire(sid);
     if (!lease) return;

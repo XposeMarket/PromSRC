@@ -153,13 +153,12 @@ export function resolvePrometheusRoot(): string {
   return path.resolve(__dirname, '..', '..');
 }
 
-export function getPublicWebUiRoot(): string {
-  return path.join(resolvePrometheusRoot(), 'generated', 'public-web-ui');
+export function getPublicWebUiRoot(root = resolvePrometheusRoot()): string {
+  return path.join(root, 'generated', 'public-web-ui');
 }
 
-export function hasPublicWebUiBuild(): boolean {
-  const root = getPublicWebUiRoot();
-  return fs.existsSync(path.join(root, 'index.html'));
+export function hasPublicWebUiBuild(root = resolvePrometheusRoot()): boolean {
+  return fs.existsSync(path.join(getPublicWebUiRoot(root), 'index.html'));
 }
 
 export function isRetiredModelTool(name: string): boolean {

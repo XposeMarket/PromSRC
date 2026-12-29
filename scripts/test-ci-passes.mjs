@@ -160,11 +160,18 @@ try {
   const { env: { PROM_OBS_DIR: stuck } } = observedEnv();
   const passes = path.join(repo, 'scripts/ci/passes').replace(/\\/g, '/');
   const broken = "const fs = require('fs'); const write = fs.writeSync; fs.writeSync = (fd, data, ...rest) => { if (/a\\.ts/.test(String(data))) throw new Error('ENOSPC'); return write(fd, data, ...rest); }; fs.unlinkSync = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };";
+  fs.writeFileSync(stub, broken);
   for (const [name, body] of Object.entries({
     'observe.cjs': `require('${passes}/observe.cjs'); for (let i = 0; i < 2; i += 1) try { fs.readFileSync('src/a.ts'); } catch {}`,
     'observe-esm.mjs': `import('${process.platform === 'win32' ? 'file:///' : ''}${passes}/observe-esm.mjs').then(async (hooks) => { hooks.initialize({ dir: process.env.PROM_OBS_DIR }); for (let i = 0; i < 2; i += 1) try { await hooks.load('file:///${process.platform === 'win32' ? 'C:/' : ''}a.ts', {}, async () => 1); } catch {} });`,
   })) {
-    const lost = spawnSync(process.execPath, ['-e', `${broken} ${body}`], { cwd: root, env: { ...process.env, PROM_OBS_DIR: stuck } });
+    // The outer runner may already preload an observer. Install the simulated
+    // disk fault before the child observer captures fs.writeSync and unlinkSync.
+    const lost = spawnSync(process.execPath, ['-e', "const fs = require('fs'); " + body], {
+      cwd: root, env: { ...process.env, PROM_OBS_DIR: stuck,
+        NODE_OPTIONS: `--require "${stub}" --require "${passes}/observe.cjs"` },
+    });
+    assert.ifError(lost.error);
     assert.ok(fs.existsSync(path.join(stuck, 'whole')));
     assert.equal(lost.stderr.toString(), '', name);
     assert.notEqual(lost.status, 0, `${name}: a swallowed logging failure still fails the check`);

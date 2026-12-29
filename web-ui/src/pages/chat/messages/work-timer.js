@@ -1,7 +1,7 @@
 // Assistant work duration labels.
 import { escHtml } from '../../../utils.js';
 import { getSessionStreamState, isSessionThinking } from '../stream/stream-state.js';
-import { completedTraceOpen, desktopWorkflowTraceEntriesForMessage, liveTraceHasToolGroup, traceDrawerIdForMessage } from '../stream/live-trace.js';
+import { completedAssistantTrace, completedTraceOpen, traceDrawerIdForMessage } from '../stream/live-trace.js';
 
 function formatAssistantWorkDuration(ms) {
   const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
@@ -20,7 +20,7 @@ function assistantWorkStartedAt(msg) {
   return Number.isFinite(ts) && ts > 0 ? ts : 0;
 }
 
-export function renderAssistantWorkTimer(msg, { active = false, startedAt = 0 } = {}) {
+export function renderAssistantWorkTimer(msg, { active = false, startedAt = 0, trace = () => completedAssistantTrace(msg) } = {}) {
   if (msg?.suppressWorkTimer === true || ['goal_restart_notice', 'goal_continuation_notice'].includes(msg?.messageKind)) return '';
   // A row that only carries a question/approval card did no work of its own:
   // no "Worked for 0s" header above each answered card.
@@ -36,8 +36,7 @@ export function renderAssistantWorkTimer(msg, { active = false, startedAt = 0 } 
       ? Number(msg.workDurationMs)
       : ((Number.isFinite(endedAt) && endedAt > 0 ? endedAt : Number(msg?.timestamp || Date.now())) - start));
   const label = `${active ? 'Working for' : 'Worked for'} ${formatAssistantWorkDuration(duration)}`;
-  const traceEntries = active ? [] : desktopWorkflowTraceEntriesForMessage(msg);
-  if (!liveTraceHasToolGroup(traceEntries)) return `<div class="assistant-work-timer">${escHtml(label)}</div>`;
+  if (active || !trace().hasTools) return `<div class="assistant-work-timer">${escHtml(label)}</div>`;
   const drawerId = traceDrawerIdForMessage(msg);
   const open = completedTraceOpen(drawerId);
   return `<button type="button" class="assistant-work-timer assistant-work-timer--expandable${open ? ' expanded' : ''}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escHtml(drawerId)}" onclick="toggleTraceDrawer('${escHtml(drawerId)}')">
@@ -49,7 +48,9 @@ export function renderAssistantWorkTimer(msg, { active = false, startedAt = 0 } 
 export function syncAssistantWorkTimer() {
   const thinking = isSessionThinking(window.activeChatSessionId);
   document.getElementById('chat-messages')?.classList.toggle('is-streaming', thinking);
-  const active = !document.hidden && !window.__promSidePaneSuspended && thinking;
+  const hidden = Boolean(document.hidden || window.__promSidePaneSuspended);
+  document.body?.classList?.toggle('chat-document-hidden', hidden);
+  const active = !hidden && thinking;
   if (active) {
     if (!window._assistantWorkTimer) {
       window._assistantWorkTimer = setInterval(() => {
