@@ -17,6 +17,7 @@ import { enqueueAsyncAppend } from '../../runtime/async-file-queue';
 import { ProcessOutputBatcher } from './output-batcher';
 import { CompletionObservers } from './completion-observers';
 import { withNpmShimsOnPath } from './npm-shims';
+import { findWindowsBash } from './windows-bash';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import { abandonWarmPowerShell, claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
 import type {
@@ -208,7 +209,9 @@ function getShellInvocation(command: string, requestedShell?: ProcessShell, timi
       return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', command] };
     }
     if (shellKind === 'bash') {
-      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.PROMETHEUS_BASH_PATH || 'bash.exe', args: ['-lc', command] };
+      const bash = findWindowsBash(resolveCommandEnv());
+      if (!bash) throw new Error('Bash is not installed on this computer. Use shell "powershell" or "cmd", or install Git for Windows.');
+      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: bash, args: ['-lc', command] };
     }
     return {
       requestedShell: normalizeShell(requestedShell),
