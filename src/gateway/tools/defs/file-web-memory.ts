@@ -102,7 +102,7 @@ export function getFileWebMemoryTools(): any[] {
             end_line: { type: 'number' },
             new_content: { type: 'string', description: 'Replacement content for replace_lines.' },
             after_line: { type: 'number' },
-            edits: { type: 'array', items: { type: 'object' }, description: 'Ordered {filename,op,...}: find_replace (find,replace), replace_lines, insert_after, delete_lines, write_file, create_file. Use standalone append. Retry only failed edits; successes persist.' },
+            edits: { type: 'array', items: { type: 'object' }, description: 'Ordered {filename,op,...}: find_replace (find,replace), replace_lines, insert_after, delete_lines, write_file, create_file, rename_file (new_path). Not in a patchset: append, delete_file; call those actions separately. Retry only failed edits; successes persist.' },
             patch: { type: 'string', description: 'preview_patch/apply_patch: standard unified diff with --- and +++ workspace-relative file paths and @@ hunks, not Begin Patch / Update File. For absolute paths in allowed checkouts use patchset.' },
             check: { type: 'boolean', description: 'Validate only for apply_patch.' },
             overwrite: { type: 'boolean' },
