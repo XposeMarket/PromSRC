@@ -196,7 +196,7 @@ import { router as onboardingRouter } from './routes/onboarding.router';
 import { router as migrationRouter } from './routes/migration.router';
 import { router as importsRouter } from './routes/imports.router';
 import { router as externalAgentsRouter } from './routes/external-agents.router';
-import { shutdownExternalAgents } from './external-agents/registry';
+import { releaseExternalAgentsForHandoff, shutdownExternalAgents } from './external-agents/registry';
 import { router as processesRouter } from './routes/processes.router';
 import { router as processHygieneRouter } from './routes/process-hygiene.router';
 import { router as codingRouter } from './routes/coding.router';
@@ -1307,6 +1307,7 @@ setShutdownHooks({
     try { brainRunner.suspendScheduling(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
+    try { releaseExternalAgentsForHandoff(); } catch {}
     // Awaited: the replacement reads the same records when it starts.
     return handOverComputers();
   },
@@ -1551,7 +1552,8 @@ async function startGatewayListeners(): Promise<void> {
     startHeapPressureSampler();
     // recoverSkillsIfEmpty() reads the catalog, so it must only run once the catalog
     // is loaded: after the sliced warm, or right away if a request already scanned it.
-    // The late fallback covers a warm that was cut short; by then a scan is harmless.
+    // The late fallback covers a warm that was cut short. It joins or restarts the sliced
+    // warm: on a busy startup a synchronous scan here froze the gateway for 40 s.
     const recoverSkillsAfterWarm = () => { try { recoverSkillsIfEmpty(); } catch {} };
     // The sliced warm still costs ~1.4s of event-loop time; start it once the
     // UI's first request burst has been served (a request that needs skills
@@ -1563,7 +1565,7 @@ async function startGatewayListeners(): Promise<void> {
       });
       if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     });
-    setTimeout(recoverSkillsAfterWarm, 30_000).unref?.();
+    setTimeout(() => { void skillsManager.ensureCatalogReady().then(recoverSkillsAfterWarm, () => {}); }, 30_000).unref?.();
     // The mobile model picker's first open after a restart used to pay a
     // ~1.5s cold build of the provider catalog. Build it once off the
     // critical path so the first picker open is served warm. The build is

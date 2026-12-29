@@ -52,6 +52,20 @@ async function main() {
   await adapter.chat(messages('anonymous two'),'gpt-5.4-mini');
   assert.notEqual(requests.at(-1).body.prompt_cache_key,requests.at(-2).body.prompt_cache_key,'anonymous calls must not share affinity');
 
+  const config = require('../config/config').getConfig().getConfig();
+  const savedCodex = config.llm.providers.openai_codex;
+  try {
+    config.llm.providers.openai_codex = {};
+    await adapter.chat(a,'gpt-6.3-astra',{think:'high'});
+    assert.equal(requests.at(-1).body.text.verbosity,'low');
+    assert.equal(requests.at(-1).body.reasoning.effort,'high');
+    config.llm.providers.openai_codex.astra_low_verbosity = false;
+    await adapter.chat(a,'gpt-6.3-astra',{think:'high'});
+    assert.equal(requests.at(-1).body.text,undefined);
+    config.llm.providers.openai_codex.astra_low_verbosity = true;
+    await adapter.chat(a,'gpt-6.1-sol',{think:'low'});
+    assert.equal(requests.at(-1).body.text,undefined);
+  } finally { config.llm.providers.openai_codex = savedCodex; }
   const received: any[] = [];
   const fake = {id:'__cache_test__',chat:async (_m:any,_model:any,o:any)=>{received.push(o.sessionId);return {};}} as any;
   const client = new OllamaClient();

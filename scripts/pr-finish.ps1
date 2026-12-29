@@ -56,7 +56,7 @@ function Run($label, $cmd, $log) {
   $o = cmd /c "$cmd 2>&1"
   $code = $LASTEXITCODE
   if ($log) { $o | Set-Content -Path $log -Encoding UTF8 }
-  return @{ Code = $code; Tail = (($o | Select-Object -Last 12) -join "`n") }
+  return @{ Code = $code; Output = $o; Tail = (($o | Select-Object -Last 12) -join "`n") }
 }
 # Background command (cmd /c, output to a log file so a full pipe can never stall it). Returns the Process.
 function StartBg($cmd, $log) {
@@ -225,7 +225,7 @@ if (-not $testCmd -or $testCmd -match '^none') {
   if ($kind -in @('docs', 'chore')) { Gate 'test' 'WARN' "no test ($kind branch): $testCmd" }
   else { Gate 'test' 'FAIL' "spec needs 'Test: <command>' that runs a regression test added/extended in this PR (got '$testCmd')" }
 } else {
-  $testFile = ([regex]::Matches($testCmd, '[\w./-]+\.(regression\.ts|test\.(ts|js|mjs)|mjs|ts|js)') | % Value | Select -Last 1)
+  $testFile = ([regex]::Matches($testCmd, '[\w./-]+\.(regression\.ts|test\.(ts|js|mjs)|mjs|cjs|ts|js)') | % Value | Select -Last 1)
   if ($testFile -and -not ($changed -contains $testFile)) { Gate 'test-in-diff' 'FAIL' "$testFile is not added/changed in this PR. The test must exercise THIS change (both should-fire and should-not-fire)." }
 }
 
@@ -314,12 +314,29 @@ if ($webTouched) {
 }
 
 # ---------- 9. regression test passes (the Test line was checked in the preflight) ----------
-if ($testCmd -and $testCmd -notmatch '^none') {
+$codeChanged = @($src | ? { $_ -notlike 'workspace/*' -and $_ -notmatch '\.md$' })
+$listFile = Join-Path $prDir 'changed-files.txt'
+$coveredBy = $null
+if ($codeChanged.Count) {
+  $codeChanged | Set-Content -Path $listFile -Encoding UTF8
+  if (Test-Path 'scripts/ci/gate-plan.mjs') {
+    $planJson = node scripts/ci/gate-plan.mjs $listFile "$testCmd"
+    if ($LASTEXITCODE -ne 0) { Gate 'test-plan' 'FAIL' 'Could not inspect related checks' }
+    else {
+      $plan = $planJson | ConvertFrom-Json -ErrorAction Stop
+      if ($plan.unregistered) { Gate 'test-coverage' 'WARN' ("No direct CI registration, verify separately: " + ($plan.unregistered -join ', ')) }
+      $coveredBy = $plan.covered
+    }
+  }
+}
+function Invoke-SpecRegression {
   $testSw = [Diagnostics.Stopwatch]::StartNew()
   $r = Run 'test' $testCmd (Join-Path $prDir 'test.log')
   Mark 'test' $testSw
   if ($r.Code -eq 0) { Gate 'test' 'PASS' "$testCmd" } else { Gate 'test' 'FAIL' ("exit $($r.Code): " + $r.Tail) }
 }
+
+if (!$coveredBy -and $testCmd -and $testCmd -notmatch '^none') { Invoke-SpecRegression }
 
 # ---------- 9b. CI parity: what the required GitHub check would catch after the push ----------
 # CI runs every entry in scripts/ci/regressions.json. Locally: the source file-size budgets always, plus
@@ -330,17 +347,25 @@ $ciSw = [Diagnostics.Stopwatch]::StartNew()
 $budget = Run 'check:file-budgets' 'npm run -s check:file-budgets' (Join-Path $prDir 'file-budgets.log')
 if ($budget.Code -eq 0) { Gate 'file-budgets' 'PASS' 'check:file-budgets clean' }
 else { Gate 'file-budgets' 'FAIL' ("source file-size budgets (see .pr\file-budgets.log): " + $budget.Tail) }
-$codeChanged = @($src | ? { $_ -notlike 'workspace/*' -and $_ -notmatch '\.md$' })
 if (-not $codeChanged.Count) { Gate 'ci-related' 'PASS' 'docs-only diff: no CI regression references it' }
 elseif (-not (Select-String -Path 'scripts/ci/run-regressions.mjs' -Pattern '--related' -SimpleMatch -Quiet)) { Gate 'ci-related' 'WARN' 'scripts/ci/run-regressions.mjs has no --related on this base (merge origin/main)' }
 else {
-  $listFile = Join-Path $prDir 'changed-files.txt'
-  $codeChanged | Set-Content -Path $listFile -Encoding UTF8
   $prepared = if (@($results | Where-Object { $_.Gate -eq 'web-ui-sync' -and $_.Status -eq 'PASS' }).Count) { ' --web-ui-ready' } else { '' }
   $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs$prepared --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
   $picked = (Get-Content (Join-Path $prDir 'ci-related.log') -ErrorAction SilentlyContinue | Select-String -Pattern '^Regression related' | Select-Object -First 1).Line
   if ($r.Code -eq 0) { Gate 'ci-related' 'PASS' $(if ($picked) { $picked } else { 'related CI regressions pass' }) }
   else { Gate 'ci-related' 'FAIL' ("CI regressions that reference this diff fail (see .pr\ci-related.log): " + $r.Tail) }
+}
+if ($coveredBy) {
+  $ciPassed = @($results | Where-Object { $_.Gate -eq 'ci-related' -and $_.Status -eq 'PASS' }).Count
+  $passLine = '^[^a-zA-Z]*PASS ' + [regex]::Escape($coveredBy) + ' \([0-9.]+s\)$'
+  if (!$ciPassed) { Gate 'test' 'FAIL' "Related suite did not confirm $testCmd" }
+  elseif (@($r.Output) -cmatch $passLine) {
+    Gate 'test' 'PASS' "$testCmd (covered by related suite: $coveredBy)"
+  } else {
+    # No per-test receipt (for example a cached group). Run the requested check directly.
+    Invoke-SpecRegression
+  }
 }
 Mark 'ci parity' $ciSw
 
@@ -417,5 +442,5 @@ if ($NoPush) { Write-Output 'ALL GATES PASS (dry run, -NoPush). PR body: .pr\PR_
 # If a branch was already rebased locally: `git merge -s ours --no-edit origin/<branch>` makes it fast-forward without changing the tree.
 git push -u origin $branch 2>&1 | Select -Last 3
 if ($LASTEXITCODE) { Write-Output 'PUSH FAILED'; exit 1 }
-Write-Output "PUSHED $branch. Next: connector_github_create_pr {owner:'<repo-owner>', repo:'PromSRC', head:'$branch', base:'main', title:<imperative>, body:<contents of .pr\PR_BODY.md>} then hand it to the PR Steward right away (pr-pipeline: Handoff)."
+Write-Output "PUSHED $branch. Next: connector_github_create_pr {owner:'<repo-owner>', repo:'PromSRC', head:'$branch', base:'main', title:<imperative>, body:<contents of .pr\PR_BODY.md>} then follow the active review contract for this exact head. Opening a PR does not authorize merge or release."
 exit 0
