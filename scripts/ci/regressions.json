@@ -609,6 +609,7 @@
     { "name": "Saving a long chat rewrites only what changed and keeps the gateway answering", "run": ["npx tsx src/gateway/session-snapshot.regression.ts", "npx tsx src/gateway/session-persistence.regression.ts", "npx tsx src/gateway/session-cache.regression.ts"], "seconds": 5 },
     { "name": "Verify session sidebar reorder reads only moved rows and ignores unknown-only requests", "run": "npx tsx src/gateway/session-sidebar-order.regression.ts", "seconds": 4 },
     { "name": "Verify pinned and regular chats reorder by latest activity and drag ranks yield to newer messages", "run": ["npx tsx src/gateway/session-sidebar-recency.regression.ts", "node scripts/test-mobile-drawer-channel-navigation.mjs"], "seconds": 1 },
+    { "name": "Verify attached videos reach the model as sampled frames on the turn that carries them", "run": "npx tsx src/gateway/chat/video-attachment.regression.ts", "seconds": 20 },
     { "name": "Verify one-pass native chat naming", "run": ["npx tsx src/gateway/chat-title-metadata.regression.ts", "npx tsx src/gateway/one-pass-chat-title.regression.ts"], "seconds": 4 },
     {
       "name": "Verify context window contract",

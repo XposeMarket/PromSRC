@@ -3474,14 +3474,14 @@ Do not produce prose. Use the canonical thread tool now.` });
   console.log('[v2] -- CHAT --');
 
   const appendSteerEventToMessages = async (steer: RuntimeSteerEvent): Promise<void> => {
-    const previewContext = Array.isArray(steer.attachmentPreviews) && steer.attachmentPreviews.length
-      ? await buildAttachmentRuntimeContext(steer.attachmentPreviews)
-      : { block: '', visionAttachments: [], attachmentCount: 0 };
+    const previewContext = await buildAttachmentRuntimeContext(steer.attachmentPreviews, { openVideos: true, acceptsImages: currentModelCapabilities.hasVision, signal: abortSignal?.signal, chatWorkspace: getWorkspace(sessionId) });
+    const { videoSheets } = previewContext;
     const steerBlock = buildChatSteerContextBlock(steer);
     const steerText = appendAttachmentContextToMessage(steerBlock, previewContext.block);
     const steerVisionAttachmentsRaw = [
+      ...videoSheets,
       ...(Array.isArray(steer.attachments) ? steer.attachments : []),
-      ...(Array.isArray(previewContext.visionAttachments) ? previewContext.visionAttachments : []),
+      ...previewContext.visionAttachments.filter((image) => !videoSheets.includes(image)),
     ]
       .map((attachment: any) => ({
         base64: String(attachment?.base64 || '').trim(),
@@ -3489,7 +3489,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         name: String(attachment?.name || attachment?.mimeType || 'attachment').trim() || 'attachment',
       }))
       .filter((attachment) => attachment.base64 && attachment.mimeType.startsWith('image/'))
-      .slice(0, 4);
+      .slice(0, 4 + videoSheets.length);
     const steerVisionAttachments = await normalizeRuntimeVisionAttachments(steerVisionAttachmentsRaw);
 
     const shouldUseSteerXaiVisionSidecar =
