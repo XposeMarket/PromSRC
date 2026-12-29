@@ -18,6 +18,7 @@ const st = {
   agents: [],
   loadedAt: 0,
   loading: null,
+  computer: 0, // bumped when the phone switches computers; older answers are dropped
   choice: { id: 'prometheus', cwd: '' },
   folders: new Map(),
   bindings: new Map(), // sessionId -> externalAgent summary | null
@@ -63,21 +64,35 @@ export function onExternalAgentsChange(fn) {
 export async function loadExternalAgents(force = false) {
   if (!force && st.loadedAt && Date.now() - st.loadedAt < 30_000) return st.agents;
   if (st.loading) return st.loading;
+  const computer = st.computer;
   st.loading = (async () => {
+    let agents = [];
     try {
       const data = await call('/api/external-agents');
-      st.agents = Array.isArray(data?.agents) ? data.agents : [];
-    } catch {
-      st.agents = [];
-    } finally {
-      st.loadedAt = Date.now();
-      st.loading = null;
-    }
+      agents = Array.isArray(data?.agents) ? data.agents : [];
+    } catch { /* none */ }
+    if (computer !== st.computer) return st.loading || st.agents;
+    st.agents = agents;
+    st.loadedAt = Date.now();
+    st.loading = null;
     if (st.choice.id !== 'prometheus' && !selectableAgents().some((a) => a.id === st.choice.id)) st.choice = { id: 'prometheus', cwd: '' };
     notify();
     return st.agents;
   })();
   return st.loading;
+}
+
+/** Which computer the cached agents and folders belong to. */
+export function agentComputer() { return st.computer; }
+
+/** Another computer: drop its predecessor's folders, choice and answers still on the way. */
+export function resetAgentComputer() {
+  st.computer += 1;
+  st.loading = null;
+  st.loadedAt = 0;
+  st.folders.clear();
+  setAgentChoice(st.choice.id, '');
+  return loadExternalAgents(true);
 }
 
 /** Agents you can START a new chat with. Contacts (OpenAI Dots) have one ongoing chat each, opened from the sidebar. */
@@ -107,12 +122,13 @@ export function agentFieldForNewChat() {
 
 export async function loadAgentFolders(id, { fresh = false } = {}) {
   if (!fresh && st.folders.has(id)) return st.folders.get(id);
+  const computer = st.computer;
   let folders = [];
   try {
     const data = await call(`/api/external-agents/${encodeURIComponent(id)}/folders`);
     folders = Array.isArray(data?.folders) ? data.folders : [];
   } catch { folders = []; }
-  st.folders.set(id, folders);
+  if (computer === st.computer) st.folders.set(id, folders);
   return folders;
 }
 

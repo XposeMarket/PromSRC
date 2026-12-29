@@ -6,6 +6,7 @@
 import { Router } from 'express';
 
 import { getAgentFolderGroups } from '../external-agents/agent-folder-groups';
+import { folderKey } from '../external-agents/agent-project-registry';
 import { isPickableAgentFolder } from '../external-agents/scratch-folders';
 import { listProjects, listSessionProjectMembership } from '../projects/project-store';
 import { getConfig } from '../../config/config';
@@ -257,16 +258,19 @@ router.get('/api/external-agents/:id/folders', async (req, res) => {
   try {
     let workspacePath = '';
     try { workspacePath = getConfig().getWorkspacePath(); } catch { /* picker still filters OS temp */ }
-    const norm = (p: string) => String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
     // The harness's history is scanned without blocking the event loop, shared between
     // concurrent callers and served stale-while-revalidate (agent-folder-groups.ts). It
     // used to be a synchronous full-machine scan that froze the gateway for 3-12 s.
     // Project links below are computed fresh every time (cheap).
     const harnessGroups = await getAgentFolderGroups(id);
+    // Stop at the limit: each check stats a folder.
+    const pickable: typeof harnessGroups = [];
+    for (const group of harnessGroups) {
+      if (pickable.length >= 200) break;
+      if (group.path && isPickableAgentFolder(group.path, { workspacePath })) pickable.push(group);
+    }
     const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string; fromAgent: boolean }> =
-      harnessGroups
-        .filter((group) => group.path && isPickableAgentFolder(group.path, { workspacePath }))
-        .slice(0, 200)
+      pickable
         .map((group) => ({ path: group.path as string, label: group.label, chatCount: group.chatCount, updatedAt: group.updatedAt, fromAgent: true }));
     // One project, any agent: linked Prometheus projects are always returned, so one picked
     // before the agent keeps its folder. `fromAgent: false` keeps those the harness does not
@@ -276,7 +280,7 @@ router.get('/api/external-agents/:id/folders', async (req, res) => {
       for (const project of listProjects()) {
         const folder = String(project.workspacePath || '').trim();
         if (!folder || !isPickableAgentFolder(folder, { linked: true })) continue;
-        const hit = folders.findIndex((f) => norm(f.path) === norm(folder));
+        const hit = folders.findIndex((f) => folderKey(f.path) === folderKey(folder));
         const base = hit >= 0 ? folders.splice(hit, 1)[0] : { path: folder, label: folder, fromAgent: false };
         linked.push({ ...base, projectId: project.id, projectName: project.name });
       }

@@ -9,8 +9,8 @@
 // Rendering of individual chat rows stays with each surface (the caller passes
 // its own row renderer), so rows look exactly like every other chat.
 import {
-  agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
-  setAgentChoice, setExternalAgentRequest,
+  agentComputer, agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
+  resetAgentComputer, setAgentChoice, setExternalAgentRequest,
 } from './external-agent-ui.js';
 import { agentLogoHtml } from './external-agent-logos.js';
 import './project-folder-field.js';
@@ -46,14 +46,17 @@ export function onHarnessSidebarChange(fn) { st.listeners.add(fn); return () => 
 /** Session id -> { agentId, cwd, title, at, imported }. Cheap; refreshed at most every 10 s. */
 export function refreshHarnessSessionMap(force = false) {
   if (!force && (st.loading || Date.now() - st.loadedAt < 10_000)) return st.loading || Promise.resolve(st.map);
-  st.loading = externalAgentRequest('/api/external-agents/session-map').then((data) => {
+  const computer = agentComputer();
+  const loading = externalAgentRequest('/api/external-agents/session-map').then((data) => {
+    if (computer !== agentComputer()) return st.map;
     const map = data?.sessions && typeof data.sessions === 'object' ? data.sessions : {};
     const key = JSON.stringify(map);
     st.map = map; st.loadedAt = Date.now();
     if (key !== st.mapKey) { st.mapKey = key; notify(); }
     return st.map;
-  }).catch(() => { st.loadedAt = Date.now(); return st.map; }).finally(() => { st.loading = null; });
-  return st.loading;
+  }).catch(() => { st.loadedAt = Date.now(); return st.map; }).finally(() => { if (st.loading === loading) st.loading = null; });
+  st.loading = loading;
+  return loading;
 }
 
 export function harnessOfSession(session) {
@@ -79,7 +82,12 @@ function knownHarnesses() {
   return [...ids].sort((a, b) => (ORDER.indexOf(a) + 99) % 99 - (ORDER.indexOf(b) + 99) % 99);
 }
 
-function normPath(p) { return String(p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase(); }
+// Windows and macOS paths ignore case; on Linux /code/App and /code/app are two folders.
+function normPath(p) {
+  const path = String(p || '').replace(/[\\/]+$/, '');
+  if (/^(?:[a-z]:|[\\/]{2})/i.test(path)) return path.replace(/\\/g, '/').toLowerCase();
+  return /^\/(?:Users|Volumes)\//.test(path) ? path.toLowerCase() : path;
+}
 function baseName(p) { const parts = String(p || '').split(/[\\/]/).filter(Boolean); return parts[parts.length - 1] || String(p || ''); }
 // Short, quiet names: "Folder: C:\\a\\b\\repo" -> "repo". Real project names are kept.
 function shortLabel(label, path) {
@@ -256,9 +264,18 @@ function pickerRows(choice) {
 export function resetHarnessForComputer() {
   folderCache.clear();
   st.autoKey = '';
-  setAgentChoice(getAgentChoice().id, '');
-  void loadExternalAgents(true);
+  st.map = {};
+  st.mapKey = '';
+  clearNativeProjectLabel();
+  void resetAgentComputer();
   void refreshHarnessSessionMap(true);
+}
+
+/** The mobile page dropped its Prometheus project; do not bring the old name back. */
+function clearNativeProjectLabel() {
+  const el = document.querySelector('#pm-new-chat-project .pm-new-chat-context-value strong');
+  if (el?.dataset.eaNative !== undefined) el.dataset.eaNative = 'Chat';
+  else if (el) el.textContent = 'Chat';
 }
 
 function folderLabelFor(choice) {
@@ -355,8 +372,9 @@ async function startHarnessChat(id, path) {
   closeFilterMenu();
   try { await st.hooks.newChat?.(); } catch { /* the new-chat page still opens */ }
   setAgentChoice(id, path);
+  const computer = agentComputer();
   // The new-chat page can mount a moment later; re-apply once it has.
-  setTimeout(() => { const c = getAgentChoice(); if (c.id !== id || c.cwd !== path) setAgentChoice(id, path); }, 350);
+  setTimeout(() => { const c = getAgentChoice(); if (computer === agentComputer() && (c.id !== id || c.cwd !== path)) setAgentChoice(id, path); }, 350);
 }
 
 function onDocClick(event) {
@@ -433,6 +451,7 @@ export function pickHarnessFolderOption(value) {
   if (!text.startsWith(FOLDER_PREFIX)) return false;
   const choice = getAgentChoice();
   if (choice.id === 'prometheus') return true;
+  clearNativeProjectLabel();
   setAgentChoice(choice.id, text.slice(FOLDER_PREFIX.length));
   syncFolderUi();
   return true;

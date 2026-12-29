@@ -59,12 +59,14 @@ async function main(): Promise<void> {
     return dir;
   };
   const [named, trusted, claudeOnly, hermesNamed, hermesChat, clawed, gravity, cursed] =
-    ['named', 'Trusted', 'claude-only', 'hermes-named', 'hermes-chat', 'clawed', 'gravity', 'cur sed'].map(real);
+    ['named', 'Trusted', 'claude-only', 'hermes-named', 'hermes-chat', 'clawed', "John's, gravity", 'cur sed'].map(real);
+  const single = real('single-quoted');
+  const commented = real('commented');
   write('.codex/.codex-global-state.json', JSON.stringify({ 'local-projects': { a: { name: 'My App', rootPaths: [named], updatedAt: 5 }, b: { name: 'Alpha App', rootPaths: [alpha] } } }));
   const trustedKey = process.platform === 'win32' ? trusted.toLowerCase() : trusted;
   write('.codex/config.toml', `[projects.'${trustedKey}']\ntrust_level = "trusted"\n[projects.${JSON.stringify(named)}]\n[projects.'${home}']\n`);
-  write('.claude.json', JSON.stringify({ projects: { [claudeOnly]: {} } }));
-  write('.openclaw/openclaw.json', `{ // JSON5\n agents: { defaults: { workspace: ${JSON.stringify(clawed)}, }, }, }`);
+  write('.claude.json', JSON.stringify({ projects: { [`${claudeOnly}\0bad`]: {}, [claudeOnly]: {} } }));
+  write('.openclaw/openclaw.json', `{ // JSON5\n gateway: { url: "http://x" }, agents: { defaults: { workspace: ${JSON.stringify(clawed)}, },\n // workspace: ${JSON.stringify(commented)}\n list: [{ id: 'a', workspace: '${single.replace(/\\/g, '\\\\')}' }], }, other: { workspace: ${JSON.stringify(commented)} } }`);
   const Database = require('better-sqlite3') as typeof import('better-sqlite3');
   const sqlite = (file: string, sql: string): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -77,7 +79,7 @@ async function main(): Promise<void> {
     INSERT INTO projects VALUES ('p', 'Hermes App', 0), ('old', 'Archived', 1); INSERT INTO project_folders VALUES ('p', '${hermesNamed}', 1), ('old', '${named}', 1);`);
   sqlite(path.join(local, 'hermes', 'state.db'), `CREATE TABLE sessions (cwd, started_at); INSERT INTO sessions VALUES ('${hermesChat}', 10), ('${hermesChat}', 20), (NULL, 30);`);
   sqlite(path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'), `CREATE TABLE conversation_summaries (workspace_uris, last_modified_time);
-    INSERT INTO conversation_summaries VALUES ('${JSON.stringify([pathToFileURL(gravity).href])}', '2026-12-01 10:00:00');`);
+    INSERT INTO conversation_summaries VALUES ('${JSON.stringify([pathToFileURL(gravity).href]).replace(/'/g, "''")}', '2026-12-01 10:00:00');`);
   const editorBase = process.platform === 'win32' ? process.env.APPDATA as string : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.config');
   const workspaceJson = path.join(editorBase, 'Cursor', 'User', 'workspaceStorage', 'x', 'workspace.json');
   fs.mkdirSync(path.dirname(workspaceJson), { recursive: true });
@@ -97,12 +99,35 @@ async function main(): Promise<void> {
   assert.equal(hermes.get(hermesNamed)?.label, 'Hermes App');
   assert.equal(hermes.get(hermesChat)?.chatCount, 2);
   assert.equal(hermes.has(named), false, 'archived projects stay hidden');
-  assert.ok((await byPath('openclaw')).has(clawed));
+  const openclaw = await byPath('openclaw');
+  assert.ok(openclaw.has(clawed) && openclaw.has(single), 'JSON5 strings in either quote style');
+  assert.equal(openclaw.has(commented), false, 'comments and unrelated workspace keys are ignored');
+  if (process.platform === 'linux') {
+    const [upper, lower] = [real('Case'), real('case')];
+    write('.claude.json', JSON.stringify({ projects: { [upper]: {}, [lower]: {} } }));
+    mod.resetAgentFolderGroupsForTests();
+    const pair = await byPath('claude-code');
+    assert.ok(pair.has(upper) && pair.has(lower), 'folders that differ by case stay separate');
+  }
   assert.ok((await byPath('antigravity')).has(gravity));
   assert.ok((await byPath('cursor')).has(cursed));
   write('.codex/.codex-global-state.json', '{broken');
   mod.resetAgentFolderGroupsForTests();
   assert.equal((await byPath('codex')).get(alpha)?.chatCount, 30, 'a corrupt registry leaves history working');
+
+  // --- 1c. Switching computers drops the previous one's answers, even late ones. ---
+  const ui: any = await import(pathToFileURL(path.resolve('web-ui/src/chat/external-agent-ui.js')).href);
+  const waiting: Array<(value: unknown) => void> = [];
+  ui.setExternalAgentRequest(() => new Promise((resolve) => waiting.push(resolve)));
+  const oldAgents = ui.loadExternalAgents(true);
+  ui.setAgentChoice('codex', '/old/project');
+  const newAgents = ui.resetAgentComputer();
+  assert.deepEqual(ui.getAgentChoice(), { id: 'codex', cwd: '' }, 'the old folder is dropped at once');
+  waiting[1]({ agents: [{ id: 'codex', name: 'New', selectable: true }] });
+  await newAgents;
+  waiting[0]({ agents: [{ id: 'hermes', name: 'Old', selectable: true }] });
+  await oldAgents;
+  assert.deepEqual(ui.selectableAgents().map((agent: any) => agent.name), ['New'], 'a late answer cannot restore the old computer');
 
   // --- 2. Concurrent callers share one scan. ---
   let now = 1_000_000;
