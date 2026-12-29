@@ -263,3 +263,19 @@ export function createMobileSilenceBackstop({
     get lastEventAt() { return lastEventAt; },
   };
 }
+
+// Status identifies the active runtime, not the author of latestAssistant.
+export function mobileRecoveryFinal(history, requestId, isCompleted) {
+  if (!requestId || !Array.isArray(history)) return null;
+  const i = history.findLastIndex(row => row?.role === 'user');
+  if (i < 0 || String(history[i].clientRequestId || history[i]._clientRequestId || '').trim() !== requestId) return null;
+  for (let j = history.length - 1; j > i; j--) {
+    const row = history[j];
+    if (!row || !['assistant', 'ai'].includes(row.role) || row.streaming || row._clientRequestId
+      || row.clientRequestId !== requestId || row.workflowPart === 'before_interruption'
+      || (row.messageKind && row.messageKind !== 'answer') || !isCompleted(row)) continue;
+    const text = String(row.content || row.body?.text || '');
+    if (text.trim()) return text;
+  }
+  return null;
+}

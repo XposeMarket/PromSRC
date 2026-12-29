@@ -361,8 +361,9 @@ export class MainChatTimerRunner {
     const firedAt = new Date().toISOString();
     // Claim it for this process. Null means it is no longer due: cancelled, or
     // already running in another gateway process (warm handoff). Do not run it.
-    if (!claimMainChatTimerForRun(timer.id, firedAt)) return;
-    await this.runTimerTurn(timer, firedAt);
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'run');
+    if (!claimed) return;
+    await this.runTimerTurn(claimed, firedAt);
   }
 
   /** Run an already-claimed timer as its own chat turn. */
@@ -479,8 +480,9 @@ export class MainChatTimerRunner {
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 
     const firedAt = new Date().toISOString();
-    const claimed = claimMainChatTimerForRun(timer.id, firedAt);
-    if (!claimed) return true; // cancelled, or another gateway owns it
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'run');
+    if (!claimed) return true; // no longer eligible or already claimed
+    timer = claimed;
 
     let result: TimerSteerResult;
     try {
@@ -561,8 +563,9 @@ export class MainChatTimerRunner {
   /** `notify` timers: post the reminder and push it. No model call. */
   private async fireReminder(timer: MainChatTimer): Promise<void> {
     const firedAt = new Date().toISOString();
-    const claimed = claimMainChatTimerForRun(timer.id, firedAt);
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'notify');
     if (!claimed) return;
+    timer = claimed;
     const text = `⏰ Reminder: ${timer.instruction}`;
     const message: TimerReminderMessage = {
       role: 'assistant',

@@ -11,17 +11,24 @@ export function bridgeItem(notification) {
     ? `bridge:${thread}:${notification.id}` : '';
 }
 
+// A waiting request is bound to the current speech item. Once superseded it
+// can never pass live(), so release its slot without starting another reply.
+function replaceSpeech(conn, turn) {
+  if (conn.voiceWork) conn.voiceWork.waiting = null;
+  conn.spokenTurn = turn;
+}
+
 export function commitSpeech(conn, event, text) {
   if (!conn?.voicePolicy) return true;
   const item = String(event.item_id || event.itemId || event.item?.id || '').trim();
   if (!/^[\w.:-]{1,150}$/.test(item) || !text) {
-    conn.spokenTurn = null;
+    replaceSpeech(conn, null);
     return true; // Still show speech, but don't let an unbound tool call do work.
   }
   const seen = conn.speechItems ||= new Set();
   if (seen.has(item)) return false;
   seen.add(item);
-  conn.spokenTurn = { id: `spoken:${item}`, text };
+  replaceSpeech(conn, { id: `spoken:${item}`, text });
   return true;
 }
 
@@ -34,7 +41,7 @@ export function observeSpeech(conn, event) {
   if (type === 'output_audio_buffer.stopped' || type === 'output_audio_buffer.cleared') conn.playingAudio = false;
   if (type.startsWith('input_audio_buffer.') || type.startsWith('response.') || type.startsWith('output_audio_buffer.')) conn.lastVoiceActivity = Date.now();
   if (type === 'input_audio_buffer.speech_started' || type === 'conversation.item.input_audio_transcription.delta') {
-    conn.spokenTurn = null;
+    replaceSpeech(conn, null);
     conn.pendingReadback = null;
   }
   if (type === 'response.created') {

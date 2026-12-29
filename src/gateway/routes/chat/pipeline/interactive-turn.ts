@@ -19,6 +19,9 @@ import { formatToolStateSummaryForContext, persistToolResultsAsObservations, typ
 import { formatBackgroundSpawnContinuity } from '../../../tasks/background-spawn-continuity';
 import { resumePlannedChatRun, recordPlannedChatProgress, recordPlannedChatActivity, finishPlannedChatRun } from '../../../tasks/planned-chat-runs';
 import { autoAttachChatInputResources, redactResourceText } from '../../../resources/resource-store';
+import { buildVideoAttachmentContext } from '../../../chat/attachment-context';
+import { resolvePrimaryModelCapabilities } from '../../../vision-chat';
+import { parseProviderModelRef } from '../../../../agents/model-routing';
 import { mainChatTurnCoordinator, type SessionTurnLease } from '../../../chat/turn-coordinator';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
 import { executeWebFetch } from '../../../../tools/web';
@@ -717,7 +720,18 @@ export async function runInteractiveTurn(
   const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
     ? beginChatTitle(sessionId, message) : undefined;
   const goalCtx = isGoalContinuationTurn || isSubagentChatSession ? '' : buildMainChatGoalUserTurnContext(snapshotMainChatGoal(sessionId));
-  const mergedCallerContext = [originCtx, callerContext, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  // Opened for this turn only: the frames go to the model, never into chat history.
+  const videoStartedAt = Date.now();
+  if (attachmentPreviews?.some((item) => item?.kind === 'video')) sendSSE('ui_preflight', { message: 'Opening the video...' });
+  const turnModel = parseProviderModelRef(modelOverride) || { providerId: turnRouteSnapshot.providerId, model: modelOverride || turnRouteSnapshot.model };
+  const video = await buildVideoAttachmentContext(attachmentPreviews, {
+    acceptsImages: resolvePrimaryModelCapabilities(turnModel).hasVision,
+    signal: abortSignal?.signal,
+    chatWorkspace: getWorkspace(sessionId),
+  });
+  if (video.block) turnTiming.mark('video_attachments_opened', { durationMs: Date.now() - videoStartedAt, sheets: video.sheets.length });
+  const turnImages = [...(Array.isArray(attachments) ? attachments : []), ...video.sheets];
+  const mergedCallerContext = [originCtx, callerContext, video.block, goalCtx || undefined, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -731,7 +745,7 @@ export async function runInteractiveTurn(
     modelOverride,
     undefined,
     Array.isArray(flags?.toolFilter) && flags.toolFilter.length ? flags.toolFilter : undefined,
-	    Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
+	    turnImages.length > 0 ? turnImages : undefined,
 	    reasoningOptions,
 	    undefined, // providerOverride
 	    callerOnToken,
@@ -1014,8 +1028,10 @@ export async function runInteractiveTurn(
         // tool calls" hid the earlier segments' finished work (merge/build/deploy).
         ? 'Stopped before this resumed segment completed a new tool call; work from earlier segments is preserved.'
         : 'Stopped before any tool calls completed.';
+    const abortCause = describeTurnAbortCause(abortSignal as any);
+    const userCancelled = /^User cancelled/i.test(abortCause);
     const checkpointPacket = [
-      '[Interrupted by user]',
+      userCancelled ? '[Interrupted by user]' : `[Stopped by the gateway, not by the user] ${abortCause}`,
       `In the middle of: ${workSummary}`,
       interruptedText || stepSummary,
       toolLogText
@@ -1024,8 +1040,6 @@ export async function runInteractiveTurn(
       packet ? formatTurnContextPacketsForPrompt([packet], 6_000) : '',
       'When the user asks to continue, resume from this checkpoint instead of restarting from scratch.',
     ].filter(Boolean).join('\n\n');
-    const abortCause = describeTurnAbortCause(abortSignal as any);
-    const userCancelled = /^User cancelled/i.test(abortCause);
     // A system-caused stop (watchdog, restart, drain) must stay visible: the
     // "Restart Context Packet" prefix is hidden by the mobile transcript, which
     // made killed timer turns look like they never replied.

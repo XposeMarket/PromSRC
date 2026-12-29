@@ -534,11 +534,9 @@ assert.match(
   /case 'done':[\s\S]{0,900}aiTurn\._pmFinalReceived = true;/,
   'side-chat done frames must carry the same terminal marker as main-chat frames',
 );
-assert.match(
-  pages,
-  /status\?\.latestAssistant\?\.content/,
-  'recovery must compare a cached live row with the gateway\'s durable latest answer',
-);
+assert.doesNotMatch(pages, /status\?\.latestAssistant\?\.content/, 'session-wide text cannot prove completion');
+assert.match(pages, /mobileRecoveryFinal\(recoveredSessionHistory, statusClientRequestId,[\s\S]{0,400}liveRow\.content = canonical;[\s\S]{0,100}finalizeMobileLiveAiTurn\(liveRow\)/,
+  'recovery must install the request-owned durable answer before finalizing');
 assert.match(
   pages,
   /sourceIsDurablyCompleted[\s\S]{0,700}target\.streaming = false/,

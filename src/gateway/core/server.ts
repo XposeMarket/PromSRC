@@ -45,12 +45,13 @@ import {
   syncInHouseBrowserState,
   setInHouseBrowserProfilePreference,
 } from '../browser-tools';
-import { evaluateGatewayRequest } from '../gateway-auth';
+import { evaluateGatewayRequest, isDirectLoopbackRequest } from '../gateway-auth';
 import { getSessionStatus } from '../routes/account.router';
 import { handleCreativeCommandAck, handleCreativeCommandResult, markCreativeBridgeReady, forgetCreativeBridge } from '../creative/command-bus';
 import { isProviderStatusChecking, readProviderStatusCache } from '../provider-status';
 import { readCachedGpuInfo } from '../gpu-detector';
 import { resolveStaticAssetSourceFallback } from './static-asset-source-fallback';
+import { getLocalWebUiRoot, trySendLocalWebUi } from './local-web-ui';
 
 let modelRuntimeStatusCache: any | null = null;
 let modelRuntimeStatusCheckedAt = 0;
@@ -196,16 +197,10 @@ function getCompressedStatic(
   }
 }
 
-function resolveStaticCompression(
-  req: http.IncomingMessage,
-  filePath: string,
-  stat: fs.Stats,
-): CompressedStatic | null {
+function negotiateStaticEncoding(req: http.IncomingMessage, filePath: string, stat: fs.Stats): 'br' | 'gzip' | null {
   if (!COMPRESSIBLE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return null;
   if (stat.size < COMPRESSION_MIN_BYTES || stat.size > COMPRESSION_MAX_BYTES) return null;
-  const encoding = pickCompressionEncoding(req);
-  if (!encoding) return null;
-  return getCompressedStatic(filePath, encoding, stat);
+  return pickCompressionEncoding(req);
 }
 
 function getRawStaticCacheControl(req: http.IncomingMessage, filePath: string): string {
@@ -253,44 +248,46 @@ function isInsideRoot(filePath: string, root: string): boolean {
   return resolved === resolvedRoot || resolved.startsWith(`${resolvedRoot}${path.sep}`);
 }
 
-function sendRawFile(req: http.IncomingMessage, res: http.ServerResponse, filePath: string): boolean {
+export function sendRawFile(req: http.IncomingMessage, res: http.ServerResponse, filePath: string): boolean {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return false;
     res.statusCode = 200;
     res.setHeader('Content-Type', STATIC_MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream');
-    const compressed = resolveStaticCompression(req, filePath, stat);
+    const negotiated = negotiateStaticEncoding(req, filePath, stat);
     // The ETag must vary with the encoding, otherwise a cache or client can
     // pair an identity-encoded validator with a compressed body (or the
     // reverse) and decode garbage.
-    const etag = compressed
-      ? `W/"${stat.size}-${Math.floor(stat.mtimeMs)}-${compressed.encoding}"`
-      : `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+    const etagFor = (encoding: string | null): string =>
+      `W/"${stat.size}-${Math.floor(stat.mtimeMs)}${encoding ? `-${encoding}` : ''}"`;
     res.setHeader('Cache-Control', getRawStaticCacheControl(req, filePath));
     // Sandboxed chat visuals run in an opaque (null) origin; fonts are
     // CORS-checked, so allow the bundled woff2 files to load inside them.
     if (path.extname(filePath).toLowerCase() === '.woff2') res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Last-Modified', stat.mtime.toUTCString());
-    res.setHeader('ETag', etag);
-    if (compressed) {
-      res.setHeader('Content-Encoding', compressed.encoding);
-      res.setHeader('Vary', 'Accept-Encoding');
-      res.setHeader('Content-Length', compressed.body.length);
-    } else {
-      res.setHeader('Content-Length', stat.size);
-    }
+    if (negotiated) res.setHeader('Vary', 'Accept-Encoding');
+    // Validators depend only on the file, so answer a revalidation before doing
+    // any compression. Every app launch revalidates the whole module graph with
+    // an empty compression cache. Compressing 318 files first, only to reply
+    // 304, more than doubled the gateway's CPU for that step (0.7s vs 0.3s on
+    // an Intel MacBook).
     const ifNoneMatch = String(req.headers['if-none-match'] || '');
     const ifModifiedSince = String(req.headers['if-modified-since'] || '');
-    if (
-      ifNoneMatch === etag
-      || (ifModifiedSince && Number(new Date(ifModifiedSince)) >= Math.floor(stat.mtimeMs / 1000) * 1000)
-    ) {
+    const held = [etagFor(null), etagFor(negotiated)].find((tag) => tag === ifNoneMatch);
+    if (held || (ifModifiedSince && Number(new Date(ifModifiedSince)) >= Math.floor(stat.mtimeMs / 1000) * 1000)) {
+      res.setHeader('ETag', held || etagFor(negotiated));
       res.statusCode = 304;
-      res.removeHeader('Content-Length');
-      res.removeHeader('Content-Encoding');
       res.end();
       return true;
     }
+    // The desktop app reads from this machine: compressing for it only spends
+    // CPU on both sides. Phones and tunnels still get compressed bodies.
+    const compressed = negotiated && !isDirectLoopbackRequest(req)
+      ? getCompressedStatic(filePath, negotiated, stat)
+      : null;
+    res.setHeader('ETag', etagFor(compressed?.encoding ?? null));
+    if (compressed) res.setHeader('Content-Encoding', compressed.encoding);
+    res.setHeader('Content-Length', compressed ? compressed.body.length : stat.size);
     if (String(req.method || 'GET').toUpperCase() === 'HEAD') {
       res.end();
       return true;
@@ -315,7 +312,7 @@ function sendRawFile(req: http.IncomingMessage, res: http.ServerResponse, filePa
   }
 }
 
-function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+export function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResponse, root = resolvePrometheusRoot()): boolean {
   const method = String(req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return false;
   const rawUrl = String(req.url || '/');
@@ -336,11 +333,10 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   }
   if (pathname.includes('\0')) return false;
 
-  const root = resolvePrometheusRoot();
-  const webUiRoot = isPublicDistributionBuild() && hasPublicWebUiBuild()
-    ? getPublicWebUiRoot()
+  const publicRoot = getPublicWebUiRoot(root);
+  const webUiRoot = isPublicDistributionBuild() && hasPublicWebUiBuild(root)
+    ? publicRoot
     : path.join(root, 'web-ui');
-  const publicRoot = getPublicWebUiRoot();
   const candidates: Array<{ root: string; file: string }> = [];
 
   const push = (candidateRoot: string, relPath: string) => {
@@ -349,9 +345,11 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   };
 
   if ((pathname === '/' || pathname === '/index.html') && mobileDocumentRequested) {
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname === '/' || pathname === '/index.html') {
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'index.html')) return true;
     push(webUiRoot, 'index.html');
   } else if (pathname === '/mobile-v2' || pathname.startsWith('/mobile-v2/')) {
     // Mobile V2 was retired; /mobile is the only mobile client. Send old
@@ -364,10 +362,15 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   } else if (pathname === '/mobile' || pathname.startsWith('/mobile/')) {
     // Mobile has a dedicated document so it never parses the desktop shell or
     // desktop styles. Keep index.html as a source/distribution rollback path.
+    if (webUiRoot !== publicRoot && trySendLocalWebUi(req, res, root, 'mobile.html')) return true;
     push(webUiRoot, 'mobile.html');
     push(webUiRoot, 'index.html');
   } else if (pathname.startsWith('/src/')) {
     push(webUiRoot, pathname);
+  } else if (pathname.startsWith('/build/')) {
+    push(webUiRoot, pathname);
+    // Also after an edit: a page opened from the bundle still loads parts on demand.
+    if (webUiRoot !== publicRoot) push(path.join(getLocalWebUiRoot(root), 'build'), pathname.slice('/build/'.length));
   } else if (pathname.startsWith('/static/')) {
     push(publicRoot, pathname);
     push(webUiRoot, pathname);

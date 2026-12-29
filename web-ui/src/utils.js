@@ -1462,27 +1462,33 @@ function resolveWorkspaceImageSources(html) {
 // One delegated handler for every rendered message. Hosts can install
 // window.__promOpenInlineMedia({ src, path, name, kind }) (mobile uses its media
 // sheet); otherwise a minimal built-in lightbox is used.
-function openInlineMediaLightbox({ src, name }) {
+export function openInlineMediaLightbox({ src, name, kind }) {
   document.getElementById('prom-inline-lightbox')?.remove();
   const box = document.createElement('div');
   box.id = 'prom-inline-lightbox';
   box.className = 'prom-inline-lightbox';
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
-  const img = document.createElement('img');
-  img.src = src;
-  img.alt = name || '';
+  const media = document.createElement(kind === 'video' || kind === 'audio' ? kind : 'img');
+  media.src = src;
+  if (media.tagName === 'IMG') media.alt = name || '';
+  else {
+    media.controls = true;
+    media.setAttribute('aria-label', name || kind);
+  }
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'prom-inline-lightbox-close';
   close.setAttribute('aria-label', 'Close');
   close.textContent = '\u00d7';
-  box.append(img, close);
-  const dismiss = () => { box.remove(); document.removeEventListener('keydown', onKey); };
+  box.append(media, close);
+  const previous = document.activeElement;
+  const dismiss = () => { media.pause?.(); box.remove(); document.removeEventListener('keydown', onKey); previous?.focus?.(); };
   const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
-  box.addEventListener('click', (e) => { if (e.target !== img) dismiss(); });
+  box.addEventListener('click', (e) => { if (e.target !== media) dismiss(); });
   document.addEventListener('keydown', onKey);
   document.body.appendChild(box);
+  close.focus();
 }
 
 if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {

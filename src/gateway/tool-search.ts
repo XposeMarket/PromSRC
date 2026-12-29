@@ -124,7 +124,12 @@ let catalogCache: { at: number; entries: ToolCatalogEntry[] } | null = null;
 function argSummary(parameters: any): string {
   const props = Object.keys(parameters?.properties || {});
   const required = new Set<string>(Array.isArray(parameters?.required) ? parameters.required : []);
-  return props.slice(0, 10).map((key) => (required.has(key) ? key : `${key}?`)).join(', ')
+  return props.slice(0, 10).map(key => {
+    const prop = parameters.properties[key];
+    const item = prop?.items?.type;
+    const array = prop?.type === 'array' ? `:${['string', 'integer', 'number', 'boolean', 'object'].includes(item) ? item : 'unknown'}[]` : '';
+    return `${key}${required.has(key) ? '' : '?'}${array}`;
+  }).join(', ')
     + (props.length > 10 ? ', ...' : '');
 }
 
@@ -375,6 +380,11 @@ export async function handleToolSearchTool(
   const missing = required.filter((key) => callArgs?.[key] === undefined || callArgs?.[key] === null || callArgs?.[key] === '');
   if (missing.length) {
     return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}. Pass them as tool_call({"name":"${entry.name}","arguments":{...}}).`, error: true };
+  }
+  if (entry.source === 'connector') {
+    const invalid = Object.keys(entry.parameters?.properties || {}).find(key => entry.parameters.properties[key]?.type === 'array'
+      && callArgs?.[key] !== undefined && !Array.isArray(callArgs[key]));
+    if (invalid) return { name, args, result: `${entry.name}: ${invalid} must be a JSON array, even for a single item. Arguments: ${argSummary(entry.parameters)}.`, error: true };
   }
   if (entry.source === 'native') {
     // Native tools are loaded, not proxied: the model then calls the tool by its

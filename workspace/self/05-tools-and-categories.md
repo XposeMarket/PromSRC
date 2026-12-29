@@ -62,7 +62,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 | `automation_tasks` | Inspect/run/watch background task and automation executions. |
 | `automation_recovery` | Recover interrupted requests, approvals and failed automation runs. |
 | `automation_sessions` | Create/send/steer Prometheus sessions and threads. |
-| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/dismiss/clear, incident packets, controlled gateway restart. |
+| `runtime_admin` | Prometheus diagnostics, local agent problem-report list/close/reopen/dismiss/clear, incident packets, controlled gateway restart. |
 | `external_apps` | Connector wrappers (`connector_<app>`, selected consolidated wrappers), connected extension-backed tools; only active category constructs live dynamic definitions. |
 | `integration_admin` | MCP server configuration, webhooks and integration setup/quick-start operations. |
 | `social_intelligence` | Social profile analysis and recommendations. |
@@ -80,7 +80,7 @@ The generated table cannot expand `TOOL_BLOCKS` template strings, and static too
 
 The manifest menu label is descriptive, not an exact full tool list. Category assignment is partly an explicit set in `tool-builder.ts`, partly prefixes and wrappers; when it drifts from actual definitions, update both mapping/classifier and regression tests.
 
-`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue.
+`report_tool_problem` is a conditional core tool rather than a category tool. It is absent when reporting is Off and present for When I ask/Automatic. Reports are bounded local writes to `<workspace>/.prometheus/problem-reports.jsonl`; the `runtime_admin` `problem_reports` tool manages the resulting queue. `close` keeps the report as history with an optional `pr` number and `note`; `dismiss` deletes it. A repeat of a closed problem opens a new report.
 
 ### Requesting a category and its lifetime
 `request_tool_category` requires a category ID; its optional scope defaults to `turn`:
@@ -200,3 +200,13 @@ Explicit file windows are honored before default limits. Return code and command
 - `restoreWorkspaceSnapshot` for directory snapshots no longer `rmSync`s the target. It prunes only paths the snapshot covers and copies the snapshot back, leaving `.prometheus`, `audit`, `node_modules`, `.git` and manifest `excludedRoots` alone (`src/workspace-history-root-restore.regression.ts`). Before this, undoing a turn that ran a terminal command on a small non-Git workspace (every fresh install) deleted the whole workspace, including the snapshot being restored.
 
 Interactive main chat seeds workspace tools before strong-intent loading. Native discovery loads a category, never executes its tools; provider filters still apply. Implicit load-on-call is limited to unrestricted interactive main chat. Dispatch requires the requested name on the rebuilt provider surface; if it is missing or the rebuild fails, restore the prior activation and refuse the call. Use workspace_read (tree, search, validate) for the consolidated file operations. Failed automatic batches preserve the prior warm/scoped state and direct discovery does not shorten a granted lifetime.
+
+### computer_ops
+Core tool, offered only while `computers.enabled` is true. The placement rules are part of its description, so the tool cache key includes them. Actions: list, run, status, cancel, copy, bring, place, end, allow, disallow, set_rule, remove_rule, settings, forget, add, remove, clear.
+- `run` with `project` uses a folder that is kept on that computer: only changed files travel, installed packages stay, files a run makes stay there until `bring_back` or `bring`. `run` with `folder` sends a one-time copy (64 MB) into an empty folder. `light: true` runs beside a heavy job.
+- Leaving `computer` out uses the rules (`set_rule`, by project folder, kind of task, or both). An offline or paused computer is an error, never a silent change of place.
+- Chats ask once per computer for up to 8 hours. Schedules, saved agents and background work ask for each run, unless the owner approved that schedule or agent with `allow` for one project on one computer. Results are saved under `computer-jobs/<job>/`.
+Rules and limits: [21](21-security-approvals-permissions.md), "Jobs on another computer".
+
+### computer_screen
+Core tool, offered with `computer_ops`. See and use another computer's screen (see, click, type, key, scroll, drag, focus, open) or a separate browser window there (browser_open, browser_see, browser_click, browser_type, browser_key, browser_scroll, browser_run, browser_close); `done` lets go. Every action returns a new picture, saved under `computer-jobs/screens/`. x and y are counted in the last picture; browser items also have a `ref` number. The browser part works while the screen is locked and gives text and items to models without vision. It needs its own owner approval, separate from `computer_ops`.

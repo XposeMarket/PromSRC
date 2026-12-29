@@ -250,7 +250,8 @@ router.delete('/api/skills/:id/resources', (req, res) => {
 
 router.post('/api/skills/:id/export', async (req, res) => {
   try {
-    const exported = await _sm.exportBundle(req.params.id, req.body?.outputPath ? String(req.body.outputPath) : undefined);
+    const { getConfig } = require('../../config/config');
+    const exported = await _sm.exportBundle(req.params.id, req.body?.outputPath ? String(req.body.outputPath) : undefined, getConfig().getWorkspacePath());
     res.json({ success: true, exported });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });

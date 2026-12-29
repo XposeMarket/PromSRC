@@ -80,6 +80,26 @@ async function main(): Promise<void> {
     assert.equal(verboseReply.fileChanges?.files?.[0]?.diffPreview?.length, 5_000, 'verbose:true keeps full file changes');
     assert.ok(JSON.stringify(verbose).length > JSON.stringify(compact).length + 10_000, 'verbose read is the heavy shape');
 
+    // A running chat's checkpoint holds the whole turn; status was ~2 MB (Dec 28 2026).
+    // require() shares the registry instance thread-ops loaded; import() gets its own copy under tsx.
+    const live = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
+    const runtimeId = live.registerLiveRuntime({ kind: 'main_chat', label: 'Live turn', sessionId: targetId, recoveryData: { prompt: 'r'.repeat(50_000) } });
+    live.updateLiveRuntimeCheckpoint(runtimeId, {
+      event: 'tool_call', phase: 'tool', toolName: 'workspace_run', message: 'm'.repeat(5_000),
+      processEntries: [{ kind: 'tool', detail: 'p'.repeat(100_000) }],
+    }, { persist: false });
+    for (const action of ['status', 'read']) {
+      const running = await read({ action });
+      assert.equal(running.session.runtime.id, runtimeId);
+      assert.equal(running.session.runtime.status, 'running');
+      assert.equal(running.session.runtime.checkpoint.toolName, 'workspace_run');
+      assert.ok(JSON.stringify(running.session.runtime).length < 1_500, `${action} stays small while the chat runs`);
+    }
+    const verboseStatus = await read({ action: 'status', verbose: true });
+    assert.equal(verboseStatus.session.runtime.checkpoint.processEntries[0].detail.length, 100_000, 'verbose:true keeps the journal');
+    live.finishLiveRuntime(runtimeId);
+    assert.equal((await read({ action: 'status' })).session.runtime, null, 'an idle chat has no runtime');
+
     // A big refactor turn lists at most COMPACT_FILE_CHANGES_LIMIT files plus
     // an omittedFiles count; a message at the limit has no omittedFiles key.
     const limit = threadOps.COMPACT_FILE_CHANGES_LIMIT;

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { readPageSource } from './lib/page-source.cjs';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
+const root = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const {
   isLocalGatewayUrl,

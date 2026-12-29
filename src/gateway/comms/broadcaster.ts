@@ -15,7 +15,7 @@ import { getTeamNotificationTargets } from '../teams/managed-teams';
 import { triggerManagerReview } from '../teams/team-manager-runner';
 import { getNodeRuntimeSnapshot } from '../runtime/node-runtime';
 import { getRuntimeWorkerDiagnostics } from '../process/runtime-worker-broker.js';
-import { StallProfiler } from '../runtime/stall-profiler';
+import { STALL_PROFILER_SAMPLING_US as DEFAULT_STALL_SAMPLING_US, StallProfiler } from '../runtime/stall-profiler';
 import { canAttemptRecoveryGc, decideMemoryRecoveryAfterGc, decideActiveWorkMemoryRecovery, gcConfirmThresholdBytes, isMemoryPressureSample, runMemoryRecoveryRestart, runRecoveryGc, shouldKeepSkippingWithinGcWindow } from '../runtime/gateway-memory-recovery';
 import { countLocalRunningRuntimes, listLocalRunningRuntimes } from '../live-runtime-registry';
 import { listInflightHttp } from '../runtime/inflight-http';
@@ -102,7 +102,7 @@ const EVENT_LOOP_STALL_DIAGNOSTIC_MS = parseNonNegativeIntEnv('PROMETHEUS_GATEWA
 // PROMETHEUS_GATEWAY_STALL_PROFILER=0 disables it.
 const stallProfilerEnv = String(process.env.PROMETHEUS_GATEWAY_STALL_PROFILER || '').trim().toLowerCase();
 const STALL_PROFILER_ENABLED = !['0', 'false', 'off', 'no'].includes(stallProfilerEnv);
-const STALL_PROFILER_SAMPLING_US = parseNonNegativeIntEnv('PROMETHEUS_GATEWAY_STALL_PROFILER_INTERVAL_US', 10_000);
+const STALL_PROFILER_SAMPLING_US = parseNonNegativeIntEnv('PROMETHEUS_GATEWAY_STALL_PROFILER_INTERVAL_US', DEFAULT_STALL_SAMPLING_US);
 // 0 = derive from the sampling interval (fixed sample budget per window).
 const STALL_PROFILER_ROTATE_MS = parseNonNegativeIntEnv('PROMETHEUS_GATEWAY_STALL_PROFILER_ROTATE_MS', 0);
 let _stallProfiler: StallProfiler | null = null;
@@ -905,7 +905,10 @@ export function broadcastWS(data: object): void {
         const activity: Map<string, number> = client.__pmSessionActivityAt || (client.__pmSessionActivityAt = new Map());
         if (now - (activity.get(sid) || 0) < 1000) return;
         activity.set(sid, now);
-        if (activity.size > 256) activity.delete(activity.keys().next().value);
+        if (activity.size > 256) {
+          const oldest = activity.keys().next();
+          if (!oldest.done) activity.delete(oldest.value);
+        }
         const summary = JSON.stringify({ type: 'session_activity', sessionId: sid,
           state: frame?.type === 'process_run_output' || frame?.type === 'bg_agent_event'
             || ['tool_progress', 'process_run_output', 'model_stream_event'].includes(String(frame.event)) ? 'tool' : 'streaming',

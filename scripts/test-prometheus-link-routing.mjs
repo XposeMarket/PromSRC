@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/, (value) => value.slice(1))), '..');
+const root = path.resolve(import.meta.dirname, '..');
 const policy = await import(pathToFileURL(path.join(root, 'web-ui', 'src', 'link-routing-policy.mjs')).href);
 
 const baseUrl = 'http://127.0.0.1:18789/?desktop=1';

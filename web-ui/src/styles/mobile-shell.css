@@ -351,7 +351,7 @@ body.pm-mobile-active {
 /* Safari composites the document backdrop, not a nested fixed app root, into
    the translucent area behind its top chrome. Keep a root-owned fixed backdrop
    behind the mobile shell, matching the simple structure used by NebulaX. */
-html:has(body.pm-mobile-active) {
+html:has(> body.pm-mobile-active) {
   min-height: 100%;
   background: var(--pm-bg) !important;
 }

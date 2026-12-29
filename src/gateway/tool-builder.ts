@@ -1,4 +1,4 @@
-﻿// src/gateway/tool-builder.ts
+// src/gateway/tool-builder.ts
 // Tool definitions and execution utilities — extracted from server-v2.ts (Step 13.1, Phase 3).
 // Exports: BuildToolsDeps, buildTools(), ToolResult, TaskControlResponse, ScheduleJobAction,
 //          normalizeScheduleJobAction, summarizeCronJob, normalizeDeliveryChannel,
@@ -16,6 +16,7 @@ import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
 import { getCompositeDefs, getCompositeManagementTools, loadComposites } from './tools/composite-tools';
 import { getToolSearchDefinitions } from './tool-search';
+import { computerOpsTool, computerPlacement, computerScreenTool, computersEnabled } from './computers/tool-def';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
 import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
@@ -1074,7 +1075,10 @@ const toolBuildCache = new Map<string, { at: number; ttlMs: number; tools: any[]
 const registeredToolNames = new Set<string>();
 
 export function isRegisteredToolName(name: string): boolean {
-  return registeredToolNames.has(String(name || '').trim());
+  const key = String(name || '').trim();
+  // Direct connector tools remain callable through tool_call even when a
+  // wrapper replaces their schemas. Registration here grants no execution.
+  return registeredToolNames.has(key) || !!getExtensionRuntimeRegistry().getConnectorIdForTool(key);
 }
 
 export function getProblemReportToolDefinitions(mode: 'off' | 'on_request' | 'auto'): any[] {
@@ -1159,12 +1163,14 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   const cacheTtlMs = dynamicSurfaceActive ? DYNAMIC_TOOL_BUILD_CACHE_TTL_MS : TOOL_BUILD_CACHE_TTL_MS;
   const subagentMode = configSnapshot.orchestration?.subagent_mode === true;
   const agentBuilderEnabled = configSnapshot?.agent_builder?.enabled === true;
+  const otherComputers = computersEnabled();
   const cacheKey = cacheable
     ? [
       `public:${isPublicBuild ? '1' : '0'}`,
       `devTools:${devToolsVisible ? '1' : '0'}`,
       `subagent:${subagentMode ? '1' : '0'}`,
       `agentBuilder:${agentBuilderEnabled ? '1' : '0'}`,
+      `computers:${otherComputers ? computerPlacement() || '1' : '0'}`,
       `workspaceMode:${workspaceToolMode}`,
       `problemReports:${problemReportMode}`,
       `brainThought:${includeBrainThoughtTools ? '1' : '0'}`,
@@ -1449,6 +1455,8 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   if (agentBuilderEnabled) {
     registerAgentBuilderTools(toolDefs);
   }
+
+  if (otherComputers) toolDefs.push(computerOpsTool(), computerScreenTool());
 
   // ── connector_list: always-available connector discovery tool ─────────────
   toolDefs.push({
@@ -1804,8 +1812,14 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     });
     const categoryOrder = new Map([...normalizedActiveCategories].map((category, index) => [category, index + 1]));
     const rank = (tool: any): number => {
-      const category = getToolCategory(String(tool?.function?.name || ''));
-      return category === null ? 0 : (categoryOrder.get(category) ?? categoryOrder.get('prometheus_source_read') ?? Number.MAX_SAFE_INTEGER);
+      const name = String(tool?.function?.name || '');
+      const category = getToolCategory(name);
+      if (category === null) return 0;
+      let rank = categoryOrder.get(category) ?? Number.MAX_SAFE_INTEGER;
+      for (const alias of getAdditionalToolCategories(name)) {
+        rank = Math.min(rank, categoryOrder.get(alias) ?? Number.MAX_SAFE_INTEGER);
+      }
+      return rank;
     };
     filteredTools.sort((left: any, right: any) => {
       const group = rank(left) - rank(right);
@@ -1872,6 +1886,7 @@ export function normalizeScheduleJobAction(raw: any): ScheduleJobAction | null {
 export function summarizeCronJob(job: any): Record<string, any> {
   return {
     id: String(job?.id || ''),
+    ...(job?.kind === 'script' ? { project_id: job.project_id ?? null } : {}),
     name: String(job?.name || ''),
     type: String(job?.type || 'recurring'),
     status: String(job?.status || 'scheduled'),

@@ -35,10 +35,27 @@ export function quarantineCorruptStateFile(filePath: string, owner: string, erro
   }
 }
 
-/** Atomic JSON-ish text write: temp file in the same directory, then rename. */
-export function writeFileAtomicSync(filePath: string, data: string): void {
+function writeChunksSync(filePath: string, chunks: readonly Uint8Array[]): void {
+  const fd = fs.openSync(filePath, 'w');
+  try {
+    for (const chunk of chunks) {
+      for (let at = 0; at < chunk.length;) at += fs.writeSync(fd, chunk, at, chunk.length - at);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Atomic JSON-ish text write (one string, or its UTF-8 bytes in order): temp file in the same directory, then rename. */
+export function writeFileAtomicSync(filePath: string, data: string | readonly Uint8Array[]): void {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmp, data, 'utf-8');
+  try {
+    if (typeof data === 'string') fs.writeFileSync(tmp, data, 'utf-8');
+    else writeChunksSync(tmp, data);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* never created */ }
+    throw err;
+  }
   let lastErr: any;
   for (let i = 0; i < 8; i++) {
     try { fs.renameSync(tmp, filePath); return; } catch (err: any) {

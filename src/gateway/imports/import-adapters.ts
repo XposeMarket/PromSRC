@@ -1076,19 +1076,24 @@ export async function parseConversationImport(context: AdapterContext): Promise<
   if (zipFile && (selected.adapter === 'chatgpt-export' || !context.requestedAdapter)) return parseZip(zipFile, context);
   if (selected.adapter === 'codex-local') {
     const jsonlFiles = context.files.filter((file) => file.relativePath.toLowerCase().endsWith('.jsonl'));
-    const rolloutFiles = jsonlFiles.filter(looksLikeCodexRollout);
-    if (rolloutFiles.length) {
-      const conversations = rolloutFiles.flatMap((file) => parseCodexRolloutFile(file, context));
-      if (conversations.length) return { adapter: 'codex-local', provider: 'codex', conversations, warnings };
-      // Keep compatibility with older/local Codex fixtures that used a
-      // simple role/content JSONL envelope before the current rollout event
-      // protocol. This fallback is still read-only and historical-only; it
-      // does not broaden the adapter into command execution or private APIs.
-      const simpleConversations = rolloutFiles.flatMap((file) => parseJsonlFile(file, context, 'codex-local', 'codex'));
-      if (simpleConversations.length) {
-        warnings.push('The Codex file used a simple role/content JSONL envelope; imported records remain historical-only.');
-        return { adapter: 'codex-local', provider: 'codex', conversations: simpleConversations, warnings };
+    if (jsonlFiles.some(looksLikeCodexRollout)) {
+      // A selected batch can contain native rollouts and older role/content files.
+      // A successful native parse owns only that file, not the rest of the batch.
+      const conversations: ImportedConversation[] = [];
+      let legacy = false;
+      for (const file of jsonlFiles) {
+        const native = looksLikeCodexRollout(file) ? parseCodexRolloutFile(file, context) : [];
+        if (native.length) {
+          conversations.push(...native);
+          continue;
+        }
+        const simple = parseJsonlFile(file, context, 'codex-local', 'codex');
+        if (!simple.length) warnings.push(`${file.relativePath}: skipped; no readable Codex messages or historical events.`);
+        else legacy = true;
+        conversations.push(...simple);
       }
+      if (legacy) warnings.push('The Codex file used a simple role/content JSONL envelope; imported records remain historical-only.');
+      if (conversations.length) return { adapter: 'codex-local', provider: 'codex', conversations, warnings };
       return { adapter: 'unsupported', provider: 'codex', conversations: [], warnings, unsupportedReason: 'The Codex rollout contained no readable messages or historical events.' };
     }
   }

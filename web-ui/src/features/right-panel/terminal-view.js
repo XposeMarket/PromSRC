@@ -127,7 +127,7 @@ export async function createTerminalView({ host, runId, onChange, onReopen }) {
     inputForm.hidden = !(live && !run.pty && run.stdinOpen);
     term.options.disableStdin = !interactive();
     if (!live) {
-      const reason = run.terminationReason === 'spawn_error' ? 'Prometheus restarted, so this terminal ended.' : 'This terminal ended.';
+      const reason = ['gateway_exit', 'spawn_error'].includes(run.terminationReason) ? 'Prometheus restarted, so this terminal ended.' : 'This terminal ended.';
       endedBar.hidden = !user;
       if (user) endedBar.innerHTML = `<span>${E(reason)} The scrollback above is saved.</span><button type="button" data-rp-reopen>Reopen</button>`;
     } else {

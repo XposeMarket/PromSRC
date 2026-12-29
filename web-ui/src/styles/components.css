@@ -133,13 +133,14 @@
   color: var(--progress-dot-active-text);
   border: 1px solid var(--progress-dot-active-border);
 }
+/* Working indicators move twelve times a second, on the clock theme-registry.js keeps. */
 .progress-spinner {
   position: absolute;
   inset: -1px;
   border-radius: 999px;
   border: 2px solid var(--progress-spinner-track);
   border-top-color: var(--progress-spinner-head);
-  animation: progress-spin 0.85s linear infinite;
+  animation: progress-spin 1s steps(12) infinite;
 }
 @keyframes progress-spin {
   to { transform: rotate(360deg); }
@@ -240,7 +241,7 @@
   border-radius: 999px;
   border: 2px solid var(--progress-spinner-track);
   border-top-color: var(--progress-spinner-head);
-  animation: progress-spin 0.85s linear infinite;
+  animation: progress-spin 1s steps(12) infinite;
 }
 .team-progress-run-chevron {
   font-size: 10px;
@@ -3425,6 +3426,13 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
      against the gold send control across every desktop skin. */
   filter: brightness(0) invert(1);
 }
+/* The wave moves while the button is pointed at. An animated image in an empty
+   composer redraws the whole window for as long as the app is open. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-read-motion="reduce"]) .chat-input-area .send-btn.voice-mode-btn:is(:hover, :focus-visible) .send-voice-icon {
+    content: url('/assets/icons8-sound-wave-50.apng.png');
+  }
+}
 .chat-slash-command-popover {
   position: absolute;
   left: 0;
@@ -4019,14 +4027,15 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
-  transform: translateY(0);
-  filter: blur(0);
+  /* Completed labels can remain in the timeline for hours. Let Chromium
+     release the layer when the short text swap finishes. */
+  transform: none;
+  filter: none;
   opacity: 1;
   transition:
     transform 150ms ease-in-out,
     filter 150ms ease-in-out,
     opacity 150ms ease-in-out;
-  will-change: transform, filter, opacity;
 }
 .live-turn-tool-group[data-live-trace-current="1"] .t-think-text::before {
   content: attr(data-text);
@@ -4192,7 +4201,7 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   border-color: color-mix(in srgb, #4aa8ff 72%, transparent);
   border-top-color: transparent;
   color: #4aa8ff;
-  animation: pm-tool-activity-spin .9s linear infinite;
+  animation: pm-tool-activity-spin 1s steps(12) infinite;
 }
 .tool-activity-status-icon[data-status="succeeded"] {
   border-color: color-mix(in srgb, #22c55e 70%, transparent);
@@ -4421,7 +4430,7 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   border-color: rgba(245,158,11,.75);
   border-top-color: transparent;
   border-radius: 50%;
-  animation: live-turn-spin .9s linear infinite;
+  animation: live-turn-spin 1s steps(12) infinite;
 }
 .live-turn-compaction[data-status="compacted"] strong::before,
 .live-turn-compaction[data-status="done"] strong::before {
@@ -4983,10 +4992,10 @@ select.settings-input {
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--brand);
   opacity: 0.25;
-  animation: thinkBounce 1.2s ease-in-out infinite;
+  animation: thinkBounce 1.25s steps(6) infinite;
 }
-.thinking-dot:nth-child(2) { animation-delay: 0.2s; }
-.thinking-dot:nth-child(3) { animation-delay: 0.4s; }
+.thinking-dot:nth-child(2) { animation-delay: calc(1s / 6); }
+.thinking-dot:nth-child(3) { animation-delay: calc(1s / 3); }
 /* Per-theme loading word (theme-registry.js loadingWords). */
 .thinking .prom-loading-word {
   margin-left: 6px;
@@ -9187,7 +9196,7 @@ p:has(> .prom-inline-figure + br + .prom-inline-figure) .prom-inline-media {
   display: flex; align-items: center; justify-content: center;
   background: rgba(0,0,0,.86); padding: 24px; cursor: zoom-out;
 }
-.prom-inline-lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; cursor: auto; }
+.prom-inline-lightbox :is(img, video, audio) { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; cursor: auto; }
 .prom-inline-lightbox-close {
   position: absolute; top: 14px; right: 18px; width: 40px; height: 40px;
   border: 0; border-radius: 50%; background: rgba(255,255,255,.14); color: #fff;

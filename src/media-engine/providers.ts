@@ -354,9 +354,10 @@ export function extractOutputs(model: MediaModelManifest, payload: any): MediaOu
   return urls.map((url) => ({ url }));
 }
 
-async function submitQueue(model: MediaModelManifest, input: ShotInput): Promise<SubmitResult> {
+async function submitQueue(model: MediaModelManifest, input: ShotInput, assertActive?: () => void): Promise<SubmitResult> {
   const provider = model.provider as 'fal' | 'higgsfield';
   const body = await buildRequestBody(model, input);
+  assertActive?.();
   const url = `${QUEUE_BASE[provider]}/${model.endpoint.replace(/^\/+/, '')}`;
   const res = await fetch(url, { method: 'POST', headers: queueHeaders(provider), body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
   const parsed = await readJson(res);
@@ -479,9 +480,11 @@ async function runViaRegistry(model: MediaModelManifest, input: ShotInput, outpu
 
 // ── public transport API ────────────────────────────────────────────────
 
-export async function submit(model: MediaModelManifest, input: ShotInput, opts: { outputDir: string }): Promise<SubmitResult> {
+export async function submit(model: MediaModelManifest, input: ShotInput, opts: { outputDir: string; assertActive?: () => void }): Promise<SubmitResult> {
+  opts.assertActive?.();
   const inlined = await inlineInputs(input, model.provider);
-  if (model.provider === 'fal' || model.provider === 'higgsfield') return submitQueue(model, inlined);
+  opts.assertActive?.();
+  if (model.provider === 'fal' || model.provider === 'higgsfield') return submitQueue(model, inlined, opts.assertActive);
   return runViaRegistry(model, inlined, opts.outputDir);
 }
 
@@ -495,7 +498,7 @@ export async function cancel(model: MediaModelManifest, job: { requestId: string
 }
 
 /** Download a remote output into the project media folder. */
-export async function downloadOutput(output: MediaOutput, destDir: string, baseName: string, kind: 'video' | 'image' | 'audio'): Promise<string> {
+export async function downloadOutput(output: MediaOutput, destDir: string, baseName: string, kind: 'video' | 'image' | 'audio', active?: () => boolean): Promise<string> {
   const fallbackExt = kind === 'video' ? '.mp4' : kind === 'audio' ? '.mp3' : '.png';
   if (output.localPath && fs.existsSync(output.localPath)) {
     fs.mkdirSync(destDir, { recursive: true });
@@ -514,6 +517,7 @@ export async function downloadOutput(output: MediaOutput, destDir: string, baseN
     if (!res.ok) throw new Error(`Output download failed (${res.status}).`);
     mime = mime || String(res.headers.get('content-type') || '');
     bytes = Buffer.from(await res.arrayBuffer());
+    if (active && !active()) throw new Error('Generation no longer active');
   }
   const extFromUrl = output.url.startsWith('data:') ? '' : path.extname(new URL(output.url).pathname);
   const ext = /video\/webm/.test(mime) ? '.webm'

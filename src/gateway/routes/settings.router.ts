@@ -1,4 +1,4 @@
-import { requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
+import { ownerApprovedRequest, requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requirePluginSetup } from './plugin-setup-access';
 import { validCacheBudget } from '../browser/storage-controls';
 import { nativeAppSetup } from '../../connections/native-app-setup';
@@ -1675,6 +1675,7 @@ router.get('/api/approvals', requireGatewayAuth, (req, res) => {
       ...record,
       command: String(record.toolArgs?.command || ''),
       oneShot: record.approvalKind === 'elevated_command'
+        || record.approvalKind === 'remote_computer'
         || record.approvalKind === 'dev_source_edit'
         || record.approvalKind === 'dev_apply_live'
         || record.approvalKind === 'final_action',
@@ -1716,11 +1717,15 @@ function resolveApprovalRequest(req: any, res: any, decision: 'approved' | 'reje
     res.status(400).json({ success: false, error: `grantScope must be one of: ${VALID_GRANT_SCOPES.join(', ')}` });
     return;
   }
+  // Read once: the desktop's native approval is single use. Voice cannot give it, since a model may be speaking.
+  const ownerVerified = requestedDecision === 'approved' && getApprovalQueue().get(req.params.id)?.approvalKind === 'remote_computer'
+    && resolvedBy !== 'voice' && ownerApprovedRequest(req);
   const result = resolveApprovalDecision({
     approvalId: req.params.id,
     decision: requestedDecision,
     resolvedBy,
     grantScope,
+    ownerVerified,
   });
   res.status(result.statusCode).json(result.statusCode === 200 ? {
     success: true,
@@ -1729,7 +1734,7 @@ function resolveApprovalRequest(req: any, res: any, decision: 'approved' | 'reje
     permissionGrant: result.permissionGrant,
     resumePrompt: result.resumePrompt,
     requiresChatResume: result.requiresChatResume,
-  } : { success: false, error: result.error });
+  } : { success: false, error: result.error, code: result.code });
 }
 
 function approvalResolvedBy(req: any, fallback: string): string {
@@ -1759,9 +1764,9 @@ router.delete('/api/command-permissions/:id', requireGatewayAuth, (req, res) => 
   res.json({ success: true });
 });
 
-router.get('/api/chat/plugin-references', requireGatewayAuth, (_req, res) => {
-  const { pluginGroups } = require('../chat/plugin-references') as typeof import('../chat/plugin-references');
-  res.json({ plugins: [...pluginGroups().values()].map(({id,title}) => ({id,title})) });
+router.get('/api/chat/plugin-references', requireGatewayAuth, (_req, res, next) => {
+  const { listPluginReferences } = require('../chat/plugin-references') as typeof import('../chat/plugin-references');
+  listPluginReferences().then((plugins) => res.json({ plugins })).catch(next);
 });
 
 router.get('/api/settings/security', requireGatewayAuth, (_req, res) => {

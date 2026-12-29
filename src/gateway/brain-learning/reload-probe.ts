@@ -1,10 +1,11 @@
 // Run only in a fresh child of the disposable conformance tests.
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
 import os from 'node:os';
 import { Journal } from './journal';
 const root = process.env.PROMETHEUS_WORKSPACE_DIR!;
-assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+assert.equal(path.dirname(root), fs.realpathSync(os.tmpdir()));
 assert.equal(process.env.PROMETHEUS_DATA_DIR, root);
 assert(/^(owner|curator-bench)-[\w-]+$/.test(path.basename(root)));
 const state = new Journal(root, 'owner').view();

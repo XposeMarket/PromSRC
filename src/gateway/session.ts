@@ -11,6 +11,7 @@ import { normalizeSessionSnooze, type SessionSnooze } from './session-snooze';
 import fs from 'fs';
 import { cancelMainChatGoalTimers } from './timers/timer-store';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from './state-file-quarantine';
+import { buildSessionSnapshot, forgetSessionSnapshot, runSessionSnapshot, type SessionSnapshot } from './session-snapshot';
 import { getLastAssistantModel, normalizeSessionModelRef, SESSION_LAST_MODEL_VERSION, type SessionModelRef } from './session-last-model';
 import path from 'path';
 import { getConfig } from '../config/config';
@@ -615,8 +616,8 @@ function estimateSessionCacheBytes(session: Session): number {
   }
 }
 
-function setSessionCacheWeight(sessionId: string, session: Session): void {
-  const next = estimateSessionCacheBytes(session);
+function setSessionCacheWeight(sessionId: string, session: Session, known?: number): void {
+  const next = known ?? estimateSessionCacheBytes(session);
   const previous = sessionCacheWeights.get(sessionId) || 0;
   sessionCacheWeights.set(sessionId, next);
   sessionCacheEstimatedBytes += next - previous;
@@ -632,6 +633,9 @@ function refreshDirtySessionCacheWeights(force = false): void {
   if (!force && now - sessionCacheLastMeasuredAt < SESSION_CACHE_REMEASURE_MIN_INTERVAL_MS) return;
   for (const sessionId of sessionCacheDirty) {
     const session = sessions.get(sessionId);
+    // A queued save weighs the session as it writes it. Walking a 20 MB chat
+    // here as well, on a cache hit, held the gateway for another 70 ms.
+    if (session && sessionCacheWeights.has(sessionId) && (sessionSaveTimers.has(sessionId) || pendingSessionSnapshots.has(sessionId))) continue;
     if (session) setSessionCacheWeight(sessionId, session);
     else sessionCacheDirty.delete(sessionId);
   }
@@ -645,6 +649,15 @@ function deleteCachedSession(sessionId: string): void {
   sessionCacheEstimatedBytes -= sessionCacheWeights.get(sessionId) || 0;
   sessionCacheWeights.delete(sessionId);
   if (sessionCacheEstimatedBytes < 0) sessionCacheEstimatedBytes = 0;
+  forgetSessionSnapshot(sessionId);
+}
+
+/** A background save that is already being written must not land after its session was deleted or handed over. */
+function discardInFlightSave(sessionId: string): void {
+  pendingSessionSnapshots.delete(sessionId);
+  const revision = Number(sessionSaveRevisions.get(sessionId) || 0) + 1;
+  sessionSaveRevisions.set(sessionId, revision);
+  sessionPersistedRevisions.set(sessionId, revision);
 }
 
 /**
@@ -661,7 +674,7 @@ export function evictSessionFromCache(id: string): boolean {
     clearTimeout(timer);
     sessionSaveTimers.delete(sessionId);
   }
-  pendingSessionSnapshots.delete(sessionId);
+  discardInFlightSave(sessionId);
   const existed = sessions.has(sessionId);
   deleteCachedSession(sessionId);
   return existed;
@@ -746,11 +759,14 @@ function sessionIndexPath(): string {
   return resolveConfinedStoragePath(SESSION_DIR, '_index.json', { label: 'session index' });
 }
 
+let scrubSecretsOnce: ((text: string) => string) | null = null;
+
 function scrubPersistedText(value: string | undefined | null): string {
   const text = String(value || '');
   try {
-    const { scrubSecrets } = require('../security/vault');
-    return scrubSecrets(text);
+    // Called for every trace row of every save: look the module up once.
+    scrubSecretsOnce ??= require('../security/vault').scrubSecrets as (text: string) => string;
+    return scrubSecretsOnce(text);
   } catch {
     return text;
   }
@@ -1724,7 +1740,12 @@ async function reconcileSessionIndex(staleIds: string[], indexMtimeMs: number): 
       if (loadSessionIndex().summaries[id]) continue;
       let mtimeMs = 0;
       try {
-        mtimeMs = (await fs.promises.stat(getSessionPath(id))).mtimeMs;
+        // One stat per file. The confined-path check costs eight synchronous
+        // calls, for hundreds of files that are almost all skipped below; the
+        // few that changed still go through it when they are read.
+        const stat = await fs.promises.lstat(path.join(SESSION_DIR, name));
+        if (!stat.isFile()) continue;
+        mtimeMs = stat.mtimeMs;
       } catch {
         continue;
       }
@@ -2750,7 +2771,8 @@ export function getSession(id: string): Session {
 
   if (fs.existsSync(filePath)) {
     try {
-      const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const data = JSON.parse(raw);
       // One-time heal for chats damaged by the old desktop re-append bug:
       // replies duplicated/moved after later turns. The merge path only heals
       // on the next desktop save, so untouched chats stayed broken on disk.
@@ -2823,7 +2845,7 @@ export function getSession(id: string): Session {
         externalAgent: data.externalImport ? undefined : normalizeExternalAgentBinding(data.externalAgent),
       };
       sessions.set(sessionId, session);
-      setSessionCacheWeight(sessionId, session);
+      setSessionCacheWeight(sessionId, session, raw.length);
       touchSessionCache(sessionId);
       pruneSessionCache();
       healOrphanedManualCompactions(sessionId, session.history, () => saveSession(sessionId));
@@ -3720,6 +3742,7 @@ function deleteSessionStorage(id: string): boolean {
     clearTimeout(existing);
     sessionSaveTimers.delete(sessionId);
   }
+  discardInFlightSave(sessionId);
   const filePath = getSessionPath(sessionId);
   if (fs.existsSync(filePath)) {
     try {
@@ -3912,6 +3935,7 @@ export function cleanupSessions(nowMs: number = Date.now()): { deleted: number; 
   return { deleted, scanned };
 }
 
+/** Everything but the history, which is scrubbed message by message as it is written. */
 function scrubSession(session: Session): Session {
   return {
     ...session,
@@ -3928,30 +3952,54 @@ function scrubSession(session: Session): Session {
     externalImport: session.externalImport ? scrubPersistedData(session.externalImport) : session.externalImport,
     // Live connected-agent binding: agent id, folder, upstream session id and last turn status only.
     externalAgent: normalizeExternalAgentBinding(session.externalAgent),
-    history: session.history.map(msg => ({
-      ...msg,
-      content: scrubPersistedText(msg.content),
-      toolLog: msg.toolLog ? scrubPersistedText(msg.toolLog) : msg.toolLog,
-      visibleReasoningSummary: msg.visibleReasoningSummary
-        ? scrubPersistedText(msg.visibleReasoningSummary)
-        : msg.visibleReasoningSummary,
-      commentaryContext: msg.commentaryContext
-        ? scrubPersistedText(msg.commentaryContext).slice(0, MAX_PERSISTED_COMMENTARY_CONTEXT_CHARS)
-        : msg.commentaryContext,
-      historicalEvents: Array.isArray(msg.historicalEvents)
-        ? scrubPersistedData(msg.historicalEvents).slice(0, 500)
-        : msg.historicalEvents,
-      processEntries: Array.isArray(msg.processEntries)
-        ? msg.processEntries.slice(-MAX_PERSISTED_PROCESS_ENTRIES).map((entry) => ({
-            ...entry,
-            content: entry?.content ? scrubPersistedText(String(entry.content)) : entry?.content,
-          }))
-        : msg.processEntries,
-      liveTraceEntries: Array.isArray(msg.liveTraceEntries)
-        ? msg.liveTraceEntries.slice(-MAX_PERSISTED_LIVE_TRACE_ENTRIES)
-        : msg.liveTraceEntries,
-    })),
   };
+}
+
+function scrubHistoryMessage(msg: ChatMessage): ChatMessage {
+  return {
+    ...msg,
+    content: scrubPersistedText(msg.content),
+    toolLog: msg.toolLog ? scrubPersistedText(msg.toolLog) : msg.toolLog,
+    visibleReasoningSummary: msg.visibleReasoningSummary
+      ? scrubPersistedText(msg.visibleReasoningSummary)
+      : msg.visibleReasoningSummary,
+    commentaryContext: msg.commentaryContext
+      ? scrubPersistedText(msg.commentaryContext).slice(0, MAX_PERSISTED_COMMENTARY_CONTEXT_CHARS)
+      : msg.commentaryContext,
+    historicalEvents: Array.isArray(msg.historicalEvents)
+      ? scrubPersistedData(msg.historicalEvents).slice(0, 500)
+      : msg.historicalEvents,
+    processEntries: Array.isArray(msg.processEntries)
+      ? msg.processEntries.slice(-MAX_PERSISTED_PROCESS_ENTRIES).map((entry) => ({
+          ...entry,
+          content: entry?.content ? scrubPersistedText(String(entry.content)) : entry?.content,
+        }))
+      : msg.processEntries,
+    liveTraceEntries: Array.isArray(msg.liveTraceEntries)
+      ? msg.liveTraceEntries.slice(-MAX_PERSISTED_LIVE_TRACE_ENTRIES)
+      : msg.liveTraceEntries,
+  };
+}
+
+function sessionSnapshotSteps(id: string, session: Session): Generator<void, SessionSnapshot, void> {
+  return buildSessionSnapshot(id, scrubSession(session) as unknown as Record<string, unknown>, session.history, scrubHistoryMessage);
+}
+
+/** Longest stretch a background save works before it lets the gateway answer. */
+const SESSION_SNAPSHOT_SLICE_MS = 12;
+
+/** Null when a newer save, a flush or a deletion overtook this one. */
+async function buildSessionSnapshotInSlices(id: string, session: Session, revision: number): Promise<SessionSnapshot | null> {
+  const steps = sessionSnapshotSteps(id, session);
+  let sliceStartedAt = performance.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - sliceStartedAt < SESSION_SNAPSHOT_SLICE_MS) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (Number(sessionSaveRevisions.get(id) || 0) !== revision) return null;
+    sliceStartedAt = performance.now();
+  }
 }
 
 function resolveSessionPersistenceIdleWaiters(): void {
@@ -3990,7 +4038,9 @@ async function drainSessionSnapshots(): Promise<void> {
       latest.lastAssistantAt = getLastAssistantTimestamp(latest.history);
       applyAutoSessionTitleOnce(latest);
       ensureSessionDir();
-      const sessionJson = JSON.stringify(scrubSession(latest));
+      const snapshot = await buildSessionSnapshotInSlices(id, latest, revision);
+      if (!snapshot) continue;
+      if (sessions.get(id) === latest) setSessionCacheWeight(id, latest, snapshot.weight);
       const index = updateSessionSummaryInMemory(latest);
       const indexWriteRevision = ++sessionIndexRevision;
       const indexJson = JSON.stringify(index);
@@ -4000,7 +4050,7 @@ async function drainSessionSnapshots(): Promise<void> {
       const indexTempPath = `${indexPath}.${process.pid}.${indexWriteRevision}.tmp`;
       try {
         await Promise.all([
-          fs.promises.writeFile(sessionTempPath, sessionJson, 'utf-8'),
+          fs.promises.writeFile(sessionTempPath, snapshot.chunks),
           fs.promises.writeFile(indexTempPath, indexJson, 'utf-8'),
         ]);
         if (Number(sessionSaveRevisions.get(id) || 0) !== revision) continue;
@@ -4058,14 +4108,15 @@ export function flushSession(id: string): boolean {
   sessionSaveRevisions.set(id, revision);
   const session = sessions.get(id);
   if (!session) return false;
-  setSessionCacheWeight(id, session);
   session.lastAssistantAt = getLastAssistantTimestamp(session.history);
   applyAutoSessionTitleOnce(session);
   ensureSessionDir();
   try {
     // Compact JSON, matching the async snapshot path. Pretty-printing a 20 MB
     // thread roughly doubles serialize + write time on the shutdown path.
-    writeFileAtomicSync(getSessionPath(id), JSON.stringify(scrubSession(session)));
+    const snapshot = runSessionSnapshot(sessionSnapshotSteps(id, session));
+    setSessionCacheWeight(id, session, snapshot.weight);
+    writeFileAtomicSync(getSessionPath(id), snapshot.chunks);
   } catch (err) {
     console.warn(`[session] Failed to flush session ${id}:`, err);
     return false;

@@ -165,6 +165,9 @@ window.__PROM_UNIFIED_DESKTOP_CHAT = {
 };
 updateDesktopComposerSendButton();
 observeShellState();
+// Wired here, not at boot: this page loads after boot, which bound a stand-in first and
+// left the reader's place, the message navigator and the scrollbar rule unwired.
+window.setupChatMessageScrollbarFade();
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {

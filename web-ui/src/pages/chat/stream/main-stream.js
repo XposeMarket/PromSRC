@@ -172,7 +172,13 @@ async function catchUpMainChatStream(sessionId, options = {}) {
       after = 0;
       resetMainChatStreamCursor(sid, knownStreamId);
     }
-    let data = await fetchJsonWithTimeout(`/api/mobile/chat/stream/${encodeURIComponent(sid)}?after=${encodeURIComponent(String(after))}`, 4000);
+    // The run's checkpoint journal is the whole turn so far, and this runs every
+    // few seconds until the turn ends. Only a recovering view merges the journal,
+    // and only when it moved on since that view last did.
+    const journal = options.recovery !== true || desktopSessionHasLocalSseTurn(sid)
+      ? '0'
+      : (after > 0 && hydratedState?.liveTraceEntries?.length ? String(hydratedState.checkpointJournalRev || '') : '');
+    let data = await fetchJsonWithTimeout(`/api/mobile/chat/stream/${encodeURIComponent(sid)}?after=${encodeURIComponent(String(after))}${journal ? `&journal=${encodeURIComponent(journal)}` : ''}`, 4000);
     if (!data) return null;
 
     let streamId = String(data?.stream?.streamId || data?.events?.[0]?.streamId || '').trim();
@@ -219,7 +225,11 @@ async function catchUpMainChatStream(sessionId, options = {}) {
     const recoveredState = data.active && options.recovery && !desktopSessionHasLocalSseTurn(sid)
       && (!streamId || window._mainChatStreamActiveIdBySession?.[sid] === streamId) ? getSessionStreamState(sid) : null;
     const previousTrace = recoveredState?.liveTraceEntries;
-    if (previousTrace) recoveredState.liveTraceEntries = restoreCheckpointTimeline(previousTrace, data.run, sid, steer);
+    if (previousTrace) {
+      recoveredState.liveTraceEntries = restoreCheckpointTimeline(previousTrace, data.run, sid, steer);
+      // Kept on the state it describes: a rebuilt state asks for the full journal again.
+      recoveredState.checkpointJournalRev = String(data.run?.checkpoint?.journalRev || '');
+    }
     if ((events.length || recoveredState?.liveTraceEntries !== previousTrace) && sid === window.activeChatSessionId) {
       applyStreamStateToWindow(sid);
       syncActiveSessionRunState();

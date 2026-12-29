@@ -149,6 +149,25 @@ function parseExecutionEnvelope(file: string, raw: string): BackgroundExecutionE
   } catch { return null; } /* Corrupt/unsupported state is never executable. */
 }
 
+// Status polling only. Never cache executable state or skip a remote host.
+// Writers publish by atomic rename, including replacements from another process.
+const settledFiles = new Map<string, string>();
+export function readForStatusList(id: string): BackgroundExecutionEnvelope | null | undefined {
+  try {
+    const file = target(id);
+    const stat = fs.statSync(file, { bigint: true });
+    const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    if (settledFiles.get(file) === stamp) return undefined;
+    settledFiles.delete(file);
+    const envelope = readBackgroundExecution(id);
+    const record = envelope?.record;
+    if (!record || record.workerStopRequested || !['completed', 'failed', 'timed_out'].includes(record.state)) return envelope;
+    if (settledFiles.size >= 4096) settledFiles.clear();
+    settledFiles.set(file, stamp);
+    return undefined;
+  } catch { return readBackgroundExecution(id); }
+}
+
 // List without consuming the boot prefetch or parsing local workers' checkpoint histories.
 export function backgroundExecutionIds(): string[] {
   try { return fs.readdirSync(root()).filter(name => EXECUTION_FILE.test(name)).map(name => name.slice(0, -5)); }

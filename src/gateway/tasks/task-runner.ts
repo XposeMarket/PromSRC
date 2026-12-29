@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
 import { saveBackgroundExecution, persistWorkerOutcome, isExecutionRenameBusy, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
-import { backgroundExecutionIds, vetoBackgroundRestart, backgroundRestartVetoed } from './background-execution-store';
+import { readForStatusList, backgroundExecutionIds, vetoBackgroundRestart, backgroundRestartVetoed } from './background-execution-store';
 import { confirmRemoteWorkerControl } from '../live-runtime-registry';
 import { getApprovalQueue } from '../verification-flow';
 import { formatResumeEvidence, recordToolCall, recordToolResult, shouldDeleteExecutionSnapshot, shouldScopeBackgroundRun } from './background-tool-ledger';
@@ -1842,8 +1842,7 @@ onSessionDeleted((sessionId) => { removeBackgroundConversationsForParent(session
 export const BACKGROUND_INTERRUPTED_BY_RESTART_ERROR =
   'Interrupted by a gateway restart before finishing. Its partial work is not recoverable; re-spawn it if the result is still needed.';
 
-export function backgroundStatusFromReceipt(backgroundId: string): EphemeralBackgroundStatus | null {
-  const envelope = readBackgroundExecution(backgroundId);
+export function backgroundStatusFromReceipt(backgroundId: string, envelope = readBackgroundExecution(backgroundId)): EphemeralBackgroundStatus | null {
   if (envelope) {
     const status = backgroundPublicStatus(envelope.record as EphemeralBackgroundRecord);
     const host = findRemoteLiveRuntimeForTask(backgroundId);
@@ -2007,12 +2006,15 @@ export function backgroundAgentStreamReplay(backgroundId: string, after = 0): {
 export function listBackgroundStatuses(): EphemeralBackgroundStatus[] {
   const statuses = Array.from(_ephemeralBackgroundRuns.values()).map(statusFromRecord);
   const ids = new Set(backgroundExecutionIds());
+  const remote = new Set<string>();
   for (const runtime of listLiveRuntimes()) {
-    if (runtime.kind === 'background_agent' && runtime.remoteHostPid && runtime.taskId) ids.add(runtime.taskId);
+    if (runtime.kind === 'background_agent' && runtime.remoteHostPid && runtime.taskId) { ids.add(runtime.taskId); remote.add(runtime.taskId); }
   }
   for (const id of ids) {
     if (_ephemeralBackgroundRuns.has(id)) continue;
-    const status = backgroundStatusFromReceipt(id);
+    const envelope = remote.has(id) ? readBackgroundExecution(id) : readForStatusList(id);
+    if (envelope === undefined) continue; // Unchanged settled checkpoint.
+    const status = backgroundStatusFromReceipt(id, envelope);
     if (status && (workerPending(status) || status.restartableStop)) statuses.push(status);
   }
   return statuses.sort((a, b) => b.startedAt - a.startedAt);

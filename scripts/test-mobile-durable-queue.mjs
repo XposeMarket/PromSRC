@@ -28,15 +28,14 @@ const request = createPendingRequest({ challengeId: challenge.id, deviceName: 'T
 const { deviceToken, device } = approvePendingRequest(request.id);
 const sid = 'queue_fixture_chat';
 const other = 'queue_other_chat';
-for (const id of [sid, other]) {
-  touchSession(id, { channel: 'mobile' });
+const voiceSid = 'voice_room_queue_fixture';
+const origins = [['system_queue_chat', 'system'], ['telegram_queue_chat', 'telegram']];
+for (const [id, channel] of [[sid, 'mobile'], [other, 'mobile'], [voiceSid, 'voice_room'], ...origins]) {
+  touchSession(id, { channel });
   addMessage(id, { role: 'user', content: 'Existing chat', timestamp: Date.now() }, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
   assert.equal(flushSession(id), true);
 }
-const systemSid = 'queue_system_chat';
-touchSession(systemSid, { channel: 'system' });
-addMessage(systemSid, { role: 'user', content: 'Automation chat', timestamp: Date.now() }, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
-assert.equal(flushSession(systemSid), true);
+const { applyChatSteer } = createRequire(import.meta.url)('../src/gateway/routes/chat/steer');
 const initialTurn = mainChatTurnCoordinator.tryAcquire(sid);
 assert.ok(initialTurn);
 const messages = [];
@@ -78,7 +77,7 @@ app.use(['/mobile', '/features'], (req, res, next) => express.static(fileURLToPa
 app.get('/fixture.css', (_req, res) => res.type('css').send(readFileSync(new URL('../web-ui/src/styles/mobile.css', import.meta.url), 'utf8')));
 const start = registerMobileMainChatQueue(app, {
   isBusy: id => mainChatTurnCoordinator.isActive(id),
-  steer: () => ({ status: 409, body: { error: 'No active steerable turn.' } }),
+  steer: body => applyChatSteer(body, () => null),
   run: async (item) => {
     if (item.body.message === 'Unavailable model') return 'not_started';
     if (item.body.message.startsWith('Review attached files')) {
@@ -103,9 +102,31 @@ try {
   assert.equal((await requestQueue(`?sessionId=${sid}`, {}, {})).status, 401);
   assert.equal((await requestQueue('?sessionId=deleted_session')).status, 404);
   assert.equal((await requestQueue(`?sessionId=${sid}`)).status, 200);
-  const systemRefusal = await requestQueue(`?sessionId=${systemSid}`);
-  assert.equal(systemRefusal.status, 404);
-  assert.deepEqual(await systemRefusal.json(), { error: 'Queued messages only work in regular chats, not automation or channel chats.', code: 'chat_unavailable' });
+  const voiceRefusal = await requestQueue(`?sessionId=${voiceSid}`);
+  assert.equal(voiceRefusal.status, 404);
+  assert.deepEqual(await voiceRefusal.json(), { error: 'Voice rooms can’t hold queued messages.', code: 'chat_unavailable' });
+  for (const [sessionId, channel] of origins) {
+    const runtime = registerLiveRuntime({ kind: 'main_chat', sessionId, label: 'Interactive turn' });
+    const lease = mainChatTurnCoordinator.tryAcquire(sessionId);
+    assert.ok(lease);
+    const id = `mq_followup_${channel}`;
+    const action = expectedRuntimeId => requestQueue('/action', { method: 'POST', body: JSON.stringify({ sessionId, id, action: 'steer', expectedRuntimeId }) });
+    try {
+      assert.equal((await requestQueue('', { method: 'POST', body: JSON.stringify({ sessionId, id, message: 'Adjust the current turn' }) })).status, 202);
+      assert.equal((await action('stale_runtime')).status, 409);
+      const snapshot = await (await requestQueue(`?sessionId=${sessionId}`)).json();
+      assert.deepEqual(snapshot.items.map(item => item.id), [id]);
+      const steered = await action(runtime);
+      assert.equal(steered.status, 200);
+      assert.deepEqual((await steered.json()).items, []);
+    } finally { finishLiveRuntime(runtime); mainChatTurnCoordinator.release(lease); }
+  }
+  const scheduled = registerLiveRuntime({ kind: 'cron', sessionId: 'system_queue_chat', label: 'Scheduled writer' });
+  try {
+    const item = { sessionId: 'system_queue_chat', id: 'mq_scheduled_wait', message: 'Wait for scheduled work' };
+    assert.equal((await requestQueue('', { method: 'POST', body: JSON.stringify(item) })).status, 202);
+    assert.equal((await requestQueue('/action', { method: 'POST', body: JSON.stringify({ ...item, action: 'cancel' }) })).status, 200);
+  } finally { finishLiveRuntime(scheduled); }
   browser = await chromium.launch({ headless: true });
   let context = await browser.newContext(devices['iPhone 13']);
   let page = await context.newPage();
@@ -118,8 +139,8 @@ try {
     window.routeMissing = routeMissing;
     try { await window.queue.enqueue({ gatewayId: 'local-test', sessionId: id }, 'Refused follow-up', [], {}); return 'queued'; }
     catch (error) { return error.message; } finally { window.routeMissing = false; }
-  }, [systemSid, missing]);
-  assert.equal(await refusal(false), 'Queued messages only work in regular chats, not automation or channel chats. Your draft was not queued. Send it again when this turn finishes.');
+  }, [voiceSid, missing]);
+  assert.equal(await refusal(false), 'Voice rooms can’t hold queued messages. Your draft was not queued. Send it again when this turn finishes.');
   assert.equal(await refusal(true), 'This gateway does not support durable queues. Your draft was not queued.');
   const receipts = await page.evaluate(async () => [
     await window.queue.enqueue({ gatewayId:'local-test', sessionId:window.sessionId }, 'First follow-up', [], {}),

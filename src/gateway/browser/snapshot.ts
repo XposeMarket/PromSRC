@@ -13,10 +13,15 @@
  */
 
 import { PwPage, SnapElement } from './types.js';
+import { redactSnapshotCredentials } from './snapshot-format.js';
 
 // --- DOM-Based Snapshot (works on ALL Playwright versions) ---------------------
 
 export async function takeSnapshot(page: PwPage, maxElements: number = 100): Promise<string> {
+  return redactSnapshotCredentials(await readSnapshot(page, maxElements));
+}
+
+async function readSnapshot(page: PwPage, maxElements: number): Promise<string> {
   try {
     const title = await page.title();
     const url = page.url();

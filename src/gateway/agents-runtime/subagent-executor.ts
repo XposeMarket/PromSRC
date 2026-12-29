@@ -78,7 +78,7 @@ import '../teams/notify-bridge';
 import '../../scheduler';
 import '../scheduling/schedule-pattern';
 import '../session';
-import { browserVisionScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
+import { browserVisionScreenshot, getLastBrowserScreenshot, getBrowserSessionInfo, getBrowserSessionMetadata, waitForBrowserControlRelease } from '../browser-tools';
 import '../desktop-tools';
 import { bindSequenceApprovals, normalizeDesktopWrapperTool, runDesktopWindowSequence, type DesktopSequenceStep } from '../desktop-wrappers';
 import { isDesktopCancellationError } from '../desktop-cancellation';
@@ -1586,16 +1586,15 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     return capabilityDispatch.result;
   }
 
-	  const broadcastBrowserStatus = async (toolName: string, options?: { includeFrame?: boolean }) => {
+  const broadcastBrowserStatus = async (toolName: string, options?: { includeFrame?: boolean; captureId?: number }) => {
     try {
       if (!deps.broadcastWS) return;
       const info = getBrowserSessionInfo(sessionId);
       const browserMeta = getBrowserSessionMetadata(sessionId);
-      const defaultIncludeFrame = toolName === 'browser_snapshot' || toolName === 'browser_vision_screenshot';
-      const shouldIncludeFrame = info.active === true && (options?.includeFrame ?? defaultIncludeFrame);
-      const frame = shouldIncludeFrame
-        ? await browserVisionScreenshot(sessionId).catch(() => null)
-        : null;
+      const shouldCapture = options?.includeFrame ?? (toolName === 'browser_snapshot');
+      const frame = !info.active ? null : options?.captureId !== undefined
+        ? getLastBrowserScreenshot(sessionId, options.captureId)
+        : shouldCapture ? await browserVisionScreenshot(sessionId).catch(() => null) : null;
       const payload = {
         type: 'browser:status',
         sessionId,
