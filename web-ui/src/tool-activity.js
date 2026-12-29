@@ -710,6 +710,9 @@ function describeTool(actionRaw, argsRaw = {}, depth = 0) {
     return make('file.edit', 'file edit', 'Preparing file edit…', targetText, fileTarget ? `Updated ${fileTarget}` : 'Updated files', { family: 'file', target: fileTarget, countNoun: 'file edit' });
   }
 
+  if (action === 'process_wait' || (action === 'workspace_run' && args.action === 'wait')) {
+    return make('command.wait', 'command wait', 'Preparing wait...', 'Waiting for command', 'Finished waiting for command', { family: 'command', countNoun: 'command wait' });
+  }
   if (TERMINAL_COMMAND_ACTIONS.has(action)) {
     return make('command.run', 'command', 'Preparing command…', command ? `Running command · ${compact(command, 110)}` : 'Running command', command ? `Ran command · ${compact(command, 110)}` : 'Ran command', { family: 'command', target: command, countNoun: 'command' });
   }
@@ -827,6 +830,15 @@ function spawnArgsWithResult(activity = {}) {
 function activityText(activity = {}) {
   const description = describeTool(activity.action, spawnArgsWithResult(activity));
   if (activity.kind === 'result') {
+    if (activity.family === 'command') {
+      const launcher = activity.result?.match(/^Launcher exited in [\d.]+s \([^)]+\)/);
+      if (launcher) return launcher[0] + ' · Supervision continues';
+      if (activity.stillRunning && !activity.terminal?.completed) {
+        return 'Still running in background' + (activity.target ? ' · ' + compact(activity.target, 110) : '');
+      }
+      const finished = activity.result?.match(/^[^\n]+?\] (Finished in [\d.]+s)/);
+      if (finished) return (activity.ok === false ? 'Command failed · ' : 'Command · ') + finished[1];
+    }
     const label = activity.ok === false ? failureLabel(description, activity.result) : successLabel(description, activity.result);
     const duration = durationLabel(activity.durationMs);
     return duration ? `${label} · ${duration}` : label;
@@ -867,7 +879,9 @@ function makeActivity(payload, phase, previous = null) {
   const terminated = incomingTerminal?.completed === true || exitCode != null
     || ['exited', 'completed', 'failed', 'cancelled', 'terminated', 'killed'].includes(explicitState)
     || /\[exit\s+-?\d+\]/i.test(String(result));
-  const active = ['running', 'starting', 'started', 'active'].includes(explicitState)
+  const stillRunning = commandResult && ok && (extra.stillRunning === true || payload.stillRunning === true
+    || /^Started supervised process |^[^\n]*\[(?:still running[^\]]*|output matched; exit pending)\] run=|^\S+ is running after /i.test(String(result)));
+  const active = stillRunning || ['running', 'starting', 'started', 'active'].includes(explicitState)
     || /\[still running\]/i.test(String(result));
   const terminal = previous?.terminal || incomingTerminal || (runId || commandResult ? {
     runId, state: 'running', completed: false, output: '', sequence: 0,
@@ -888,6 +902,7 @@ function makeActivity(payload, phase, previous = null) {
     kind: phase === 'result' ? 'result' : 'operation',
     callId,
     action,
+    stillRunning,
     key: description.key,
     family: description.family,
     countNoun: description.countNoun,
@@ -1254,7 +1269,7 @@ export function toolActivitySummary(entriesInput, { live = false, coalesced = fa
   const succeeded = results.filter((activity) => activity.ok !== false);
   const groups = new Map();
   for (const activity of succeeded) {
-    const key = activity.countNoun || activity.key || activity.action || 'tool';
+    const key = activity.stillRunning || activity.key === 'command.wait' ? activity : activity.countNoun || activity.key || activity.action || 'tool';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(activity);
   }
@@ -1561,7 +1576,7 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     ? ` <span class="tool-activity-edit-delta" data-added-lines="${editStats.added}" data-removed-lines="${editStats.removed}"><span class="tool-activity-edit-added" style="color:var(--ok,#4ade80)">+${editStats.added}</span> <span class="tool-activity-edit-removed" style="color:var(--err,#f87171)">−${editStats.removed}</span></span>`
     : '';
   const labelHtml = `${esc(labelBase)}${editStatsHtml}${durationMatch ? esc(durationMatch[1]) : ''}`;
-  const state = activity.kind === 'result'
+  const state = activity.stillRunning && !activity.terminal?.completed ? 'running' : activity.kind === 'result'
     ? (activity.ok === false ? 'failed' : 'succeeded')
     : (activity.resultAttached ? (activity.ok === false ? 'failed' : 'succeeded') : activity.status || 'running');
   const statusLabel = state === 'failed' ? 'Failed' : state === 'succeeded' ? 'Completed' : state === 'preparing' ? 'Preparing' : 'Running';
