@@ -1194,6 +1194,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify command refusals ignore quoted text and advise an allowed loop",
+      "run": "npx tsx src/gateway/tool-deny-policy-quoted.regression.ts",
+      "seconds": 3
+    },
+    {
       "name": "Verify protected Enter handling in chat composers",
       "run": "node scripts/test-chat-enter-protection.mjs",
       "seconds": 1
