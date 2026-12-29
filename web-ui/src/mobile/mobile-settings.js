@@ -995,7 +995,7 @@ function renderChannelForm(page, status) {
   const form = page.querySelector('#pm-channel-form');
   const guide = page.querySelector('#pm-channel-guide');
   if (statusEl) statusEl.innerHTML = `<div class="pm-settings-channel">
-    <div><strong>${escapeHtml(channel[0].toUpperCase() + channel.slice(1))}</strong><span>${cfg.enabled ? 'Enabled' : 'Disabled'}${cfg.connected ? ' · connected' : ''}</span></div>
+    <div><strong>${escapeHtml(channel[0].toUpperCase() + channel.slice(1))}</strong><span>${cfg.enabled ? 'Enabled' : 'Disabled'}${cfg.pollProblem ? ` · ${escapeHtml(cfg.pollProblem.summary)}` : cfg.connected ? ' · connected' : ''}</span></div>
     <span class="pm-pill ${cfg.enabled ? 'active' : 'gray'}">${cfg.enabled ? 'on' : 'off'}</span>
   </div>`;
   if (channel === 'telegram' && form) {
