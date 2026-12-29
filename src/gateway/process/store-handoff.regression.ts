@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { classifyCommandTermination } from './command-outcome';
 import { ProcessRunStore } from './store';
 import { ProcessSupervisor } from './supervisor';
 
@@ -22,7 +23,11 @@ async function check() {
       // Same OS process in this test, but a separate gateway generation.
       const replacement = new ProcessSupervisor(new ProcessRunStore(root), { generation: { ...run.record.ownerGeneration!, id: crypto.randomUUID() }, discoveryMs: 50 });
       await replacement.ready();
-      assert.equal(replacement.get('abandoned')?.terminationReason,'spawn_error');
+      assert.equal(replacement.get('abandoned')?.terminationReason,'gateway_exit');
+      const interrupted = classifyCommandTermination({ code: null, reason: replacement.get('abandoned')?.terminationReason });
+      assert.equal(interrupted.ok, false);
+      assert.match(interrupted.label, /INTERRUPTED.*restarted/, 'a command cut off by a restart is not a launch failure');
+      assert.equal(classifyCommandTermination({ code: null, reason: 'spawn_error' }).label, 'SPAWN ERROR');
       assert.equal(replacement.get(id)?.state,'running','live command misclassified');
       assert.ok(run.write('handoff OK'));run.closeStdin();
       assert.equal((await run.wait()).stdout,'handoff OK');
