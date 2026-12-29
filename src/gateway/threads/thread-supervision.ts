@@ -4,6 +4,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { addMessage, flushSession, getSession, getSessionDisplayTitle, type MainChatGoalStatus } from '../session';
 import type { LiveRuntimeSnapshot } from '../live-runtime-registry';
+import { PolledRows } from '../polled-rows';
 
 // max_follow_ups: 0 is a legitimate "observe only, never send" budget. The
 // generic positiveInt helper treated 0 as missing and silently applied 6.
@@ -350,16 +351,31 @@ function readStore(): ThreadSupervisionStore {
   const filePath = storePath();
   if (!fs.existsSync(filePath)) return { version: 1, updatedAt: Date.now(), records: [] };
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    return {
-      version: 1,
-      updatedAt: Number(parsed?.updatedAt) || Date.now(),
-      records: (Array.isArray(parsed?.records) ? parsed.records : [])
-        .map(normalizeRecord)
-        .filter((record: ThreadSupervision | null): record is ThreadSupervision => !!record),
-    };
+    return parseStoreFile(filePath);
   } catch {
     return { version: 1, updatedAt: Date.now(), records: [] };
+  }
+}
+
+function parseStoreFile(filePath: string): ThreadSupervisionStore {
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  return {
+    version: 1,
+    updatedAt: Number(parsed?.updatedAt) || Date.now(),
+    records: (Array.isArray(parsed?.records) ? parsed.records : [])
+      .map(normalizeRecord)
+      .filter((record: ThreadSupervision | null): record is ThreadSupervision => !!record),
+  };
+}
+
+// The controller asks for active records several times every few seconds.
+const recordsByStatus = new PolledRows<ThreadSupervision>();
+function readRecordsWithStatus(status: ThreadSupervisionStatus): ThreadSupervision[] {
+  const filePath = storePath();
+  try {
+    return recordsByStatus.read(filePath, status, () => parseStoreFile(filePath).records.filter((record) => record.status === status));
+  } catch {
+    return []; // missing or unreadable, as readStore
   }
 }
 
@@ -382,7 +398,7 @@ export function listThreadSupervisions(options: {
   const ownerSessionId = String(options.ownerSessionId || '').trim();
   const targetSessionId = String(options.targetSessionId || '').trim();
   const limit = Math.max(1, Math.min(500, Number(options.limit) || 100));
-  return readStore().records
+  return (options.status ? readRecordsWithStatus(options.status) : readStore().records)
     .filter((record) => !ownerSessionId || record.ownerSessionId === ownerSessionId)
     .filter((record) => !targetSessionId || record.targetSessionId === targetSessionId)
     .filter((record) => !options.status || record.status === options.status)
