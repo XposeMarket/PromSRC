@@ -40,7 +40,7 @@ function watch(steps: Array<{ at: number; card?: boolean; moved?: boolean; waits
       const time = start + at * minute;
       const step = steps.find((item) => item.at === at);
       if (step?.card !== undefined) card = step.card;
-      if (step?.moved) policy.noteToolProgress('session', 0, time);
+      if (step?.moved) policy.noteToolProgress('session', time);
       if (step?.waits !== undefined) tool.until(step.waits * minute, time);
       if (step?.closed) tool.close();
       reconcile(time);
@@ -59,12 +59,16 @@ function watch(steps: Array<{ at: number; card?: boolean; moved?: boolean; waits
   assert.deepEqual(watch([{ at: 0, waits: 15 }, { at: 40 }]), [[17, 'semantic_progress_stall']], 'a wait that outlives its end must be stopped');
   assert.deepEqual(watch([{ at: 0, waits: 600 }, { at: 60 }]), [[32, 'semantic_progress_stall']], 'a wait has a longest length');
   assert.deepEqual(watch([{ at: 0, waits: 15 }, { at: 1, closed: true }, { at: 30 }]), [[10.5, 'semantic_progress_stall']], 'a finished tool protected its chat');
-  policy.noteToolProgress('session', 0, now);
+  policy.noteToolProgress('session', now);
   assert.deepEqual(policy.toolWaitState('session', now), { progressAt: 0, waiting: false }, 'progress without a running tool counts for nothing');
   const turn = new AbortController();
+  const waitingAt = (...minutes: number[]) => minutes.map((minute) => policy.toolWaitState('session', now + minute * 60_000).waiting);
   policy.openToolWait('session', turn.signal).until(15 * 60_000, now);
-  policy.noteToolProgress('session', 4 * 60 * 60_000, now);
-  assert.deepEqual([31, 33].map((minutes) => policy.toolWaitState('session', now + minutes * 60_000).waiting), [true, false], 'a long wait for a busy computer has the same longest length');
+  const other = policy.openToolWait('session', turn.signal);
+  other.until(4 * 60 * 60_000, now);
+  assert.deepEqual(waitingAt(16, 31, 33), [true, true, false], 'a longer wait next to it does not count, or has no longest length');
+  other.close();
+  assert.deepEqual(waitingAt(16, 18), [true, false], 'one wait changed the end of another');
   turn.abort();
   assert.deepEqual(policy.toolWaitState('session', now), { progressAt: 0, waiting: false }, 'a stopped turn still protected its chat');
   policy.openToolWait('session', turn.signal).until(15 * 60_000, now);

@@ -537,10 +537,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const during = await start('light2', { light: true });
     assert.match(during.notRun || '', /heavy job is running/, 'files changed under a running heavy job');
     fs.rmSync(path.join(dir, 'new.txt'));
+    const waits: string[] = [];
+    bench.options.waiting = (id, ms) => { waits.push(`${id} ${ms}`); return () => { waits.push('over'); }; };
     const next = start('next', { waitMs: 60_000 });
     await until('it to wait', () => bench.home.recentJobs().some((job) => job.state === 'waiting'));
     put(there(pc), 'stop-heavy', '');
     const waited = await next;
+    assert.deepEqual(waits, ['chat 60000', 'over']);
     await until('its turn', () => /from next/.test(bench.home.liveOutput(waited.id)));
     assert.equal((await bench.home.wait(heavy.id, 10_000)).receipt?.state, 'succeeded');
     await bench.home.cancel(server.id);

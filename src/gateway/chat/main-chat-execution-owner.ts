@@ -197,7 +197,6 @@ export function isApprovalWaitInFlight(
  */
 type ToolWait = { progressAt: number; endsAt: number };
 const toolWaits = new Map<string, Set<ToolWait>>();
-const endOf = (ms: number, now: number): number => now + Math.min(Math.max(0, ms), BLOCKING_WAIT_CAP_MS) + BLOCKING_WAIT_GRACE_MS;
 
 /** Ends with its own turn: a stopped turn must not protect the next one in the same chat. */
 export function openToolWait(sessionId: string, signal?: AbortSignal): { until: (ms: number, now?: number) => void; close: () => void } {
@@ -211,12 +210,11 @@ export function openToolWait(sessionId: string, signal?: AbortSignal): { until: 
   };
   signal?.addEventListener('abort', close, { once: true });
   if (signal?.aborted) close();
-  return { until: (ms, now = Date.now()) => { wait.endsAt = endOf(ms, now); }, close };
+  return { until: (ms, now = Date.now()) => { wait.endsAt = now + Math.min(Math.max(0, ms), BLOCKING_WAIT_CAP_MS) + BLOCKING_WAIT_GRACE_MS; }, close };
 }
 
-/** `waitMs`: from here the tool waits for something else, for at most this long. */
-export function noteToolProgress(sessionId: string, waitMs = 0, now = Date.now()): void {
-  for (const wait of toolWaits.get(sessionId) || []) { wait.progressAt = now; if (waitMs > 0) wait.endsAt = endOf(waitMs, now); }
+export function noteToolProgress(sessionId: string, now = Date.now()): void {
+  for (const wait of toolWaits.get(sessionId) || []) wait.progressAt = now;
 }
 
 export function toolWaitState(sessionId: string, now = Date.now()): { progressAt: number; waiting: boolean } {

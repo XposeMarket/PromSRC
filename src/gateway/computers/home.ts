@@ -78,7 +78,9 @@ export type HomeOptions = {
   requestApproval: (card: ApprovalCard, signal: AbortSignal) => Promise<boolean>;
   audit?: (event: string, details: Record<string, unknown>) => void;
   /** Something moved for this chat: the owner answered, or file data arrived or left. */
-  progress?: (chatId: string, waitMs?: number) => void;
+  progress?: (chatId: string) => void;
+  /** This chat now waits for a busy computer, at most this long. Returns what to call when that is over. */
+  waiting?: (chatId: string, ms: number) => () => void;
   onOutput?: (job: Job, text: string) => void;
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
@@ -1081,13 +1083,15 @@ export class ComputerHome {
       job.approvedAt = Date.now();
 
       let connection = free();
-      if (!connection) this.options.progress?.(job.chatId, waitMs);
-      for (const until = mono() + waitMs; !connection; connection = free()) {
-        permit.check();
-        if (mono() >= until) return notRun(`${device.name} stayed busy for the whole wait.`);
-        job.state = 'waiting';
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
+      const over = connection ? undefined : this.options.waiting?.(job.chatId, waitMs);
+      try {
+        for (const until = mono() + waitMs; !connection; connection = free()) {
+          permit.check();
+          if (mono() >= until) return notRun(`${device.name} stayed busy for the whole wait.`);
+          job.state = 'waiting';
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+      } finally { over?.(); }
       // Claims its place in the same step as the check above, so two jobs cannot both think it is free.
       job.state = project ? 'copying' : 'sending';
       const { instanceId } = connection.device.descriptor;
