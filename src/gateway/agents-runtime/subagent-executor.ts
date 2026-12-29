@@ -169,6 +169,8 @@ export interface ExecuteToolDeps {
   isAllowedShellCommand: (command: string) => boolean;
   runCommandCaptured: (command: string, cwd: string, timeoutMs?: number, options?: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: import('../process/bounded-wait').WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void }) => Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: string; signal?: NodeJS.Signals | number | null; noOutputTimedOut?: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; interrupted?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }>;
   toolCallId?: string;
+  /** Trusted active runtime, distinct from the stable parent turn ID. */
+  planRuntimeId?: string;
   backgroundParentTurnId?: string;
   skillsManager: any;
   getSessionSkillWindows: (sessionId: string) => Map<string, SkillWindow>;
