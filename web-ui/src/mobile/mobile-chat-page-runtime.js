@@ -38,8 +38,8 @@ import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
 import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
-import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange } from '../chat/external-agent-sidebar.js';
-import { attachNativePicker } from './mobile-native-picker.js';
+import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, syncHarnessComputer } from '../chat/external-agent-sidebar.js';
+import { attachNativePicker, projectPickerOptions } from './mobile-native-picker.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
 import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-hold-menu.js';
@@ -270,6 +270,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     selectMobileThreadOwner(requestedSession, gatewayTarget.gatewayId);
   }
   setMobileActiveGatewayTarget(gatewayTarget);
+  syncHarnessComputer();
   try {
     window.__pmMobileComposerPlaceholder = requestedSession === MOBILE_CHAT_SESSION_ID
       ? 'Send Prometheus a message'
@@ -1229,6 +1230,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       pendingGatewayId = gatewayId;
       setActiveGatewayId(gatewayId);
       setMobileActiveGatewayTarget(gatewayId);
+      // Projects belong to one computer.
+      targetProjectId = '';
+      targetProjectLabel = '';
+      nativeProjectPickerOptions = projectPickerOptions();
+      syncHarnessComputer();
+      void loadNativeProjectPickerOptions();
       rememberChatContext();
       renderChatTargetChip();
       renderChatProjectChip();
@@ -1273,19 +1280,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   renderChatTargetChip();
   renderChatProjectChip();
   const loadNativeProjectPickerOptions = async () => {
+    const gatewayId = pendingGatewayId;
     try {
       const data = await mobileGatewayFetch('/api/projects');
-      if (mobilePageDisposed) return;
+      if (mobilePageDisposed || gatewayId !== pendingGatewayId) return;
       const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id);
-      nativeProjectPickerOptions = [
-        { value: '', label: 'Chat', selected: !targetProjectId },
-        { value: '__pm_new_project__', label: 'New project…' },
-        ...projects.map((project) => ({
-          value: String(project.id),
-          label: String(project.name || 'Untitled project'),
-          selected: String(project.id) === targetProjectId,
-        })),
-      ];
+      nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId);
     } catch {
       // Keep the remembered selection and project creation available offline.
     }
