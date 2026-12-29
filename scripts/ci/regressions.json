@@ -358,6 +358,7 @@
       "name": "Verify hybrid atomic durable-memory retrieval",
       "run": [
         "npx tsx src/gateway/memory-index/memory-atoms-hybrid.regression.ts",
+        "npx tsx src/runtime/retrieval-provenance.regression.ts",
         "npx tsx src/gateway/memory-index/memory-atoms-real-corpus.stress.ts",
         "npx tsx src/gateway/agents-runtime/capabilities/memory-wrapper.regression.ts"
       ],
