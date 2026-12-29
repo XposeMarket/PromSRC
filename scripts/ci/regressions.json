@@ -83,6 +83,7 @@
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify a command that asks for bash on Windows finds Git Bash", "run": "npx tsx src/gateway/process/windows-bash.regression.ts", "seconds": 2 },
+    { "name": "Verify polled timer, watch and supervision stores are re-read only when their file changes", "run": "node --import tsx src/gateway/polled-rows.regression.ts", "seconds": 1 },
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 5 },
     { "name": "Verify repairing a long chat reads its replies once", "run": "npx tsx src/gateway/history-repair-cost.regression.ts", "seconds": 2 },

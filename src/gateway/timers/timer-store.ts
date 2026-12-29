@@ -3,6 +3,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from '../state-file-quarantine';
 import { isPidAlive } from '../runtime/recovery-claims';
+import { PolledRows } from '../polled-rows';
 
 /** Cron, task, agent and team sessions. A timer turn cannot run in these. */
 export function isAutomatedSessionId(sessionId: unknown): boolean {
@@ -178,7 +179,11 @@ export function recoverStrandedMainChatTimers(
   return recovered;
 }
 
+// Set when a load's result is not simply what the file says: the next read must load again.
+let loadIncomplete = false;
+
 export function loadStore(): TimerStoreData {
+  loadIncomplete = false;
   const p = getTimerStorePath();
   if (!fs.existsSync(p)) return defaultStore();
   try {
@@ -195,12 +200,13 @@ export function loadStore(): TimerStoreData {
       if (storeLocked) saveStore(store);
       else {
         // A busy lock is not a damaged file: this read is already recovered, and the next one saves it.
-        try { mutateTimerStore(() => undefined); } catch (err: any) { console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
+        try { mutateTimerStore(() => undefined); } catch (err: any) { loadIncomplete = true; console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
       }
     }
     return store;
   } catch (err) {
     // Preserve the damaged file before the next save replaces it with defaults.
+    loadIncomplete = true;
     quarantineCorruptStateFile(p, 'MainChatTimers', err);
     return defaultStore();
   }
@@ -238,12 +244,23 @@ export function mutateTimerStore<T>(fn: (store: TimerStoreData, save: () => void
   }
 }
 
+/**
+ * Timers that are not completed or cancelled. The runner asks for these every
+ * few seconds. A running timer is never served from memory: whether it needs
+ * recovery depends on its owner process, not on the file.
+ */
+const openTimerRows = new PolledRows<MainChatTimer>();
+function loadOpenTimers(): MainChatTimer[] {
+  return openTimerRows.read(getTimerStorePath(), 'open',
+    () => loadStore().timers.filter((timer) => !['completed', 'cancelled'].includes(timer.status)),
+    (timers) => !loadIncomplete && !timers.some((timer) => timer.status === 'running'));
+}
+
 export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: boolean }): MainChatTimer[] {
   const sessionId = String(filter?.sessionId || '').trim();
   const includeDone = filter?.includeDone === true;
-  return loadStore().timers
+  return (includeDone ? loadStore().timers : loadOpenTimers())
     .filter((timer) => !sessionId || timer.sessionId === sessionId)
-    .filter((timer) => includeDone || !['completed', 'cancelled'].includes(timer.status))
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
 
@@ -256,7 +273,7 @@ function isDue(timer: MainChatTimer, nowMs: number): boolean {
 
 export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
   const nowMs = now.getTime();
-  return loadStore().timers
+  return loadOpenTimers()
     .filter(timer => isDue(timer, nowMs))
     .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
 }
