@@ -856,12 +856,16 @@ export class ComputerHome {
         const helper = surface === 'screen' ? this.options.screenHelper?.(device.descriptor) || null : null;
         const who = caller.kind === 'chat' ? 'A Prometheus chat' : caller.label;
         const send = (): Promise<any> => reach().requests.ask(`control.${surface}`, { ...params, who, helper: helper?.sha256, session: held.session }, { timeoutMs: this.options.screenMs ?? 90_000, check });
-        const answer = await send().catch(async (error) => {
+        const whole = async (): Promise<any> => {
+          try { return await send(); } catch (error: any) { if (!helper || error?.code !== 'need_helper') throw error; }
+          await reach().requests.ask('control.helper', { sha256: helper!.sha256, data: helper!.data.toString('base64'), session: held.session }, { timeoutMs: this.options.screenMs ?? 120_000, check });
+          return send();
+        };
+        const answer = await whole().catch((error) => {
           // Ended there by itself, or no answer in time: what still waits there must not be done later, when nobody expects it.
           if (error?.code === 'ended' || error?.code === 'no_answer') held.drop();
-          if (!helper || error?.code !== 'need_helper') { standing(); throw error; }
-          await reach().requests.ask('control.helper', { sha256: helper.sha256, data: helper.data.toString('base64'), session: held.session }, { timeoutMs: 120_000, check });
-          return send();
+          standing();
+          throw error;
         });
         this.options.progress?.(caller.chatId);
         check();

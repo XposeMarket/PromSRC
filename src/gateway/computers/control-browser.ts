@@ -77,11 +77,15 @@ const INSERT = `((text, replace) => {
     else if (el?.tagName === 'IFRAME' || el?.tagName === 'FRAME') { let inner; try { inner = el.contentDocument; } catch { /* another site */ } if (!inner) return 'unknown'; el = inner.activeElement; }
     else break;
   }
-  if (!el || el.type === 'password') return el ? 'password' : 'none';
+  if (!el) return 'none';
+  if (el.type === 'password') return 'password';
   if (replace) { if (el.select) el.select(); else el.ownerDocument.execCommand('selectAll'); }
-  let now = el.getRootNode().activeElement;
-  if (now !== el) return 'moved';
-  return el.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text) ? 'done' : 'none';
+  // The page may have answered to that.
+  if (el.getRootNode().activeElement !== el) return 'moved';
+  if (el.type === 'password') return 'password';
+  const done = el.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text);
+  if (el.type === 'password') { el.value = ''; return 'password'; }
+  return done ? 'done' : 'none';
 })`;
 
 const KEYS: Record<string, [string, number, string?]> = {
@@ -104,6 +108,8 @@ export class Browser {
   private closed = false;
   private readonly profile: string;
   private ending: Promise<void> | null = null;
+  /** Every browser told to stop, also one replaced by another. */
+  private readonly exits: Promise<unknown>[] = [];
 
   constructor(dir: string) { this.profile = path.join(dir, `browser-${crypto.randomUUID()}`); }
 
@@ -117,10 +123,9 @@ export class Browser {
   /** For good. A new session gets a new browser. Resolves when the program is gone and its profile deleted, or after a few seconds. */
   close(): Promise<void> {
     this.closed = true;
-    const { child } = this;
     this.stop();
     return this.ending ||= (async () => {
-      if (child && child.exitCode === null && child.signalCode === null) await Promise.race([new Promise((resolve) => child.once('exit', resolve)), pause(4_000)]);
+      await Promise.race([Promise.all(this.exits), pause(4_000)]);
       await fs.promises.rm(this.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(() => { /* removed at the next start */ });
     })();
   }
@@ -132,6 +137,7 @@ export class Browser {
     for (const waiting of this.open.values()) waiting.reject(new ComputerError('failed', 'The browser was closed.'));
     this.open.clear();
     if (!child) return;
+    if (child.exitCode === null && child.signalCode === null) this.exits.push(new Promise((resolve) => child.once('exit', resolve)));
     // The pipe closing ends it by itself. This is for one that does not listen.
     (child.stdio[3] as NodeJS.WritableStream | null)?.end();
     setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
@@ -309,11 +315,10 @@ export class Browser {
       if (params.ref !== undefined || params.x !== undefined) await this.click(params, still);
       await this.notSecret();
       still();
-      const put = text || params.replace === true ? await this.evaluate(`${INSERT}(${JSON.stringify(text)}, ${params.replace === true})`) : 'done';
-      if (put === 'password' || put === 'unknown') await this.notSecret();
+      const put: string = text || params.replace === true ? await this.evaluate(`${INSERT}(${JSON.stringify(text)}, ${params.replace === true})`) : 'done';
+      if (put === 'password' || put === 'unknown') throw new ComputerError('password_field', 'The page put the cursor in a password field, so nothing was typed. The owner signs in themselves, in that browser window on that computer.');
       if (put === 'moved') throw new ComputerError('stale', 'The page moved the cursor to another field, so nothing was typed. Look again.');
-      // A page that draws its own text has nothing to put it in, and takes it as keys.
-      if (put !== 'done' && text) { await this.notSecret(); still(); await this.send('Input.insertText', { text }); }
+      if (put !== 'done') throw new ComputerError('no_field', 'Nothing that takes text is selected. Click a field first, or press single keys with browser_key.');
       if (params.submit === true) await this.key('enter', still);
     } else if (params.do === 'key') await this.key(params.keys, still, Number(params.hold_ms) || 0);
     else if (params.do === 'scroll') await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(params.x) ? params.x : this.size.width / 2, y: Number.isFinite(params.y) ? params.y : this.size.height / 2, deltaX: 0, deltaY: (Number(params.amount) || 3) * 100 });

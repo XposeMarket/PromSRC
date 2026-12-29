@@ -35,8 +35,10 @@ class Desk {
   touched = 0;
   windows = [{ handle: 7, title: 'Game', processName: 'game', left: 100, top: 50, width: 400, height: 300 }];
   front = 7;
+  cursor = 1;
   hold: Promise<void> | null = null;
   open = 0;
+  on: (() => void) | null = null;
   helper = (): ScreenHelper => {
     const desk = this;
     desk.open += 1;
@@ -47,9 +49,11 @@ class Desk {
       call: async (method, params: any) => {
         if (dead) throw new Error('closed');
         if (method === 'desktop_context') return { windows: desk.windows, activeWindow: { handle: desk.front } };
+        if (method === 'user_input_state') return { cursor: desk.cursor };
         if (method === 'capture') return { pngBase64: Buffer.from('png').toString('base64'), bounds: { left: 0, top: 0, width: 800, height: 600 } };
         desk.did.push(`${method} ${params.x ?? params.handle ?? ''}`.trim());
         desk.touched = Date.now();
+        desk.on?.();
         await desk.hold;
         return { ok: true, focused: true };
       },
@@ -73,7 +77,7 @@ async function permissions(): Promise<void> {
   const endpoint = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
   const desk = new Desk();
   const control = new Control(path.join(root, 'pc', 'control'), () => {}, { platform: 'win32', helper: desk.helper, locked: async () => desk.locked, idle: async () => Date.now() - desk.touched, notify: false, stillMs: 250 });
-  const executor = new Executor({ dir: path.join(root, 'pc'), log: () => {}, watchdog: { command: process.execPath, args: ['-e', ''] }, renewMs: 200, leaseMs: 1_500, control });
+  const executor = new Executor({ dir: path.join(root, 'pc'), log: () => {}, watchdog: { command: process.execPath, args: ['-e', ''] }, renewMs: 200, leaseMs: 10_000, control });
   await executor.start({ endpoint, homeKey: options.keys.publicKey, joinId: home.createJoin({ chatId: 'chat', name: 'PC', endpoint }).id });
   const online = (): boolean => home.list()[0]?.online === true;
   await until('it to join', online);
@@ -117,6 +121,22 @@ async function permissions(): Promise<void> {
   await assert.rejects(use(chat('one'), { ...click, from }), code('stale'));
   desk.front = 7;
   await assert.rejects(use(chat('one'), { ...click, from: { ...from, bounds: { ...from.bounds, left: 90 } } }), code('stale'));
+  // It locks itself, or something covers the place, while waiting for the computer to be still.
+  desk.touched = Date.now();
+  const locks = assert.rejects(use(chat('one'), click), code('locked'));
+  setTimeout(() => { desk.locked = true; }, 100);
+  await locks;
+  desk.locked = false;
+  desk.touched = Date.now();
+  const covered = assert.rejects(use(chat('one'), { ...click, x: 150, y: 100, from }), code('stale'));
+  setTimeout(() => desk.windows.unshift({ handle: 9, title: 'Late', processName: 'late', left: 0, top: 0, width: 200, height: 200 }), 100);
+  await covered;
+  desk.windows.shift();
+  // Long text stops where someone gets in the way.
+  desk.on = () => { desk.cursor += 1; };
+  await assert.rejects(use(chat('one'), { do: 'type', text: 'x'.repeat(250) }), code('person_active'));
+  assert.equal(desk.did.pop(), 'type_text');
+  desk.on = null;
   desk.windows.unshift({ handle: 9, title: 'On top', processName: 'top', left: 0, top: 0, width: 200, height: 200 });
   await assert.rejects(use(chat('one'), { ...click, x: 150, y: 100, from }), code('stale'), 'a click went to the window that covers it');
   desk.windows.shift();
@@ -132,6 +152,21 @@ async function permissions(): Promise<void> {
   free();
   await pause(700);
   assert.ok(!desk.did.includes('click 2'), 'a click nobody waited for was done later');
+  await use(chat('one'));
+  // Also when that happens right after the helper was sent.
+  home.releaseControl(chat('one'), id);
+  fs.rmSync(path.join(root, 'pc', 'control', 'tools'), { recursive: true, force: true });
+  desk.hold = new Promise((resolve) => { free = resolve; });
+  const first1 = use(chat('one'), { ...click, x: 3 }).then(() => assert.fail('answered'), (error) => error);
+  await until('the click after the helper came', () => desk.did.includes('click 3'));
+  const behind = use(chat('one'), { ...click, x: 4 }).then(() => assert.fail('answered'), (error) => error);
+  assert.match((await first1).message, /did not answer|stopped/);
+  await until('it to let go', () => desk.open === 0);
+  desk.hold = null;
+  free();
+  await behind;
+  await pause(500);
+  assert.ok(!desk.did.includes('click 4'));
   await use(chat('one'));
 
   // One mouse, one chat. Letting go keeps the yes.
@@ -244,12 +279,13 @@ const PAGE = `<!doctype html><title>Shop</title><style>body{margin:0}a,button,in
 <input aria-label="Name" style="top:10px"><input type="password" aria-label="Secret" value="hunter2" style="top:60px"><button style="top:110px" onclick="document.title='Hello '+document.querySelector('input').value;console.error('button broke')">Greet</button>
 <a href="/two" target="_blank" style="top:160px">New tab</a><button style="top:210px" onclick="alert('sure?')">Ask</button><p style="position:absolute;top:260px">Welcome text</p><iframe src="/form" style="top:300px;height:60px"></iframe>`;
 const TRAP = '<!doctype html><title>Trap</title><input id=a style="position:absolute;top:10px;left:20px" value="old"><div id=h></div><script>const r=h.attachShadow({mode:"open"});r.innerHTML="<input type=password>";a.addEventListener("select",()=>r.firstChild.focus());a.select=()=>r.firstChild.focus()</script>';
+const TURN = '<!doctype html><title>Turn</title><input id=a style="position:absolute;top:10px;left:20px" value="old"><script>a.select=()=>{a.type="password"}</script>';
 const GAME = '<!doctype html><title>Game</title><script>window.keys=[];document.cookie="seen=1;max-age=9999";addEventListener("keydown",e=>keys.push(e.code+":"+e.key));addEventListener("keyup",e=>keys.push("up"))</script>';
 
 async function browser(): Promise<void> {
   if (!findBrowser()) { console.log('skipped the browser part: no browser of the Chromium family is installed'); return; }
   let cookie = '';
-  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : req.url === '/trap' ? TRAP : PAGE); });
+  const server = http.createServer((req, res) => { if (req.url === '/game') cookie = String(req.headers.cookie || ''); res.setHeader('content-type', 'text/html'); res.end(req.url === '/two' ? '<title>Second</title>two' : req.url === '/form' ? FORM : req.url === '/game' ? GAME : req.url === '/trap' ? TRAP : req.url === '/turn' ? TURN : PAGE); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`;
   const dir = path.join(root, 'profiles');
@@ -296,10 +332,16 @@ async function browser(): Promise<void> {
     await act({ do: 'open', url: `${url}trap`, hidden: true });
     await assert.rejects(act({ do: 'type', x: 60, y: 25, text: 'x', replace: true }), /password|moved the cursor/);
     await assert.rejects(act({ do: 'run', script: '1' }), code('password_field'));
+    await act({ do: 'open', url: `${url}turn`, hidden: true });
+    await assert.rejects(act({ do: 'type', x: 60, y: 25, text: 'x', replace: true }), code('password_field'));
+    await act({ do: 'open', url: `${url}game`, hidden: true });
+    await assert.rejects(act({ do: 'type', text: 'x' }), code('no_field'));
     await act({ do: 'open', url, hidden: true, width: 900, height: 600 });
     page = await act({ do: 'type', ref: 1, text: 'one' });
     page = await act({ do: 'type', ref: 1, text: 'two', replace: true });
     assert.equal(page.items[0].value, 'two');
+    // One that was already told to stop is waited for too.
+    await act({ do: 'close' });
     await it.close();
     assert.equal(fs.readdirSync(dir).length, 0, 'closing did not wait for the profile to be deleted');
     await assert.rejects(act({ do: 'see' }), code('not_open'));

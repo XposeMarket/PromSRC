@@ -234,11 +234,12 @@ export class Control {
    * this waits until the last one is old enough, and any new one meanwhile is a person's.
    */
   private async free(helper: ScreenHelper): Promise<void> {
-    const locked = await this.parts.locked();
-    if (locked) throw new ComputerError('locked', 'The screen is locked, so nothing can be done on it. Someone has to unlock it there. The browser actions still work.');
     const { stillMs } = this.parts;
     let idle = await this.parts.idle(helper).catch(() => NaN);
     if (idle < stillMs) { await pause(stillMs - Math.max(0, idle) + 30); idle = await this.parts.idle(helper).catch(() => NaN); }
+    // After the wait, because it may have locked itself meanwhile.
+    const locked = await this.parts.locked();
+    if (locked) throw new ComputerError('locked', 'The screen is locked, so nothing can be done on it. Someone has to unlock it there. The browser actions still work.');
     if (locked === null || !Number.isFinite(idle)) throw new ComputerError('unsure', 'It could not be told whether someone is using that computer, so nothing was done.');
     if (idle < stillMs) throw new ComputerError('person_active', 'Someone is using the mouse or keyboard there right now, so nothing was done. Wait a little, or ask them.');
   }
@@ -259,6 +260,8 @@ export class Control {
     const helper = await this.open(params.helper, still);
     if (fresh) void this.tell(String(params.who || '').replace(/[\x00-\x1f]/g, ' ').slice(0, 80));
     if (params.do === 'see') return this.look(helper, params.window);
+    const before = params.do === 'open' ? (await this.context(helper)).map((item) => item.id) : [];
+    await this.free(helper);
     // The picture was of one window. Someone may have moved it or put another in front since.
     if (params.from) {
       const all = await this.context(helper);
@@ -269,8 +272,6 @@ export class Control {
       const inside = ({ bounds }: Window, x: unknown, y: unknown): boolean => Number(x) >= bounds.left && Number(x) < bounds.left + bounds.width && Number(y) >= bounds.top && Number(y) < bounds.top + bounds.height;
       if (all.find((item) => inside(item, params.x, params.y))?.id !== now.id) throw new ComputerError('stale', 'Another window covers that place, so nothing was clicked. Look at the whole screen.');
     }
-    const before = params.do === 'open' ? (await this.context(helper)).map((item) => item.id) : [];
-    await this.free(helper);
     still();
     await this.act(helper, params, still);
     if (params.do === 'open') await this.bringNew(helper, before, still); else await pause(450);
@@ -304,12 +305,12 @@ export class Control {
     } else if (params.do === 'type') {
       const text = String(params.text ?? '');
       if (!text || text.length > 5_000) throw new ComputerError('bad_request', 'Give between 1 and 5,000 characters to type.');
-      // In short pieces, so stopping it, or a person moving the mouse, ends long text on the way.
-      const place = async (): Promise<string> => (this.windows ? JSON.stringify((await helper.call('user_input_state')).cursor ?? '') : '');
+      // In short pieces, so stopping it, another window coming to the front, or a person moving the mouse ends long text on the way.
+      const place = async (): Promise<string> => JSON.stringify([(await this.context(helper)).find((item) => item.active)?.id, this.windows ? (await helper.call('user_input_state')).cursor : null]);
       const start = await place(), all = [...text];
       for (let at = 0; at < all.length; at += CHUNK) {
         still();
-        if (at && await place() !== start) throw new ComputerError('person_active', `Someone moved the mouse there, so typing stopped after ${at} characters.`);
+        if (at && await place() !== start) throw new ComputerError('person_active', `Someone moved the mouse there or another window came to the front, so typing stopped after ${at} characters.`);
         const piece = all.slice(at, at + CHUNK).join('');
         await helper.call(this.windows ? 'type_text' : 'typeText', this.windows ? { textBase64: Buffer.from(piece, 'utf8').toString('base64') } : { text: piece });
       }
