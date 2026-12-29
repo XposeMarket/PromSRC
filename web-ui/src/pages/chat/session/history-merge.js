@@ -235,6 +235,13 @@ function chatMessageRichnessScore(msg) {
   ].reduce((sum, value) => sum + value, 0);
 }
 
+// Same result as collapsing all whitespace, trimming and slicing, without
+// rewriting a whole tool result to keep its first few words.
+function collapsedPrefix(text, max) {
+  const head = text.slice(0, max * 4).replace(/\s+/g, ' ').trimStart();
+  return head.length > max ? head.slice(0, max) : text.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
 function recoveredTraceEntryKey(entry) {
   if (!entry || typeof entry !== 'object') return '';
   const id = String(entry.id || '').trim();
@@ -243,7 +250,7 @@ function recoveredTraceEntryKey(entry) {
   const extra = entry.extra && typeof entry.extra === 'object' ? entry.extra : {};
   const type = String(entry.type || activity.kind || '').toLowerCase();
   const action = String(activity.action || extra.action || extra.toolName || entry.action || entry.toolName || '').trim();
-  const text = String(entry.text || entry.content || entry.message || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+  const text = collapsedPrefix(String(entry.text || entry.content || entry.message || ''), 320);
   const time = String(entry.ts || entry.time || entry.timestamp || '').trim();
   return `${type}|${action}|${text}|${time}`;
 }

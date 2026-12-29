@@ -546,6 +546,7 @@
       "name": "Verify desktop multi-chat and composer contracts (2 of 4)",
       "run": [
         "node scripts/test-desktop-rhythm.mjs",
+        "node scripts/test-working-indicators.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
@@ -673,6 +674,16 @@
         "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
       ],
       "seconds": 1
+    },
+    {
+      "name": "Verify a source checkout serves its bundled desktop UI only while it matches the sources",
+      "run": "npm run test:local-web-ui",
+      "seconds": 8
+    },
+    {
+      "name": "Verify a launch keeps exactly the saved chat tabs",
+      "run": "node scripts/test-startup-chat-tabs.mjs",
+      "seconds": 8
     },
     {
       "name": "Verify August 12 mobile Liquid Glass restore",
