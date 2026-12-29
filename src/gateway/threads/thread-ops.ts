@@ -1124,8 +1124,9 @@ export async function executePrometheusThreadOps(
   if (targetSessionId === actorSessionId) throw new Error('Peer-thread operations cannot target the current owner session.');
   if (targetSessionId && !sessionExists(targetSessionId)) throw new Error(`Session not found: ${targetSessionId}`);
   if (isHiddenSupervisor && targetSessionId) {
-    // A supervisor is bound to one supervision, so leaving the id out means that one.
-    const supervisionId = String(args?.supervision_id || args?.supervisionId || hiddenSupervisionId).trim();
+    // A supervisor is bound to one supervision, so checking its chat needs no id. Messaging it still does.
+    const boundId = action === 'read' || action === 'status' ? hiddenSupervisionId : '';
+    const supervisionId = String(args?.supervision_id || args?.supervisionId || boundId).trim();
     if (hiddenSupervisionId && supervisionId !== hiddenSupervisionId) {
       throw new Error('The hidden supervision runtime may only target its own managed thread.');
     }

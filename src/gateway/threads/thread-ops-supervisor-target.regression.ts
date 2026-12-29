@@ -13,7 +13,7 @@ process.env.PROMETHEUS_WORKSPACE_DIR = path.join(tempRoot, 'workspace');
 async function main(): Promise<void> {
   try {
     const sessionApi = await import('../session');
-    const { createThreadSupervision } = await import('./thread-supervision');
+    const { createThreadSupervision, pauseThreadSupervision } = await import('./thread-supervision');
     const threadOps = await import('./thread-ops');
     for (const id of ['sup_target', 'sup_other']) {
       sessionApi.addMessage(id, { role: 'user', content: `hello from ${id}`, timestamp: 1_765_000_000_000 } as any);
@@ -31,6 +31,16 @@ async function main(): Promise<void> {
       await assert.rejects(run({ action, session_id: 'sup_other' }), /only target its own managed thread/, 'another chat is refused');
       await assert.rejects(run({ action, session_id: 'sup_other', supervision_id: other.id }), /only target its own managed thread/, 'another supervision is refused');
     }
+    // Messaging still needs the id, also once the supervision is paused and the later check no longer applies.
+    let turns = 0;
+    const message = (action: string) => threadOps.executePrometheusThreadOps('hidden_supervisor', { action, session_id: 'sup_target', message: 'go on', wait: true }, {
+      ownerSessionIdOverride: 'sup_owner', supervisionIdOverride: supervision.id, runInteractiveTurn: async () => { turns += 1; return {}; },
+    } as any);
+    for (const paused of [false, true]) {
+      if (paused) pauseThreadSupervision(supervision.id, 'test');
+      for (const action of ['send', 'chat', 'steer']) await assert.rejects(message(action), /only target its own managed thread/, `${action} without the id is refused`);
+    }
+    assert.equal(turns, 0, 'no turn was started');
     console.log('PASS a supervisor reads its own chat without repeating the supervision id');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
