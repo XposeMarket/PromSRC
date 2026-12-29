@@ -185,7 +185,7 @@ import { router as projectsRouter } from './routes/projects.router';
 import { router as memoryRouter } from './routes/memory.router';
 import { router as pairingRouter } from './routes/pairing.router';
 import { router as ownerConsentRouter } from './routes/owner-consent.router';
-import { attachComputers, computersRouter, stopComputers } from './computers/runtime';
+import { attachComputers, computersRouter, handOverComputers, stopComputers } from './computers/runtime';
 import { computersPageRouter } from './computers/routes';
 import { router as mcpOAuthCallbackRouter } from './routes/mcp-oauth-callback.router';
 import { router as connectorOAuthCallbackRouter } from './routes/connector-oauth-callback.router';
@@ -1307,6 +1307,8 @@ setShutdownHooks({
     try { brainRunner.suspendScheduling(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
+    // Awaited: the replacement reads the same records when it starts.
+    return handOverComputers();
   },
   // Release the listeners so the replacement can bind, but leave established
   // connections (in-flight chat SSE responses) alone: they end when their turn
