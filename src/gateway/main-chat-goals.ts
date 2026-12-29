@@ -672,7 +672,8 @@ function buildFallbackGoalSummary(goal: MainChatGoalState, messages: ChatMessage
   ].filter(Boolean).join('\n');
 }
 
-export async function maybeSummarizeMainChatGoal(sessionId: string): Promise<MainChatGoalState | null> {
+/** `givenUp` is asked again before saving: a summary that comes back late must not touch a Goal that has moved on. */
+export async function maybeSummarizeMainChatGoal(sessionId: string, givenUp?: () => boolean): Promise<MainChatGoalState | null> {
   const policy = resolveMainChatGoalPolicy();
   const current = getMainChatGoal(sessionId);
   if (!current || current.status !== 'active') return current;
@@ -744,6 +745,7 @@ export async function maybeSummarizeMainChatGoal(sessionId: string): Promise<Mai
   } catch {
     summary = '';
   }
+  if (givenUp?.()) return null;
   if (!summary) summary = buildFallbackGoalSummary(current, recentMessages);
 
   return updateMainChatGoal(sessionId, (goal) => {
