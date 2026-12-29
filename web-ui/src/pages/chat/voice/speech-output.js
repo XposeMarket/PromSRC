@@ -1,5 +1,6 @@
 // Text to speech playback for assistant replies.
 import { showToast } from '../../../utils.js';
+import { withoutFollowups } from '../../../cards/card-utils.js';
 import {
   desktopVoiceRegistry, disableRealtimeVoiceMode, loadDesktopVoiceRegistry, realtimeVoiceModeEpoch, realtimeVoiceRepliesEnabled,
   realtimeVoiceStarting, setRealtimeVoiceControlsVisible, setRealtimeVoiceModeEpoch, setRealtimeVoiceRepliesEnabled,
@@ -15,7 +16,7 @@ let realtimeContextPackCache = null;
 let realtimeContextPackFetchedAt = 0;
 
 export function cleanVoiceSpeechText(text) {
-  const value = String(text || '')
+  const value = withoutFollowups(text)
     .replace(/[^\x20-\x7E]/g, '')
     .replace(/(^|\s)[!?.,;:()[\]{}"'`~@#$%^&*_+=|\\/<>-]+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')

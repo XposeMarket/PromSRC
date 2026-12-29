@@ -52,6 +52,7 @@ import {
 	  formatTelegramToolResult,
 	} from './telegram-tool-log';
 import { sanitizeFinalReply, stripInternalToolNotes } from './reply-processor';
+import { textChannelFollowups } from './chat-ui-markup';
 import { createMessageCoalescer, type MessageCoalescer } from './message-coalescer';
 import { createTelegramStreamingMessage } from './telegram-streaming-message';
 import { getHumanDelayMs, sleep, type HumanDelayConfig } from './human-delay';
@@ -1620,7 +1621,7 @@ export class TelegramChannel {
 		        attachments: imageAttachment ? [imageAttachment] : undefined, attachmentPreviews: videoAttachment ? [{ kind: 'video', name: path.basename(videoAttachment.relPath), mimeType: videoAttachment.mimeType, workspacePath: videoAttachment.absPath }] : undefined,
 		        callerOnToken: (token) => {
 		          accumulatedReply += token;
-		          stream.update(accumulatedReply);
+		          stream.update(textChannelFollowups(accumulatedReply));
 		        },
 		        externalAbortSignal: abortSignal,
 		      });
@@ -1630,7 +1631,7 @@ export class TelegramChannel {
 		      try {
 		        const finalText = sanitizeFinalReply(turn.result?.text || '').trim();
 		        if (finalText && finalText !== sanitizeFinalReply(accumulatedReply || '').trim()) {
-		          stream.update(finalText);
+		          stream.update(textChannelFollowups(finalText));
 		        }
 		      } catch { /* fall through to flush */ }
 		      await stream.end();
@@ -1638,7 +1639,7 @@ export class TelegramChannel {
 		      await typingHeartbeat;
 		      if (turn.aborted) return;
 	      const result = turn.result;
-	      const responseText = sanitizeFinalReply(result.text || '') || 'No response generated.';
+	      const responseText = textChannelFollowups(sanitizeFinalReply(result.text || '')) || 'No response generated.';
       const now = Date.now();
 
 	      const userContent = videoAttachment

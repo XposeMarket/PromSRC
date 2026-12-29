@@ -1,4 +1,5 @@
 // Markup for chat history, the live message and the shared composer.
+import { replyOwner } from '../../../cards/card-utils.js';
 import { renderAgentPet } from '../../../components/agent-pets.js';
 import { escHtml } from '../../../utils.js';
 import { isManualCompactRow, isManualCompactStatusRow } from '../../../features/chat/core/manual-compact.js';
@@ -209,9 +210,11 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       ? `<div class="msg-role">${channelTag}</div>`
       : '';
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
+    const reply = !restartNotice && !isUser && !options.live && !msg.streaming && !msg._backgroundAgentLive && assistantContentHtml.includes('pc-questions')
+      ? replyOwner(renderSessionId, msg) : '';
     const actionsHtml = restartNotice || options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
-    <div class="${escHtml(rowClass(hasVisualContent))}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(rowSignature)}">
+    <div${reply} class="${escHtml(rowClass(hasVisualContent))}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(rowSignature)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
         <div class="msg-bubble-stack">
           ${renderWorkflowTransitionLabelHtml(msg, workflowLabel)}

@@ -2171,6 +2171,13 @@ export function createMobileChatRendererRuntime() {
     if (!nextEl) return false;
     const currentClass = String(currentEl.className || '');
     const nextClass = String(nextEl.className || '');
+    // The final paint keeps the live row. Transfer ownership when its questions become interactive.
+    if (nextEl.hasAttribute('data-reply-message') || currentEl.hasAttribute('data-reply-message')) {
+      for (const key of ['replySession', 'replyMessage', 'replyGateway']) {
+        if (nextEl.dataset[key] == null) delete currentEl.dataset[key];
+        else currentEl.dataset[key] = nextEl.dataset[key];
+      }
+    }
     const currentStreaming = currentEl.getAttribute('data-streaming') === '1';
     const nextStreaming = nextEl.getAttribute('data-streaming') === '1';
     const sameMessageShell = currentEl.getAttribute('data-msg-index') === nextEl.getAttribute('data-msg-index')
