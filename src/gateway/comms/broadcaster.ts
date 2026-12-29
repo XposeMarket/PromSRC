@@ -905,7 +905,10 @@ export function broadcastWS(data: object): void {
         const activity: Map<string, number> = client.__pmSessionActivityAt || (client.__pmSessionActivityAt = new Map());
         if (now - (activity.get(sid) || 0) < 1000) return;
         activity.set(sid, now);
-        if (activity.size > 256) activity.delete(activity.keys().next().value);
+        if (activity.size > 256) {
+          const oldest = activity.keys().next();
+          if (!oldest.done) activity.delete(oldest.value);
+        }
         const summary = JSON.stringify({ type: 'session_activity', sessionId: sid,
           state: frame?.type === 'process_run_output' || frame?.type === 'bg_agent_event'
             || ['tool_progress', 'process_run_output', 'model_stream_event'].includes(String(frame.event)) ? 'tool' : 'streaming',

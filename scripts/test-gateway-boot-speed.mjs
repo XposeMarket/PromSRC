@@ -194,7 +194,15 @@ try {
   assert.ok(!fs.existsSync(lockFile), 'the winner released the lock');
 
   // The build pipeline: a failing step leaves no completion stamp and releases the lock.
-  const { runBackendBuild } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-backend.mjs')).href);
+  const { runBackendBuild, compilerArgs } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-backend.mjs')).href);
+  assert.deepEqual(compilerArgs([]), [require.resolve('typescript/bin/tsc')]);
+  const native = path.join(root, 'typescript');
+  write('typescript/package.json', JSON.stringify({ name: 'typescript', version: '7.1.2' }));
+  assert.deepEqual(compilerArgs(['--ts7', native], ''), [path.join(native, 'bin', 'tsc'), '--moduleResolution', 'bundler']);
+  assert.throws(() => compilerArgs(['--ts7', native], 'true'), /Local builds only/);
+  assert.throws(() => compilerArgs(['--ts7', './untrusted'], ''), /absolute path/);
+  write('other/package.json', JSON.stringify({ name: 'typescript', version: '5.3.3' }));
+  assert.throws(() => compilerArgs(['--ts7', path.join(root, 'other')], ''), /Expected typescript/);
   write('ok-step.js', 'process.exit(0)');
   write('fail-step.js', 'process.exit(7)');
   assert.equal(runBackendBuild(root, [['ok-step.js'], ['fail-step.js'], ['ok-step.js']]), 7);

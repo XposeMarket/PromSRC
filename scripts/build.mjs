@@ -82,9 +82,14 @@ async function buildWeb() {
   return { label: 'web', script: 'build:web', code: 0, ...results.find(Boolean), seconds: (Date.now() - start) / 1000 };
 }
 
+const backendArgs = ['scripts/build-backend.mjs'];
+if (process.argv[2] === '--ts7') {
+  if (!standard('build:backend', 'node scripts/build-backend.mjs')) throw new Error('Custom backend scripts require the standard npm build.');
+  backendArgs.push(...process.argv.slice(2));
+}
 const started = Date.now();
 const results = await Promise.all([
-  run({ label: 'backend', script: 'build:backend', args: standard('build:backend', 'node scripts/build-backend.mjs') ? ['scripts/build-backend.mjs'] : undefined }),
+  run({ label: 'backend', script: 'build:backend', args: standard('build:backend', 'node scripts/build-backend.mjs') ? backendArgs : undefined }),
   buildWeb(),
 ]);
 for (const result of results) {
