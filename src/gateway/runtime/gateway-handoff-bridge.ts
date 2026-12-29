@@ -21,8 +21,10 @@ import {
   dropRemoteLiveRuntimesForHost,
   getLiveRuntime,
   listDurableRuntimes,
+  listLiveRuntimes,
   listLocalRunningRuntimes,
   listRemoteHandoffHostPids,
+  markDurableRuntimeRecovered,
   markRemoteHostRuntimesInterrupted,
   removeRemoteLiveRuntime,
   setLiveRuntimePersistenceSink,
@@ -79,6 +81,10 @@ let recoveryHandler: ((runtimeIds?: string[], hostPids?: number[]) => void) | nu
 let recoveryPassScheduled = false;
 const pendingRecoveryRuntimeIds = new Set<string>();
 const pendingRecoveryHostPids = new Set<number>();
+/** Chats whose Goal ran in a previous gateway. Checked again when that gateway reconnects or ends, in case its handover message got lost. */
+const hostGoalSessions = new Map<number, Set<string>>();
+const waitingGoalSessions = new Set<string>();
+let goalHandoverHandler: ((sessionIds: string[]) => void) | null = null;
 let hostWatchTimer: NodeJS.Timeout | null = null;
 let hostWatchRunning = false;
 /** Bumped when upstream hosts are retired; an in-flight watch pass stops. */
@@ -101,6 +107,55 @@ export function setHandoffPidAliveCheckForTest(check: ((pid: number) => boolean)
  */
 export function setHandoffRecoveryHandler(handler: ((runtimeIds?: string[], hostPids?: number[]) => void) | null): void {
   recoveryHandler = handler;
+}
+
+/** Takes over Goals a previous gateway handed on. Set once startup recovery is done; Goals that arrive earlier wait for it. */
+export function setGoalHandoverHandler(handler: ((sessionIds: string[]) => void) | null): void {
+  goalHandoverHandler = handler;
+  takeOverGoals([]);
+}
+
+function takeOverGoals(sessionIds: string[]): void {
+  // Passed on to the next gateway when this one began to drain. Only that one resumes them.
+  if (isGatewayDraining()) return;
+  for (const id of sessionIds) if (id) waitingGoalSessions.add(id);
+  if (!goalHandoverHandler || !waitingGoalSessions.size) return;
+  const ids = Array.from(waitingGoalSessions);
+  waitingGoalSessions.clear();
+  try { goalHandoverHandler(ids); } catch (error: any) {
+    console.warn('[gateway-handoff] taking over a Goal failed:', error?.message || error);
+  }
+}
+
+function rememberHostGoal(hostPid: number, runtime: Record<string, any>): void {
+  const sessionId = String(runtime.sessionId || '').trim();
+  if (runtime.kind !== 'main_chat_goal' || !sessionId) return;
+  const known = hostGoalSessions.get(hostPid) || new Set<string>();
+  known.add(sessionId);
+  hostGoalSessions.set(hostPid, known);
+}
+
+/** The Goal goes on from its checkpoint. A turn a watchdog cut short just before must not be recovered on top of that. */
+function goalHandedOver(sessionId: string, fromPid: number): void {
+  if (!sessionId) return;
+  for (const runtime of listDurableRuntimes()) {
+    if (runtime.kind !== 'main_chat_goal' || runtime.status !== 'interrupted' || !fromPid
+      || String(runtime.sessionId || '') !== sessionId || Number(runtime.pid || 0) !== fromPid) continue;
+    pendingRecoveryRuntimeIds.delete(runtime.id);
+    markDurableRuntimeRecovered(runtime.id, 'interrupted', { recovery: 'main_chat_goal_handed_over' });
+  }
+  takeOverGoals([sessionId]);
+}
+
+/** After recovery had its turn: whatever Goal of this host is still waiting to go on, goes on. */
+function recheckHostGoals(hostPid: number, ended: boolean): void {
+  const known = hostGoalSessions.get(hostPid);
+  if (!known) return;
+  setTimeout(() => {
+    if (ended) hostGoalSessions.delete(hostPid);
+    const running = new Set(listLiveRuntimes().filter((runtime) => runtime.status === 'running').map((runtime) => String(runtime.sessionId || '')));
+    takeOverGoals(Array.from(known).filter((sessionId) => !running.has(sessionId)));
+  }, 1_000).unref?.();
 }
 
 function scheduleRecoveryPass(reason: string, runtimeIds: string[], hostPid: number): void {
@@ -231,6 +286,7 @@ function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRunti
   listenerMissingStrikes.delete(hostPid);
   forgetHostUnanswered(hostPid);
   scheduleRecoveryPass(`host ${hostPid} lost`, interrupted.map((runtime) => runtime.id), hostPid);
+  recheckHostGoals(hostPid, true);
   broadcastWS({ type: 'gateway_handoff_lost', hostPid, reason, interruptedRuntimeIds: interrupted.map((runtime) => runtime.id) });
   return interrupted;
 }
@@ -238,11 +294,17 @@ function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRunti
 function createRegistryAdapter(): GatewayHandoffClientAdapter {
   return {
     syncHostRuntimes(hostPid, runtimes) {
+      const before = listLiveRuntimes().filter((runtime) => Number(runtime.remoteHostPid || 0) === hostPid);
       const result = syncRemoteLiveRuntimes(hostPid, runtimes as Array<Record<string, any>>);
       console.log(`[gateway-handoff] adopted host ${hostPid}: ${result.mirrored.length} running runtime(s) carried over${result.dropped.length ? `, ${result.dropped.length} already finished` : ''}`);
       invalidateTaskIndexCaches();
+      // Those ended while this connection was down, and so did the word that their session was saved.
+      for (const runtime of before) if (!result.mirrored.includes(runtime.id)) forgetSessionState(runtime);
+      for (const runtime of runtimes) rememberHostGoal(hostPid, runtime);
+      recheckHostGoals(hostPid, false);
     },
     upsertHostRuntime(hostPid, runtime, eventType, extra) {
+      rememberHostGoal(hostPid, runtime);
       const before = getLiveRuntime(String(runtime.id || ''));
       const snapshot = upsertRemoteLiveRuntime(hostPid, runtime as Record<string, any>, eventType, extra);
       if (snapshot?.status === 'interrupted') {
@@ -259,6 +321,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
     },
     broadcast(data) {
       broadcastWS(data);
+      if (data.type === 'main_chat_goal_updated' && data.event === 'handed_over') goalHandedOver(String(data.sessionId || '').trim(), Number(data.fromPid || 0));
     },
     sessionFlushed(sessionId) {
       evictSessionFromCache(sessionId);
@@ -273,6 +336,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
       forgetHostUnanswered(hostPid);
       console.log(`[gateway-handoff] host ${hostPid} finished draining${interruptedRuntimeIds.length ? ` (${interruptedRuntimeIds.length} runtime(s) interrupted at the drain deadline)` : ''}`);
       scheduleRecoveryPass(`host ${hostPid} drain deadline`, interruptedRuntimeIds, hostPid);
+      recheckHostGoals(hostPid, true);
       broadcastWS({ type: 'gateway_handoff_complete', hostPid, interruptedRuntimeIds });
     },
     hostLost(hostPid, reason) {
@@ -299,7 +363,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
   };
 }
 
-async function forwardControl(hostPid: number, op: RemoteRuntimeControlOp, args: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+async function forwardControl(hostPid: number, op: RemoteRuntimeControlOp, args: Record<string, unknown>): Promise<GatewayHandoffControlResult> {
   const client = adoptedHosts.get(hostPid);
   if (!client) return { ok: false, error: `No adopted handoff host with pid ${hostPid}.` };
   return client.control(op, args);
@@ -317,6 +381,7 @@ function holdUnadoptedHost(manifest: GatewayHandoffManifest): number {
   for (const runtime of listDurableRuntimes()) {
     if (runtime.status !== 'running' || Number(runtime.pid || 0) !== manifest.hostPid) continue;
     if (upsertRemoteLiveRuntime(manifest.hostPid, runtime as unknown as Record<string, any>, 'remote_unadopted')) held += 1;
+    rememberHostGoal(manifest.hostPid, runtime);
   }
   return held;
 }
@@ -589,6 +654,10 @@ async function handleHostControl(op: RemoteRuntimeControlOp, args: Record<string
       const ok = BackgroundTaskRunner.cancelTask(String(args.taskId || ''), args.reason ? String(args.reason) : undefined);
       return { ok, error: ok ? undefined : 'Task not found.' };
     }
+    case 'goal_command': {
+      const { runForwardedMainChatGoalCommand } = require('../routes/chat/pipeline/goal-runner') as typeof import('../routes/chat/pipeline/goal-runner');
+      return { ok: true, result: { message: runForwardedMainChatGoalCommand(String(args.sessionId || ''), String(args.command || '')).message } };
+    }
     default:
       return { ok: false, error: `Unsupported handoff control op: ${String(op)}` };
   }
@@ -633,6 +702,13 @@ export function activateGatewayHandoffHost(host: GatewayHandoffHost): void {
   });
   setSessionWriteObserver((sessionId) => host.sessionFlushed(sessionId));
   enterGatewayDrainMode((data) => host.broadcast(data as Record<string, unknown>));
+  // Goals that came from an earlier gateway and did not go on here yet belong to the next one.
+  const { snapshotMainChatGoal } = require('../main-chat-goals') as typeof import('../main-chat-goals');
+  for (const sessionId of new Set([...waitingGoalSessions, ...Array.from(hostGoalSessions.values()).flatMap((known) => [...known])])) {
+    host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId, goal: snapshotMainChatGoal(sessionId) });
+  }
+  waitingGoalSessions.clear();
+  hostGoalSessions.clear();
 }
 
 /** Undo a prepared host that was never activated: close its socket, remove its manifest. Touches no globals. */
