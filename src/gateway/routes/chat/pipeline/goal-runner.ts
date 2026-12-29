@@ -1,12 +1,12 @@
-import { flushSession, getSession, getSessionExternalAgent } from '../../../session';
+import { evictSessionFromCache, flushSession, getSession, getSessionExternalAgent } from '../../../session';
 import { isInternalBackgroundResult } from '../../../history-reconciliation';
 import { mainChatTurnCoordinator } from '../../../chat/turn-coordinator';
 import { getPrometheusQuestionQueue } from '../../../prometheus-questions';
 import { getApprovalQueue } from '../../../verification-flow';
 import { type TurnFileTouch } from '../../../file-change-summary';
-import { pauseMainChatGoalForUsageLimit, buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, canReviveInterruptedMainChatGoal, mayAutoResumeAfterRestart, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
-import { broadcastWS, setModelBusy } from '../../../comms/broadcaster';
-import { registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../../../live-runtime-registry';
+import { pauseMainChatGoalForUsageLimit, buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, canReviveInterruptedMainChatGoal, mayAutoResumeAfterRestart, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, recordMainChatGoalInterruptedForRestart, resolveMainChatGoalPolicy, snapshotMainChatGoal, type MainChatGoalCommandResult } from '../../../main-chat-goals';
+import { broadcastWS, isGatewayDraining, setModelBusy } from '../../../comms/broadcaster';
+import { confirmRemoteChatControl, registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../../../live-runtime-registry';
 import { type HandleChatResult } from '../../../chat/chat-helpers';
 
 
@@ -39,6 +39,64 @@ function hasHumanWait(sid: string): boolean {
 }
 
 
+/**
+ * This gateway only finishes its running turns after a restart. Save the Goal
+ * and leave its next turn to the gateway that replaced this one. False when no
+ * replacement answers (the Goal then goes on here) or the owner stopped it.
+ */
+async function handOverMainChatGoal(sid: string): Promise<boolean> {
+  const { getActiveHandoffHost } = require('../../../runtime/gateway-handoff-bridge') as typeof import('../../../runtime/gateway-handoff-bridge');
+  const host = getActiveHandoffHost();
+  if (!host) return false;
+  // Registered, so this process stays until the Goal is over, the replacement
+  // knows about it, and Stop still reaches it.
+  const abortSignal: { aborted: boolean; reason?: string } = { aborted: false };
+  const runtimeId = registerLiveRuntime({
+    kind: 'main_chat_goal', label: 'Main chat goal', sessionId: sid, source: 'goal', detail: 'Moving to the restarted gateway', abortSignal,
+    onAbort: () => { if (abortSignal.reason === 'operator_abort') stopMainChatGoalByUser(sid); },
+  });
+  try {
+    if (!await host.waitForClient(Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS) || 120_000)) return false;
+    if (snapshotMainChatGoal(sid)?.status !== 'active') return false;
+    recordMainChatGoalInterruptedForRestart(sid, 'gateway_restart');
+    if (!flushSession(sid)) {
+      handleMainChatGoalCommand(sid, '/goal resume', 'startup');
+      return false;
+    }
+  } finally {
+    finishLiveRuntime(runtimeId);
+  }
+  broadcastMainChatGoalState(sid, 'handed_over');
+  return true;
+}
+
+/**
+ * A Goal command from the owner. While a previous gateway still runs this
+ * chat's turn, that process holds the Goal's current copy and would save it
+ * over a change made here, so the command is carried out there.
+ */
+export async function runMainChatGoalCommand(sessionId: string, command: string, source: string): Promise<MainChatGoalCommandResult> {
+  const remote = await confirmRemoteChatControl(sessionId, 'goal_command', { sessionId, command });
+  if (!remote) {
+    const result = handleMainChatGoalCommand(sessionId, command);
+    if (result.shouldStartRunner) startMainChatGoalRunner(sessionId, source);
+    return result;
+  }
+  if (!remote.ok) {
+    throw new Error(`This chat's turn is still finishing in the Prometheus process from before the restart, and the Goal could not be changed there (${remote.error || 'no answer'}). Press Stop to end the turn and its Goal.`);
+  }
+  return { handled: true, message: String(remote.result?.message || ''), shouldStartRunner: false, goal: snapshotMainChatGoal(sessionId) };
+}
+
+/** The draining side of runMainChatGoalCommand. */
+export function runForwardedMainChatGoalCommand(sessionId: string, command: string): MainChatGoalCommandResult {
+  const result = handleMainChatGoalCommand(sessionId, command);
+  // A running Goal turn picks this up when it ends. A user turn starts the Goal when that ends.
+  if (result.shouldStartRunner && activeMainChatGoalRuns.has(sessionId)) startMainChatGoalRunner(sessionId, 'goal_action:forwarded');
+  if (!flushSession(sessionId)) throw new Error('the change could not be saved');
+  return result;
+}
+
 const pendingWake = new Map<string, { id: string; source: string }>();
 export function startMainChatGoalRunner(sessionId: string, source = 'goal_command'): void {
   const sid = String(sessionId || '').trim();
@@ -61,6 +119,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
   broadcastMainChatGoalState(sid, 'runner_started', { source });
 
   void (async () => {
+    let handedOver = false;
     try {
       while (true) {
         const current = snapshotMainChatGoal(sid);
@@ -68,6 +127,12 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           || hasHumanWait(sid) || !resolveMainChatGoalPolicy().enabled || getSessionExternalAgent(sid)) {
           broadcastMainChatGoalState(sid, 'runner_stopped', { reason: current?.status || 'no_goal' });
           return;
+        }
+
+        if (isGatewayDraining()) {
+          handedOver = await handOverMainChatGoal(sid);
+          if (handedOver) return;
+          if (snapshotMainChatGoal(sid)?.status !== 'active') continue;
         }
 
         // A normal next iteration already services a wake for this goal.
@@ -317,11 +382,13 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
       activeMainChatGoalRuns.delete(sid);
       const wake = pendingWake.get(sid);
       pendingWake.delete(sid);
-      const goal = wake && snapshotMainChatGoal(sid);
+      // Late work of the finished turn must not save this copy over the new owner's.
+      if (handedOver) evictSessionFromCache(sid);
+      const goal = wake && !handedOver && snapshotMainChatGoal(sid);
       if (wake && goal && goal.id === wake.id && goal.status === 'active' && canAutomaticallyResumeMainChatGoal(goal)
         && !hasHumanWait(sid) && !mainChatTurnCoordinator.isActive(sid) && !getSessionExternalAgent(sid) && resolveMainChatGoalPolicy().enabled) {
         startMainChatGoalRunner(sid, wake.source);
-      } else broadcastMainChatGoalState(sid, 'runner_idle');
+      } else if (!handedOver) broadcastMainChatGoalState(sid, 'runner_idle');
     }
   })();
 }

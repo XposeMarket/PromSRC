@@ -420,6 +420,7 @@ async function main(): Promise<void> {
       // A live host that answers later is adopted on retry and mirrored normally.
       const latePid = 6666;
       alive.add(latePid);
+      const controls: string[][] = [];
       const lateSilent = await startSilentHost(stateDir, protocol, latePid);
       assert.equal((await bridge.adoptGatewayHandoffHostsAtBoot()).unadopted, 1);
       await lateSilent.close();
@@ -429,16 +430,36 @@ async function main(): Promise<void> {
         reason: 'late answer',
         socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, latePid),
         listRunningRuntimes: () => [{ id: 'rt-late', kind: 'subagent', label: 'late', startedAt: 1, status: 'running' }],
-        onControl: () => ({ ok: true }),
+        onControl: (op, args) => { controls.push([op, String(args.command)]); return { ok: true }; },
         log: () => undefined,
       });
       await host.start();
+      const goals: string[][] = [];
       const retry = await bridge.runGatewayHandoffHostWatch();
       assert.deepEqual(retry.adopted, [latePid]);
       assert.equal(registry.getLiveRuntime('rt-late')?.remoteHostPid, latePid);
       assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(registry.getLiveRuntime('rt-late')), true);
+      // A Goal the host hands on waits until startup recovery is over, then goes on here at once.
+      host.broadcast({ type: 'main_chat_goal_updated', event: 'turn_started', sessionId: 'goal-early' });
+      host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId: 'goal-early' });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      bridge.setGoalHandoverHandler((ids) => goals.push(ids));
+      assert.deepEqual(goals, [['goal-early']]);
+      host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId: 'goal-later' });
+      await waitFor(() => goals.length === 2, 1_000, 'a later handover goes on at once');
+      // A Goal command goes to the gateway that runs the chat's turn, and only then.
+      assert.equal(await registry.confirmRemoteChatControl('goal-running', 'goal_command', { command: '/goal pause' }), null);
+      const goalRuntime = { id: 'rt-goal', kind: 'main_chat_goal', label: 'goal', startedAt: 1, status: 'running', sessionId: 'goal-running' };
+      host.upsertRuntime(goalRuntime, 'registered');
+      await waitFor(() => !!registry.getLiveRuntime('rt-goal'), 1_000, 'the Goal turn is mirrored');
+      assert.equal((await registry.confirmRemoteChatControl('goal-running', 'goal_command', { command: '/goal pause' }))?.ok, true);
+      assert.deepEqual(controls, [['goal_command', '/goal pause']]);
       await host.complete([]);
       await waitFor(() => registry.getLiveRuntime('rt-late') === null, 3_000, 'a drained host\'s mirrors are dropped');
+      // Its message could have been lost: a Goal seen there is looked at once more when the host is gone.
+      await waitFor(() => goals.length === 3, 3_000, 'the Goals of a host that ended are checked');
+      assert.deepEqual(goals[2], ['goal-running']);
+      bridge.setGoalHandoverHandler(null);
       alive.delete(latePid);
 
       // Retiring upstream hosts (this gateway starts handing off) cancels a

@@ -1,4 +1,5 @@
 import { getApprovalQueue } from '../../verification-flow';
+import { runMainChatGoalCommand } from './pipeline/goal-runner';
 import { getPrometheusQuestionQueue } from '../../prometheus-questions';
 import type { Router, RequestHandler } from 'express';
 import { manualCompactions, COMPACT_BUSY } from '../../chat/manual-compact-state';
@@ -39,7 +40,6 @@ import {
   buildMainChatGoalCompletionReport,
   buildMainChatGoalContinuationPrompt,
   getAllMainChatGoalRecords,
-  handleMainChatGoalCommand,
   stopMainChatGoalByUser,
   canAutomaticallyResumeMainChatGoal,
   isMainChatGoalContinuation,
@@ -420,7 +420,7 @@ export function registerSessionsDetailRoutes(router: Router, deps: {
   broadcastMainChatGoalState: (sessionId: string, event: string, extra?: Record<string, unknown>) => void;
   storageAwareStatus: (error: unknown) => number;
 }): void {
-  const { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus } = deps;
+  const { requireSafeSessionParam, editRerunAbortResetSessions, broadcastMainChatGoalState, storageAwareStatus } = deps;
 router.get('/api/sessions/search', (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
@@ -1047,7 +1047,7 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
   }
 });
 
-router.post('/api/sessions/:id/main-goal/:action', requireSafeSessionParam, (req, res) => {
+router.post('/api/sessions/:id/main-goal/:action', requireSafeSessionParam, async (req, res) => {
   try {
     const sessionId = String(req.params.id || '').trim();
     const action = String(req.params.action || '').trim().toLowerCase();
@@ -1063,8 +1063,7 @@ router.post('/api/sessions/:id/main-goal/:action', requireSafeSessionParam, (req
     const suffix = action === 'revise'
       ? `revise ${note}`
       : (note ? `${action} ${note}` : action);
-    const result = handleMainChatGoalCommand(sessionId, `/goal ${suffix}`);
-    if (result.shouldStartRunner) startMainChatGoalRunner(sessionId, `goal_action:${action}`);
+    const result = await runMainChatGoalCommand(sessionId, `/goal ${suffix}`, `goal_action:${action}`);
     broadcastMainChatGoalState(sessionId, `action:${action}`, { goal: result.goal });
     res.json({ success: true, message: result.message, goal: result.goal });
   } catch (e: any) {
