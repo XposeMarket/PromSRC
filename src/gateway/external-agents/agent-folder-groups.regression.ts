@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   const trustedKey = process.platform === 'win32' ? trusted.toLowerCase() : trusted;
   write('.codex/config.toml', `[projects.'${trustedKey}']\ntrust_level = "trusted"\n[projects.${JSON.stringify(named)}]\n[projects.'${home}']\n`);
   write('.claude.json', JSON.stringify({ projects: { [`${claudeOnly}\0bad`]: {}, [claudeOnly]: {} } }));
-  write('.openclaw/openclaw.json', `{ // JSON5\n gateway: { url: "http://x" }, agents: { defaults: { workspace: ${JSON.stringify(clawed)}, },\n // workspace: ${JSON.stringify(commented)}\n list: [{ id: 'a', workspace: '${single.replace(/\\/g, '\\\\')}' }], }, other: { workspace: ${JSON.stringify(commented)} } }`);
+  write('.openclaw/openclaw.json', `{ // JSON5\n gateway: { url: "http://x" }, agents: { defaults: { workspace: ${JSON.stringify(clawed)}, },\n // workspace: ${JSON.stringify(commented)}\n list: [{ id: 'a', workspace: '${single.replace(/\\/g, '\\\\').replace('single', '\\u0073ingl\\x65')}' }], }, other: { workspace: ${JSON.stringify(commented)} } }`);
   const Database = require('better-sqlite3') as typeof import('better-sqlite3');
   const sqlite = (file: string, sql: string): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -111,6 +111,14 @@ async function main(): Promise<void> {
   }
   assert.ok((await byPath('antigravity')).has(gravity));
   assert.ok((await byPath('cursor')).has(cursed));
+  // Broken configs are read in one pass (a retry per unclosed comment or string took minutes).
+  for (const broken of ['/*x', '"\\"', "'\\'"]) {
+    write('.openclaw/openclaw.json', broken.repeat(100_000));
+    mod.resetAgentFolderGroupsForTests();
+    const started = Date.now();
+    await mod.getAgentFolderGroups('openclaw');
+    assert.ok(Date.now() - started < 2_000, 'a broken config cannot hold the gateway');
+  }
   write('.codex/.codex-global-state.json', '{broken');
   mod.resetAgentFolderGroupsForTests();
   assert.equal((await byPath('codex')).get(alpha)?.chatCount, 30, 'a corrupt registry leaves history working');
@@ -121,7 +129,15 @@ async function main(): Promise<void> {
   ui.setExternalAgentRequest(() => new Promise((resolve) => waiting.push(resolve)));
   const oldAgents = ui.loadExternalAgents(true);
   ui.setAgentChoice('codex', '/old/project');
+  const page: any = { location: { origin: 'http://home' }, __pmMobileActiveGatewayOrigin: 'http://home' };
+  (globalThis as any).window = page;
+  assert.equal(ui.agentComputerChanged(), false, 'the computer serving the page is the default one');
+  page.__pmMobileActiveGatewayOrigin = 'http://mac';
+  assert.equal(ui.agentComputerChanged(), true, 'picking another computer is noticed');
   const newAgents = ui.resetAgentComputer();
+  assert.equal(ui.agentComputerChanged(), false);
+  assert.deepEqual(ui.selectableAgents(), [], 'the old computer\'s agents are gone before the new ones arrive');
+  delete (globalThis as any).window;
   assert.deepEqual(ui.getAgentChoice(), { id: 'codex', cwd: '' }, 'the old folder is dropped at once');
   waiting[1]({ agents: [{ id: 'codex', name: 'New', selectable: true }] });
   await newAgents;

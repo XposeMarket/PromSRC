@@ -9,7 +9,7 @@
 // Rendering of individual chat rows stays with each surface (the caller passes
 // its own row renderer), so rows look exactly like every other chat.
 import {
-  agentComputer, agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
+  agentComputer, agentComputerChanged, agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
   resetAgentComputer, setAgentChoice, setExternalAgentRequest,
 } from './external-agent-ui.js';
 import { agentLogoHtml } from './external-agent-logos.js';
@@ -51,6 +51,7 @@ export function refreshHarnessSessionMap(force = false) {
     if (computer !== agentComputer()) return st.map;
     const map = data?.sessions && typeof data.sessions === 'object' ? data.sessions : {};
     const key = JSON.stringify(map);
+    st.ignoreCase = data?.ignoreCase;
     st.map = map; st.loadedAt = Date.now();
     if (key !== st.mapKey) { st.mapKey = key; notify(); }
     return st.map;
@@ -82,11 +83,11 @@ function knownHarnesses() {
   return [...ids].sort((a, b) => (ORDER.indexOf(a) + 99) % 99 - (ORDER.indexOf(b) + 99) % 99);
 }
 
-// Windows and macOS paths ignore case; on Linux /code/App and /code/app are two folders.
+// Windows and macOS paths ignore case; on Linux /code/App and /code/app are two folders. The
+// selected computer says which it is; an older one that does not is judged by its paths.
 function normPath(p) {
   const path = String(p || '').replace(/[\\/]+$/, '');
-  if (/^(?:[a-z]:|[\\/]{2})/i.test(path)) return path.replace(/\\/g, '/').toLowerCase();
-  return /^\/(?:Users|Volumes)\//.test(path) ? path.toLowerCase() : path;
+  return st.ignoreCase ?? /^(?:[a-z]:|[\\/]{2})/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
 }
 function baseName(p) { const parts = String(p || '').split(/[\\/]/).filter(Boolean); return parts[parts.length - 1] || String(p || ''); }
 // Short, quiet names: "Folder: C:\\a\\b\\repo" -> "repo". Real project names are kept.
@@ -260,9 +261,11 @@ function pickerRows(choice) {
   return [{ path: '', label: 'Default folder', selected: !selected }, ...rows];
 }
 
-/** The phone switched computers: its projects and agents are different ones. */
-export function resetHarnessForComputer() {
+/** Agents and projects always belong to the selected computer: reload both when it changes. */
+export function syncHarnessComputer() {
+  if (!agentComputerChanged()) return;
   folderCache.clear();
+  st.ignoreCase = undefined;
   st.autoKey = '';
   st.map = {};
   st.mapKey = '';
@@ -346,6 +349,7 @@ function decoratePopover(pop, nativeChatSelector, choice) {
 }
 
 function syncFolderUi() {
+  syncHarnessComputer();
   let choice = getAgentChoice();
   if (choice.id !== 'prometheus') cachedFolders(choice.id); // ready before the picker opens
   // "+" on a Prometheus project, then a harness picked: run it in that project's folder.
@@ -370,11 +374,18 @@ function syncFolderUi() {
 // ---- Wiring ------------------------------------------------------------------
 async function startHarnessChat(id, path) {
   closeFilterMenu();
-  try { await st.hooks.newChat?.(); } catch { /* the new-chat page still opens */ }
-  setAgentChoice(id, path);
+  syncHarnessComputer();
   const computer = agentComputer();
+  const apply = () => {
+    syncHarnessComputer();
+    const c = getAgentChoice();
+    // The folder exists only on the computer it was picked for.
+    if (computer === agentComputer() && (c.id !== id || c.cwd !== path)) setAgentChoice(id, path);
+  };
+  try { await st.hooks.newChat?.(); } catch { /* the new-chat page still opens */ }
+  apply();
   // The new-chat page can mount a moment later; re-apply once it has.
-  setTimeout(() => { const c = getAgentChoice(); if (computer === agentComputer() && (c.id !== id || c.cwd !== path)) setAgentChoice(id, path); }, 350);
+  setTimeout(apply, 350);
 }
 
 function onDocClick(event) {

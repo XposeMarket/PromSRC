@@ -28,7 +28,7 @@ const MAX_REGISTRY_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 2000;
 const QUERY_TIMEOUT_MS = 5000;
 /** Same platforms project-store treats as case-insensitive. */
-const FOLDS_CASE = process.platform === 'win32' || process.platform === 'darwin';
+export const FOLDS_CASE = process.platform === 'win32' || process.platform === 'darwin';
 
 export function folderKey(folder: string): string {
   const resolved = path.resolve(folder).replace(/[\\/]+$/, '');
@@ -82,7 +82,7 @@ async function readRows(file: string, sql: string): Promise<any[]> {
   }
 }
 
-async function isFolderOrFile(target: string, folder = false): Promise<boolean> {
+export async function isFolderOrFile(target: string, folder = false): Promise<boolean> {
   try { const stat = await fs.promises.stat(target); return folder ? stat.isDirectory() : stat.isFile(); } catch { return false; }
 }
 
@@ -126,14 +126,23 @@ async function hermesProjects(home: string): Promise<RegisteredProject[]> {
   ];
 }
 
-/** `workspace` strings under the top-level `agents` key of a JSON5 config; comments are skipped. */
+const JSON5_ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', 0: '\0' };
+function json5String(token: string): string {
+  return token.slice(1, -1).replace(/\\(?:u([\da-fA-F]{4})|x([\da-fA-F]{2})|(\r\n|[\s\S]))/g, (_all, u, x, char) =>
+    (u || x ? String.fromCharCode(parseInt(u || x, 16)) : /[\r\n\u2028\u2029]/.test(char) ? '' : JSON5_ESCAPES[char] ?? char));
+}
+
+/**
+ * `workspace` strings under the top-level `agents` key of a JSON5 config; comments are skipped.
+ * An unclosed comment or string runs to its end instead of being retried, so any input is one pass.
+ */
 function openclawWorkspaces(text: string): string[] {
   const out: string[] = [];
   const stack: string[] = [];
   let last = '';
   let key = '';
-  const unquote = (token: string) => (/^["']/.test(token) ? token.slice(1, -1).replace(/\\(.)/g, '$1') : token);
-  for (const [token] of text.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[A-Za-z_$][\w$]*|[{}[\]:,]/g)) {
+  const unquote = (token: string) => (/^["']/.test(token) ? json5String(token) : token);
+  for (const [token] of text.matchAll(/\/\/[^\n]*|\/\*(?:[\s\S]*?\*\/|[\s\S]*)|"(?:[^"\\\r\n]|\\(?:\r\n|[\s\S]))*"?|'(?:[^'\\\r\n]|\\(?:\r\n|[\s\S]))*'?|[A-Za-z_$][\w$]*|[{}[\]:,]/g)) {
     if (/^\/[/*]/.test(token)) continue;
     if (token === ':') key = unquote(last);
     else if (token === '{' || token === '[') { stack.push(key); key = ''; }

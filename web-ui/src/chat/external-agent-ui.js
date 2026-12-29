@@ -18,7 +18,8 @@ const st = {
   agents: [],
   loadedAt: 0,
   loading: null,
-  computer: 0, // bumped when the phone switches computers; older answers are dropped
+  target: '', // origin of the computer new chats go to; '' is the one serving this page
+  computer: 0, // bumped when that computer changes; older answers are dropped
   choice: { id: 'prometheus', cwd: '' },
   folders: new Map(),
   bindings: new Map(), // sessionId -> externalAgent summary | null
@@ -85,11 +86,21 @@ export async function loadExternalAgents(force = false) {
 /** Which computer the cached agents and folders belong to. */
 export function agentComputer() { return st.computer; }
 
-/** Another computer: drop its predecessor's folders, choice and answers still on the way. */
+function targetOrigin() {
+  const origin = typeof window === 'undefined' ? '' : String(window.__pmMobileActiveGatewayOrigin || '');
+  return origin && origin !== window.location.origin ? origin : '';
+}
+
+/** True while the cached agents and folders belong to a computer that is no longer selected. */
+export function agentComputerChanged() { return targetOrigin() !== st.target; }
+
+/** Another computer: drop its predecessor's agents, folders, choice and answers still on the way. */
 export function resetAgentComputer() {
+  st.target = targetOrigin();
   st.computer += 1;
   st.loading = null;
   st.loadedAt = 0;
+  st.agents = [];
   st.folders.clear();
   setAgentChoice(st.choice.id, '');
   return loadExternalAgents(true);
