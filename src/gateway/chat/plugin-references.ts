@@ -1,3 +1,4 @@
+import { vaultWarmupWorkers } from '../vault-warmup';
 import { buildToolCatalog, type ToolCatalogEntry } from '../tool-search';
 import { getExtensionRuntimeRegistry } from '../../extensions/runtime-registry';
 import { getConfig } from '../../config/config';
@@ -24,7 +25,7 @@ export function pluginGroups(catalog: ToolCatalogEntry[] = buildToolCatalog()) {
  * froze the gateway. Wait for the vault's off-thread warm-up first.
  */
 export async function listPluginReferences() {
-  try { await getVault(getConfig().getConfigDir()).prewarmDerivedKeysAsync(2); } catch { /* the list still loads, only slower */ }
+  try { await getVault(getConfig().getConfigDir()).prewarmDerivedKeysAsync(vaultWarmupWorkers()); } catch { /* the list still loads, only slower */ }
   return [...pluginGroups().values()].map(({id,title}) => ({id,title}));
 }
 
