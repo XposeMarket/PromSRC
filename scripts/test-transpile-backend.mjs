@@ -40,7 +40,7 @@ try {
     "import type { Options } from '../types';",
     "import { Id } from '../types';",
     'export enum Mode { A = 1, B }',
-    'export abstract class Base<T> { protected value?: T; constructor(public readonly options: Options, private id: Id) {} label() { return `${this.id} â€” ${this.options.name}`; } }',
+    'export abstract class Base<T> { protected value?: T; constructor(public readonly options: Options, private id: Id) {} label() { return `${this.id} — ${this.options.name}`; } }',
     'export default function run(): Mode { return Mode.B; }',
   ].join('\n'));
   write('src/data.json', '{\n  "answer": 42\n}\n');
