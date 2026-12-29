@@ -778,6 +778,7 @@
       "run": "npm run test:gateway-restart-churn",
       "seconds": 7
     },
+    { "name": "Verify root deletion is judged per command", "run": "npx tsx src/gateway/tool-deny-root-delete.regression.ts", "seconds": 2 },
     {
       "name": "Verify gateway progress lease persistence",
       "run": "npm run test:gateway-progress-lease",
