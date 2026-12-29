@@ -706,7 +706,6 @@ export function activateGatewayHandoffHost(host: GatewayHandoffHost): void {
   const { snapshotMainChatGoal } = require('../main-chat-goals') as typeof import('../main-chat-goals');
   for (const sessionId of new Set([...waitingGoalSessions, ...Array.from(hostGoalSessions.values()).flatMap((known) => [...known])])) {
     host.broadcast({ type: 'main_chat_goal_updated', event: 'handed_over', sessionId, goal: snapshotMainChatGoal(sessionId) });
-    evictSessionFromCache(sessionId);
   }
   waitingGoalSessions.clear();
   hostGoalSessions.clear();
