@@ -427,7 +427,7 @@ export class ProcessSupervisor {
     if (!UNFINISHED_STATES.has(last.state)) { this.carried.delete(runId); return; }
     if (last.ownerGeneration?.id !== (record?.ownerGeneration ?? owner).id) return;
     try {
-      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'spawn_error' });
+      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'gateway_exit' });
       this.carried.delete(runId);
     } catch (error) { this.warnPersistenceFailure('retiring a command whose gateway exited', error); }
   }
@@ -1186,7 +1186,7 @@ export class ProcessSupervisor {
         state: 'exited',
         completedAt: record.completedAt || nowIso(),
         updatedAt: nowIso(),
-        terminationReason: record.terminationReason || 'spawn_error',
+        terminationReason: record.terminationReason || 'gateway_exit',
       };
       try {
         this.store.writeRecord(updated);
