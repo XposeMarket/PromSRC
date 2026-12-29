@@ -16,7 +16,7 @@ import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
 import { getCompositeDefs, getCompositeManagementTools, loadComposites } from './tools/composite-tools';
 import { getToolSearchDefinitions } from './tool-search';
-import { computerOpsTool, computerPlacement, computersEnabled } from './computers/tool-def';
+import { computerOpsTool, computerPlacement, computerScreenTool, computersEnabled } from './computers/tool-def';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
 import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
@@ -1456,7 +1456,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     registerAgentBuilderTools(toolDefs);
   }
 
-  if (otherComputers) toolDefs.push(computerOpsTool());
+  if (otherComputers) toolDefs.push(computerOpsTool(), computerScreenTool());
 
   // ── connector_list: always-available connector discovery tool ─────────────
   toolDefs.push({

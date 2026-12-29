@@ -62,8 +62,8 @@ router.get('/api/computers', route(async (req) => {
   const home = await getComputerHome();
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
-    computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running }) => ({
-      id, name, online, paused: paused === true, testsOnly: testsOnly === true, lastSeenAt, health,
+    computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running, screen }) => ({
+      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, testsOnly: testsOnly === true, lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
@@ -137,6 +137,7 @@ router.post('/api/computers/self/start', route(async (req, res) => {
   return withOwner(req, res, { title: 'Run work for that Home here?', summary: `Starts the program that works for ${home}, now and each time you sign in.`, detail: home, facts: ['Work its owner approves runs as the person signed in here. It is not sandboxed.'] }, async () => ({ self: await startSelf() }), new AbortController().signal);
 }));
 
+router.post('/api/computers/:id/screen/stop', route(async (req) => { const home = await getComputerHome(); home.endControl(home.find(String(req.params.id)).id); return {}; }));
 router.post('/api/computers/:id/remove', route(async (req) => { await (await getComputerHome()).remove(String(req.params.id)); return {}; }));
 router.post('/api/computers/:id', route(async (req, res) => {
   const home = await getComputerHome();

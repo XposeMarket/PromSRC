@@ -10,6 +10,7 @@ import os from 'os';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import WebSocket from 'ws';
+import { Control } from './control';
 import { readHealth } from './health';
 import { readJson, writeJson } from './json-file';
 import {
@@ -46,6 +47,8 @@ export type ExecutorOptions = {
   declined?: string[];
   /** Where project folders go. Beside the other files when not set. */
   projectsDir?: string;
+  /** Tests put their own screen here. */
+  control?: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   /** Tests shorten this. It can only be made stricter than the protocol's limit. */
   leaseMs?: number;
   renewMs?: number;
@@ -92,6 +95,7 @@ export class Executor {
   private connectionId = '';
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly projects: ProjectStore;
+  private readonly control: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   private lastOp = 0;
   private working = 0;
   /** Results being sent or waiting their turn. */
@@ -112,6 +116,7 @@ export class Executor {
 
   constructor(private readonly options: ExecutorOptions) {
     this.leaseMs = Math.min(options.leaseMs ?? LEASE_MS, LEASE_MS);
+    this.control = options.control || new Control(this.file('control'), (line) => this.log(line));
     this.projects = new ProjectStore(options.projectsDir || this.file('projects'), (id, by) => [...this.jobs.values()].some((job) => (by === 'any' || !job.spec.light) && job.spec.project?.id === id));
   }
 
@@ -122,7 +127,7 @@ export class Executor {
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
   /** Something here would be cut off by stopping now: a job, a request from Home, or files on their way in or out. */
-  get busy(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving || this.results > 0 || (this.ws?.bufferedAmount || 0) > 0; }
+  get busy(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving || this.results > 0 || this.control.active || (this.ws?.bufferedAmount || 0) > 0; }
 
   async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string; keys?: KeyPair }): Promise<void> {
     const saved = await readJson<Identity>(this.file('identity.json'));
@@ -209,6 +214,8 @@ export class Executor {
       this.update = null;
       this.parts.clear();
       this.projects.abandon();
+      // Home gives out a new session after a break, so nothing from before can be picked up by someone else.
+      this.control.end();
       if (this.ended) return;
       const wait = Math.min(1_000 * 2 ** this.retry, 15_000);
       this.retry += 1;
@@ -272,7 +279,8 @@ export class Executor {
   private checkLease(): void {
     // A connection that went silent is dropped so a fresh one can be made.
     if (this.ready && mono() - this.heard > this.leaseMs) this.ws?.terminate();
-    if (!this.jobs.size || !this.leaseExpired()) return;
+    if (!this.leaseExpired()) return;
+    this.control.end();
     for (const job of this.jobs.values()) this.stopJob(job, 'interrupted', 'Home was out of reach for too long, so this computer stopped the job.');
   }
 
@@ -540,7 +548,10 @@ export class Executor {
         }
         return {};
       }
-      default: throw new ComputerError('unsupported', 'This computer does not know that request. Update the program there.');
+      default:
+        if (kind.startsWith('control.') && this.updating) throw new ComputerError('busy', 'It is updating itself. Try again in a minute.');
+        if (kind.startsWith('control.')) return this.control.perform(kind, params, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
+        throw new ComputerError('unsupported', 'This computer does not know that request. Update the program there.');
     }
   }
 
@@ -558,7 +569,7 @@ export class Executor {
 
   private startUpdate(message: any): void {
     const { grant } = message;
-    if (!this.options.install || this.jobs.size || this.updating || !verify(this.identity!.homeKey, 'update', grant, message.sig)
+    if (!this.options.install || this.jobs.size || this.control.active || this.updating || !verify(this.identity!.homeKey, 'update', grant, message.sig)
       || grant.deviceId !== this.deviceId || grant.connectionId !== this.connectionId || !Number.isSafeInteger(grant.size) || grant.size < 1 || grant.size > 8 * 1024 * 1024 || this.options.declined?.includes(grant.sha256)) return;
     this.update = new BlobReceiver([{ sha256: grant.sha256, size: grant.size }]);
     this.send({ t: 'update_ready', sha256: grant.sha256 });
@@ -567,7 +578,7 @@ export class Executor {
   private async finishUpdate(): Promise<void> {
     const program = [...this.update!.done.values()][0];
     this.update = null;
-    if (this.jobs.size || this.ended) return;
+    if (this.jobs.size || this.control.active || this.ended) return;
     this.updating = true;
     try {
       await this.options.install!(program);
@@ -642,9 +653,11 @@ export class Executor {
   /** Orderly stop: ends the running job, records what happened, then disconnects. */
   async close(detail = 'Prometheus was stopped on that computer.'): Promise<void> {
     if (this.ended) return;
+    const control = this.control.shutDown();
     const running = [...this.jobs.values()];
     for (const job of running) this.stopJob(job, 'cancelled', detail);
     await Promise.race([Promise.all(running.map((job) => job.done)), new Promise((resolve) => setTimeout(resolve, 15_000))]);
+    await control;
     this.ended = true;
     for (const timer of this.timers) clearInterval(timer);
     this.timers.clear();
@@ -674,5 +687,5 @@ export class Executor {
 
 /** Removes only what this program created. */
 export async function forgetHome(dir: string): Promise<void> {
-  for (const name of ['identity.json', 'prepared.json', 'jobs', 'ledger']) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 });
+  for (const name of ['identity.json', 'prepared.json', 'jobs', 'ledger', 'control']) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 5 });
 }

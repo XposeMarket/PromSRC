@@ -243,6 +243,11 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
     read: ['list', 'status', 'place', 'run', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end'], write: ['remove', 'copy', 'bring', 'forget', 'set_rule', 'remove_rule', 'settings'],
     readReason: 'Works with another computer. Joining it, running commands there and clearing a job each need the owner\'s own approval.',
   },
+  // The owner's own yes for that screen comes first, and no permission mode can skip or give it.
+  computer_screen: {
+    read: ['see', 'browser_see', 'browser_open', 'browser_scroll', 'scroll', 'focus', 'browser_close', 'done', 'click', 'type', 'key', 'drag', 'open', 'browser_click', 'browser_type', 'browser_key', 'browser_run'],
+    readReason: 'Uses the screen of another computer, under the owner\'s own approval for that screen.',
+  },
   webhook_manage: { read: ['get'] },
 });
 

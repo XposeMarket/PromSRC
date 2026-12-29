@@ -95,7 +95,7 @@ export function getComputerHome(): Promise<ComputerHome> {
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
     const home = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
-      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, progress: (chatId) => noteToolProgress(chatId),
+      keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, screenHelper, progress: (chatId) => noteToolProgress(chatId),
       waiting: (chatId, ms) => { const wait = openToolWait(chatId); wait.until(ms); return wait.close; },
       program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
       onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
@@ -104,6 +104,25 @@ export function getComputerHome(): Promise<ComputerHome> {
     return home;
   })().catch((error) => { starting = null; throw error; });
   return starting;
+}
+
+const helpers = new Map<string, { data: Buffer; sha256: string } | null>();
+/** Built for Intel and AMD. Elsewhere the Prometheus app installed there brings its own. */
+export function screenHelper({ platform, arch }: { platform: string; arch: string }): { data: Buffer; sha256: string } | null {
+  if (arch !== 'x64' || (platform !== 'win32' && platform !== 'darwin')) return null;
+  const known = helpers.get(platform);
+  if (known !== undefined) return known;
+  const name = platform === 'win32' ? 'prometheus-desktop-helper.exe' : 'prometheus-desktop-helper';
+  let found: { data: Buffer; sha256: string } | null = null;
+  for (const dir of [String((process as any).resourcesPath || ''), path.join(__dirname, '..', '..', '..', 'bin'), path.join(process.cwd(), 'bin')]) {
+    try {
+      const data = dir ? fs.readFileSync(path.join(dir, name)) : Buffer.alloc(0);
+      // The Mac file may be one for Apple chips.
+      if (data.length && (platform === 'win32' || (data.readUInt32LE(0) === 0xfeedfacf && data.readUInt32LE(4) === 0x01000007))) { found = { data, sha256: sha256(data) }; break; }
+    } catch { /* try the next place */ }
+  }
+  helpers.set(platform, found);
+  return found;
 }
 
 let bundle: { text: string; hash: string } | null = null;
