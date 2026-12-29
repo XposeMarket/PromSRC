@@ -468,6 +468,7 @@ async function main(): Promise<void> {
       await waitFor(() => goals.length === 4, 3_000, 'the Goals of a host that ended are checked');
       assert.deepEqual(goals[3].sort(), ['goal-cut', 'goal-running']);
 
+      alive.delete(latePid);
       // A host that never answered: its Goals come from the ledger, and go on after it died.
       const mutePid = 6868;
       alive.add(mutePid);
@@ -481,7 +482,6 @@ async function main(): Promise<void> {
       await waitFor(() => goals.length === 5, 3_000, 'the Goal of a host known from the ledger is checked');
       assert.deepEqual(goals[4], ['goal-mute']);
       bridge.setGoalHandoverHandler(null);
-      alive.delete(latePid);
 
       // Retiring upstream hosts (this gateway starts handing off) cancels a
       // watch attempt that is still connecting: it never adopts afterwards.
