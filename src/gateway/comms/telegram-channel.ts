@@ -450,6 +450,7 @@ export class TelegramChannel {
   private polling: boolean = false;
   /** Moves on every start and stop, so a start or poll loop that is still waiting knows it was replaced. */
   private pollRun = 0;
+  private cancelPollDelay?: () => void;
   private readonly pollRetry = new TelegramPollRetry();
   private lastUpdateId: number = 0;
   private botInfo: { id: number; first_name: string; username: string } | null = null;
@@ -2469,6 +2470,7 @@ export class TelegramChannel {
       console.log('[Telegram] Polling already running — start() ignored');
       return;
     }
+    this.cancelPollDelay?.();
     const run = ++this.pollRun;
 
     // Resolve workspace root at start time from config
@@ -2493,7 +2495,6 @@ export class TelegramChannel {
         if (run !== this.pollRun) return;
         const waitMs = this.pollRetry.failed(err);
         if (this.pollRetry.problem?.kind === 'unauthorized') {
-          console.error(`[Telegram] Failed to connect: ${err.message}. Check the bot token.`);
           return;
         }
         await this.pollDelay(waitMs);
@@ -2541,12 +2542,21 @@ export class TelegramChannel {
   }
 
   private pollDelay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.cancelPollDelay = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.min(ms, 2_147_483_647));
+      this.cancelPollDelay = finish;
+    });
   }
 
   stop(): void {
     this.polling = false;
     this.pollRun += 1;
+    this.cancelPollDelay?.();
     this.pollRetry.problem = null;
     if (this.abortController) {
       this.abortController.abort();
@@ -3223,7 +3233,13 @@ export class TelegramChannel {
         if (run !== this.pollRun) return;
 
         if (!data.ok || !Array.isArray(data.result)) {
-          await this.pollDelay(this.pollRetry.failed(telegramApiError('getUpdates failed: ', data)));
+          const delay = this.pollRetry.failed(telegramApiError('getUpdates failed: ', data));
+          if (this.pollRetry.problem?.kind === 'unauthorized') {
+            this.polling = false;
+            this.botInfo = null;
+            return;
+          }
+          await this.pollDelay(delay);
           continue;
         }
         this.pollRetry.succeeded();

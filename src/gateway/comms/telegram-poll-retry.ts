@@ -8,7 +8,6 @@ const REPEAT_LOG_MS = 10 * 60_000;
 
 export interface TelegramPollProblem {
   kind: 'conflict' | 'rate_limited' | 'unauthorized' | 'error';
-  message: string;
   /** For the settings page. */
   summary: string;
   since: number;
@@ -56,17 +55,16 @@ export class TelegramPollRetry {
   /** Records a failure and returns how long to wait before the next try. */
   failed(error: any, now: number = Date.now()): number {
     const kind = kindOf(error);
-    const message = String(error?.message || error || 'unknown error');
     const changed = this.problem?.kind !== kind;
-    this.problem = { kind, message, summary: SUMMARIES[kind], since: changed ? now : this.problem!.since };
+    this.problem = { kind, summary: SUMMARIES[kind], since: changed ? now : this.problem!.since };
     this.failures = changed ? 1 : this.failures + 1;
     const backoff = Math.min(kind === 'conflict' ? CONFLICT_MAX_MS : MAX_MS, BASE_MS * 2 ** Math.min(this.failures - 1, 10));
     // Telegram says when it will listen again. Asking sooner only prolongs the limit.
     const waitMs = Math.max(backoff, (Number(error?.retryAfterSec) || 0) * 1000);
     if (changed || now - this.lastLogAt >= REPEAT_LOG_MS) {
       const repeats = this.suppressed ? ` (${this.suppressed} more like this)` : '';
-      const hint = kind === 'conflict' ? ` ${SUMMARIES.conflict}.` : '';
-      this.log.error(`[Telegram] Polling problem: ${message}.${hint}${repeats} Next try in ${Math.round(waitMs / 1000)}s.`);
+      const next = kind === 'unauthorized' ? '' : ` Next try in ${Math.round(waitMs / 1000)}s.`;
+      this.log.error(`[Telegram] Polling problem: ${SUMMARIES[kind]}.${repeats}${next}`);
       this.lastLogAt = now;
       this.suppressed = 0;
     } else this.suppressed += 1;

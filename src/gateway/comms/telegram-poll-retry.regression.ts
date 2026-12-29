@@ -70,6 +70,12 @@ async function main() {
   assert.equal(stopped.loops, 0);
   assert.equal(stopped.getStatus().polling, false);
 
+  const waiting = new TelegramChannel({ enabled: true, botToken: 'fixture', allowedUserIds: [] } as any, {} as any) as any;
+  const delay = waiting.pollDelay(60_000);
+  waiting.stop();
+  await delay;
+  assert.equal(waiting.cancelPollDelay, undefined);
+
   // A loop still waiting out a failure must not live on next to the loop of a new start.
   const restarted = new TelegramChannel({ enabled: true, botToken: 'fixture', allowedUserIds: [] } as any, {} as any) as any;
   let polls = 0;
@@ -78,6 +84,16 @@ async function main() {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => { polls += 1; return { json: async () => ({ ok: false, error_code: 409, description: 'Conflict' }) }; }) as any;
   try {
+    const revoked = new TelegramChannel({ enabled: true, botToken: 'fixture', allowedUserIds: [] } as any, {} as any) as any;
+    const conflictFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({ json: async () => ({ ok: false, error_code: 401, description: 'private fixture' }) })) as any;
+    revoked.polling = true;
+    revoked.pollDelay = () => { throw new Error('revoked token retried'); };
+    await revoked.pollLoop(revoked.pollRun);
+    assert.equal(revoked.getStatus().polling, false);
+    assert.equal(revoked.getStatus().pollProblem.kind, 'unauthorized');
+    assert.ok(!JSON.stringify(revoked.getStatus()).includes('private fixture'));
+    globalThis.fetch = conflictFetch;
     restarted.polling = true;
     const old = restarted.pollLoop(restarted.pollRun);
     while (!release) await new Promise((resolve) => setImmediate(resolve));
