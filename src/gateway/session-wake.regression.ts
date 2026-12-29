@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  initSessionWake, wakeSession, resetSessionWakeForTests, registerThreadCallback, fireThreadCallbacks, hasThreadCallback,
+  initSessionWake, wakeSession, resetSessionWakeForTests, wakeThreadOrigin,
 } from './session-wake';
 import {
   watchVideoJobs, initVideoProjectWake, resetVideoProjectWakeForTests, listVideoWatches, checkAllVideoWatches, VIDEO_WAKE_TIMEOUT_MS, setVideoAutoQaForTests,
@@ -140,10 +140,9 @@ async function main() {
 
   // 5. thread callback
   calls.length = 0;
-  registerThreadCallback('origin', 'target');
-  assert.ok(hasThreadCallback('target'));
-  assert.equal(fireThreadCallbacks('target', 'Research', 'x'.repeat(900)), 1);
-  assert.equal(fireThreadCallbacks('target', 'Research', 'again'), 0, 'fires once');
+  assert.equal(wakeThreadOrigin('target', 'target', 100, 'Research', 'self'), false);
+  assert.equal(wakeThreadOrigin('origin', 'target', 100, 'Research', 'x'.repeat(900)), true);
+  assert.equal(wakeThreadOrigin('origin', 'target', 100, 'Research', 'again'), false, 'fires once');
   await flush();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].sessionId, 'origin');

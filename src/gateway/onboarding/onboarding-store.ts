@@ -34,7 +34,7 @@ export interface OnboardingRecord {
   tutorial:     { shownAt: string | null; completedAt: string | null; skippedAt?: string | null; version: number };
   migration:    { completedAt: string | null; skippedAt: string | null; sourceId: string | null };
   model:        { firstConnectedAt: string | null; skippedAt?: string | null; provider: string | null; model: string | null };
-  meetAndGreet: { startedAt: string | null; completedAt: string | null; sessionId: string | null; memorySeededAt: string | null };
+  meetAndGreet: { startedAt: string | null; completedAt: string | null; sessionId: string | null; memorySeededAt: string | null; memorySkippedAt?: string | null };
 }
 
 interface OnboardingFile {
@@ -136,7 +136,7 @@ function markAllDone(rec: OnboardingRecord, at: string): void {
   if (!rec.migration.completedAt && !rec.migration.skippedAt) rec.migration.skippedAt = at;
   if (!rec.model.firstConnectedAt && !rec.model.skippedAt) rec.model.skippedAt = at;
   rec.meetAndGreet.completedAt = rec.meetAndGreet.completedAt || at;
-  rec.meetAndGreet.memorySeededAt = rec.meetAndGreet.memorySeededAt || at;
+  // Grandfathering is not a receipt for writing memory.
 }
 
 /** Find an older record (account-era) that already finished or progressed. */
@@ -188,7 +188,7 @@ export function nextStep(rec: OnboardingRecord): OnboardingStep {
   // skipped model setup we go straight to the tour instead of looping.
   if (modelConnected) {
     if (!rec.meetAndGreet.completedAt) return 'meet';
-    if (!rec.meetAndGreet.memorySeededAt) return 'memory_confirm';
+    if (!rec.meetAndGreet.memorySeededAt && !rec.meetAndGreet.memorySkippedAt) return 'memory_confirm';
   }
   if (!rec.tutorial.completedAt && !rec.tutorial.skippedAt) return 'tutorial';
   return 'done';
@@ -274,17 +274,25 @@ export function dismissOnboarding(userId: string): OnboardingRecord {
 
 export function startMeet(userId: string, sessionId: string): OnboardingRecord {
   return mutate(userId, r => {
+    if (nextStep(r) === 'memory_confirm') r.meetAndGreet.completedAt = null;
     if (!r.meetAndGreet.startedAt) r.meetAndGreet.startedAt = nowIso();
     r.meetAndGreet.sessionId = sessionId;
   });
 }
 
-export function completeMeet(userId: string): OnboardingRecord {
-  return mutate(userId, r => { r.meetAndGreet.completedAt = nowIso(); });
+export function completeMeet(userId: string, skipped = false): OnboardingRecord {
+  return mutate(userId, r => {
+    r.meetAndGreet.completedAt = nowIso();
+    if (skipped && !r.meetAndGreet.memorySeededAt) r.meetAndGreet.memorySkippedAt = nowIso();
+  });
 }
 
 export function markMemorySeeded(userId: string): OnboardingRecord {
   return mutate(userId, r => { r.meetAndGreet.memorySeededAt = nowIso(); });
+}
+
+export function markMemorySkipped(userId: string): OnboardingRecord {
+  return mutate(userId, r => { r.meetAndGreet.memorySkippedAt = nowIso(); });
 }
 
 // Soft replay: clears tutorial + meet + memory-seed flags so those steps run
@@ -304,6 +312,7 @@ export function replayTutorial(userId: string): OnboardingRecord {
     r.meetAndGreet.completedAt = null;
     r.meetAndGreet.sessionId = null;
     r.meetAndGreet.memorySeededAt = null;
+    r.meetAndGreet.memorySkippedAt = null;
     if (!r.model.firstConnectedAt) r.model.skippedAt = null;
   });
 }
