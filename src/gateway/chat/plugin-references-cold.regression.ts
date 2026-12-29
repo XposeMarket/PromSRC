@@ -1,3 +1,4 @@
+import { vaultWarmupWorkers } from '../vault-warmup';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -7,6 +8,8 @@ import path from 'node:path';
 
 // Right after a restart the composer's plugin list derived one vault key per
 // saved sign-in on the main thread and froze the gateway.
+assert.deepEqual([2, 4, 8, 16].map(cpu => vaultWarmupWorkers(cpu, 4)), [1, 2, 3, 3]);
+assert.deepEqual([1, 2, 3, 4, 16, NaN].map(pool => vaultWarmupWorkers(12, pool)), [1, 1, 2, 3, 3, 1]);
 const seed = process.argv[2] === 'seed';
 const root = seed ? process.env.PROMETHEUS_DATA_DIR! : fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-list-cold-'));
 process.env.PROMETHEUS_DATA_DIR = root;
