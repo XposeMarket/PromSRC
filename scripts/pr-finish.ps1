@@ -56,7 +56,7 @@ function Run($label, $cmd, $log) {
   $o = cmd /c "$cmd 2>&1"
   $code = $LASTEXITCODE
   if ($log) { $o | Set-Content -Path $log -Encoding UTF8 }
-  return @{ Code = $code; Tail = (($o | Select-Object -Last 12) -join "`n") }
+  return @{ Code = $code; Output = $o; Tail = (($o | Select-Object -Last 12) -join "`n") }
 }
 # Background command (cmd /c, output to a log file so a full pipe can never stall it). Returns the Process.
 function StartBg($cmd, $log) {
@@ -360,7 +360,7 @@ if ($coveredBy) {
   $ciPassed = @($results | Where-Object { $_.Gate -eq 'ci-related' -and $_.Status -eq 'PASS' }).Count
   $passLine = '^[^a-zA-Z]*PASS ' + [regex]::Escape($coveredBy) + ' \([0-9.]+s\)$'
   if (!$ciPassed) { Gate 'test' 'FAIL' "Related suite did not confirm $testCmd" }
-  elseif (Select-String -LiteralPath (Join-Path $prDir 'ci-related.log') -Pattern $passLine -Quiet) {
+  elseif (@($r.Output -cmatch $passLine).Count -gt 0) {
     Gate 'test' 'PASS' "$testCmd (covered by related suite: $coveredBy)"
   } else {
     # No per-test receipt (for example a cached group). Run the requested check directly.

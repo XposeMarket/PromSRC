@@ -142,11 +142,14 @@ try {
     console.log('ok 5 - never catches up outside a PR worktree');
   }
   // A suite summary alone cannot stand in for the required spec command.
-  for (const mode of ['pass', 'fail', 'missing']) {
+  for (const mode of ['pass', 'fail', 'missing', 'wrong-case']) {
     const dir = lane(SPEC_OK(['check-x.mjs', 'scripts/ci/gate-plan.mjs', 'scripts/ci/run-regressions.mjs']), dir => {
       write(dir, 'scripts/ci/gate-plan.mjs', "console.log(JSON.stringify({covered:'example',unregistered:[]}))");
       write(dir, 'check-x.mjs', "import fs from 'node:fs';fs.appendFileSync('.pr/calls','x');" + (mode === 'pass' ? "" : "process.exit(1)"));
-      write(dir, 'scripts/ci/run-regressions.mjs', '// --related\n' + (mode === 'missing'
+      write(dir, '.pr/ci-related.log', 'PASS example (1.0s)\n');
+      write(dir, 'scripts/ci/run-regressions.mjs', '// --related\n' + (mode === 'wrong-case'
+        ? "console.log('PASS Example (1.0s)')"
+        : mode === 'missing'
         ? 'process.exit(0)'
         : "await import('../../check-x.mjs');console.log('PASS example (1.0s)')"));
     });
