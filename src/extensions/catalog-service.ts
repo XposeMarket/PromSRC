@@ -10,6 +10,7 @@ import {
 } from '../integrations/connection-state.js';
 import { getConnectorStatuses } from '../integrations/connector-registry.js';
 import { getMCPManager } from '../gateway/mcp-manager.js';
+import { resolveAnthropicReadAccount } from '../gateway/provider-accounts.js';
 import { loadObsidianBridgeState } from '../gateway/obsidian/bridge.js';
 import { listExtensionDescriptors } from './registry.js';
 import type {
@@ -152,7 +153,7 @@ function buildProviderState(descriptor: LoadedExtensionDescriptor) {
       configured = connected;
       break;
     case 'anthropic':
-      connected = isAnthropicConnected(configDir);
+      connected = isAnthropicConnected(configDir, resolveAnthropicReadAccount(providerConfig));
       configured =
         connected || !!String(providerConfig?.model || '').trim();
       break;

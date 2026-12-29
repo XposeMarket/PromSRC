@@ -18,6 +18,7 @@
     }
   },
   "regressions": [
+    { "name": "Claude CLI credential handoff, terminal framing and cancellation", "run": ["node --import tsx src/auth/anthropic-cli-connect.regression.ts", "npm run test:api-key-paste", "npm run test:onboarding-first-start", "node --import tsx src/providers/anthropic-connection.regression.ts"], "seconds": 5 },
     { "name": "Background agents get their own chat row with an honest state", "run": "node scripts/test-agent-spawn-rows.mjs", "seconds": 1 },
     { "name": "Status scans skip unchanged settled worker histories", "run": "node --require tsx/cjs scripts/test-settled-receipt-scan.cjs", "seconds": 6 },
     { "name": "Coalesce concurrent gateway meter polls and bound cold session reads", "run": "node scripts/test-gateway-poll-load.cjs", "seconds": 6, "related": ["src/gateway/routes/chat/sessions.ts", "src/gateway/routes/chat/context-window.ts"] },
