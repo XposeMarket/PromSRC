@@ -31,6 +31,7 @@
     { "name": "Verify a running task's steps share one task index write while every other change is written at once", "run": "node --import tsx src/gateway/tasks/task-index-progress.regression.ts", "seconds": 1 },
     { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 1 },
     { "name": "Verify registry recovery after outside rewrites, spill isolation, rebase order, startup retry and owner evidence", "run": "node --import tsx src/gateway/resources/registry-recovery.regression.ts", "seconds": 1 },
+    { "name": "Verify a running task's journal syncs are spaced, with first sync, status change, reads and drain immediate", "run": "node --import tsx src/gateway/resources/task-journal-spacing.regression.ts", "seconds": 1 },
     { "name": "Verify registry tombstones survive a two-process stale spill replay, no duplicate attach in the recovery gap, EPERM park, recovery-timer spill and chunked oversized batches", "run": "node --import tsx src/gateway/resources/registry-race.regression.ts", "seconds": 3 },
     { "name": "Verify ordered registry chunk recovery across peer replay, failed drain and process exit", "run": "node --import tsx src/gateway/resources/registry-order.regression.ts", "seconds": 1 },
     { "name": "Verify a drain or exit clears registry edits only after a commit or a verified recovery copy (mismatch, transient read, peer consumption, exit)", "run": "node --import tsx src/gateway/resources/registry-verify.regression.ts", "seconds": 4 },
@@ -1099,6 +1100,7 @@
       "run": "npx tsx src/workspace-history-root-restore.regression.ts",
       "seconds": 1
     },
+    { "name": "Verify the prompt manifest log is capped", "run": "npx tsx src/runtime/prompt-manifest-log.regression.ts", "seconds": 3 },
     {
       "name": "Verify a patchset with an unsupported operation changes nothing",
       "run": "npx tsx src/gateway/agents-runtime/patchset-ops.regression.ts",
@@ -1266,6 +1268,11 @@
       "name": "Verify protected Enter handling in chat composers",
       "run": "node scripts/test-chat-enter-protection.mjs",
       "seconds": 1
+    },
+    {
+      "name": "Verify Telegram polling backs off, survives a failed start and stops for good",
+      "run": "npx tsx src/gateway/comms/telegram-poll-retry.regression.ts",
+      "seconds": 5
     },
     {
       "name": "Verify Astra verbosity settings on desktop and mobile",

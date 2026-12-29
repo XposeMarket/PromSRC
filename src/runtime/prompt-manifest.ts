@@ -385,6 +385,9 @@ export function buildRuntimePromptManifest(input: RuntimePromptManifestInput): R
   };
 }
 
+/** At about 30 MB on a busy day this keeps several days, plus one older file. It used to grow without end. */
+const PROMPT_MANIFEST_LOG_ROTATE_BYTES = 128 * 1024 * 1024;
+
 function promptManifestLogPath(): string {
   try {
     // Keep the pure manifest builder import-safe. Config and extension discovery
@@ -423,7 +426,7 @@ export function appendRuntimePromptManifest(manifest: RuntimePromptManifest): vo
             decisionCount: manifest.stage4InstructionRouting.decisions.length,
           },
         };
-    enqueueAsyncAppend(filePath, `${JSON.stringify(persisted)}\n`);
+    enqueueAsyncAppend(filePath, `${JSON.stringify(persisted)}\n`, undefined, PROMPT_MANIFEST_LOG_ROTATE_BYTES);
   } catch {
     // Prompt observability must never break a model call.
   }

@@ -17,6 +17,7 @@
  *   Inline button callback_data drives all navigation in-place (edits existing message).
  */
 
+import { TelegramPollRetry, telegramApiError, type TelegramPollProblem } from './telegram-poll-retry';
 import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../../config/config';
@@ -447,6 +448,10 @@ export class TelegramChannel {
   // userId → pending chat target (one-shot: fires once then clears)
   private pendingChat = new Map<number, PendingChatEntry>();
   private polling: boolean = false;
+  /** Moves on every start and stop, so a start or poll loop that is still waiting knows it was replaced. */
+  private pollRun = 0;
+  private cancelPollDelay?: () => void;
+  private readonly pollRetry = new TelegramPollRetry();
   private lastUpdateId: number = 0;
   private botInfo: { id: number; first_name: string; username: string } | null = null;
   // Monotonic counter for Bot API 9.5 sendMessageDraft draft_id values.
@@ -2450,7 +2455,7 @@ export class TelegramChannel {
       body: body ? JSON.stringify(body) : undefined,
     });
     const data: any = await resp.json();
-    if (!data.ok) throw new Error(`Telegram API ${method}: ${data.description || 'unknown error'}`);
+    if (!data.ok) throw telegramApiError(`Telegram API ${method}: `, data);
     return data.result;
   }
 
@@ -2461,6 +2466,12 @@ export class TelegramChannel {
       console.log('[Telegram] Disabled or no bot token — skipping');
       return;
     }
+    if (this.polling) {
+      console.log('[Telegram] Polling already running — start() ignored');
+      return;
+    }
+    this.cancelPollDelay?.();
+    const run = ++this.pollRun;
 
     // Resolve workspace root at start time from config
     try {
@@ -2471,12 +2482,24 @@ export class TelegramChannel {
       // fall back to cwd
     }
 
-    try {
-      this.botInfo = await this.apiCall('getMe');
-      console.log(`[Telegram] Connected as @${this.botInfo!.username} (${this.botInfo!.first_name})`);
-    } catch (err: any) {
-      console.error(`[Telegram] Failed to connect: ${err.message}`);
-      return;
+    // One failed request at boot must not leave the bot off until the next restart.
+    while (true) {
+      try {
+        const botInfo = await this.apiCall('getMe');
+        if (run !== this.pollRun) return;
+        this.botInfo = botInfo;
+        this.pollRetry.succeeded();
+        console.log(`[Telegram] Connected as @${this.botInfo!.username} (${this.botInfo!.first_name})`);
+        break;
+      } catch (err: any) {
+        if (run !== this.pollRun) return;
+        const waitMs = this.pollRetry.failed(err);
+        if (this.pollRetry.problem?.kind === 'unauthorized') {
+          return;
+        }
+        await this.pollDelay(waitMs);
+        if (run !== this.pollRun) return;
+      }
     }
 
     // Register commands in Telegram's command menu
@@ -2512,17 +2535,29 @@ export class TelegramChannel {
       console.warn(`[Telegram] setMyCommands failed (non-fatal): ${err.message}`);
     }
 
-    if (this.polling) {
-      console.log('[Telegram] Polling already running — start() ignored');
-      return;
-    }
-
+    // stop() (or a newer start) while the requests above were running wins.
+    if (run !== this.pollRun) return;
     this.polling = true;
-    this.pollLoop();
+    void this.pollLoop(run);
+  }
+
+  private pollDelay(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.cancelPollDelay = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.min(ms, 2_147_483_647));
+      this.cancelPollDelay = finish;
+    });
   }
 
   stop(): void {
     this.polling = false;
+    this.pollRun += 1;
+    this.cancelPollDelay?.();
+    this.pollRetry.problem = null;
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -2581,11 +2616,12 @@ export class TelegramChannel {
     return true;
   }
 
-  getStatus(): { connected: boolean; username: string | null; polling: boolean } {
+  getStatus(): { connected: boolean; username: string | null; polling: boolean; pollProblem: TelegramPollProblem | null } {
     return {
       connected: this.botInfo !== null,
       username: this.botInfo?.username || null,
       polling: this.polling,
+      pollProblem: this.pollRetry.problem,
     };
   }
 
@@ -3175,13 +3211,14 @@ export class TelegramChannel {
 
   // ─── Long Polling Loop ───────────────────────────────────────────────────────
 
-  private async pollLoop(): Promise<void> {
+  private async pollLoop(run: number): Promise<void> {
     console.log('[Telegram] Starting long poll loop...');
     console.log(`[Telegram] Subscribed update types: ${TELEGRAM_ALLOWED_UPDATES.join(', ')}`);
 
-    while (this.polling) {
+    while (this.polling && run === this.pollRun) {
       try {
-        this.abortController = new AbortController();
+        const abortController = new AbortController();
+        this.abortController = abortController;
         const resp = await fetch(`${this.apiBase}/getUpdates`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3190,15 +3227,22 @@ export class TelegramChannel {
             timeout: 30,
             allowed_updates: TELEGRAM_ALLOWED_UPDATES,
           }),
-          signal: this.abortController.signal,
+          signal: abortController.signal,
         });
         const data: any = await resp.json();
+        if (run !== this.pollRun) return;
 
         if (!data.ok || !Array.isArray(data.result)) {
-          console.error('[Telegram] getUpdates failed:', data?.description || 'unknown error');
-          await new Promise(r => setTimeout(r, 2000));
+          const delay = this.pollRetry.failed(telegramApiError('getUpdates failed: ', data));
+          if (this.pollRetry.problem?.kind === 'unauthorized') {
+            this.polling = false;
+            this.botInfo = null;
+            return;
+          }
+          await this.pollDelay(delay);
           continue;
         }
+        this.pollRetry.succeeded();
 
         for (const update of data.result as TelegramUpdate[]) {
           this.lastUpdateId = Math.max(this.lastUpdateId, update.update_id);
@@ -3230,9 +3274,8 @@ export class TelegramChannel {
         }
       } catch (err: any) {
         if (err.name === 'AbortError') break;
-        console.error('[Telegram] Poll error:', err.message);
-        // Wait before retrying on error
-        await new Promise(r => setTimeout(r, 5000));
+        if (run !== this.pollRun) return;
+        await this.pollDelay(this.pollRetry.failed(err));
       }
     }
   }
