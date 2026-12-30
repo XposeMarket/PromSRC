@@ -947,6 +947,7 @@ router.get('/api/mobile/gateway/catalog', async (req, res) => {
       offset,
       hasMore: sessionPage.hasMore === true,
       computers: found?.computers,
+      computer: found?.only ? req.query.computer : undefined,
       agents,
       tasks,
     });

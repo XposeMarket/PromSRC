@@ -42,7 +42,7 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions, loadMobileGatewayOverview\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
@@ -411,6 +411,7 @@ async function run() {
   // A computer that works for a gateway keeps no chats of its own there. Choosing it shows the gateway's chats that used it.
   {
     const asked = [];
+    let old = false;
     let computers = [{ id: 'pc_mac', name: 'Studio', host: `${mac.name}.local`, online: true }, { id: 'pc_box', name: 'Render box', host: 'box', online: false }];
     ctx.fetch = async (url, options) => {
       const u = new URL(url);
@@ -418,7 +419,7 @@ async function run() {
       if (!['/api/mobile/gateway/catalog', '/api/sessions', '/api/sessions/search'].includes(u.pathname)) return normalFetch(url, options);
       asked.push([u.hostname.split('.')[0], u.pathname.split('/').pop(), only]);
       const own = u.hostname === 'mac.example' ? ['mac-chat'] : only ? ['used-it'] : ['used-it', 'plain'];
-      return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: own.map(id => ({ id, pinnedAt: 1 })), total: own.length, computers: u.hostname === 'mac.example' ? [] : computers }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: own.map(id => ({ id, pinnedAt: 1 })), total: own.length, computers: u.hostname === 'mac.example' ? [] : computers, computer: old ? undefined : only ?? undefined }) };
     };
     const ids = (page) => Array.from(page.sessions, s => s.id).sort();
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::plain', 'gw-desktop::used-it', 'gw-mac::mac-chat']);
@@ -435,6 +436,12 @@ async function run() {
     c.setGatewayFilter(['gw-desktop#pc_box']);
     assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, Array.from(e.computers)]), [['gw-desktop', ['pc_box']]]);
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it']);
+    assert.deepEqual(Array.from((await c.loadMobileGatewayOverview()).sessions, s => s.id), ['gw-desktop::used-it'], 'the overview showed other chats');
+    // A gateway that ignores the question answers with every chat. None of them is shown.
+    old = true;
+    assert.deepEqual(ids(await load({ limit: 20 })), []);
+    assert.equal((await c.searchMobileGatewaySessions('x')).length + (await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' })).length, 0);
+    old = false;
     // The gateway itself chosen too: all of its chats, once.
     c.setGatewayFilter(['gw-desktop', 'gw-desktop#pc_box']);
     assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, e.computers]), [['gw-desktop', undefined]]);
@@ -444,7 +451,29 @@ async function run() {
     await load({ limit: 20 });
     assert.equal(c.loadGatewayViews().length, 2);
     assert.equal(c.getGatewayFilter().mode, 'all');
+    // Only what a computer calls itself counts once it said so, and two are never taken for one.
+    const matched = async (list) => { computers = list; c.setGatewayFilter(['gw-mac', 'gw-desktop']); await load({ limit: 20 }); return Array.from(c.loadGatewayViews().find(v => v.gatewayId === 'gw-mac').uses, u => u.computer); };
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name, host: 'other' }, { id: 'pc2', name: 'Studio', host: mac.name }]), ['pc2']);
+    assert.deepEqual(await matched([{ id: 'pc1', name: 'A', host: mac.name }, { id: 'pc2', name: 'B', host: mac.name }]), []);
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name }]), ['pc1'], 'an older program is known by the name it was given');
+    // Chosen before its gateway ever said which computers it has: found without choosing that gateway.
+    c.forgetGateway('gw-desktop');
+    c.upsertGateway({ ...desktop, status: 'online' }, { token: 'desktop-token' });
+    c.setGatewayFilter(['gw-mac']);
+    await load({ limit: 20 });
+    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The gateway gets a new id: its computers and the choice stay.
+    computers = [{ id: 'pc_box', name: 'Render box', host: 'box', online: true }];
     c.setGatewayFilter(['gw-mac', 'gw-desktop']);
+    await load({ limit: 20 });
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    c.upsertGateway({ ...desktop, gatewayId: 'gw-new', status: 'online' }, { token: 'desktop-token' });
+    assert.deepEqual([c.getGatewayFilter().mode, Array.from(c.getGatewayFilter().gatewayIds)], ['selected', ['gw-new#pc_box']]);
+    c.upsertGateway({ ...desktop, status: 'online' }, { token: 'desktop-token' });
+    computers = [];
+    c.setGatewayFilter(['gw-mac', 'gw-desktop']);
+    await load({ limit: 20 });
     ctx.fetch = normalFetch;
   }
 

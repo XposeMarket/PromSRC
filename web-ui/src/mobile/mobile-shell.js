@@ -2124,8 +2124,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
     function enrich(gatewayId) {
       if (_drawerSessionView === 'settled' || enriched.has(gatewayId)) return;
       enriched.add(gatewayId);
-      // Whole projects would bring back the chats that never used the chosen computer.
-      if (!_onlyUsedComputers(gatewayId)) _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
+      _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
           if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor() || !requestedPage.projectRuns.has(gatewayId)) return;
           _projectSnapshots.set(gatewayId, projects);
           requestedPage.projectsResolved.add(gatewayId);
@@ -2638,7 +2637,7 @@ function _renderDrawerProjects() {
   if (_drawerSessionView === 'settled') { projectsEl.innerHTML = ''; return; }
   const page = _drawerPageStateFor();
   const gateways = _projectScope === _currentProjectScope() ? [...(page.projectRuns?.keys() || [])] : [];
-  _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions));
+  _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions, _onlyUsedComputers(id)));
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
   if (gateways.length > 1) {
     const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
@@ -2646,8 +2645,10 @@ function _renderDrawerProjects() {
   }
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
+  const active = String(window.__pmMobileActiveGatewayId || '');
   const harness = harnessProjectsHtml({
     surface: 'mobile',
+    only: _onlyUsedComputers(active) ? new Set([...pageSessions, ...(_drawerPinnedSessions || [])].filter(s => s.gatewayId === active).map(s => s.targetSessionId)) : undefined,
     chatRow: (c) => _sessionButtonHtml({ id: c.id, title: c.title, lastMessageAt: c.lastMessageAt, ...(pageSessions.find((s) => String(s?.id || '') === c.id) || {}) }, { projectChild: true }),
   });
   projectsEl.innerHTML = (projects.length || harness)

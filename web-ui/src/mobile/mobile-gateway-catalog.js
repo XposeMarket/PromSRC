@@ -294,18 +294,25 @@ function _rememberComputers(gatewayId, list) {
   _emitCatalogChanged({ type: 'computers_changed', gatewayId });
 }
 
+const _plainName = (value) => String(value || '').trim().toLowerCase().replace(/\.local$/, '');
+/** The paired gateway that runs on this very computer: by what the computer calls itself. Older programs only send the name it was given. */
+function _pairedWith(computer, home, entries) {
+  const fits = (item, entry) => (item.host ? _plainName(item.host) === _plainName(entry.hostname || entry.name) : [entry.hostname, entry.name, gatewayDisplayName(entry)].map(_plainName).includes(_plainName(item.name)));
+  const found = entries.filter((entry) => entry.gatewayId !== home.gatewayId && fits(computer, entry));
+  // Two that fit the same one cannot be told apart, so neither is taken for it.
+  return found.length === 1 && _computersOf(home.gatewayId).filter((item) => fits(item, found[0])).length === 1 ? found : [];
+}
+
 /**
  * What the drawer lets someone choose: every paired computer, and those that work
  * for one of them. Such a computer keeps no chats of its own there, so its chats
  * are those that used it. One that is also paired with this phone is shown once.
  */
 export function loadGatewayViews(entries = loadGatewayCatalog()) {
-  const plain = (value) => String(value || '').trim().toLowerCase().replace(/\.local$/, '');
   const views = entries.map((entry) => ({ ...entry, uses: [] }));
   for (const home of entries) {
     for (const computer of _computersOf(home.gatewayId)) {
-      const names = [computer.host, computer.name].map(plain).filter(Boolean);
-      const same = views.filter((view) => !view.worksFor && view.gatewayId !== home.gatewayId && [view.hostname, view.name, gatewayDisplayName(view)].map(plain).some((name) => names.includes(name)));
+      const same = _pairedWith(computer, home, entries).map((entry) => views.find((view) => view.gatewayId === entry.gatewayId));
       const use = { gatewayId: home.gatewayId, computer: computer.id };
       const status = computer.online && home.status === MOBILE_GATEWAY_STATUS.ONLINE ? MOBILE_GATEWAY_STATUS.ONLINE : MOBILE_GATEWAY_STATUS.OFFLINE;
       if (same.length === 1) {
@@ -352,6 +359,11 @@ export function filterGatewayEntries(entries = loadGatewayCatalog(), filter = ge
   return chosen;
 }
 const _limit = (params, entry) => { if (entry.computers) params.set('computer', entry.computers.join(',')); return params; };
+/** An older gateway answers with every chat. That is no answer for one computer. */
+const _limited = (result, entry) => {
+  if (entry.computers && result?.computer !== entry.computers.join(',')) throw new Error(`Update Prometheus on "${entry.name}" to see chats by computer.`);
+  return result;
+};
 
 // Session visibility is deliberately stricter than the user-selected view
 // filter. A target may remain in the catalog while it is suspect, offline, or
@@ -374,7 +386,9 @@ function _replaceGatewayIds(values, oldIds, newId) {
   const next = [];
   const seen = new Set();
   for (const value of Array.isArray(values) ? values : []) {
-    const id = oldIds.has(String(value)) ? newId : String(value || '').trim();
+    // A computer's choice is named after the gateway it works for.
+    const [owner, ...rest] = String(value || '').trim().split('#');
+    const id = oldIds.has(owner) ? [newId, ...rest].join('#') : String(value || '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
     next.push(id);
@@ -400,6 +414,14 @@ function _migrateGatewayReferences(oldIds, nextGateway) {
   const active = String(_readJson(ACTIVE_KEY, '') || '').trim();
   if (oldIds.has(active)) {
     try { _storage()?.setItem(ACTIVE_KEY, nextId); } catch {}
+  }
+
+  const computers = _readJson(COMPUTERS_KEY, {});
+  for (const id of oldIds) {
+    if (!computers[id]) continue;
+    computers[nextId] ||= computers[id];
+    delete computers[id];
+    _writeJson(COMPUTERS_KEY, computers);
   }
 
   const filter = _readJson(FILTER_KEY, null);
@@ -995,7 +1017,12 @@ async function _loadGatewayActiveSessionIds(entry) {
 }
 
 async function _readGatewayCatalog(entry, state = 'active', limit = 50) {
-  const params = new URLSearchParams({ state, limit: String(limit), offset: '0' });
+  const params = _limit(new URLSearchParams({ state, limit: String(limit), offset: '0' }), entry);
+  // Agents and tasks belong to the gateway, not to one computer that works for it.
+  if (entry.computers) {
+    const page = _limited(await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`), entry);
+    return { gateway: entry, sessions: page.sessions || [], agents: [], tasks: [], total: Number(page.total || 0) || 0, errors: [] };
+  }
   try {
     const response = await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`);
     return {
@@ -1031,8 +1058,22 @@ async function _readGatewayCatalog(entry, state = 'active', limit = 50) {
   }
 }
 
+const _askedAt = new Map();
+/** A gateway that is not chosen may still keep chats of a computer that is. Its answer redraws the list when it changes anything. */
+function _askOthersForComputers(chosen) {
+  for (const entry of loadGatewayCatalog()) {
+    if (chosen.some((item) => item.gatewayId === entry.gatewayId) || Date.now() - (_askedAt.get(entry.gatewayId) || 0) < 60_000) continue;
+    _askedAt.set(entry.gatewayId, Date.now());
+    probeGateway(entry)
+      .then((live) => gatewayFetchJson(live, '/api/mobile/gateway/catalog?state=active&limit=1&offset=0'))
+      .then((result) => _rememberComputers(entry.gatewayId, result?.computers))
+      .catch(() => _askedAt.delete(entry.gatewayId));
+  }
+}
+
 export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active', onGatewayPage } = {}) {
   const selected = filterGatewayEntries();
+  if (!offsets && !offset) _askOthersForComputers(selected);
   const readPage = async (entry) => {
     // A newly online computer starts at zero, even on a later aggregate page.
     // null means exhausted: keep its existing rows and refresh run status only.
@@ -1046,10 +1087,10 @@ export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, off
       const params = _limit(new URLSearchParams({ state, limit: String(limit), offset: String(cursor) }), entry);
       let result;
       try {
-        result = await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`);
+        result = _limited(await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`), entry);
       } catch (catalogError) {
         const legacyParams = _limit(new URLSearchParams({ scope: 'all', includeAutomated: '1', state, limit: String(limit), offset: String(cursor) }), entry);
-        result = await gatewayFetchJson(entry, `/api/sessions?${legacyParams.toString()}`);
+        result = _limited(await gatewayFetchJson(entry, `/api/sessions?${legacyParams.toString()}`), entry);
       }
       _rememberComputers(entry.gatewayId, result?.computers);
       const activeRunStatus = await activeSessionIdsPromise;
@@ -1121,7 +1162,7 @@ export async function loadMobileGatewayPinnedSessions({ state = 'active', verifi
         offset: '0',
         pinned: '1',
       }), entry);
-      const result = await gatewayFetchJson(entry, `/api/sessions?${params.toString()}`);
+      const result = _limited(await gatewayFetchJson(entry, `/api/sessions?${params.toString()}`), entry);
       const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
       return sessions
         .filter((session) => Number(session?.pinnedAt || 0) > 0)
@@ -1149,7 +1190,7 @@ export async function searchMobileGatewaySessions(query, { limit = 100, mode = '
   const results = await Promise.all(selected.map(async (entry) => {
     try {
       const params = _limit(new URLSearchParams({ q, limit: String(limit), mode: mode === 'title' ? 'title' : 'content', scope: 'all', includeAutomated: '1', state }), entry);
-      const response = await gatewayFetchJson(entry, `/api/sessions/search?${params.toString()}`);
+      const response = _limited(await gatewayFetchJson(entry, `/api/sessions/search?${params.toString()}`), entry);
       return (Array.isArray(response?.sessions) ? response.sessions : []).map((session) => ({
         ...session,
         gatewayId: entry.gatewayId,

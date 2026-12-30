@@ -1939,6 +1939,8 @@ export function searchSessionSummaries(
     includeAutomated?: boolean;
     limit?: number;
     includeContent?: boolean;
+    /** Search only these sessions. */
+    only?: Set<string>;
     maxContentScanFiles?: number;
     maxContentScanBytes?: number;
     maxContentFileBytes?: number;
@@ -1950,7 +1952,8 @@ export function searchSessionSummaries(
   const limit = Number.isFinite(Number(options.limit))
     ? Math.max(1, Math.min(200, Math.floor(Number(options.limit))))
     : 80;
-  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state);
+  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state)
+    .filter((summary) => !options.only || options.only.has(summary.id));
   const results: SessionSearchResult[] = [];
   const titleMatchedIds = new Set<string>();
 

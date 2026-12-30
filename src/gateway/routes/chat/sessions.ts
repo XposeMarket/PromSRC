@@ -340,7 +340,7 @@ router.get('/api/sessions', async (req, res) => {
       const responseStartedAt = Date.now();
       const payload = req.query.full === '1' ? withActiveRuns : slimSessionList(withActiveRuns);
       // Serialized once: the ETag (and 304) and the possibly compressed body share it.
-      sendJsonText(req, res, JSON.stringify(payload));
+      sendJsonText(req, res, JSON.stringify(only ? { ...payload, computer: req.query.computer } : payload));
       profileSessions('response', responseStartedAt, `routeMs=${Date.now() - routeStartedAt}`);
       return;
     }
@@ -459,6 +459,7 @@ router.get('/api/sessions/search', async (req, res) => {
       state: state as any,
       includeAutomated: req.query.includeAutomated === '1' || req.query.includeAutomated === 'true',
       limit,
+      only,
       includeContent: mode !== 'title',
     }).map((session) => {
       const project = findProjectBySessionId(session.id);
@@ -474,6 +475,7 @@ router.get('/api/sessions/search', async (req, res) => {
       query: q,
       mode,
       state,
+      computer: req.query.computer,
       sessions: markActiveRunsOnSessionList(sessions),
     });
   } catch (err: any) {
