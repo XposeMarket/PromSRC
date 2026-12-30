@@ -242,7 +242,6 @@ export async function refreshPairedDevices() {
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
           showToast?.(next ? 'Device enabled' : 'Device disabled', '', 'success');
         } else if (act === 'owner') {
-          // PR821 I2: granting opens the native owner-approval window (code typed by the owner).
           const next = btn.getAttribute('data-next') === 'true';
           const ok = await pairingAdminApi(`/api/pairing/devices/${encodeURIComponent(id)}/owner-approval`, { method: next ? 'POST' : 'DELETE', body: next ? JSON.stringify({}) : undefined });
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
@@ -270,7 +269,7 @@ export async function refreshPairedDevices() {
         const id = escHtml(d.id);
         const seen = d.lastSeenAt ? `last seen ${_pairingTimeAgo(d.lastSeenAt)}` : 'not used yet';
         const owner = enabled && window.prometheusOwnerConsent
-          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access. Asks for a code on this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
+          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access without this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
           : '';
         const sheet = openSheet({
           title: d.name || 'Device',

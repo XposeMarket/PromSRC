@@ -83,7 +83,6 @@ app.use(
       ownerToken: () => owner,
       deviceTrusted: () => true,
       verifyDevice: (t) => t === device,
-      verifyConsent: () => false,
     },
     undefined,
     make,

@@ -1,6 +1,6 @@
 // Computers that do work for this Prometheus. One view for desktop Settings and
 // the phone's Gateway Connections page; each passes its own building blocks.
-import { sendApproval } from '../approvals/owner-approval.js';
+import { api } from '../../api.js';
 
 const STATES = {
   awaiting_approval: 'Waiting for your approval', waiting: 'Waiting for its turn', copying: 'Copying files', sending: 'Starting', running: 'Running', returning: 'Bringing files back',
@@ -167,7 +167,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     const answer = await request(path, { method: 'POST', body: JSON.stringify({ ...body, sessionId }), timeoutMs: 90000 });
     if (answer?.self?.warning) toast(answer.self.warning, true);
     if (!answer?.approvalId) return;
-    try { await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`); } catch (error) {
+    try { await api(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`, { method: 'POST', body: '{}' }); } catch (error) {
       if (error?.code !== 'OWNER_APPROVAL_REQUIRED') throw error;
       toast('Waiting for your approval in the desktop app or on a phone that may give owner approvals.');
     }
@@ -198,7 +198,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     'close-port': ({ id }) => post(`/api/computers/ports/${encodeURIComponent(id)}/close`),
     'stop-screen': ({ id }) => post(`/api/computers/${encodeURIComponent(id)}/screen/stop`),
     'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),
-    start: () => post('/api/computers/self/start'),
+    start: () => confirm('Work for that Prometheus here, now and each time you sign in? Work its owner approves runs as the person signed in here. It is not sandboxed.') && post('/api/computers/self/start'),
     leave: () => confirm('Stop working for that Prometheus? Work running here for it ends now.') && post('/api/computers/self/leave'),
     copy: async ({ text }) => { await navigator.clipboard.writeText(text); toast('Copied.'); },
   };

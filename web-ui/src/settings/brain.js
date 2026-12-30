@@ -54,12 +54,12 @@ export async function mountBrain(host, fetchJson) {
     if (!Object.hasOwn(modes, s?.mode) || !Array.isArray(s.cases)) throw Error('Unavailable');
     root.replaceChildren(node('style', style), alert);
     alert.hidden = true;
-    const send = async (body, detail) => {
+    const send = async (body) => {
       if (busy || !root.isConnected) return;
       busy = true;
       root.inert = true;
       try {
-        const data = await postJson(fetchJson, endpoint, { ...body, generation: s.generation }, detail);
+        const data = await postJson(fetchJson, endpoint, { ...body, generation: s.generation });
         if (root.isConnected)
           render(
             data,
@@ -94,12 +94,7 @@ export async function mountBrain(host, fetchJson) {
     const save = button(
       'Save settings',
       () =>
-        send(
-          { action: 'configure', mode: mode.value, enabled: Object.keys(boxes).filter((k) => boxes[k].checked) },
-          `Set Brain to ${modes[mode.value]}: ${Object.keys(boxes)
-            .filter((k) => boxes[k].checked)
-            .join(', ')}`,
-        ),
+        send({ action: 'configure', mode: mode.value, enabled: Object.keys(boxes).filter((k) => boxes[k].checked) }),
       true,
     );
     const changed = () => {
@@ -119,7 +114,7 @@ export async function mountBrain(host, fetchJson) {
     );
     if (s.mode !== 'off')
       controls.append(
-        button('Review now', () => send({ action: 'review' }, 'Review recent eligible activity on this device')),
+        button('Review now', () => send({ action: 'review' })),
       );
     settings.append(
       row(node('h2', 'Learning'), mode),
@@ -154,7 +149,7 @@ export async function mountBrain(host, fetchJson) {
       summary.append(
         row(
           button('Review recent skill offers', () =>
-            send({ action: 'offers' }, 'Show recent personal skill suggestions'),
+            send({ action: 'offers' }),
           ),
         ),
       );
@@ -166,7 +161,7 @@ export async function mountBrain(host, fetchJson) {
           row(
             ...ex.skills.map((skill) =>
               button('Unrelated: ' + skill, () =>
-                send({ action: 'reportOffer', event: ex.id, skill }, 'Flag unrelated offer: ' + skill),
+                send({ action: 'reportOffer', event: ex.id, skill }),
               ),
             ),
           ),
@@ -180,10 +175,7 @@ export async function mountBrain(host, fetchJson) {
         button(
           label,
           () =>
-            send(
-              { action: key, id: c.id, version: c.version },
-              `${label}: ${lanes[c.lane]} / ${c.kind} · ${c.id.slice(0, 8)}`,
-            ),
+            send({ action: key, id: c.id, version: c.version }),
           primary,
         );
       const isOpen = c.phase === 'open',
@@ -252,14 +244,14 @@ export async function mountBrain(host, fetchJson) {
           if (c.kind === 'routing')
             controls.append(
               button('Review examples', () =>
-                send({ action: 'examples', id: c.id }, 'Show recent personal examples for this skill'),
+                send({ action: 'examples', id: c.id }),
               ),
             );
         }
         if (saved && c.receipt === 'verified')
           controls.append(
             button('Check later work', () =>
-              send({ action: 'later', id: c.id }, 'Review later tasks for this change'),
+              send({ action: 'later', id: c.id }),
             ),
           );
         if (c.lane === 'workflow' && (isOpen || c.phase === 'pending'))
@@ -273,10 +265,7 @@ export async function mountBrain(host, fetchJson) {
           if (saved) {
             const assess = (result, title) =>
               button(title, () =>
-                send(
-                  { action: 'assess', id: c.id, event: ex.id, result },
-                  `Comparable task ${ex.id.slice(0, 8)}: ${result}`,
-                ),
+                send({ action: 'assess', id: c.id, event: ex.id, result }),
               );
             item.append(
               note(ex.text),
@@ -291,10 +280,7 @@ export async function mountBrain(host, fetchJson) {
           }
           const label = (v) =>
             button(v === 'relevant' ? 'Relevant' : 'Unrelated', () =>
-              send(
-                { action: 'label', id: c.id, event: ex.id, label: v },
-                `Mark example ${ex.id.slice(0, 8)} ${v} for ${c.target}`,
-              ),
+              send({ action: 'label', id: c.id, event: ex.id, label: v }),
             );
           item.append(
             note(ex.text),

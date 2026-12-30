@@ -292,17 +292,17 @@ export function evaluateHardToolDeny(input: HardToolDenyInput): HardToolDenyDeci
     );
   }
 
-  // PR821 I1: protected owner approval. While the native owner-approval window is
-  // open, no desktop tool may read the screen or send input; tools may never target
-  // that window or the Saved access / pairing owner surfaces by name.
+  // While the owner types a plugin key in the protected form, no desktop tool may
+  // read the screen or send input; tools may never target that form or the Saved
+  // access / pairing owner surfaces by name.
   if (/^(desktop_|voice_desktop_)/.test(toolName)) {
     let consentOpen = false;
     try { consentOpen = require('../security/secure-access-consent').ownerConsentActive(); } catch { consentOpen = false; }
     if (consentOpen) {
-      return deny('owner_approval_in_progress', 'An owner approval window is open. Desktop tools are paused until the owner finishes it.', 'Do not read the screen, click, type or press keys while Prometheus asks the owner for approval.', 'Wait for the owner to approve or cancel, then continue.');
+      return deny('owner_approval_in_progress', 'The owner is typing a key in a protected form. Desktop tools are paused until it closes.', 'Do not read the screen, click, type or press keys while the protected form is open.', 'Wait for the owner to save or cancel, then continue.');
     }
-    if (/prometheus owner approval|owner-consent|promownerconsent/.test(argsText)) {
-      return deny('owner_approval_window', 'The owner approval window cannot be operated by tools.', 'Never target the Prometheus owner approval window.', 'Ask the owner to complete the approval themselves.');
+    if (/protected plugin setup|owner-consent/.test(argsText)) {
+      return deny('owner_approval_window', 'The protected key form cannot be operated by tools.', 'Never target the Protected plugin setup window.', 'Ask the owner to enter the key themselves.');
     }
   }
   if (/^(browser_|web_fetch|http_request|fetch_url)/.test(toolName) && /\/api\/(task-live|secure-access|connection-attempts\/[^/]+\/connect|connection-secure-input|connections\/credentials|auth\/x-api\/credentials|protected-plugins|owner-consent|pairing\/(approve|devices))/.test(argsText)) {

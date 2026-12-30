@@ -1,8 +1,8 @@
 /**
  * What the Computers page reads and changes. Mounted behind gateway sign-in.
  * Stopping, limiting and removing work at once. Anything that gives more needs
- * the owner: an owner's phone, or the desktop's own approval window, which the
- * page opens for the approval this returns.
+ * the owner: an owner's phone, or the desktop window, whose page answers the
+ * approval this returns.
  */
 import { Router, type Request, type Response } from 'express';
 import { getConfig } from '../../config/config';
