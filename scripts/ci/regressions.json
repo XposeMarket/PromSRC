@@ -354,6 +354,7 @@
       "run": "npm run test:goal-completion-check",
       "seconds": 15
     },
+    { "name": "Verify chat regressions leave an inherited workspace alone", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "node scripts/test-regression-workspace-isolation.mjs", "seconds": 10 },
     { "name": "Verify Goal recovery, and that a Goal moves to the new gateway after a restart", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/goal-empty-recovery.regression.ts", "seconds": 8 },
     {
       "name": "Verify durable main-chat goal user stop",
