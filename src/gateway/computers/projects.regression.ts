@@ -19,7 +19,7 @@ import { Executor } from './executor';
 import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
 import { cleanRule, pickRule, type Rule } from './placement';
 import { BLOCK_BYTES, HashCache, indexProject, readIndex, writeIndex, type Index } from './project-index';
-import { planCopy, prepareRequest, tooManyDeletes } from './project-sync';
+import { copyToComputer, planCopy, prepareRequest, tooManyDeletes } from './project-sync';
 import { TextParts, blobFrames, blockTag, generateKeys, packText, sha256, sign, unpackText } from './protocol';
 import { ProjectStore } from './projects';
 import { reachesOutside, type Caller } from './workflows';
@@ -261,6 +261,20 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await assert.rejects(bench.copy(dir), code('no_space'));
     assert.equal(fs.existsSync(path.join(there(pc), 'a.bin')), false);
     executor.projects.free = async () => spare + 13 * 1024 * 1024;
+    // Two copies at once cannot both count on the same space.
+    const second = folder({ 'b.bin': crypto.randomBytes(6 * 1024 * 1024) });
+    const wire = (bench.home as any).connections.values().next().value.requests.forComputer();
+    const block = wire.sendBlock;
+    const stop = new Error('the approval ended');
+    let first = true;
+    await assert.rejects(copyToComputer({ ...wire, sendBlock: async (...args: any[]) => {
+      if (!first) return block(...args);
+      first = false;
+      await assert.rejects(bench.copy(dir), code('no_space'), 'the same space was promised twice');
+      throw stop;
+    } }, { id: 'second-0123456789', name: 'second', root: second, index: (await indexProject(second, new HashCache(path.join(second, '..', 'hashes-second.json')))).index }), stop);
+    // Given up on by Home: nothing is under way there any more, and its space is free again.
+    await until('it to let go', () => !executor.projects.receiving && executor.projects.promised(null) === 0);
 
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });

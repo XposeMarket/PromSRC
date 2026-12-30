@@ -10,12 +10,13 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Executor, LiveOutput } from './executor';
+import { Executor } from './executor';
 import { ACCESS_MS, ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
 import {
-  CONNECT_PATH, PROTOCOL, canonicalJson, checkCode, deniedCommand, deviceIdFor, generateKeys, jobDigest, nonce, normalizeEndpoint, rollText, sha256, sign, verify,
+  CONNECT_PATH, PROTOCOL, canonicalJson, checkCode, deniedCommand, deviceIdFor, generateKeys, jobDigest, nonce, normalizeEndpoint, sha256, sign, verify,
   type JobGrant, type JobSpec, type OpGrant, type Transcript,
 } from './protocol';
+import { LiveOutput, SeenOutput } from './output';
 import { pickJobProcesses, stopTree } from './processes';
 import { captureSnapshot, collectChanges, pathProblem, validateFiles, writeFiles } from './snapshot';
 
@@ -438,6 +439,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const overrun = await brief.home.wait((await brief.run(`${node} -e "setInterval(()=>{},1000)"`)).id, SLOW);
     assert.deepEqual([overrun.state, overrun.receipt!.state], ['finished', 'cancelled']);
     assert.equal(brief.home.accessLeft('chat', overrun.deviceId), 0);
+    // Also when something else notices it before the timer does, as after this computer slept.
+    const slept = await brief.run(`${node} -e "setInterval(()=>{},1000)"`);
+    await until('it to run', () => slept.state === 'running');
+    (brief.home as any).access.get(JSON.stringify(['chat', slept.deviceId])).wall -= 60_000;
+    assert.equal(brief.home.accessLeft('chat', slept.deviceId), 0);
+    assert.equal(slept.stopRequested, true, 'its time ran out and it goes on');
+    assert.equal((await brief.home.wait(slept.id, SLOW)).receipt?.state, 'cancelled');
     await brief.stop();
   }],
 
@@ -524,16 +532,46 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const again = bench.home.job(job.id)!;
     await until('the new Home to see it', () => again.state === 'running' && lines().length > 5);
     whole();
+    assert.deepEqual(bench.home.list()[0].outOfReach, []);
 
     // Told to stop while nobody can reach it: it hears that first when it is back, and does not go on.
     bench.offline(true);
     await until('unknown again', () => again.state === 'unknown');
     assert.equal((await bench.home.cancel(job.id)).stopRequested, true);
     assert.equal(again.state, 'unknown', 'it claimed to be stopped');
+    assert.deepEqual(bench.home.list()[0].outOfReach.map((item) => [item.id, item.stopRequested]), [[job.id, true]]);
     assert.equal(JSON.parse(fs.readFileSync(bench.options.stateFile, 'utf8')).jobs.find((item: Job) => item.id === job.id).stopRequested, true, 'a restart would forget the stop');
     bench.offline(false);
     await until('the stop', () => again.receipt);
     assert.deepEqual([again.state, again.receipt!.state, again.receipt!.stopConfirmed], ['finished', 'cancelled', true]);
+    await bench.stop();
+  }],
+
+  ['nothing starts without contact, and time that ran out is not given back', async () => {
+    const bench = await new Bench({ awayMs: 4_000 }).start();
+    await bench.add('Mac', { leaseMs: 1_500 });
+    const executor = bench.executors[0] as any;
+    const mark = path.join(root, 'started-late');
+    // Getting the files ready takes longer than the lease.
+    const record = executor.record.bind(executor);
+    let held = false;
+    executor.record = async (entry: any) => { if (entry.state === 'running') { held = true; bench.offline(true); await until('the lease to run out', () => executor.leaseExpired()); } return record(entry); };
+    const late = await bench.run(`${node} -e "require('fs').writeFileSync('${mark.replace(/\\/g, '/')}','x')"`);
+    await until('it to give up', () => held && executor.jobs.size === 0);
+    executor.record = record;
+    bench.offline(false);
+    await until('its report', () => late.receipt || late.notRun);
+    assert.deepEqual([late.receipt?.state, fs.existsSync(mark)], ['refused', false]);
+
+    // Asleep for too long: the first message after waking must not hide it.
+    await until('online', () => bench.online);
+    const asleep = await bench.run(`${node} -e "setInterval(()=>{},1000)"`);
+    await until('it to run', () => asleep.state === 'running' && [...executor.jobs.values()][0]?.child);
+    executor.checkLease = ((check) => function (this: any) { return check.call(this); })(executor.checkLease);
+    executor.lease = { mono: executor.lease.mono, wall: Date.now() - 60_000 };
+    executor.renewals.set(-1, { mono: 0, wall: Date.now() });
+    executor.handle({ t: 'lease', seq: -1, epoch: executor.epoch });
+    assert.equal((await bench.home.wait(asleep.id, SLOW)).receipt?.state, 'interrupted');
     await bench.stop();
   }],
 
@@ -547,10 +585,20 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual(live.next(9), { text: 'abc', end: 3 });
     live.add('0123456789ABCDEFGHIJ');
     assert.deepEqual(live.next(99), { text: 'ABCDEFGHIJ', end: 23 }, 'it kept more than it should, or lost count');
-    let text = '';
-    for (let i = 0; i < 400; i += 1) text = rollText(`${text}line ${i}\n`, 1_000);
-    assert.ok(text.length <= 1_000 && text.startsWith('line 0\n') && text.endsWith('line 399\n'), text);
-    assert.equal(text.split('older output left out').length, 2, 'the mark piled up');
+    const seen = new SeenOutput(400_000);
+    assert.equal(seen.add('abcde', 5), 'abcde');
+    assert.equal(seen.add('cdefg', 7), 'fg', 'a repeated part was taken again');
+    assert.equal(seen.add('abc', 3), '');
+    assert.equal(seen.add('xyz', 12), 'xyz');
+    assert.match(seen.text(), /^abcdefg\n\[\.\.\. 2 characters not shown here.*\]\nxyz$/);
+    assert.match(seen.text(7), /^\n\[\.\.\. 2 characters.*\]\nxyz$/, 'a gap moved what came after it');
+    assert.equal(seen.text(9), 'xyz');
+    assert.equal(seen.text(10), 'yz');
+    assert.equal(seen.add('old program'), 'old program');
+    for (let i = 0; i < 60; i += 1) seen.add(`${i}:`.padEnd(50_000, '.'));
+    const text = seen.text();
+    assert.ok(text.length < 600_000 && text.startsWith('abcdefg') && /\n59:\.+$|59:\.+$/.test(text), 'the start or the end is gone');
+    assert.equal(text.split('characters not shown').length, 3, 'one gap for each hole');
   }],
 
   ['a chat can type into its own running job, and nobody else can', async () => {
@@ -579,6 +627,20 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.home.wait(plain.id, SLOW);
     await assert.rejects(bench.run('echo no', { interactive: true, caller: { kind: 'schedule', id: 's', chatId: 'chat', label: 'a schedule' } }), code('main_chat_only'));
 
+    // What was typed is checked over there too.
+    const direct = await bench.run(`${node} ask.js`, { folder: source, interactive: true });
+    await bench.home.settledStart(direct.id, SLOW);
+    const link = (bench.home as any).connections.values().next().value;
+    await assert.rejects(link.requests.ask('job.input', { jobId: direct.id, text: 'sudo ls\n' }), code('not_allowed'));
+    // A later yes is for later work. It never opens a job from before again.
+    await bench.restartHome();
+    await until('the job to be seen again', () => bench.home.job(direct.id)?.state === 'running');
+    await assert.rejects(bench.home.sendInput({ caller: chat, jobId: direct.id, text: 'x\n' }), code('ended'));
+    assert.equal((await bench.home.wait((await bench.run('echo ok', { light: true })).id, SLOW)).receipt?.state, 'succeeded');
+    await assert.rejects(bench.home.sendInput({ caller: chat, jobId: direct.id, text: 'x\n' }), code('ended'));
+    await bench.home.cancel(direct.id);
+    await bench.home.wait(direct.id, SLOW);
+
     const open = await bench.run(`${node} ask.js`, { folder: source, interactive: true });
     await until('it to run', () => open.state === 'running');
     await bench.home.endAccess('chat', 'Mac');
@@ -596,6 +658,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const done = await bench.home.wait(job.id, 30_000);
     assert.deepEqual([done.state, done.receipt?.state, done.receipt?.log], ['finished', 'succeeded', null], JSON.stringify(done.receipt));
     assert.ok(done.receipt!.notReturned.some((item) => item.path === 'output.log'), 'it did not say that the output is missing');
+    assert.match(fs.readFileSync(path.join(done.resultDir!, 'output.log'), 'utf8'), /printed/, 'what was seen while it ran is gone');
+    assert.equal(done.seenOnly, true);
+
+    // A file that was altered or lost there after the job must not hold back the ending, or replace a result that is here already.
+    const executor = bench.executors[0] as any;
+    const send = executor.sendReceipt.bind(executor);
+    let entry: any;
+    executor.sendReceipt = async (item: any) => { entry ||= item; return entry === item ? undefined : send(item); };
+    const kept = await bench.run(`${node} -e "require('fs').writeFileSync('a.txt','one');require('fs').writeFileSync('b.txt','two')"`);
+    await until('its end there', () => entry);
+    const out = path.join(dir, 'jobs', kept.id, 'out');
+    const one = fs.readdirSync(out).find((name) => name === sha256('one'))!;
+    fs.writeFileSync(path.join(out, one), 'eno');
+    await send(entry);
+    const seen = await bench.home.wait(kept.id, SLOW);
+    assert.deepEqual([seen.receipt?.changes.map((file) => file.path), seen.receipt?.notReturned.map((file) => file.path)], [['b.txt'], ['a.txt']]);
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded', 'that computer stayed blocked');
     await bench.stop();
   }],
@@ -813,6 +891,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(await refusal(good), 'accepted');
     await until('the result', () => heard.find((item) => item.t === 'receipt'));
     assert.equal(await refusal(good), 'replay', 'an approved job ran twice');
+    // This Home does not say that it can place output, so nothing is sent twice.
+    const spoken = make({ command: `${node} -e "console.log('on'+'ce');setInterval(()=>{},1000)"` });
+    assert.equal(await refusal(spoken), 'accepted');
+    const said = (): number => heard.filter((item) => item.t === 'output' && item.text.includes('once')).length;
+    await until('its output', () => said());
+    const old = peer;
+    old.terminate();
+    await until('it to come back', () => peer !== old && heard.some((item) => item.t === 'status' && item.jobs.some((job: any) => job.jobId === spoken.spec.jobId)));
+    await pause(500);
+    assert.equal(said(), 1, 'an older Home would show it twice');
     await executor.close();
     for (const client of server.clients) client.terminate();
     server.close();

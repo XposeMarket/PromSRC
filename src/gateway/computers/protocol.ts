@@ -36,6 +36,9 @@ export const LIMITS = {
 /** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
 export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1', 'away/1', 'input/1'] as const;
 
+/** What Home says it understands, in its first message. Without a name here, the program does what an older Home expects. */
+export const HOME_FEATURES = ['output/1'] as const;
+
 export type FileEntry = {
   path: string;
   size: number;
@@ -200,16 +203,6 @@ export function normalizeEndpoint(raw: string): string {
   // It goes into a line the owner pastes into a shell, and URL accepts ; & and ( in a host.
   if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(url.origin)) throw new ComputerError('bad_endpoint', 'The Home address has characters a host name cannot have.');
   return url.origin;
-}
-
-/** Long output keeps its start and its end; the middle is what gets dropped. */
-export function rollText(text: string, most: number): string {
-  if (text.length <= most) return text;
-  const head = Math.floor(most / 4);
-  const mark = '\n[... older output left out ...]\n';
-  // The mark of an earlier time stays where it is, so a long log has one and not hundreds.
-  const start = text.slice(head, head + mark.length) === mark ? head + mark.length : head;
-  return `${text.slice(0, head)}${mark}${text.slice(Math.max(start, text.length - Math.floor(most / 2)))}`;
 }
 
 // Binary frames carry file bytes: 32-byte content hash, then a chunk of that content.

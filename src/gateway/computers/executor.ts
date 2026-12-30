@@ -13,6 +13,7 @@ import WebSocket from 'ws';
 import { Control } from './control';
 import { readHealth } from './health';
 import { readJson, writeJson } from './json-file';
+import { LiveOutput } from './output';
 import {
   AWAY_MS, BlobReceiver, CONNECT_PATH, ComputerError, FEATURES, TextParts, HANDSHAKE_MS, LEASE_MS, LIMITS, MAX_FRAME_BYTES, PROTOCOL, RENEW_MS,
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
@@ -84,32 +85,6 @@ class LogBuffer {
   }
 }
 
-/**
- * What Home sees while a job runs. Every piece says where it ends, so after a
- * lost connection the last part is sent again and Home takes only what it missed.
- */
-export class LiveOutput {
-  private recent = '';
-  private total = 0;
-  private sent = 0;
-  constructor(private readonly keep = 256 * 1024) {}
-  add(text: string): void {
-    this.recent += text;
-    this.total += text.length;
-    if (this.recent.length > this.keep * 2) this.recent = this.recent.slice(-this.keep);
-  }
-  /** Home may have missed any of it. */
-  again(): void { this.sent = this.total - this.recent.length; }
-  next(most: number): { text: string; end: number } | null {
-    const oldest = this.total - this.recent.length;
-    const from = Math.max(this.sent, oldest);
-    if (from >= this.total) return null;
-    const text = this.recent.slice(from - oldest, from - oldest + most);
-    this.sent = from + text.length;
-    return { text, end: this.sent };
-  }
-}
-
 export class Executor {
   private identity: Identity | null = null;
   private descriptor: Descriptor | null = null;
@@ -134,6 +109,8 @@ export class Executor {
   private sending: Promise<void> = Promise.resolve();
   private readonly timers = new Set<NodeJS.Timeout>();
   private retry = 0;
+  /** This Home knows where a piece of output belongs, so it can be sent again. */
+  private placesOutput = false;
   private renewals = new Map<number, { mono: number; wall: number }>();
   private renewalSeq = 0;
   private lease = { mono: 0, wall: 0 };
@@ -220,6 +197,7 @@ export class Executor {
         if (message.t === 'waiting') {
           this.log(`\nCheck code: ${checkCode(transcript)}\nApprove this computer in Prometheus only if it shows the same code. Waiting...`);
         } else if (message.t === 'ready' && Number.isSafeInteger(message.epoch)) {
+          this.placesOutput = Array.isArray(message.features) && message.features.includes('output/1');
           void this.becomeReady(transcript, message.epoch, String(message.homeName || 'Home')).catch((error) => this.fail(error));
         } else if (message.t === 'denied') {
           this.log(String(message.message || 'Home declined this computer.').slice(0, 300));
@@ -276,7 +254,7 @@ export class Executor {
     // Always the first message, so Home settles older jobs before sending a new one.
     const running = [...this.jobs.values()].map((job) => ({ jobId: job.spec.jobId, digest: job.digest }));
     this.send({ t: 'status', running: running[0] || null, jobs: running, known: known?.slice(0, 5_000) ?? [], complete: known !== null && known.length <= 5_000 });
-    for (const job of this.jobs.values()) { job.live.again(); this.showOutput(job); }
+    for (const job of this.jobs.values()) { if (this.placesOutput) job.live.again(); this.showOutput(job); }
     this.renew();
     this.log(`Connected to ${homeName}. Work you approve can run here while this program runs.`);
     this.options.onReady?.();
@@ -310,7 +288,8 @@ export class Executor {
     if (!this.leaseExpired()) return;
     this.control.end();
     for (const job of this.jobs.values()) {
-      if (this.away() > Math.max(this.leaseMs, Math.min(job.spec.awayMs || 0, AWAY_MS))) this.stopJob(job, 'interrupted', 'Home was out of reach for too long, so this computer stopped the job.');
+      // Only a command that has started may go on. Nothing begins without contact.
+      if (!job.child || this.away() > Math.max(this.leaseMs, Math.min(job.spec.awayMs || 0, AWAY_MS))) this.stopJob(job, job.child ? 'interrupted' : 'refused', job.child ? 'Home was out of reach for too long, so this computer stopped the job.' : 'Home was out of reach before the command could start.');
     }
   }
 
@@ -319,7 +298,11 @@ export class Executor {
   private handle(message: any): void {
     if (message.t === 'lease') {
       const sent = this.renewals.get(message.seq);
-      if (sent && message.epoch === this.epoch) { this.lease = sent; this.renewals.delete(message.seq); }
+      if (!sent || message.epoch !== this.epoch) return;
+      // Time that was already over stays over, also when this computer slept through it.
+      this.checkLease();
+      this.lease = sent;
+      this.renewals.delete(message.seq);
     } else if (message.t === 'job') void this.admit(message.spec, message.grant, message.sig).catch((error) => this.refuse(message?.spec?.jobId, error));
     else if (message.t === 'cancel') { const job = this.jobs.get(String(message.jobId)); if (job) this.stopJob(job, 'cancelled', 'Stopped from Home.'); }
     else if (message.t === 'op_part') this.parts.add(message);
@@ -418,6 +401,7 @@ export class Executor {
       await writeFiles(work, job.spec.files, job.blobs.done);
     }
     await this.record({ jobId: job.spec.jobId, digest: job.digest, state: 'running', at: Date.now() });
+    if (this.leaseExpired()) job.stop ||= { state: 'refused', detail: 'Home was out of reach before the command could start.' };
     if (job.stop) { await this.finish(job, null, null, true); return; }
 
     const { shell, args } = jobShell();
@@ -478,6 +462,8 @@ export class Executor {
     const { stdin } = job.child;
     if (!job.spec.interactive || !stdin) throw new ComputerError('not_interactive', 'That job was not started to take input.');
     if (typeof params.text !== 'string' || params.text.length > LIMITS.commandChars) throw new ComputerError('too_long', 'That is too much text at once.');
+    const denied = params.text.trim() ? deniedCommand(params.text) : '';
+    if (denied) throw new ComputerError('not_allowed', denied);
     if (!stdin.writable) throw new ComputerError('input_closed', 'It does not take input any more.');
     if (params.text) await new Promise<void>((resolve, reject) => stdin.write(params.text, (error) => (error ? reject(new ComputerError('input_closed', 'It does not take input any more.')) : resolve())));
     if (params.end === true) stdin.end();
@@ -514,6 +500,8 @@ export class Executor {
     if (this.jobs.get(job.spec.jobId) !== job || job.phase === 'finishing') return;
     job.phase = 'finishing';
     clearTimeout(job.flush);
+    // The log may not make it. What was printed last is shown in any case.
+    for (let piece = job.live.next(128 * 1024); piece; piece = job.live.next(128 * 1024)) this.send({ t: 'output', jobId: job.spec.jobId, ...piece });
     job.watchdog?.stdin?.end('done');
     const dir = this.jobDir(job.spec.jobId);
     const ran = job.root !== null;
@@ -597,6 +585,7 @@ export class Executor {
     switch (kind) {
       case 'project.look': return this.projects.look(params);
       case 'project.prepare': return this.projects.prepare(params, alive);
+      case 'project.abandon': return this.projects.drop(params);
       case 'project.commit': return this.projects.commit(params, alive);
       case 'project.describe': return this.projects.describe(params);
       case 'project.agree': return this.projects.agree(params);
@@ -693,26 +682,30 @@ export class Executor {
     return this.sending;
   }
 
-  /** Only what is really there to send. One missing file must not hold back how the job ended. */
-  private async deliverable(entry: LedgerEntry): Promise<Receipt> {
+  /** Only what can really be read here, as it was. One missing file must not hold back how the job ended. */
+  private async deliverable(entry: LedgerEntry): Promise<{ receipt: Receipt; data: Map<string, Buffer> }> {
     const receipt = entry.receipt!;
-    const there = async (item: { sha256: string; size: number }): Promise<boolean> => !item.size || (await fs.promises.stat(path.join(this.jobDir(entry.jobId), 'out', item.sha256)).catch(() => null))?.size === item.size;
+    const data = new Map<string, Buffer>();
+    const there = async (item: { sha256: string; size: number }): Promise<boolean> => {
+      if (!item.size || data.has(item.sha256)) return true;
+      const bytes = await fs.promises.readFile(path.join(this.jobDir(entry.jobId), 'out', item.sha256)).catch(() => null);
+      if (!bytes || bytes.length !== item.size || sha256(bytes) !== item.sha256) return false;
+      data.set(item.sha256, bytes);
+      return true;
+    };
     const lost: Receipt['notReturned'] = [];
     const log = receipt.log && await there(receipt.log) ? receipt.log : null;
     if (receipt.log && !log) lost.push({ path: 'output.log', reason: 'could not be read there' });
     const changes: Receipt['changes'] = [];
     for (const file of receipt.changes) if (await there(file)) changes.push(file); else lost.push({ path: file.path, reason: 'could not be read there' });
-    return lost.length ? { ...receipt, log, changes, notReturned: [...receipt.notReturned, ...lost] } : receipt;
+    return { receipt: lost.length ? { ...receipt, log, changes, notReturned: [...receipt.notReturned, ...lost] } : receipt, data };
   }
 
   private async sendReceiptNow(entry: LedgerEntry): Promise<void> {
-    if (entry.receipt) entry = { ...entry, receipt: await this.deliverable(entry) };
-    if (!entry.receipt || !this.send({ t: 'receipt', receipt: entry.receipt, sig: sign(this.identity!.keys.privateKey, 'receipt', entry.receipt) })) return;
-    const hashes = new Set([entry.receipt.log, ...entry.receipt.changes].filter((item) => item && item.size > 0).map((item) => item!.sha256));
-    for (const hash of hashes) {
-      const bytes = await fs.promises.readFile(path.join(this.jobDir(entry.jobId), 'out', hash));
-      if (!await this.sendBytes(bytes, hash)) return;
-    }
+    if (!entry.receipt) return;
+    const { receipt, data } = await this.deliverable(entry);
+    if (!this.send({ t: 'receipt', receipt, sig: sign(this.identity!.keys.privateKey, 'receipt', receipt) })) return;
+    for (const [hash, bytes] of data) if (!await this.sendBytes(bytes, hash)) return;
   }
 
   private async acknowledged(jobId: string): Promise<void> {

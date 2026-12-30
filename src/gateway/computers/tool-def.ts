@@ -54,7 +54,7 @@ const COMPUTER_OPS_TOOL = {
         executable: list('For run with folder: files that must be executable, when this computer cannot tell.'),
         max_minutes: { type: 'number', description: `Stop after this long. Default 10, max ${LIMITS.maxMinutes}.` },
         job_id: text('For input, status, cancel and clear.'),
-        wait_seconds: { type: 'number', description: 'How long to wait for the job to end before returning. Default 120 for run, 0 for status, 5 for input. Max 900.' },
+        wait_seconds: { type: 'number', description: 'How long to wait for the job to end before returning. Default 120 for run, 20 for an interactive one, 0 for status, 5 for input. Max 900, for input 300.' },
         schedule_id: text('For allow: the schedule to approve.'),
         agent_id: text('For allow: the saved agent to approve.'),
         commands: list('For allow: the only commands it may run. Leave out for any command in that project folder.'),
