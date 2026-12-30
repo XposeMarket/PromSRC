@@ -830,13 +830,14 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const stops = path.join(path.dirname(bench.options.stateFile), 'stops');
     const ended = bench.home.job(finishing.id)!;
     await bench.home.close();
-    fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: [{ ...ended, id: 'cleared', state: 'unknown', receipt: undefined, clearedAt: 5 }, { ...ended, id: 'open', state: 'unknown', receipt: undefined, clearedAt: undefined }] }));
+    fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: [{ ...ended, id: 'cleared', state: 'unknown', receipt: undefined, clearedAt: 5 }, { ...ended, id: 'open', state: 'unknown', receipt: undefined, clearedAt: undefined }, { ...ended, id: 'reported' }] }));
     fs.mkdirSync(stops, { recursive: true });
-    for (const name of ['cleared', 'nobody']) fs.writeFileSync(path.join(stops, name), '');
+    for (const name of ['cleared', 'dropped', 'old', 'reported']) fs.writeFileSync(path.join(stops, name), '');
+    fs.utimesSync(path.join(stops, 'old'), new Date(0), new Date(0));
     const third = new ComputerHome(bench.options);
     await third.load();
-    await until('it to look', () => !fs.existsSync(path.join(stops, 'nobody')));
-    assert.ok(fs.existsSync(path.join(stops, 'cleared')), 'a stop was thrown away before anyone could act on it');
+    await until('it to look', () => !fs.existsSync(path.join(stops, 'reported')));
+    assert.deepEqual(fs.readdirSync(stops).sort(), ['cleared', 'dropped'], 'a stop was thrown away before anyone could act on it');
     await third.close();
     fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: [ended] }));
     bench.home = new ComputerHome(bench.options);

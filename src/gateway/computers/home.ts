@@ -938,7 +938,8 @@ export class ComputerHome {
         // Only for jobs from before. It stays until that computer said how the job ended, because the earlier Home may
         // hold the line to it, also when the owner stopped waiting for its ending.
         if (job && this.inherited.has(name) && this.maybeRunning(job)) { if (!job.stopRequested) await this.cancel(name); }
-        else if (!job || !this.inherited.has(name) || job.receipt || job.notRun) await fs.promises.rm(path.join(this.stopsDir, name), { force: true });
+        // One nobody here knows any more, because its record was dropped as old, is left for the other Home.
+        else if (job && (!this.inherited.has(name) || job.receipt || job.notRun)) await fs.promises.rm(path.join(this.stopsDir, name), { force: true });
       }
       if (over() && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
     };
