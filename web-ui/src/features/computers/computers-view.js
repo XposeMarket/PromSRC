@@ -106,6 +106,20 @@ export function renderComputers(state, kit, extra = {}) {
   return parts.join('');
 }
 
+const NOTE = '[data-computers-note]';
+/** Brings `old` up to date around the field someone types in, which stays the same element with its text and keyboard. */
+function redrawAround(field, old, next) {
+  if (old === field) return;
+  const held = [...old.childNodes].find((node) => node.contains(field));
+  const nodes = [...next.childNodes];
+  const at = nodes.findIndex((node) => node.matches?.(NOTE) || node.querySelector?.(NOTE));
+  for (const node of [...old.childNodes]) if (node !== held) node.remove();
+  held.before(...nodes.slice(0, at));
+  held.after(...nodes.slice(at + 1));
+  if (held !== field) held.className = nodes[at].className;
+  redrawAround(field, held, nodes[at]);
+}
+
 /**
  * Keeps a page current and handles its buttons. `request(path, options)` talks to
  * this gateway. Returns { refresh, stop }.
@@ -124,16 +138,24 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   const usable = (invite) => Boolean(invite) && state.data?.invites?.includes(invite.id) === true;
   const draw = () => {
     if (state.invite && !usable(state.invite)) state.invite = null;
+    if (!state.data?.computers.some((computer) => computer.id === state.editing)) state.editing = '';
     const html = renderComputers(state, kit, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
     if (html === shown || pressed) return;
-    // What is being typed stays.
-    const open = root.querySelector('[data-computers-note]');
-    if (open && open.dataset.computersNote === state.editing) return;
+    const field = root.querySelector(NOTE);
+    if (field && field.dataset.computersNote === state.editing) {
+      shown = html;
+      const next = document.createElement('div');
+      next.innerHTML = html;
+      redrawAround(field, root, next);
+      return;
+    }
     const focused = root.contains(document.activeElement) ? JSON.stringify({ ...document.activeElement.dataset }) : '';
     shown = html;
     root.innerHTML = html;
-    if (state.editing) { root.querySelector('[data-computers-note]')?.focus({ preventScroll: true }); return; }
+    if (state.editing) { root.querySelector(NOTE)?.focus({ preventScroll: true }); return; }
+    // Back to where the field was opened from.
+    if (field) { [...root.querySelectorAll('[data-computers-action="edit-note"]')].find((button) => button.dataset.id === field.dataset.computersNote)?.focus({ preventScroll: true }); return; }
     if (focused) [...root.querySelectorAll('button')].find((button) => JSON.stringify({ ...button.dataset }) === focused)?.focus({ preventScroll: true });
   };
   const refresh = async () => {
@@ -168,7 +190,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     'edit-note': ({ id }) => { state.editing = id; },
     'close-note': () => { state.editing = ''; },
     'save-note': async ({ id }) => {
-      await post(`/api/computers/${encodeURIComponent(id)}`, { note: root.querySelector('[data-computers-note]')?.value || '' });
+      await post(`/api/computers/${encodeURIComponent(id)}`, { note: root.querySelector(NOTE)?.value || '' });
       state.editing = '';
     },
     remove: ({ id, name }) => confirm(`Remove ${name}? Work running there is stopped. If it is out of reach that can take up to 15 minutes. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
@@ -190,7 +212,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     button.disabled = true;
     try { await action(details); } catch (error) { toast(error?.message || 'It did not work.', true); } finally { busy = false; button.disabled = false; await refresh(); }
   };
-  const onKey = (event) => { if (event.key === 'Enter' && event.target.matches?.('[data-computers-note]')) root.querySelector('[data-computers-action="save-note"]')?.click(); };
+  const onKey = (event) => { if (event.key === 'Enter' && event.target.matches?.(NOTE)) root.querySelector('[data-computers-action="save-note"]')?.click(); };
   root.addEventListener('click', onClick);
   root.addEventListener('keydown', onKey);
   root.addEventListener('pointerdown', onPress);

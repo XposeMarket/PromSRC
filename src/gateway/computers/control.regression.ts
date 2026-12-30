@@ -83,7 +83,7 @@ async function permissions(): Promise<void> {
   await until('it to join', online);
   await pause(500);
   cards.length = 0;
-  type More = { signal?: AbortSignal; task?: any; deliver?: (answer: any, check: () => void) => Promise<any> };
+  type More = { signal?: AbortSignal; deliver?: (answer: any, check: () => void) => Promise<any> };
   const use = (caller: Caller, params: object = { do: 'see' }, more: More = {}): Promise<any> => home.control({ caller, computer: 'PC', surface: 'screen', params: params as any, deliver: async (value) => value, ...more });
   const click = { do: 'click', x: 10, y: 10 };
   const { id } = home.list()[0];

@@ -112,7 +112,7 @@ export const computerScreenTool = (): typeof COMPUTER_SCREEN_TOOL => COMPUTER_SC
 let known = '';
 let online = (): string => '';
 export function setKnownComputers(computers: Array<{ name: string; note?: string }>, now: () => string): void {
-  known = computers.map(({ name, note }) => (note ? `${name}, for: "${note}"` : name)).join('; ').slice(0, 2_000);
+  known = computers.map(({ name, note }) => (note ? `${JSON.stringify(name)} for ${JSON.stringify(note)}` : JSON.stringify(name))).join('; ');
   online = now;
 }
 export const knownComputers = (): string => known;
