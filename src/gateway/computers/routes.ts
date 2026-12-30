@@ -156,7 +156,8 @@ router.post('/api/computers/:id', route(async (req, res) => {
   const change = { paused: flag(req.body?.paused), chats: flag(req.body?.chats), note: typeof req.body?.note === 'string' ? req.body.note : undefined, name: typeof req.body?.name === 'string' ? req.body.name : undefined };
   // The owner's yes counts for exactly what the card says.
   const lifting = home.lifts(device, change);
-  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting }); };
+  const asked = home.limited(device.id);
+  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting, asked }); };
   if (!lifting.length) { await apply(); return {}; }
   return withOwner(req, res, home.liftCard(device, lifting), apply, home.lifetime);
 }));

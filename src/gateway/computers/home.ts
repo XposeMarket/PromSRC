@@ -368,6 +368,10 @@ export class ComputerHome {
 
   deviceName(id: string): string { return this.devices.get(id)?.name || 'a removed computer'; }
 
+  private readonly limits = new Map<string, number>();
+  /** Grows with every limit the owner sets. A yes to a card from before the last one does not lift it. */
+  limited(deviceId: string): number { return this.limits.get(deviceId) || 0; }
+
   /** Every limit this change would lift, in the words the owner reads. */
   lifts(device: Device, change: { paused?: boolean; chats?: boolean }): string[] {
     return [...(device.paused && change.paused === false ? ['let work run there again'] : []), ...(change.chats === true && !this.trust(device.id) ? ['let all your chats run commands and change files there'] : [])];
@@ -378,8 +382,9 @@ export class ComputerHome {
   }
 
   /** A pause takes effect at once. Lifting it needs the owner. `lifting` is what the owner already said yes to. */
-  async setDevice(wanted: string, change: { paused?: boolean; chats?: boolean; name?: string; note?: string }, by: { owner: true; lifting?: string[] } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
+  async setDevice(wanted: string, change: { paused?: boolean; chats?: boolean; name?: string; note?: string }, by: { owner: true; lifting?: string[]; asked?: number } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
     const device = this.find(wanted);
+    const asked = 'owner' in by ? by.asked ?? this.limited(device.id) : this.limited(device.id);
     let agreed = 'owner' in by ? by.lifting : [];
     if (!('owner' in by)) {
       const lifting = this.lifts(device, change);
@@ -387,7 +392,8 @@ export class ComputerHome {
       agreed = lifting;
     }
     // A limit set while the card was open was not on it.
-    if (device.removedAt || (agreed && this.lifts(device, change).some((item) => !agreed!.includes(item)))) throw new ComputerError('changed', `${device.name} changed after you were asked, so nothing was done. Try again.`);
+    const lifted = this.lifts(device, change);
+    if (device.removedAt || (lifted.length && this.limited(device.id) !== asked) || (agreed && lifted.some((item) => !agreed!.includes(item)))) throw new ComputerError('changed', `${device.name} changed after you were asked, so nothing was done. Try again.`);
     if (change.name !== undefined) {
       const name = clip(change.name, 60);
       if (!name || [...this.devices.values()].some((other) => other !== device && !other.removedAt && other.name.toLowerCase() === name.toLowerCase())) throw new ComputerError('bad_name', 'Choose a name no other computer has.');
@@ -396,7 +402,8 @@ export class ComputerHome {
     if (change.note !== undefined) device.note = clip(change.note, 300) || undefined;
     if (change.paused !== undefined) device.paused = change.paused || undefined;
     // Before the first wait, so nothing slips in between.
-    if (change.paused) { this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
+    if (change.paused || change.chats === false) this.limits.set(device.id, this.limited(device.id) + 1);
+    if (change.paused) { this.haltPlaces(device); this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
     const noChats = change.chats === false ? this.endTrust(device) : null;
     if (change.chats === true) this.giveTrust(device);
     await this.save();
@@ -423,9 +430,14 @@ export class ComputerHome {
     this.options.audit?.('computer_chats_allowed', { computer: device.name, id: device.id });
   }
   private dropTrust(deviceId: string): void { if (this.trust(deviceId)) this.ids.set(this.ids.get().filter((id) => !id.startsWith(`chats:${deviceId}:`))); }
+  /** What a chat asked for in a project there and is not done yet changes nothing any more. */
+  private haltPlaces(device: Device, chat = ''): void {
+    if (device.descriptor.features?.includes('place/1')) void this.online(device.id)?.requests.ask('place.halt', { chat }).catch(() => { /* the end of the connection stops it too */ });
+  }
   /** Takes effect at once for every chat, also one that came in over a messenger, and stops what they run there. */
   private async endTrust(device: Device): Promise<void> {
     this.dropTrust(device.id);
+    this.haltPlaces(device);
     for (const key of [...this.access.keys()]) { const [chatId, deviceId] = JSON.parse(key); if (deviceId === device.id) this.forgetAccess(chatId, deviceId); }
     this.ports.close((item) => item.deviceId === device.id);
     this.endPending((item) => item.deviceId === device.id && !item.workflowId && !item.screen, `Cancelled: the owner turned off chats on ${device.name}.`);
@@ -438,6 +450,8 @@ export class ComputerHome {
     if (trust) return () => { if (this.trust(device.id) !== trust) throw new ComputerError('ended', `The owner turned off chats on ${device.name}.`); };
     return this.accessLeft(caller.id, device.id) >= ms ? this.accessCheck(caller.id, device) : null;
   }
+  /** The open card that asks for all chats, by computer, and how it was answered. 'gone' means nobody did. */
+  private readonly asking = new Map<string, Promise<'yes' | 'no' | 'gone'>>();
   mayChat(caller: Caller, deviceId: string): boolean { const device = this.devices.get(deviceId); return Boolean(device && !device.removedAt && this.yes(caller, device)); }
 
   /** Milliseconds left for this chat on this computer, or 0. Both clocks count, so neither sleep nor a changed clock extends it. */
@@ -493,6 +507,7 @@ export class ComputerHome {
     this.forgetAccess(chatId, device.id);
     this.ports.close((item) => item.chatId === chatId && item.deviceId === device.id);
     const had = this.endControl(device.id, chatId) || commands;
+    this.haltPlaces(device, chatId);
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
@@ -1204,10 +1219,25 @@ export class ComputerHome {
       why = found.why;
     }
     const whole = caller.kind === 'chat' && general;
-    const approved = await this.ask({
+    if (whole && caller.own) {
+      // Another chat is asking the same already. Its answer counts for this one too.
+      const asked = this.asking.get(device.id);
+      if (asked) {
+        const answer = await Promise.race([asked, new Promise<'gone'>((resolve) => { if (signal.aborted) resolve('gone'); signal.addEventListener('abort', () => resolve('gone'), { once: true }); })]);
+        standing();
+        return answer === 'no' ? null : this.authorize(caller, device, ask, item);
+      }
+    }
+    const card = this.ask({
       type: !whole ? 'job' : caller.own ? 'chats' : 'chat', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
+    if (whole && caller.own) {
+      const answer = card.then((yes) => (yes ? 'yes' as const : signal.aborted ? 'gone' as const : 'no' as const), (error) => (error?.code === 'not_answered' ? 'no' as const : 'gone' as const));
+      this.asking.set(device.id, answer);
+      void answer.then(() => { if (this.asking.get(device.id) === answer) this.asking.delete(device.id); });
+    }
+    const approved = await card;
     if (!approved) { if (signal.aborted) standing(); return null; }
     this.options.progress?.(caller.chatId);
     // The computer may have dropped, restarted or been removed while the card was open.
@@ -1332,7 +1362,14 @@ export class ComputerHome {
         op: 'place', minutes: 0, title: this.chatTitle(caller, device), summary: `Work in ${folder} on ${device.name}.`, detail: input.what, facts: [...this.chatFacts(caller, device), ...this.trustFacts(device)],
       }, item);
       if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was read or changed there.');
-      return await this.placeOn(device.id).connection.requests.ask(`place.${input.kind}`, { ...input.params, folder }, { check: permit.check });
+      const stop = (): void => this.haltPlaces(device, caller.chatId);
+      item.abort.signal.addEventListener('abort', stop, { once: true });
+      try {
+        const answer = await this.placeOn(device.id).connection.requests.ask(`place.${input.kind}`, { ...input.params, folder, chat: caller.chatId }, { check: permit.check });
+        // What was read goes nowhere once the yes is over.
+        permit.check();
+        return answer;
+      } finally { item.abort.signal.removeEventListener('abort', stop); }
     } finally { item.done(); }
   }
 

@@ -177,7 +177,7 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
       <span class="project-chat-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
       <button class="project-chat-new-btn" type="button" data-project-row-action="new-session" data-project-id="${id}" title="New chat in project" aria-label="New chat in project">+</button>
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
-      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span></div></div></div>
+      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
     </div>
     <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : children || '<div class="project-empty-session">No chats yet.</div>'}</div>
   </div>`;
@@ -943,7 +943,7 @@ function renderRailCard({ focusFolder = false } = {}) {
   const textarea = host.querySelector('[data-project-card-instructions]');
   const draft = textarea?.value;
   const caret = textarea && document.activeElement === textarea ? [textarea.selectionStart, textarea.selectionEnd] : null;
-  const folderDraft = _railCard.folderOpen ? host.querySelector('[data-project-folder]')?.value : undefined;
+  const folderDraft = _railCard.folderOpen && host.querySelector('[data-project-folder]') ? window.__pmProjectFolder?.draft(host) : undefined;
   host.innerHTML = project
     ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.savingId === project.id })
     : '';

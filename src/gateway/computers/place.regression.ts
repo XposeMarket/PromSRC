@@ -31,7 +31,7 @@ const read = (name: string): string => fs.readFileSync(path.join(there, name), '
 
 /** The files part alone, without a connection. */
 async function files(): Promise<void> {
-  const { PlaceFiles, foldersIn, lookAt, openFolder } = await import('./place-files');
+  const { PlaceFiles, foldersIn, openFolder } = await import('./place-files');
   const own = path.join(root, 'program');
   fs.mkdirSync(own);
   const place = new PlaceFiles(own);
@@ -92,6 +92,43 @@ async function files(): Promise<void> {
   await refused(act('create', { path: 'win.txt', content: '' }), 'exists');
   await refused(act('write', { path: '.env', content: '' }), 'secret');
   await refused(act('replace_lines', { path: 'win.txt', start_line: 3, end_line: 9, new_content: '' }), 'bad_request');
+  // The mark some Windows programs put at the start stays, and so does every line end.
+  fs.writeFileSync(path.join(there, 'marked.txt'), '\ufeffabc\r\ndef');
+  await act('replace_lines', { path: 'marked.txt', start_line: 1, end_line: 1, new_content: 'ABC' });
+  await act('find_replace', { path: 'marked.txt', find: '\nd', replace: '\nD' });
+  assert.equal(read('marked.txt'), '\ufeffABC\r\nDef');
+  fs.writeFileSync(path.join(there, 'mixed.txt'), 'a\r\nb\nc\r\n');
+  await act('find_replace', { path: 'mixed.txt', find: 'b', replace: 'B' });
+  assert.equal(read('mixed.txt'), 'a\r\nB\nc\r\n');
+
+  // ---- what may hold secrets, and what is Git's own, under every name and tool ----
+  for (const [action, source, destination] of [['copy', '.env', 'b'], ['move', '.env', 'b'], ['move', 'win.txt', 'id_rsa']]) await refused(act(action, { source, destination }), 'secret');
+  for (const name of ['.git/config', '.git/hooks/pre-commit', 'src/.GIT/x']) { await refused(act('write', { path: name, content: 'x' }), 'git'); await refused(act('read', { path: name }), 'git'); }
+  if (process.platform === 'win32') for (const name of ['.env::$DATA', '.env.', 'win.txt:side', 'con']) await refused(act('read', { path: name }), 'unsafe_path');
+  assert.equal(read('.env'), 'KEY=secret-value');
+
+  // ---- all or nothing, also when it fails halfway or someone else saves at the same moment ----
+  fs.writeFileSync(path.join(there, 'one'), '1'); fs.writeFileSync(path.join(there, 'block'), 'b');
+  await assert.rejects(act('patchset', { edits: [{ filename: 'block', op: 'write_file', content: 'changed' }, { filename: 'one', op: 'rename_file', new_path: 'block/two' }] }));
+  assert.deepEqual([read('one'), read('block')], ['1', 'b']);
+  if (process.platform === 'win32') { await act('patchset', { edits: [{ filename: 'one', op: 'append', content: 'x' }, { filename: 'ONE', op: 'append', content: 'y' }] }); assert.equal(read('one'), '1xy'); }
+  const keepOld = (place as any).keepOld.bind(place);
+  fs.writeFileSync(path.join(there, 'busy'), 'old');
+  (place as any).keepOld = async (full: string) => { await keepOld(full); if (path.basename(full) === 'busy') fs.writeFileSync(full, 'someone else'); };
+  await refused(act('patchset', { edits: [{ filename: 'block', op: 'write_file', content: 'changed' }, { filename: 'busy', op: 'append', content: '!' }] }), 'changed');
+  (place as any).keepOld = keepOld;
+  assert.deepEqual([read('busy'), read('block')], ['someone else', 'b'], 'a version someone else saved was lost, or half a set stayed');
+  assert.deepEqual(fs.readdirSync(there).filter((name) => /^\.[0-9a-f]{12}/.test(name)), [], 'something was left behind');
+  // Withdrawn before it is done: nothing changes. What is asked for later does.
+  place.halt(5);
+  await refused(place.perform({ folder: there, do: 'write', args: { path: 'late', content: 'x' }, chat: 'a' }, 5), 'ended');
+  place.halt(9, 'a');
+  await refused(place.perform({ folder: there, do: 'mkdir', args: { path: 'late' }, chat: 'a' }, 8), 'ended');
+  await place.perform({ folder: there, do: 'write', args: { path: 'late', content: 'x' }, chat: 'b' }, 8);
+  place.reset();
+  assert.match(await act('move', { source: 'late', destination: 'later', dry_run: true }), /^Nothing was changed/);
+  assert.equal(read('late'), 'x');
+  for (const name of ['one', 'block', 'busy', 'late', 'marked.txt', 'mixed.txt']) fs.rmSync(path.join(there, name));
 
   // All of a set, or none of it.
   await refused(act('patchset', { edits: [{ filename: 'new.txt', op: 'create_file', content: 'x' }, { filename: 'win.txt', op: 'find_replace', find: 'nowhere', replace: '' }] }), 'no_match');
@@ -123,7 +160,28 @@ async function files(): Promise<void> {
   assert.equal(read('new.txt').replace(/\r/g, ''), 'y\nzz\n');
   await refused(act('apply_patch', { patch: '--- a/../../x\n+++ b/../../x\n@@ -0,0 +1 @@\n+x\n' }), 'outside');
   await refused(act('apply_patch', { patch: '--- a/new.txt\n+++ b/new.txt\n@@ -1 +1 @@\n-not there\n+x\n' }), 'no_match');
-  assert.deepEqual(await lookAt(there, own), { folder: there, branch: 'main', rules: [{ name: 'AGENTS.md', text: 'Use tabs here.' }] });
+  // A patch reaches exactly the files it names, and none that may hold secrets, however it names them.
+  fs.writeFileSync(path.join(there, 'f.txt'), 'one\n'); fs.writeFileSync(path.join(there, 'lib', 'f.txt'), 'one\n');
+  await act('apply_patch', { patch: '--- lib/f.txt\n+++ lib/f.txt\n@@ -1 +1 @@\n-one\n+two\n' });
+  assert.deepEqual([read('f.txt'), read('lib/f.txt')], ['one\n', 'two\n']);
+  await refused(act('apply_patch', { patch: 'diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-one\n+two\ndiff --git a/.env b/c\nsimilarity index 100%\ncopy from .env\ncopy to c\n' }), 'secret');
+  assert.deepEqual([read('f.txt'), fs.existsSync(path.join(there, 'c'))], ['one\n', false]);
+  await act('apply_patch', { patch: 'diff --git a/f.txt b/g.txt\nsimilarity index 100%\nrename from f.txt\nrename to g.txt\n' });
+  assert.deepEqual([fs.existsSync(path.join(there, 'f.txt')), read('g.txt')], [false, 'one\n']);
+  assert.match(await act('preview_patch', { patch: '--- a/g.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n' }), /Nothing was changed/);
+  assert.equal(read('g.txt'), 'one\n');
+  // Git shows the project's own part of a larger repository, never a file that may hold secrets, and the folder that was asked for.
+  git('add', '-f', '.env'); git('commit', '-q', '-m', 'env');
+  fs.appendFileSync(path.join(there, '.env'), '-2');
+  const changed = await act('diff');
+  assert.deepEqual([/secret-value/.test(changed), /not shown because they may hold secrets: \.env/.test(changed)], [false, true]);
+  assert.equal(await act('diff', {}, path.join(there, 'src')), 'No differences.');
+  fs.mkdirSync(path.join(there, 'nested'));
+  execFileSync('git', ['-C', path.join(there, 'nested'), 'init', '-q', '-b', 'inner']);
+  assert.match(await act('status', { cwd: 'nested' }), /inner/);
+  fs.rmSync(path.join(there, 'nested'), { recursive: true });
+  git('checkout', '-q', '--', '.env');
+  assert.deepEqual(await place.look(there), { folder: there, branch: 'main', rules: [{ name: 'AGENTS.md', text: 'Use tabs here.' }] });
 }
 
 /** Two computers, a project and its chats, through the tools a model calls. */
@@ -139,7 +197,8 @@ async function chats(): Promise<void> {
   const { executePrometheusThreadOps } = await import('../threads/thread-ops');
   const { placeContext } = await import('./place');
   const { attachSessionToProject } = await import('../projects/project-store');
-  const { addMessage, flushSession } = require('../session') as typeof import('../session');
+  const { addMessage, flushSession, touchSession } = require('../session') as typeof import('../session');
+  const setSessionChannel = (id: string): void => { touchSession(id, { channel: 'telegram' } as any); flushSession(id); };
   const express = (await import('express')).default;
   const cm = getConfig();
   const app = express();
@@ -207,7 +266,7 @@ async function chats(): Promise<void> {
   assert.match((await tool('chat_game', 'workspace_read', { action: 'search', pattern: 'jump' })).result, /notes\/plan\.md:1: jump higher/);
   assert.match((await tool('chat_game', 'read_file', { filename: 'notes/plan.md' })).result, /jump higher/, 'an older tool name read this computer');
   assert.match((await tool('chat_game', 'workspace_git', { action: 'status' })).result, /notes\//);
-  assert.match((await tool('chat_game', 'workspace_git', { action: 'commit', message: 'x' })).result, /Use workspace_run there/);
+  assert.match((await tool('chat_game', 'workspace_git', { action: 'commit', message: 'x' })).result, /nothing was done here instead[\s\S]*with git/);
   const ran = await tool('chat_game', 'workspace_run', { action: 'run', command: 'node -p "process.cwd()"' });
   assert.deepEqual([ran.error, ran.result.includes(there)], [false, true], ran.result);
   assert.ok((await tool('chat_game', 'workspace_run', { action: 'run', command: 'node -p "process.cwd()"', cwd: 'src' })).result.includes(path.join(there, 'src')));
@@ -215,6 +274,14 @@ async function chats(): Promise<void> {
   assert.deepEqual([bad.error, /exit 3/.test(bad.result)], [true, true]);
   const literal = await tool('chat_game', 'workspace_run', { action: 'run', program: 'node', argv: ['-p', '1+1'], command: '' });
   assert.match(literal.result, /\n2$/);
+  const exact = await tool('chat_game', 'workspace_run', { action: 'run', program: 'node', argv: ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', 'a"b', '', 'two words', "it's", 'say "hi" \\', 'end\\'] });
+  assert.ok(exact.result.includes(JSON.stringify(['a"b', '', 'two words', "it's", 'say "hi" \\', 'end\\'])), exact.result);
+  // Not done under a harmless name, as a dry run, or here because the name is not known there.
+  assert.equal((await tool('chat_game', 'workspace_read', { action: 'write', path: 'x1', content: 'x' })).error, true);
+  assert.match((await tool('chat_game', 'workspace_edit', { action: 'write', path: 'x1', content: 'x', dry_run: true })).result, /has no dry run/);
+  assert.match((await tool('chat_game', 'workspace_edit', { action: 'move', source: 'AGENTS.md', destination: 'x1', dry_run: true })).result, /^Nothing was changed/);
+  assert.deepEqual([fs.existsSync(path.join(there, 'x1')), fs.existsSync(path.join(there, 'AGENTS.md'))], [false, true]);
+  for (const name of ['run_tests', 'run_formatter', 'run_linter', 'run_typecheck', 'clone_repo', 'validate_file', 'rename_file']) assert.match((await tool('chat_game', name, { command: 'node -v' })).result, /nothing was done here instead/, name);
 
   // A server: started, followed, typed into and stopped.
   const server2 = await tool('chat_game', 'workspace_run', { action: 'start', stdin: true, command: 'node -e "console.log(\'up\');process.stdin.on(\'data\',d=>console.log(\'got \'+d))"' });
@@ -223,6 +290,12 @@ async function chats(): Promise<void> {
   assert.match((await tool('chat_game', 'workspace_run', { action: 'submit', runId, data: 'jump' })).result, /got jump/);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'status', runId })).result, /running/);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'kill', runId })).result, /stopped, confirmed/);
+
+  // Stopping the turn stops what it started.
+  const stopping = new AbortController();
+  const going = await executeTool('workspace_run', { action: 'start', command: 'node -e "setInterval(()=>{},1000)"' }, workspace, { abortSignal: { aborted: false, signal: stopping.signal } } as any, 'chat_game');
+  stopping.abort();
+  assert.equal((await home.wait(/run=([0-9a-f-]{36})/.exec(going.result)![1], 15_000)).receipt?.state, 'cancelled');
 
   // Full paths in this computer's workspace are still this computer, and a file can go across.
   fs.writeFileSync(path.join(workspace, 'attached.txt'), 'from the owner');
@@ -233,6 +306,9 @@ async function chats(): Promise<void> {
   assert.equal(back.error, false, back.result);
   assert.equal(fs.readFileSync(path.join(workspace, 'picture.png')).length, 6);
   assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: 'picture.png', destination: path.join(root, 'picture.png') })).result, /outside/);
+  fs.writeFileSync(path.join(workspace, '.env'), 'HOME=secret');
+  assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: path.join(workspace, '.env'), destination: 'plain.txt' })).result, /secret\)/);
+  assert.ok(!fs.existsSync(path.join(there, 'plain.txt')));
 
   // A chat outside the project works here, as always.
   await onThisOne(tool('chat_other', 'workspace_edit', { action: 'write', path: 'here.txt', content: 'x' }));
@@ -242,6 +318,7 @@ async function chats(): Promise<void> {
   const messenger = tool('telegram_5', 'workspace_read', { action: 'exists', path: 'AGENTS.md' });
   assert.match((await answer(false)).title, /^Let this chat use Studio\?$/, 'a chat from outside the app went along with the others');
   assert.equal((await messenger).error, true);
+  assert.doesNotMatch(await placeContext('telegram_5'), /Use tabs here/, 'a chat that may not read there was told what is there');
   const { inPlaceOf } = { inPlaceOf: (kind: 'schedule' | 'agent') => home.inPlace({ caller: { kind, id: 'x', label: 'x', chatId: 'x' }, computer: id, folder: there, kind: 'file', params: { do: 'exists', args: { path: '.' } }, what: 'look' }) };
   for (const kind of ['schedule', 'agent'] as const) await assert.rejects(inPlaceOf(kind), /Only a chat with the owner/);
   assert.equal(pending(), undefined);
@@ -258,6 +335,29 @@ async function chats(): Promise<void> {
   assert.deepEqual([session.project, session.folder, session.workspace], ['My game', there, undefined], 'a second project was made for the same folder');
   await until('its first turn', () => turns.some((turn) => turn.session === session.id && /Check the jumps/.test(turn.text)));
   assert.match((await tool(session.id, 'workspace_read', { action: 'read', path: 'notes/plan.md' })).result, /jump higher/, 'the new chat does not work there');
+  // A messenger chat does not get further by asking one of the owner's chats, or by starting a new one.
+  const { callerFor } = await import('./caller');
+  setSessionChannel('telegram_5');
+  const outside = (args: object): Promise<any> => executePrometheusThreadOps('telegram_5', args, deps);
+  for (const args of [{ action: 'send', session_id: 'chat_game', message: 'hi' }, { action: 'create', title: 'x', prompt: 'x', launch_mode: 'forget', project_id: made.id }]) {
+    const asked = assert.rejects(outside(args), /not approved/);
+    assert.match((await answer(false)).title, /^Let this chat use/);
+    await asked;
+  }
+  touchSession('prom_child', { channel: 'telegram' } as any);
+  chat('prom_child');
+  assert.equal(callerFor('prom_child').own, false);
+  assert.equal(callerFor(session.id).own, true);
+  // What does not fit together is refused, before anything of it starts.
+  const local = (await call('desktop', '/api/projects', { name: 'Here' })).id;
+  await assert.rejects(threads({ action: 'create', title: 'x', prompt: 'x', launch_mode: 'forget', project_id: local, computer: 'Studio', workspace: there }), /does not live on Studio/);
+  await assert.rejects(threads({ action: 'create', title: 'x', prompt: 'x', launch_mode: 'forget', project_id: local, session_id: session.id }), /already exists outside Here/);
+  const before = turns.length;
+  await assert.rejects(threads({ action: 'create_many', project_id: made.id, threads: [{ title: 'a', prompt: 'a', launch_mode: 'forget' }, { title: 'b', prompt: 'b', launch_mode: 'nonsense' }] }), /launch_mode/);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(turns.length, before, 'part of a refused set was started');
+  const { projectAt } = await import('./place');
+  assert.equal(projectAt({ computer: id, folder: '/home/p/MyRepo' }), null);
   const elsewhere = path.join(root, 'other computer', 'second');
   fs.mkdirSync(elsewhere);
   const second = await threads({ action: 'create_project', title: 'Second', computer: 'Studio', workspace: elsewhere });
@@ -272,6 +372,8 @@ async function chats(): Promise<void> {
   assert.deepEqual([away.error, /offline/.test(away.result), fs.existsSync(path.join(workspace, 'away.txt'))], [true, true, false]);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'run', command: 'echo hi' })).result, /offline/);
   assert.match(await placeContext('chat_game'), /OFFLINE/);
+  const saved = await call('desktop', `/api/projects/${made.id}`, { instructions: 'Keep it fast.', workspacePath: { computer: id, folder: there } }, 'PATCH');
+  assert.deepEqual([saved.status, saved.instructions, saved.place.folder], [200, 'Keep it fast.', there], 'a project could not be saved while its computer was off');
   executor = await start();
   assert.match((await tool('chat_game', 'workspace_read', { action: 'read', path: 'notes/plan.md' })).result, /jump higher/);
   assert.equal(pending(), undefined, 'a restart there asked again');
@@ -282,14 +384,42 @@ async function chats(): Promise<void> {
   assert.equal((await call('none', `/api/computers/${id}`, { chats: false })).status, 200);
   assert.equal((await home.wait(longId, 15_000)).receipt?.state, 'cancelled');
   assert.equal((await call('desktop', '/api/computers')).computers[0].chats, false);
-  const again = tool('chat_game', 'workspace_read', { action: 'exists', path: 'AGENTS.md' });
+  assert.doesNotMatch(await placeContext('chat_game'), /Use tabs here/, 'what was read there is still told after it was turned off');
+  // Two chats that ask at the same time are answered with one card.
+  const again = [tool('chat_game', 'workspace_read', { action: 'exists', path: 'AGENTS.md' }), tool(session.id, 'workspace_read', { action: 'exists', path: 'AGENTS.md' })];
   await answer(false);
-  assert.equal((await again).error, true);
+  assert.deepEqual((await Promise.all(again)).map((item) => item.error), [true, true]);
+  assert.equal(pending(), undefined, 'the second chat asked again after a no');
+  // A yes to a card from before it was turned off once more does not count.
+  const early = await call('desktop', `/api/computers/${id}`, { chats: true });
+  await call('none', `/api/computers/${id}`, { chats: false });
+  assert.equal(early.status, 202);
+  await answer();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(home.list()[0].chats, false, 'an old card turned it on again');
   const wanted = await call('desktop', `/api/computers/${id}`, { chats: true });
   assert.deepEqual([wanted.status, home.list()[0].chats], [202, false]);
   await answer();
   await until('it to be on', () => home.list()[0].chats);
   assert.equal((await tool('chat_game', 'workspace_read', { action: 'exists', path: 'AGENTS.md' })).error, false);
+  // Under way when it is turned off: nothing changes there, and nothing arrives here.
+  const real = (executor as any).places.perform.bind((executor as any).places);
+  let release = (): void => {};
+  let started = false;
+  (executor as any).places.perform = async (...args: any[]) => { started = true; await new Promise<void>((resolve) => { release = resolve; }); return real(...args); };
+  for (const [edit, place, name] of [[{ action: 'write', path: 'too-late.txt', content: 'x' }, there, 'too-late.txt'], [{ action: 'copy', source: 'picture.png', destination: path.join(workspace, 'too-late.png') }, workspace, 'too-late.png']] as const) {
+    started = false;
+    const work = tool('chat_game', 'workspace_edit', edit);
+    await until('it to be under way', () => started);
+    await call('none', `/api/computers/${id}`, { chats: false });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    assert.deepEqual([(await work).error, fs.existsSync(path.join(place, name))], [true, false], name);
+    await call('desktop', `/api/computers/${id}`, { chats: true });
+    await answer();
+    await until('it to be on', () => home.list()[0].chats);
+  }
+  (executor as any).places.perform = real;
   // Paused means nothing at all, also with that yes.
   await call('none', `/api/computers/${id}`, { paused: true });
   assert.match((await tool('chat_game', 'workspace_read', { action: 'exists', path: 'AGENTS.md' })).result, /paused/);

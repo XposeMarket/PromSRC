@@ -8,8 +8,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { ComputerError } from './protocol';
-import { SKIP_DIRS, listFiles, secretName } from './snapshot';
+import { ComputerError, sha256 } from './protocol';
+import { hashFile, installNew, nameKey, takeAside } from './safe-files';
+import { SKIP_DIRS, listFiles, pathProblem, secretName } from './snapshot';
 
 const MOST_BYTES = 8 * 1024 * 1024;
 const MOST_COPIED = 32 * 1024 * 1024;
@@ -24,9 +25,9 @@ const whole = (value: unknown, standard: number, most: number): number => { cons
 const isMissing = (error: any): boolean => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
 const bad = (message: string): ComputerError => new ComputerError('bad_request', message);
 
-function run(root: string, args: string[]): Promise<{ ok: boolean; text: string }> {
+function run(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<{ ok: boolean; text: string }> {
   return new Promise((resolve) => {
-    execFile('git', ['-C', root, ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 30_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } },
+    execFile('git', ['-c', 'core.fsmonitor=false', '-C', dir, ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 30_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...env } },
       (error, stdout, stderr) => resolve({ ok: !error, text: String(error ? stderr || error.message : stdout) }));
   });
 }
@@ -49,19 +50,6 @@ export async function openFolder(wanted: unknown, own: string): Promise<string> 
   return folder;
 }
 
-/** What a chat should know before it starts there. */
-export async function lookAt(wanted: unknown, own: string): Promise<object> {
-  const folder = await openFolder(wanted, own);
-  const rules: Array<{ name: string; text: string }> = [];
-  for (const name of RULES) {
-    const text = await fs.promises.readFile(path.join(folder, name), 'utf8').catch(() => '');
-    // One often only points to the other.
-    if (text.trim() && !rules.some((rule) => rule.text === text)) rules.push({ name, text: text.length > 24_000 ? `${text.slice(0, 24_000)}\n[The rest is left out. Read the file for it.]` : text });
-  }
-  const branch = await run(folder, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  return { folder, branch: branch.ok ? branch.text.trim() : '', rules };
-}
-
 /** For choosing a folder. Names of folders only. */
 export async function foldersIn(wanted: unknown): Promise<object> {
   const start = String(wanted || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()) || os.homedir();
@@ -75,15 +63,28 @@ export async function foldersIn(wanted: unknown): Promise<object> {
   return { folder, parent: above === folder ? '' : above, home: os.homedir(), disks, folders };
 }
 
-type File = { text: string; bytes: Buffer; mode: number };
-/** What one request will change, worked out in full before the first file is touched. */
-type Change = { name: string; was: File | null; now: string | null };
+type Text = { text: string; eol: '\n' | '\r\n'; bom: boolean };
+type File = Text & { bytes: Buffer; mode: number };
+/** A file while a set of changes is worked out: what is there now, and what it should become. */
+type Plan = { shown: string; full: string; was: File | null; now: Text | null };
+/** `old` is the content it must still have, null for nothing. `bytes` null deletes it. */
+type Change = { shown: string; full: string; old: string | null; bytes: Buffer | null; mode: number };
 
 let queue: Promise<unknown> = Promise.resolve();
 /** One at a time, so two edits of one file cannot lose each other. */
 const inOrder = <T>(work: () => Promise<T>): Promise<T> => { const next = queue.then(work, work); queue = next.catch(() => { /* its caller hears of it */ }); return next; };
 
-const lineEnding = (text: string): string => (/\r\n/.test(text) ? '\r\n' : '\n');
+/** Worked on with plain line ends. A file that uses the Windows ones throughout gets them back, and its mark at the start. */
+function decode(bytes: Buffer): Text {
+  const raw = bytes.toString('utf8');
+  const bom = raw.startsWith('\ufeff');
+  const text = bom ? raw.slice(1) : raw;
+  return /\n/.test(text) && !/(^|[^\r])\n/.test(text) ? { text: text.replace(/\r\n/g, '\n'), eol: '\r\n', bom } : { text, eol: '\n', bom };
+}
+const encode = ({ text, eol, bom }: Text): Buffer => Buffer.from(`${bom ? '\ufeff' : ''}${eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text}`, 'utf8');
+/** Exactly this, whatever was there. */
+const plain = (text: string): Text => ({ text, eol: '\n', bom: false });
+const hides = (shown: string): boolean => shown.split('/').some((part) => secretName(part));
 /** Lines with their endings, so untouched ones stay as they are. */
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) || [];
 const bare = (line: string): string => line.replace(/\r?\n$/, '');
@@ -91,27 +92,52 @@ const matcher = (glob: string): RegExp => new RegExp(`^${glob.split(/(\*\*\/|\*\
 
 export class PlaceFiles {
   private cleaned = '';
+  /** The last request that was withdrawn, by chat ('' for every chat). Requests are numbered. */
+  private readonly halted = new Map<string, number>();
   /** `keep` is where replaced and deleted files stay for two weeks. */
   constructor(private readonly own: string, private readonly keep = path.join(own, 'replaced')) {}
 
-  async perform(params: any): Promise<object> {
+  /** The owner took the yes back, or the turn was stopped: nothing asked for before `seq` changes a file any more. */
+  halt(seq: number, chat = ''): void { this.halted.set(chat, seq); }
+  /** A new connection counts from the start again. */
+  reset(): void { this.halted.clear(); }
+
+  /** `alive` throws once the connection that asked is gone. */
+  async perform(params: any, seq = 1, alive: () => void = () => {}): Promise<object> {
     const root = await openFolder(params?.folder, this.own);
     const args = params?.args && typeof params.args === 'object' ? params.args : {};
+    const check = (): void => {
+      alive();
+      if (Math.max(this.halted.get('') ?? 0, this.halted.get(String(params?.chat || '')) ?? 0) >= seq) throw new ComputerError('ended', 'This was stopped before it changed anything.');
+    };
     if (params.do === 'get') return this.whole(root, args.path);
-    const text = await this.act(root, String(params?.do || ''), args);
+    const text = await this.act(root, String(params?.do || ''), args, check);
     return { text: text.length > MOST_TEXT ? `${text.slice(0, MOST_TEXT)}\n[Cut off here: the answer was ${text.length} characters. Ask for less at once.]` : text };
+  }
+
+  /** What a chat should know before it starts there. */
+  async look(wanted: unknown): Promise<object> {
+    const root = await openFolder(wanted, this.own);
+    const rules: Array<{ name: string; text: string }> = [];
+    for (const name of RULES) {
+      const text = await this.load(root, name).then((file) => file.text, () => '');
+      // One often only points to the other.
+      if (text.trim() && !rules.some((rule) => rule.text === text)) rules.push({ name, text: text.length > 24_000 ? `${text.slice(0, 24_000)}\n[The rest is left out. Read the file for it.]` : text });
+    }
+    const branch = await run(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    return { folder: root, branch: branch.ok ? branch.text.trim() : '', rules };
   }
 
   /** One whole file, whatever is in it, for a copy between the two computers. */
   private async whole(root: string, name: unknown): Promise<object> {
     const { full, shown } = await this.at(root, name);
-    if (shown.split('/').some((part) => secretName(part))) throw new ComputerError('secret', `${shown} may hold secrets, so it is not copied.`);
+    if (hides(shown)) throw new ComputerError('secret', `${shown} may hold secrets, so it is not copied.`);
     const stat = await fs.promises.stat(full).catch((error) => { throw this.missing(error, shown); });
     if (!stat.isFile() || stat.size > MOST_COPIED) throw new ComputerError('too_large', `Only one file of up to ${MOST_COPIED / 1048576} MB can be copied this way.`);
     return { data: (await fs.promises.readFile(full)).toString('base64') };
   }
 
-  private async act(root: string, action: string, args: any): Promise<string> {
+  private async act(root: string, action: string, args: any, check: () => void): Promise<string> {
     const name = args.path ?? args.filename ?? args.file ?? args.name;
     switch (action) {
       case 'read': return this.show(root, name, args);
@@ -121,45 +147,56 @@ export class PlaceFiles {
       case 'list': case 'list_files': case 'tree': return this.list(root, name ?? args.directory ?? '.', whole(args.max_depth ?? args.depth, action === 'tree' ? 2 : 1, 8), whole(args.max_entries, 250, 2_000));
       case 'grep': case 'search': return this.search(root, name ?? args.directory ?? '.', args);
       case 'status': case 'diff': case 'log': return this.git(root, action, args);
-      case 'create': case 'write': case 'append': case 'find_replace': case 'replace_lines': case 'insert_after': case 'delete_lines': case 'delete_file': return inOrder(() => this.edit(root, [{ ...args, op: action, path: name }]));
-      case 'patchset': if (!Array.isArray(args.edits) || !args.edits.length) throw bad('edits must be a list of changes.'); return inOrder(() => this.edit(root, args.edits));
-      case 'apply_patch': case 'preview_patch': return inOrder(() => this.patch(root, String(args.patch || ''), action === 'preview_patch' || args.check === true || args.dry_run === true));
-      case 'put': return inOrder(() => this.receive(root, name, String(args.data || ''), args.overwrite === true));
-      case 'mkdir': { const { full, shown } = await this.at(root, name); await fs.promises.mkdir(full, { recursive: true }); return `Created folder ${shown}.`; }
-      case 'move': case 'copy': case 'move_directory': case 'copy_directory': return inOrder(() => this.transfer(root, action.startsWith('move'), args.source, args.destination, args.overwrite === true));
+      case 'create': case 'write': case 'append': case 'find_replace': case 'replace_lines': case 'insert_after': case 'delete_lines': case 'delete_file': return inOrder(() => this.edit(root, [{ ...args, op: action, path: name }], check));
+      case 'patchset': if (!Array.isArray(args.edits) || !args.edits.length) throw bad('edits must be a list of changes.'); return inOrder(() => this.edit(root, args.edits, check));
+      case 'apply_patch': case 'preview_patch': return inOrder(() => this.patch(root, String(args.patch || ''), action === 'preview_patch', check));
+      case 'put': return inOrder(() => this.receive(root, name, String(args.data || ''), args.overwrite === true, check));
+      case 'mkdir': { const { full, shown } = await this.at(root, name); check(); await fs.promises.mkdir(full, { recursive: true }); return `Created folder ${shown}.`; }
+      case 'move': case 'copy': case 'move_directory': case 'copy_directory': return inOrder(() => this.transfer(root, action.startsWith('move'), args.source, args.destination, args.overwrite === true, args.dry_run === true, check));
       default: throw new ComputerError('unsupported', `"${action}" does not work in a project on another computer. Use a command there instead.`);
     }
   }
 
   private missing(error: any, shown: string): Error { return isMissing(error) ? new ComputerError('not_found', `There is no ${shown} in the project there.`) : error; }
 
-  /** Also through links: where a path really leads must be inside the project. */
+  /**
+   * The real place of a path, also when it has links, short names or another case in
+   * it. It must be inside the project, and not in what Git keeps for itself.
+   */
   private async at(root: string, name: unknown): Promise<{ full: string; shown: string }> {
     const wanted = String(name ?? '').trim();
     if (!wanted || /\0/.test(wanted)) throw bad('Name the file or folder.');
-    const full = path.resolve(root, wanted);
-    if (!inside(root, full)) throw new ComputerError('outside', `${wanted} is outside the project folder ${root}. File tools stay inside it.`);
-    let known = full;
+    const asked = path.resolve(root, wanted);
+    if (!inside(root, asked)) throw new ComputerError('outside', `${wanted} is outside the project folder ${root}. File tools stay inside it.`);
+    // Windows takes "x:y", "x." and "con" for something else than they say.
+    const given = slash(path.relative(root, asked));
+    const problem = process.platform === 'win32' && given ? pathProblem(given) : '';
+    if (problem) throw new ComputerError('unsafe_path', `"${wanted.slice(0, 200)}" ${problem}.`);
+    let known = asked;
+    let real = '';
     for (;;) {
-      const real = await fs.promises.realpath(known).catch((error) => { if (isMissing(error)) return ''; throw error; });
-      if (real) { if (!inside(root, real)) throw new ComputerError('outside', `${wanted} is a link that leads outside the project folder.`); break; }
+      real = await fs.promises.realpath(known).catch((error) => { if (isMissing(error)) return ''; throw error; });
+      if (real) break;
       // A link to nothing: writing through it would create a file somewhere else.
       if (await fs.promises.lstat(known).then((stat) => stat.isSymbolicLink(), () => false)) throw new ComputerError('outside', `${wanted} is a link that leads nowhere.`);
       known = path.dirname(known);
     }
-    return { full, shown: slash(path.relative(root, full)) || '.' };
+    if (!inside(root, real)) throw new ComputerError('outside', `${wanted} is a link that leads outside the project folder.`);
+    const full = path.join(real, path.relative(known, asked));
+    const shown = slash(path.relative(root, full)) || '.';
+    if (shown.split('/').some((part) => part.toLowerCase() === '.git')) throw new ComputerError('git', 'What Git keeps in .git is not read or changed as files. Use git commands.');
+    return { full, shown };
   }
 
   private async load(root: string, name: unknown): Promise<File & { shown: string; full: string }> {
     const { full, shown } = await this.at(root, name);
-    if (shown.split('/').some((part) => secretName(part))) throw new ComputerError('secret', `${shown} may hold secrets, so its content is not sent to a chat.`);
+    if (hides(shown)) throw new ComputerError('secret', `${shown} may hold secrets, so its content is not sent to a chat.`);
     const stat = await fs.promises.stat(full).catch((error) => { throw this.missing(error, shown); });
     if (!stat.isFile()) throw bad(`${shown} is not a file.`);
     if (stat.size > MOST_BYTES) throw new ComputerError('too_large', `${shown} is ${Math.round(stat.size / 1048576)} MB. Use a command to look at a part of it.`);
     const bytes = await fs.promises.readFile(full);
-    const text = bytes.toString('utf8');
-    if (bytes.includes(0) || !Buffer.from(text, 'utf8').equals(bytes)) throw new ComputerError('not_text', `${shown} is not a text file (${stat.size} bytes).`);
-    return { full, shown, text, bytes, mode: stat.mode };
+    if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new ComputerError('not_text', `${shown} is not a text file (${stat.size} bytes).`);
+    return { full, shown, ...decode(bytes), bytes, mode: stat.mode };
   }
 
   private async show(root: string, name: unknown, args: any, standard = 400): Promise<string> {
@@ -235,84 +272,95 @@ export class PlaceFiles {
     return `${hits} match${hits === 1 ? '' : 'es'} in ${files} file${files === 1 ? '' : 's'} searched.${stopped ? ` ${stopped}` : ''}${rows.length ? `\n${rows.join('\n')}` : ''}`;
   }
 
-  /** Reading only. Everything else is a command, which the chat runs and sees like any other. */
+  /** Reading only, and only the project's own part of a larger repository. Everything else is a command, which the chat runs and sees like any other. */
   private async git(root: string, action: string, args: any): Promise<string> {
-    const at = args.path ? ['--', (await this.at(root, args.path)).shown] : [];
-    const given = action === 'status' ? ['status', '--short', '--branch', ...at]
-      : action === 'log' ? ['log', `-${whole(args.limit, 20, 200)}`, '--date=iso', '--pretty=format:%h %ad %an: %s', ...at]
-        : ['diff', '--no-ext-diff', '--no-textconv', ...(args.staged === true ? ['--cached'] : []), ...(args.stat === true ? ['--stat'] : []), ...at];
-    const { ok, text } = await run(root, ['-c', 'core.fsmonitor=false', ...given]);
-    if (!ok) throw new ComputerError('git', text.trim().slice(0, 600) || 'git failed there.');
-    return text.trim() || (action === 'diff' ? 'No differences.' : 'Nothing to show.');
+    const dir = args.cwd ? (await this.at(root, args.cwd)).full : root;
+    const only = args.path ? slash(path.relative(dir, (await this.at(root, args.path)).full)) || '.' : '.';
+    const at = ['--', `:(literal)${only}`];
+    const ask = async (given: string[]): Promise<string> => {
+      const { ok, text } = await run(dir, given);
+      if (!ok) throw new ComputerError('git', text.trim().slice(0, 600) || 'git failed there.');
+      return text;
+    };
+    if (action === 'status') return (await ask(['status', '--short', '--branch', ...at])).trim() || 'Nothing to show.';
+    if (action === 'log') return (await ask(['log', `-${whole(args.limit, 20, 200)}`, '--date=iso', '--pretty=format:%h %ad %an: %s', ...at])).trim() || 'Nothing to show.';
+    const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--relative', ...(args.staged === true ? ['--cached'] : [])];
+    const hidden = (await ask([...diff, '--name-only', '-z', ...at])).split('\0').filter((name) => name && hides(name));
+    const text = (await ask([...diff, ...(args.stat === true ? ['--stat'] : []), ...at, ...hidden.map((name) => `:(exclude,literal)${name}`)])).trim();
+    return [text || (hidden.length ? '' : 'No differences.'), ...(hidden.length ? [`Changed too, but not shown because they may hold secrets: ${hidden.slice(0, 20).join(', ')}`] : [])].filter(Boolean).join('\n\n');
   }
 
   // ---- changing files --------------------------------------------------------
 
-  /** Works out every change first. When one does not fit, nothing is written. */
-  private async edit(root: string, edits: any[]): Promise<string> {
-    const changes = new Map<string, Change>();
+  /** Works out every change first, then makes all of them or none. */
+  private async edit(root: string, edits: any[], check: () => void): Promise<string> {
+    const plans = new Map<string, Plan>();
     const notes: string[] = [];
     for (const [i, item] of edits.entries()) {
-      const which = edits.length > 1 ? `Change ${i + 1}: ` : '';
-      try { notes.push(await this.plan(root, changes, item)); } catch (error: any) {
-        throw new ComputerError(error?.code && typeof error.code === 'string' ? error.code : 'failed', `${which}${error.message}${edits.length > 1 ? ' Nothing was changed.' : ''}`);
+      try { notes.push(await this.plan(root, plans, item)); } catch (error: any) {
+        throw edits.length > 1 ? new ComputerError(typeof error?.code === 'string' ? error.code : 'failed', `Change ${i + 1}: ${error.message} Nothing was changed.`) : error;
       }
     }
-    for (const change of changes.values()) await this.put(root, change);
+    await this.commit([...plans.values()].map(({ shown, full, was, now }) => ({ shown, full, old: was ? sha256(was.bytes) : null, bytes: now ? encode(now) : null, mode: was?.mode ?? 0o666 })), check);
     return notes.join('\n\n');
   }
 
-  private async plan(root: string, changes: Map<string, Change>, item: any): Promise<string> {
-    const op = String(item?.op ?? item?.action ?? '').replace(/^write_file$/, 'write').replace(/^create_file$/, 'create');
-    const { shown } = await this.at(root, item?.path ?? item?.filename ?? item?.file);
+  private async open(root: string, plans: Map<string, Plan>, name: unknown): Promise<Plan> {
+    const { shown, full } = await this.at(root, name);
     if (shown === '.') throw bad('Name a file.');
-    if (shown.split('/').some((part) => secretName(part))) throw new ComputerError('secret', `${shown} may hold secrets. The owner changes it there.`);
-    let change = changes.get(shown);
-    if (!change) {
+    if (hides(shown)) throw new ComputerError('secret', `${shown} may hold secrets. The owner changes it there.`);
+    // On Windows and most Macs "a" and "A" are one file.
+    const key = process.platform === 'linux' ? shown : nameKey(shown);
+    let plan = plans.get(key);
+    if (!plan) {
       const was = await this.load(root, shown).catch((error) => { if (error?.code === 'not_found') return null; throw error; });
-      change = { name: shown, was, now: was?.text ?? null };
+      plan = { shown, full, was, now: was };
+      plans.set(key, plan);
     }
-    const save = (now: string | null): void => { changes.set(shown, { ...change!, now }); };
-    const old = change.now;
+    return plan;
+  }
+
+  private async plan(root: string, plans: Map<string, Plan>, item: any): Promise<string> {
+    const op = String(item?.op ?? item?.action ?? '').replace(/^write_file$/, 'write').replace(/^create_file$/, 'create');
+    const plan = await this.open(root, plans, item?.path ?? item?.filename ?? item?.file);
+    const { shown, now: old } = plan;
     const content = String(item.content ?? item.new_content ?? '');
     if (op === 'create' || op === 'write') {
-      if (op === 'create' && old !== null && item.overwrite !== true) throw new ComputerError('exists', `${shown} already exists.`);
-      save(content);
-      return `${old === null ? 'Created' : 'Replaced'} ${shown} (${linesOf(content).length} lines).`;
+      if (op === 'create' && old && item.overwrite !== true) throw new ComputerError('exists', `${shown} already exists.`);
+      plan.now = plain(content);
+      return `${old ? 'Replaced' : 'Created'} ${shown} (${linesOf(content).length} lines).`;
     }
-    if (op === 'append') { save((old ?? '') + content); return `Added ${linesOf(content).length} lines to the end of ${shown}.`; }
-    if (old === null) throw new ComputerError('not_found', `There is no ${shown} in the project there.`);
-    if (op === 'delete_file') { save(null); return `Deleted ${shown}. It is kept for ${KEPT_DAYS} days in ${this.keep}.`; }
+    const fit = (value: string): string => (old?.eol === '\r\n' ? value.replace(/\r\n/g, '\n') : value);
+    const save = (text: string): void => { plan.now = { ...(old || plain('')), text }; };
+    if (op === 'append') { save((old?.text ?? '') + fit(content)); return `Added ${linesOf(content).length} lines to the end of ${shown}.`; }
+    if (!old) throw new ComputerError('not_found', `There is no ${shown} in the project there.`);
+    if (op === 'delete_file') { plan.now = null; return `Deleted ${shown}. It is kept for ${KEPT_DAYS} days in ${this.keep}.`; }
     if (op === 'rename_file') {
-      const to = await this.at(root, item.new_path ?? item.newPath ?? item.destination);
-      if (secretName(path.posix.basename(to.shown))) throw new ComputerError('secret', `${to.shown} may hold secrets. The owner changes it there.`);
-      if (changes.get(to.shown)?.now ?? await fs.promises.lstat(to.full).catch(() => null)) throw new ComputerError('exists', `${to.shown} already exists.`);
-      save(null);
-      changes.set(to.shown, { name: to.shown, was: null, now: old });
+      const to = await this.open(root, plans, item.new_path ?? item.newPath ?? item.destination);
+      if (to.now || await fs.promises.lstat(to.full).then(() => !to.was, () => false)) throw new ComputerError('exists', `${to.shown} already exists.`);
+      to.now = old;
+      plan.now = null;
       return `Renamed ${shown} to ${to.shown}.`;
     }
-    const ending = lineEnding(old);
-    const fit = (value: string): string => (ending === '\r\n' ? value.replace(/\r?\n/g, '\r\n') : value);
     if (op === 'find_replace') {
-      const find = String(item.find ?? '');
-      if (!find) throw bad('find is required.');
-      const exact = old.includes(find);
-      const from = exact ? find : fit(find);
-      const count = old.split(from).length - 1;
+      const from = fit(String(item.find ?? ''));
+      if (!from) throw bad('find is required.');
+      const parts = old.text.split(from);
+      const count = parts.length - 1;
       if (!count) throw new ComputerError('no_match', `The text was not found in ${shown}. Read that part again and copy it exactly.`);
       if (count > 1 && item.replace_all !== true) throw new ComputerError('several', `The text is in ${shown} ${count} times. Give more of it, or set replace_all.`);
       const to = fit(String(item.replace ?? ''));
-      const now = old.split(from).join(to);
+      const now = parts.join(to);
       save(now);
-      const line = linesOf(old.slice(0, old.indexOf(from))).length + (/\n$/.test(old.slice(0, old.indexOf(from))) || old.startsWith(from) ? 1 : 0);
-      return `${shown}: replaced ${count === 1 ? 'the text' : `${count} times`}.\n${this.near(now, line, line + linesOf(to).length - 1)}`;
+      const line = parts[0].split('\n').length;
+      return `${shown}: replaced ${count === 1 ? 'the text' : `${count} times`}.\n${this.near(now, line, line + Math.max(0, linesOf(to).length - 1))}`;
     }
-    const lines = linesOf(old);
+    const lines = linesOf(old.text);
     const number = (value: unknown, label: string, least: number, most: number): number => { const n = Number(value); if (!Number.isSafeInteger(n) || n < least || n > most) throw bad(`${label} must be between ${least} and ${most}; ${shown} has ${lines.length} lines.`); return n; };
-    const block = linesOf(fit(content)).map((line, i, all) => (i === all.length - 1 && !/\n$/.test(line) ? line + ending : line));
+    const block = linesOf(fit(content)).map((line) => (/\n$/.test(line) ? line : `${line}\n`));
     if (op === 'insert_after') {
       const after = number(item.after_line, 'after_line', 0, lines.length);
-      if (after === lines.length && after && !/\n$/.test(lines[after - 1])) lines[after - 1] += ending;
+      if (after === lines.length && after && !/\n$/.test(lines[after - 1])) lines[after - 1] += '\n';
       lines.splice(after, 0, ...block);
       save(lines.join(''));
       return `${shown}: added ${block.length} lines.\n${this.near(lines.join(''), after + 1, after + block.length)}`;
@@ -320,9 +368,9 @@ export class PlaceFiles {
     if (op !== 'replace_lines' && op !== 'delete_lines') throw bad(`"${op}" is not a change this can make.`);
     const start = number(item.start_line, 'start_line', 1, lines.length);
     const end = number(item.end_line, 'end_line', start, lines.length);
-    const last = end === lines.length && !/\n$/.test(lines[end - 1]);
     const put = op === 'delete_lines' ? [] : block;
-    if (last && put.length) put[put.length - 1] = bare(put[put.length - 1]);
+    // A file without a line end at its end stays that way.
+    if (put.length && !/\n$/.test(lines[end - 1])) put[put.length - 1] = bare(put[put.length - 1]);
     lines.splice(start - 1, end - start + 1, ...put);
     save(lines.join(''));
     return `${shown}: ${op === 'delete_lines' ? 'removed' : 'replaced'} lines ${start}-${end}.\n${this.near(lines.join(''), start, start + put.length - 1)}`;
@@ -336,37 +384,59 @@ export class PlaceFiles {
     return rows.length > 60 ? [...rows.slice(0, 30), `  [${rows.length - 60} lines left out]`, ...rows.slice(-30)].join('\n') : rows.join('\n');
   }
 
-  private async receive(root: string, name: unknown, data: string, overwrite: boolean): Promise<string> {
+  private async receive(root: string, name: unknown, data: string, overwrite: boolean, check: () => void): Promise<string> {
     const { full, shown } = await this.at(root, name);
-    if (shown.split('/').some((part) => secretName(part))) throw new ComputerError('secret', `${shown} may hold secrets. The owner puts it there.`);
+    if (hides(shown)) throw new ComputerError('secret', `${shown} may hold secrets. The owner puts it there.`);
     const was = await fs.promises.stat(full).catch(() => null);
     if (was && (!overwrite || !was.isFile())) throw new ComputerError('exists', `${shown} already exists there.`);
-    if (was && was.size <= MOST_COPIED) await this.keepOld(shown, await fs.promises.readFile(full));
     const bytes = Buffer.from(data, 'base64');
-    await this.place(full, bytes, 0o666);
+    await this.commit([{ shown, full, old: was ? (await hashFile(full)).sha256 : null, bytes, mode: was?.mode ?? 0o666 }], check);
     return `Copied to ${shown} (${bytes.length} bytes).`;
   }
 
-  /** Whole or not at all, also when this stops halfway. */
-  private async place(full: string, content: string | Buffer, mode: number): Promise<void> {
-    await fs.promises.mkdir(path.dirname(full), { recursive: true });
-    const fresh = path.join(path.dirname(full), `.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  /**
+   * All of these or none. Everything that can fail early is done before the first
+   * file moves. Each old file is taken aside in one step and must be the one that was
+   * read, so what an editor there saves in between is kept, and then this stops.
+   */
+  private async commit(changes: Change[], check: () => void): Promise<void> {
+    const id = crypto.randomBytes(6).toString('hex');
+    const real = changes.filter((change) => (change.bytes ? sha256(change.bytes) : null) !== change.old);
+    const side = (change: Change, i: number, kind: string): string => path.join(path.dirname(change.full), `.${id}-${i}.${kind}`);
+    const done: Array<{ change: Change; aside: string; placed: boolean }> = [];
+    const other = (change: Change): ComputerError => new ComputerError('changed', `${change.shown} was changed by someone else just now, so nothing was changed. Read it again.`);
     try {
-      await fs.promises.writeFile(fresh, content, { mode });
-      await this.settle(() => fs.promises.rename(fresh, full));
-    } finally { await fs.promises.rm(fresh, { force: true }); }
-  }
-
-  private async put(root: string, change: Change): Promise<void> {
-    const { full, shown } = await this.at(root, change.name);
-    if (change.now === (change.was?.text ?? null)) return;
-    if (change.now !== null && Buffer.byteLength(change.now) > MOST_BYTES) throw new ComputerError('too_large', `${shown} would be too large.`);
-    // Someone may be working in that folder too.
-    const now = await fs.promises.readFile(full).catch((error) => { if (isMissing(error)) return null; throw error; });
-    if (now === null ? change.was !== null : !change.was || !now.equals(change.was.bytes)) throw new ComputerError('changed', `${shown} was changed by someone else just now, so it was left alone. Read it again.`);
-    if (change.was) await this.keepOld(shown, change.was.bytes);
-    if (change.now === null) { await this.settle(() => fs.promises.rm(full)); return; }
-    await this.place(full, change.now, change.was ? change.was.mode & 0o777 : 0o666);
+      for (const [i, change] of real.entries()) {
+        if (change.bytes && change.bytes.length > MOST_COPIED) throw new ComputerError('too_large', `${change.shown} would be too large.`);
+        if (change.old !== null) await this.keepOld(change.full);
+        if (!change.bytes) continue;
+        await fs.promises.mkdir(path.dirname(change.full), { recursive: true });
+        await fs.promises.writeFile(side(change, i, 'new'), change.bytes, { mode: change.mode & 0o777 });
+      }
+      check();
+      for (const [i, change] of real.entries()) {
+        let aside = '';
+        if (change.old !== null) {
+          const taken = await takeAside(change.full, side(change, i, 'old'));
+          if (!taken) throw other(change);
+          aside = taken.kept;
+          done.push({ change, aside, placed: false });
+          if (taken.sha256 !== change.old) throw other(change);
+        } else done.push({ change, aside, placed: false });
+        if (change.bytes) {
+          if (!await installNew(side(change, i, 'new'), change.full)) throw other(change);
+          done[done.length - 1].placed = true;
+        }
+      }
+    } catch (error) {
+      for (const { change, aside, placed } of done.reverse()) {
+        // Only what this put there is taken away again.
+        if (placed && await hashFile(change.full).then((now) => now.sha256 === sha256(change.bytes!), () => false)) await fs.promises.rm(change.full, { force: true });
+        if (aside) await installNew(aside, change.full);
+      }
+      throw error;
+    } finally { for (const [i, change] of real.entries()) await fs.promises.rm(side(change, i, 'new'), { force: true }).catch(() => { /* never in the way */ }); }
+    for (const { aside } of done) if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
   }
 
   /** Windows refuses for a moment while a virus scanner or an editor has the file open. */
@@ -379,48 +449,74 @@ export class PlaceFiles {
     }
   }
 
-  private async keepOld(name: string, bytes: Buffer): Promise<void> {
+  /** A copy, so it also works when the project is on another disk. */
+  private async keepOld(full: string): Promise<void> {
     const today = new Date().toISOString().slice(0, 10);
     const dir = path.join(this.keep, today, `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.promises.writeFile(path.join(dir, path.posix.basename(name)), bytes, { mode: 0o600 });
+    await fs.promises.copyFile(full, path.join(dir, path.basename(full)));
     if (this.cleaned === today) return;
     this.cleaned = today;
     const oldest = new Date(Date.now() - KEPT_DAYS * 86_400_000).toISOString().slice(0, 10);
     for (const day of await fs.promises.readdir(this.keep)) if (/^\d{4}-\d\d-\d\d$/.test(day) && day < oldest) await fs.promises.rm(path.join(this.keep, day), { recursive: true, force: true });
   }
 
-  private async patch(root: string, patch: string, check: boolean): Promise<string> {
-    const names = [...patch.matchAll(/^(?:---|\+\+\+) (?:[ab]\/)?([^\t\r\n]+)/gm)].map((match) => match[1].trim()).filter((name) => name !== '/dev/null');
-    if (!names.length) throw bad('patch must be a unified diff with --- and +++ lines.');
-    const held: Array<{ shown: string; bytes: Buffer }> = [];
-    for (const name of new Set(names)) {
-      const { full, shown } = await this.at(root, name);
-      if (shown.split('/').some((part) => secretName(part) || part.toLowerCase() === '.git')) throw new ComputerError('secret', `${shown} is not changed from a chat.`);
-      const bytes = await fs.promises.readFile(full).catch(() => null);
-      if (bytes) held.push({ shown, bytes });
-    }
-    const file = path.join(os.tmpdir(), `prometheus-${crypto.randomBytes(8).toString('hex')}.patch`);
-    await fs.promises.writeFile(file, patch.endsWith('\n') ? patch : `${patch}\n`, { mode: 0o600 });
+  /** Git applies it to copies in an empty folder. What comes out is put in place like any other set of changes, so a patch reaches exactly the files it names. */
+  private async patch(root: string, given: string, only: boolean, check: () => void): Promise<string> {
+    const patch = given.replace(/\r\n/g, '\n');
+    const heads = [...patch.matchAll(/^(--- |\+\+\+ |rename from |rename to |copy from |copy to )([^\n]*)$/gm)].map(([, kind, rest]) => ({ kind: kind.trim(), name: rest.replace(/\t.*$/, '').trim() }));
+    if (!heads.some(({ kind }) => kind === '+++' || kind.startsWith('rename') || kind.startsWith('copy'))) throw bad('patch must be a unified diff with --- and +++ lines.');
+    if (/^GIT binary patch$/m.test(patch) || heads.some(({ name }) => name.startsWith('"'))) throw bad('A patch with binary files or quoted names does not work here. Use other changes, or a command.');
+    // "a/" and "b/" in front mean nothing when all have them. Rename and copy lines never have them.
+    const sided = heads.filter(({ kind, name }) => (kind === '---' || kind === '+++') && name !== '/dev/null');
+    const strip = sided.every(({ kind, name }) => name.startsWith(kind === '---' ? 'a/' : 'b/')) ? 1 : 0;
+    if (!strip && heads.some(({ kind }) => /^(rename|copy)/.test(kind))) throw bad('A patch that renames or copies needs a/ and b/ in front of its names.');
+    const names = new Set(heads.filter(({ name }) => name !== '/dev/null').map(({ kind, name }) => (strip && sided.some((item) => item.kind === kind) ? name.slice(2) : name)));
+    const plans = new Map<string, Plan>();
+    const dir = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'prometheus-patch-')));
     try {
-      if (!check) for (const { shown, bytes } of held) await this.keepOld(shown, bytes);
-      const { ok, text } = await run(root, ['apply', '--whitespace=nowarn', '--recount', ...(check ? ['--check'] : []), file]);
+      const found: Plan[] = [];
+      for (const name of names) {
+        const plan = await this.open(root, plans, name);
+        if (found.includes(plan)) continue;
+        found.push(plan);
+        if (plan.shown !== path.posix.normalize(slash(name))) throw bad(`The patch says ${name}, but the file is ${plan.shown}. Use its exact name.`);
+        if (!plan.was) continue;
+        await fs.promises.mkdir(path.dirname(path.join(dir, plan.shown)), { recursive: true });
+        await fs.promises.writeFile(path.join(dir, plan.shown), plan.was.text);
+      }
+      await fs.promises.writeFile(path.join(dir, '.patch'), patch.endsWith('\n') ? patch : `${patch}\n`);
+      const { ok, text } = await run(dir, ['-c', 'core.autocrlf=false', 'apply', `-p${strip}`, '--whitespace=nowarn', '--recount', '.patch'], { GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_DIR: path.join(dir, 'none') });
       if (!ok) throw new ComputerError('no_match', `The patch does not fit, so nothing was changed: ${text.trim().slice(0, 600)}`);
-      return `${check ? 'The patch fits. Nothing was changed. It touches' : 'Applied the patch to'} ${[...new Set(names)].join(', ')}.`;
-    } finally { await fs.promises.rm(file, { force: true }); }
+      for (const plan of found) {
+        const now = await fs.promises.readFile(path.join(dir, plan.shown), 'utf8').catch((error) => { if (isMissing(error)) return null; throw error; });
+        plan.now = now === null ? null : { ...(plan.was || plain('')), text: now };
+      }
+      if (!only) await this.commit(found.map(({ shown, full, was, now }) => ({ shown, full, old: was ? sha256(was.bytes) : null, bytes: now ? encode(now) : null, mode: was?.mode ?? 0o666 })), check);
+      return `${only ? 'The patch fits. Nothing was changed. It touches' : 'Applied the patch to'} ${found.map((plan) => plan.shown).join(', ')}.`;
+    } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
   }
 
-  private async transfer(root: string, move: boolean, source: unknown, destination: unknown, overwrite: boolean): Promise<string> {
+  private async transfer(root: string, move: boolean, source: unknown, destination: unknown, overwrite: boolean, only: boolean, check: () => void): Promise<string> {
     const from = await this.at(root, source);
     const to = await this.at(root, destination);
     if (from.shown === '.' || to.shown === '.' || inside(from.full, to.full)) throw bad('The source and the destination must be different places in the project.');
     const stat = await fs.promises.stat(from.full).catch((error) => { throw this.missing(error, from.shown); });
+    // Under another name it would no longer be known as one that may hold secrets.
+    if (stat.isFile() && (hides(from.shown) || hides(to.shown))) throw new ComputerError('secret', `${hides(from.shown) ? from.shown : to.shown} may hold secrets. The owner moves or copies it there.`);
     const there = await fs.promises.stat(to.full).catch(() => null);
     if (there && (!overwrite || !there.isFile() || !stat.isFile())) throw new ComputerError('exists', `${to.shown} already exists.`);
-    if (there) await this.keepOld(to.shown, await fs.promises.readFile(to.full));
+    if (only) return `Nothing was changed. This would ${move ? 'move' : 'copy'} ${from.shown} to ${to.shown}${there ? ' and replace what is there' : ''}.`;
+    if (there) await this.keepOld(to.full);
     await fs.promises.mkdir(path.dirname(to.full), { recursive: true });
-    if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
-    else await fs.promises.cp(from.full, to.full, { recursive: true, force: overwrite, errorOnExist: !overwrite, verbatimSymlinks: true });
+    check();
+    const aside = there ? path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.old`) : '';
+    if (aside) await this.settle(() => fs.promises.rename(to.full, aside));
+    try {
+      if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
+      else await fs.promises.cp(from.full, to.full, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    } catch (error) { if (aside) await installNew(aside, to.full); throw error; }
+    if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
     return `${move ? 'Moved' : 'Copied'} ${from.shown} to ${to.shown}.`;
   }
 }

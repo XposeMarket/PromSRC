@@ -19,7 +19,7 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
-import { PlaceFiles, foldersIn, lookAt, openFolder } from './place-files';
+import { PlaceFiles, foldersIn, openFolder } from './place-files';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
@@ -256,6 +256,7 @@ export class Executor {
     this.epoch = epoch;
     this.connectionId = transcript.connectionId;
     this.lastOp = 0;
+    this.places.reset();
     this.ready = true;
     this.retry = 0;
     this.heard = mono();
@@ -582,7 +583,7 @@ export class Executor {
       if (this.updating) throw new ComputerError('busy', 'It is updating itself. Try again in a minute.');
       const alive = (): void => { if (this.connectionId !== connectionId || this.ws !== ws || !this.ready) throw new ComputerError('stale', 'The request belongs to an earlier connection.'); };
       alive();
-      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!, alive) ?? {});
+      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!, alive, grant.seq) ?? {});
     } catch (error) {
       ok = false;
       text = JSON.stringify({ code: error instanceof ComputerError ? error.code : 'failed', message: (error instanceof Error ? error.message : String(error)).slice(0, 1_000) });
@@ -594,7 +595,7 @@ export class Executor {
     this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }
 
-  private async perform(kind: string, params: any, ws: WebSocket, alive: () => void): Promise<unknown> {
+  private async perform(kind: string, params: any, ws: WebSocket, alive: () => void, seq: number): Promise<unknown> {
     switch (kind) {
       case 'project.look': return this.projects.look(params);
       case 'project.prepare': return this.projects.prepare(params, alive);
@@ -611,9 +612,10 @@ export class Executor {
         }
         return {};
       }
-      case 'place.look': return lookAt(params.folder, this.options.dir);
+      case 'place.look': return this.places.look(params.folder);
+      case 'place.halt': this.places.halt(seq, String(params.chat || '')); return {};
       case 'place.folders': return foldersIn(params.folder);
-      case 'place.file': alive(); return this.places.perform(params);
+      case 'place.file': alive(); return this.places.perform(params, seq, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
       case 'job.input': alive(); return this.input(params);
       case 'port.open': return this.openPort(params, alive);
       default:

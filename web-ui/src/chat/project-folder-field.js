@@ -9,8 +9,6 @@
 import { esc, externalAgentRequest, loadAgentFolders, loadExternalAgents, selectableAgents } from './external-agent-ui.js';
 
 let seq = 0;
-const HINT_HERE = 'Chats from any agent working in this folder show up in the project.';
-const HINT_THERE = 'Chats in this project work in that folder, on that computer.';
 
 function baseName(p) {
   const parts = String(p || '').split(/[\\/]/).filter(Boolean);
@@ -30,13 +28,13 @@ export function projectFolderFieldHtml(prefix = 'pm', value = '') {
   return `<div class="pm-project-folder" data-project-folder-field>
     <label class="pm-project-folder-label" for="${id}-computer" data-project-computer-label hidden>Computer</label>
     <select id="${id}-computer" class="pm-project-folder-input" data-project-computer hidden>${place ? `<option value="${esc(place.computer)}" selected>${esc(place.name || '')}</option>` : '<option value=""></option>'}</select>
-    <label class="pm-project-folder-label" for="${id}">Folder <span data-project-folder-optional${place ? ' hidden' : ''}>optional</span></label>
+    <label class="pm-project-folder-label" for="${id}">Folder <span>optional</span></label>
     <input id="${id}" class="pm-project-folder-input" data-project-folder type="text" autocomplete="off" spellcheck="false" value="${esc(value)}" placeholder="Paste a folder path to link" list="${id}-list" />
     <datalist id="${id}-list"></datalist>
     <div class="pm-project-folder-browse" data-project-folder-browse hidden></div>
     <div class="pm-project-folder-chips" data-project-folder-chips></div>
     <div class="pm-project-folder-access" data-project-folder-access hidden></div>
-    <div class="pm-project-folder-hint" data-project-folder-hint>${place ? HINT_THERE : HINT_HERE}</div>
+    <div class="pm-project-folder-hint" data-project-folder-hint>Chats from any agent working in this folder show up in the project.</div>
   </div>`;
 }
 
@@ -109,7 +107,7 @@ export function wireProjectFolderField(root, request) {
     if (!value || elsewhere()) return show('');
     try {
       const access = await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`);
-      if (mine === checkSeq && field.isConnected) render(access);
+      if (mine === checkSeq && field.isConnected && !elsewhere()) render(access);
     } catch { if (mine === checkSeq) show(''); }
   }
   input?.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => void checkAccess(), 450); });
@@ -132,16 +130,7 @@ export function wireProjectFolderField(root, request) {
       show(`<span class="is-warn">${esc(error?.message || 'Could not change folder access.')}</span>`);
     }
   });
-  const placed = (id) => {
-    show('');
-    if (chips) chips.hidden = Boolean(id);
-    if (input) input.placeholder = id ? 'Choose a folder below, or type its full path' : 'Paste a folder path to link';
-    field.querySelector('[data-project-folder-optional]').hidden = Boolean(id);
-    const hint = field.querySelector('[data-project-folder-hint]');
-    if (hint) hint.textContent = id ? HINT_THERE : HINT_HERE;
-  };
-  if (elsewhere()) placed(elsewhere());
-  void import('./project-place-field.js').then((place) => place.wireProjectPlace(field, accessRequest, placed)).catch(() => { /* a folder here still works */ });
+  void import('./project-place-field.js').then((place) => place.wireProjectPlace(field, accessRequest, () => show(''))).catch(() => { /* a folder here still works */ });
   if (input?.value) void checkAccess();
   void suggestedProjectFolders(request).then((paths) => {
     if (!field.isConnected) return;
@@ -232,6 +221,8 @@ if (typeof window !== 'undefined') {
     html: projectFolderFieldHtml,
     wire: wireProjectFolderField,
     read: readProjectFolder,
+    // As typed so far, to show the form again.
+    draft: (root) => { const value = readProjectFolder(root); return value?.computer ? { ...value, name: root.querySelector('[data-project-computer]').selectedOptions[0]?.textContent } : value || ''; },
     value: projectFolderValue,
     text: projectFolderText,
     mountMoveNewProjectForm,

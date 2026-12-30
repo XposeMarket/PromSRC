@@ -29,7 +29,7 @@ import {
   resolveAllowedProjectDirectory,
   type Project,
 } from '../projects/project-store';
-import { chatsLivingOn, placeOf, projectIn, putInProject } from '../computers/place';
+import { chatsLivingOn, mayHandOver, placeOf, projectIn, putInProject } from '../computers/place';
 import { computerName } from '../computers/tool-def';
 import { unsettleSessionSafely } from '../session-settlement';
 import { wakeThreadOrigin } from '../session-wake';
@@ -692,6 +692,7 @@ function createManagedThread(
   const requestedId = String(input?.session_id || input?.sessionId || '').trim();
   const targetSessionId = requestedId || `prom_${crypto.randomUUID()}`;
   if (targetSessionId === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
+  if (project && requestedId && sessionExists(requestedId) && findProjectBySessionId(requestedId)?.id !== project.id) throw new Error(`Chat ${requestedId} already exists outside ${project.name}. Leave session_id out to start a new one.`);
   const requestedRoute = resolveManagedThreadModelRoute(input, defaults);
   const routeState = requestedRoute ? validateChatModelRoute(requestedRoute) : null;
   if (routeState && routeState.availability !== 'ready') {
@@ -735,7 +736,7 @@ function createManagedThread(
     runDetached(deps, ownerSessionId, targetSessionId, turnPrompt, {
       supervisionId: supervision?.id,
       // Work handed to another computer reports back to the chat that handed it over.
-      notifyOrigin: launchMode === 'ping' && Boolean(project?.place) && input?.notify_origin !== false,
+      notifyOrigin: launchMode === 'ping' && Boolean(project?.place) && (input?.notify_origin ?? defaults?.notify_origin) !== false,
       notifyOnComplete: launchMode === 'ping',
       notifyOnFailure: launchMode === 'ping',
     });
@@ -884,10 +885,26 @@ function formatProjectCandidates(projects: Project[]): string {
  */
 async function projectForNewChat(ownerSessionId: string, input: any, defaults: any): Promise<Project | undefined> {
   const value = (key: string): string => String(input?.[key] ?? defaults?.[key] ?? '').trim();
-  if (value('project_id') || value('project_name')) return resolveProjectLocator(value('project_id') ? { project_id: value('project_id') } : { project_name: value('project_name') });
+  if (value('project_id') || value('project_name')) {
+    const project = resolveProjectLocator(value('project_id') ? { project_id: value('project_id') } : { project_name: value('project_name') });
+    const wanted = value('computer').toLowerCase();
+    if (wanted && ![project.place?.computer, project.place && computerName(project.place.computer)].some((name) => name?.toLowerCase() === wanted)) {
+      throw new Error(`The project ${project.name} does not live on ${value('computer')}. Give the project, or computer with workspace, not both.`);
+    }
+    await mayHandOver(ownerSessionId, project);
+    return project;
+  }
   if (!value('computer')) return undefined;
   if (!value('workspace')) throw new Error('Give workspace too: the full path of the folder on that computer, for example from list_projects or computer_ops.');
   return projectIn(value('computer'), value('workspace'), ownerSessionId);
+}
+
+/** Everything about a new chat that can be wrong, before any of several is started. */
+function checkNewThread(input: any, defaults: any): void {
+  normalizeManagedThreadLaunchMode(input, defaults);
+  const route = resolveManagedThreadModelRoute(input, defaults);
+  const state = route ? validateChatModelRoute(route) : null;
+  if (state && state.availability !== 'ready') throw new Error(`Requested thread model route is unavailable: ${state.error || 'Choose a configured provider, model, and account.'}`);
 }
 
 function requireExistingSessionId(args: any): string {
@@ -1050,6 +1067,7 @@ export async function executePrometheusThreadOps(
     const defaults = launchMode ? { ...args, launch_mode: launchMode } : args;
     // All of them first, so none has started when one cannot.
     const homes: Array<Project | undefined> = [];
+    for (const input of inputs) checkNewThread(input, defaults);
     for (const input of inputs) homes.push(await projectForNewChat(actorSessionId, input, args));
     const created = inputs.map((input: any, i: number) => createManagedThread(ownerSessionId, input, defaults, deps, homes[i]));
     return { created, count: created.length };
@@ -1210,6 +1228,8 @@ export async function executePrometheusThreadOps(
       throw new Error('The hidden supervision runtime may only target its own managed thread.');
     }
   }
+
+  if (['send', 'chat', 'steer', 'follow'].includes(action)) await mayHandOver(actorSessionId, findProjectBySessionId(targetSessionId), deps.abortSignal?.signal);
 
   if (action === 'read' || action === 'status') {
     return {

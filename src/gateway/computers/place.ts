@@ -6,7 +6,6 @@
 import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../../config/config';
-import { literalCommand } from '../process/literal-command';
 import { normalizeWorkspacePatchsetArgs } from '../agents-runtime/wrapper-normalizers';
 import { openToolWait } from '../chat/main-chat-execution-owner';
 import { attachSessionToProject, createProject, findProjectBySessionId, listProjects, type Project, type ProjectPlace } from '../projects/project-store';
@@ -15,6 +14,7 @@ import { evaluateHardToolDeny } from '../tool-deny-policy';
 import { callerFor } from './caller';
 import type { ComputerHome, Job } from './home';
 import { ComputerError } from './protocol';
+import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
 import { clipMiddle, ending, plain } from './tool';
 import { computersEnabled } from './tool-def';
@@ -27,21 +27,25 @@ const OLDER: Record<string, Wanted> = {
   file_stats: file('stats'), path_exists: file('exists'), create_file: file('create'), write_file: file('write'), append_file: file('append'), find_replace: file('find_replace'), replace_lines: file('replace_lines'),
   insert_after: file('insert_after'), delete_lines: file('delete_lines'), delete_file: file('delete_file'), mkdir: file('mkdir'), move_file: file('move'), copy_file: file('copy'), move_directory: file('move_directory'), copy_directory: file('copy_directory'),
   apply_workspace_patchset: file('patchset'), apply_patch: file('apply_patch'), preview_patch: file('preview_patch'), git_status: file('status'), git_diff: file('diff'), show_diff: file('diff'), git_log: file('log'),
-  run_command: { tool: 'run', action: 'run' },
-  ...Object.fromEntries(['rename_file', 'validate_file', 'git_branch', 'git_commit', 'git_push', 'open_pr', 'snapshot_workspace', 'restore_snapshot', 'revert_last_tool_change', 'scan_secrets', 'scan_large_files', 'code_outline', 'get_symbols', 'go_to_definition', 'find_references'].map((name) => [name, { tool: 'none' } as Wanted])),
+  run_command: { tool: 'run', action: 'run' }, start_process: { tool: 'run', action: 'start' }, start_dev_server: { tool: 'run', action: 'start' },
+  process_status: { tool: 'run', action: 'status' }, process_log: { tool: 'run', action: 'log' }, process_wait: { tool: 'run', action: 'wait' }, process_kill: { tool: 'run', action: 'kill' }, process_submit: { tool: 'run', action: 'submit' }, read_process_output: { tool: 'run', action: 'log' }, stop_process: { tool: 'run', action: 'kill' },
+  ...Object.fromEntries(['run_tests', 'run_formatter', 'run_linter', 'run_typecheck', 'format_changed_files', 'revert_own_patch', 'inspect_console', 'run_accessibility_check', 'clone_repo', 'rename_file', 'validate_file', 'git_branch', 'git_commit', 'git_push', 'open_pr', 'snapshot_workspace', 'restore_snapshot', 'revert_last_tool_change', 'scan_secrets', 'scan_large_files', 'code_outline', 'get_symbols', 'go_to_definition', 'find_references'].map((name) => [name, { tool: 'none' } as Wanted])),
 };
+const READS = ['read', 'batch_read', 'exists', 'stats', 'list', 'list_files', 'tree', 'grep', 'search'];
+const EDITS = ['create', 'write', 'append', 'find_replace', 'replace_lines', 'insert_after', 'delete_lines', 'delete_file', 'patchset', 'apply_patch', 'preview_patch', 'mkdir', 'move', 'copy', 'move_directory', 'copy_directory'];
 const RUNS = ['run', 'start', 'status', 'log', 'wait', 'kill', 'submit'];
 
 function wantedFrom(name: string, args: any): Wanted | null {
   const action = String(args?.action || '').trim().toLowerCase();
-  if (name === 'workspace_read' || name === 'workspace_edit') return file(action);
+  if (name === 'workspace_read' || name === 'workspace_edit') return (name === 'workspace_read' ? READS : EDITS).includes(action) ? file(action) : { tool: 'none' };
   if (name === 'workspace_run' || name === 'terminal') return { tool: 'run', action: action || 'run' };
   if (name === 'workspace_git') return ['status', 'diff', 'log'].includes(action) ? file(action) : { tool: 'none' };
   if (name === 'workspace_safety' || name === 'workspace_code_nav') return { tool: 'none' };
   return Object.prototype.hasOwnProperty.call(OLDER, name) ? OLDER[name] : null;
 }
 
-const same = (value: string): string => value.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+/** One spelling of a full path. Case only means nothing in a Windows path; there is no telling for others, so there it counts. */
+const same = (value: string): string => { const plain = value.replace(/[\\/]+/g, '/').replace(/\/$/, ''); return /^[a-z]:|^[\\/]{2}/i.test(value) ? plain.toLowerCase() : plain; };
 const under = (dir: string, name: string): boolean => same(name) === same(dir) || same(name).startsWith(`${same(dir)}/`);
 /** A full path in this computer's workspace, such as an attachment or the project notes. When the project has the same path there, the project counts. */
 const isHere = (name: unknown, place: ProjectPlace, workspace: string): boolean => {
@@ -62,17 +66,21 @@ export function placeOf(sessionId: string | undefined): ProjectPlace | null {
 
 /** Null when this call is not for the other computer. Otherwise it is carried out there, or fails: it never falls back to this computer. */
 export async function executeInPlace(name: string, args: any, workspace: string, deps: any, sessionId: string | undefined): Promise<ToolResult | null> {
-  const wanted = wantedFrom(name, args);
+  let wanted = wantedFrom(name, args);
   const place = wanted ? placeOf(sessionId) : null;
   if (!wanted || !place) return null;
-  const given = args && typeof args === 'object' ? args : {};
+  const given = args && typeof args === 'object' ? { ...args } : {};
   const main = getConfig().getWorkspacePath() || workspace;
   const signal: AbortSignal | undefined = deps?.abortSignal?.signal;
   const wait = openToolWait(sessionId!, signal);
   let where = place.folder;
   const done = (result: string, error = false): ToolResult => ({ name, args, result, error, extra: { place: { computer: place.computer, folder: where } } });
   try {
-    if (wanted.tool === 'none') throw new ComputerError('unsupported', 'This tool works only on the main computer, and this project lives on another one. Use workspace_run there, for example with git or the project\'s own tools.');
+    if (wanted.tool === 'none') throw new ComputerError('unsupported', `${name}${given.action ? ` with action "${String(given.action).slice(0, 40)}"` : ''} does not work in a project that lives on another computer, and nothing was done here instead. Use workspace_read, workspace_edit, or workspace_run with git and the project's own tools.`);
+    const only = wanted.tool === 'file' && (given.dry_run === true || given.check === true);
+    if (only && !['apply_patch', 'preview_patch', 'move', 'copy', 'move_directory', 'copy_directory'].includes(wanted.action)) throw new ComputerError('bad_request', `No files changed: ${wanted.action} has no dry run. Use preview_patch with a unified diff.`);
+    if (only && wanted.action === 'apply_patch') wanted = { tool: 'file', action: 'preview_patch' };
+    if (only) given.dry_run = true;
     if (wanted.tool === 'file' && !['move', 'copy'].includes(wanted.action) && named(given).length && named(given).every((item) => isHere(item, place, main))) return null;
     if (wanted.tool === 'run' && isHere(given.cwd, place, main)) return null;
     if (!computersEnabled()) throw new ComputerError('disabled', 'This project lives on another computer, and using other computers is turned off in Settings > Computers. Nothing was done here instead.');
@@ -96,6 +104,8 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
   const [from, to] = [isHere(args.source, place, main), isHere(args.destination, place, main)];
   if (!from && !to) return '';
   if (from && to) throw new ComputerError('bad_request', 'Both are on the main computer. Use a command with cwd there.');
+  if ([args.source, args.destination].some((name) => String(name).split(/[\\/]/).some(secretName))) throw new ComputerError('secret', 'That file may hold secrets, so it does not go from one computer to the other.');
+  if (args.dry_run === true) return 'Nothing was changed. This would copy one file from one computer to the other.';
   if (action === 'move') throw new ComputerError('bad_request', 'A file can be copied between the two computers, not moved.');
   const inMain = async (name: string): Promise<string> => {
     const real = await fs.promises.realpath(path.dirname(name)).catch(() => { throw new ComputerError('no_folder', `There is no folder ${path.dirname(name)} here.`); });
@@ -105,6 +115,7 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
   if (from) {
     const source = await fs.promises.realpath(String(args.source)).catch(() => { throw new ComputerError('not_found', `There is no file ${args.source} here.`); });
     if (!under(await fs.promises.realpath(main), source)) throw new ComputerError('outside', 'That file is a link that leads outside the workspace.');
+    if (secretName(path.basename(source))) throw new ComputerError('secret', 'That file may hold secrets, so it does not go to the other computer.');
     const stat = await fs.promises.stat(source);
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new ComputerError('too_large', 'Only one file of up to 32 MB can be copied this way.');
     return String((await step('put', { path: args.destination, data: (await fs.promises.readFile(source)).toString('base64'), overwrite: args.overwrite === true })).text);
@@ -113,6 +124,14 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
   const { data } = await step('get', { path: args.source });
   await fs.promises.writeFile(target, Buffer.from(String(data), 'base64'), { flag: args.overwrite === true ? 'w' : 'wx' }).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `${args.destination} already exists here.`) : error; });
   return `Copied ${args.source} from the project to ${target} on the main computer.`;
+}
+
+/** A program and its arguments as one line that shell passes on unchanged. */
+function exactly(parts: string[], windows: boolean): string {
+  if (!windows) return parts.map((part) => `'${part.replace(/'/g, `'\\''`)}'`).join(' ');
+  // Windows PowerShell puts quotes around an argument with spaces, but does not protect the quotes in it, and drops an empty one.
+  const word = (part: string): string => { const safe = part.replace(/(\\*)"/g, '$1$1\\"'); return part === '' ? '""' : /\s/.test(part) ? safe.replace(/(\\+)$/, '$1$1') : safe; };
+  return `& ${parts.map((part, i) => `'${(i ? word(part) : part).replace(/['\u2018-\u201b]/g, '$&$&')}'`).join(' ')}`;
 }
 
 const finished = (job: Job): boolean => ['finished', 'unknown'].includes(job.state);
@@ -155,7 +174,7 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
     return done(String(found.text ?? ''));
   }
   const windows = home.list().find((item) => item.id === place.computer)?.descriptor.platform === 'win32';
-  const line = String(args.command || '').trim() || (args.program ? (windows ? literalCommand(args) : [args.program, ...(Array.isArray(args.argv) ? args.argv : [])].map((part) => `'${String(part).replace(/'/g, `'\\''`)}'`).join(' ')) : '');
+  const line = String(args.command || '').trim() || (args.program ? exactly([args.program, ...(Array.isArray(args.argv) ? args.argv : [])].map(String), windows) : '');
   if (!line) throw new ComputerError('bad_request', 'command is required.');
   const hard = evaluateHardToolDeny({ toolName: 'run_command', args: { command: line } } as any) as { denied: boolean; reason?: string };
   if (hard.denied) throw new ComputerError('not_allowed', hard.reason || 'This command is not allowed.');
@@ -170,10 +189,12 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
     // Several at once are normal here. One that finds no room waits a little instead of failing.
     waitMs: 60_000,
   });
-  if (action === 'start') { until(5); await home.settledStart(job.id, 5_000); return done(await told(home, home.job(job.id)!), failed(home.job(job.id)!)); }
+  // Stopping the turn stops what it started, as on this computer, also after this call has returned.
   const stop = (): void => { void home.cancel(job.id).catch(() => { /* already ended */ }); };
-  signal?.addEventListener('abort', stop, { once: true });
-  try { return await follow(job, Math.min(300, Math.max(1, (Number(args.yield_time_ms) || 30_000) / 1000))); } finally { signal?.removeEventListener('abort', stop); }
+  if (signal?.aborted) stop();
+  else if (signal) { signal.addEventListener('abort', stop, { once: true }); void home.wait(job.id, 241 * 60_000).finally(() => signal.removeEventListener('abort', stop)).catch(() => { /* it is reported where it was asked */ }); }
+  if (action === 'start') { until(5); await home.settledStart(job.id, 5_000); return done(await told(home, home.job(job.id)!), failed(home.job(job.id)!)); }
+  return follow(job, Math.min(300, Math.max(1, (Number(args.yield_time_ms) || 30_000) / 1000)));
 }
 
 // ---- which project, which chats --------------------------------------------
@@ -196,6 +217,18 @@ export async function projectIn(computer: string, folder: string, sessionId: str
   return projectAt(place) || createProject(title || place.folder.split(/[\\/]/).filter(Boolean).pop() || 'Project', place);
 }
 
+/**
+ * Before a chat hands work to one that lives on another computer: the chat that asks
+ * must be allowed there itself, or the owner is asked now, in that chat. So a messenger
+ * chat or a schedule cannot borrow what the owner's own chats may do.
+ */
+export async function mayHandOver(actor: string, target: Project | null | undefined, signal?: AbortSignal): Promise<void> {
+  if (!target?.place) return;
+  const home = computersEnabled() ? await getComputerHome() : null;
+  if (home?.mayChat(callerFor(actor), target.place.computer)) return;
+  await checkedPlace(target.place.computer, target.place.folder, actor, signal);
+}
+
 export function putInProject(project: Project, sessionId: string): void {
   if (!attachSessionToProject(project.id, sessionId)) throw new ComputerError('not_found', `The project ${project.name} no longer exists.`);
 }
@@ -214,12 +247,15 @@ export async function placeContext(sessionId: string): Promise<string> {
   const device = home.list().find((item) => item.id === place.computer);
   if (!device) return `## Where this project lives\nIn ${place.folder} on a computer that was removed. Tell the user to add it again or to give the project another folder. Do not do the work on this computer instead.`;
   const key = `${place.computer}:${place.folder}`;
-  const look = await home.lookQuietly(callerFor(sessionId), place.computer, place.folder).then((found) => {
-    if (!found) return looks.get(key) || '';
+  const caller = callerFor(sessionId);
+  // What was read there before is only for a chat that may read there now.
+  const known = (): string => (home.mayChat(caller, place.computer) ? looks.get(key) || '' : '');
+  const look = await home.lookQuietly(caller, place.computer, place.folder).then((found) => {
+    if (!found) return known();
     const text = [found.branch ? `Git branch: ${found.branch}` : '', ...found.rules.map((rule) => `## ${rule.name} (from that folder; follow it like Codex and Claude Code do)\n${rule.text}`)].filter(Boolean).join('\n\n');
     looks.set(key, text);
     return text;
-  }).catch((error) => [`It could not be read just now: ${error instanceof Error ? error.message : String(error)}`, looks.get(key) || ''].filter(Boolean).join('\n\n'));
+  }).catch((error) => [`It could not be read just now: ${error instanceof Error ? error.message : String(error)}`, known()].filter(Boolean).join('\n\n'));
   return [
     `## Where this project lives\nOn ${device.name} (${device.descriptor.osVersion}, shell ${path.posix.basename(device.descriptor.shell)}), in ${place.folder}. ${device.name} is ${device.paused ? 'paused by the owner' : device.online ? 'online' : 'OFFLINE'} now.`,
     `workspace_read, workspace_edit, workspace_run and workspace_git status, diff and log work THERE, directly in that folder. Give paths relative to it, and write commands for that computer's shell. For other git work use workspace_run. Nothing of it is kept on this computer.`,

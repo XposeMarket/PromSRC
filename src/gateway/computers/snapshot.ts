@@ -59,7 +59,7 @@ export function validateFiles(files: FileEntry[], limits: { files: number; bytes
 
 function git(root: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile('git', ['-C', root, ...args], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30_000 }, (error, stdout) => resolve(error ? null : stdout));
+    execFile('git', ['-c', 'core.fsmonitor=false', '-C', root, ...args], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30_000 }, (error, stdout) => resolve(error ? null : stdout));
   });
 }
 

@@ -166,7 +166,10 @@ router.patch('/api/projects/:id', async (req: Request, res: Response) => {
     const updates: any = {};
     if (req.body?.name !== undefined) updates.name = String(req.body.name).trim();
     if (!isFolderPathInput(req.body?.workspacePath)) return res.status(400).json({ error: FOLDER_PATH_ERROR });
-    if (req.body?.workspacePath !== undefined) updates.workspacePath = await folderFrom(req.body.workspacePath);
+    // The same folder on the same computer needs no look there, so the rest can be saved while that computer is off.
+    const now = getProject(req.params.id)?.place;
+    const wanted = req.body?.workspacePath;
+    if (wanted !== undefined && !(now && isPlace(wanted) && wanted.computer === now.computer && wanted.folder === now.folder)) updates.workspacePath = await folderFrom(wanted);
     if (req.body?.instructions !== undefined) updates.instructions = String(req.body.instructions);
     if (req.body?.memorySnapshot !== undefined) updates.memorySnapshot = String(req.body.memorySnapshot);
     if (req.body?.pinned !== undefined) updates.pinnedAt = req.body.pinned === true ? Date.now() : 0;
