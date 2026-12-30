@@ -28,10 +28,8 @@ const KNOWN: Record<string, string[]> = {
 type Graph = Map<string, Set<string>>;
 type Resolve = (from: string, spec: string) => string | null;
 
-/** Files a module loads as soon as it loads: the top-level requires left once its types are gone. */
-async function runtimeImports(file: string, source: string, resolve: Resolve): Promise<Set<string>> {
-  // esbuild drops type-only imports like TypeScript does, and compiles all files side by side.
-  const { code } = await transform(source, { loader: 'ts', format: 'cjs', target: 'es2022', sourcefile: file, tsconfigRaw: '{}' });
+/** Files a compiled module loads as soon as it loads: its top-level requires. */
+function topLevelRequires(file: string, code: string, resolve: Resolve): Set<string> {
   const out = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isFunctionLike(node)) return; // a lazy require does not decide load order
@@ -46,8 +44,15 @@ async function runtimeImports(file: string, source: string, resolve: Resolve): P
   return out;
 }
 
-const runtimeGraph = async (sources: Map<string, string>, resolve: Resolve): Promise<Graph> =>
-  new Map(await Promise.all([...sources].map(async ([file, source]) => [file, await runtimeImports(file, source, resolve)] as const)));
+/** What TypeScript leaves after it drops the imports only types use. This decides. */
+const runtimeImports = (file: string, source: string, resolve: Resolve): Set<string> => topLevelRequires(file, ts.transpileModule(source, {
+  fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, removeComments: true },
+}).outputText, resolve);
+
+/** The same or more, much faster: esbuild, told to keep every import that is not written as a type import. */
+const possibleImports = async (file: string, source: string, resolve: Resolve): Promise<Set<string>> => topLevelRequires(file, (await transform(source, {
+  loader: 'ts', format: 'cjs', target: 'es2022', sourcefile: file, tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+})).code, resolve);
 
 /** Strongly connected groups of two or more files. */
 export function findCycles(graph: Graph): string[][] {
@@ -74,6 +79,12 @@ export function findCycles(graph: Graph): string[][] {
   return groups;
 }
 
+/** TypeScript compiles one file at a time and slowly, so only files that could be in a cycle get that far. */
+async function runtimeCycles(sources: Map<string, string>, resolve: Resolve): Promise<string[][]> {
+  const possible: Graph = new Map(await Promise.all([...sources].map(async ([file, source]) => [file, await possibleImports(file, source, resolve)] as const)));
+  return findCycles(new Map(findCycles(possible).flat().map((file) => [file, runtimeImports(file, sources.get(file)!, resolve)])));
+}
+
 const files = new Map<string, string>();
 const walk = (dir: string): void => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -92,15 +103,15 @@ const resolve: Resolve = (from, spec) => {
 
 // a.ts needs b.ts; whether they form a cycle depends on what b.ts keeps of its import of a.ts at run time.
 // FROM_A stands for './a', so the check that every written require path exists does not read these samples.
-const sampleCycles = async (back: string): Promise<string[][]> => {
-  const sample = new Map([['a.ts', "import { b } from './b'; b();"], ['b.ts', `${back.replace('FROM_A', "'./a'")}\nexport const b = () => 1;`]]);
-  return findCycles(await runtimeGraph(sample, (_from, spec) => `${spec.slice(2)}.ts`));
+const sampleCycles = (back: string): Promise<string[][]> => {
+  const sample = new Map([['a.ts', "import { b } from './b'; b(); export const key = Symbol();"], ['b.ts', `${back.replace('FROM_A', "'./a'")}\nexport const b = () => 1;`]]);
+  return runtimeCycles(sample, (_from, spec) => `${spec.slice(2)}.ts`);
 };
 async function main(): Promise<void> {
-  for (const runs of ["import { a } from FROM_A; a();", "import FROM_A;", "export * from FROM_A;", "import a = require(FROM_A); a();", "const a = require(FROM_A);"]) {
+  for (const runs of ["import { a } from FROM_A; a();", "import FROM_A;", "export * from FROM_A;", "import a = require(FROM_A); a();", "const a = require(FROM_A);", "import { key } from FROM_A; export class B { declare [key]: string; }"]) {
     assert.deepEqual(await sampleCycles(runs), [['a.ts', 'b.ts']], `finds the cycle in: ${runs}`);
   }
-  for (const erased of ["import type { A } from FROM_A;", "export { type A } from FROM_A;", "import { A } from FROM_A; export type { A };", "import { A } from FROM_A; const o = { A: 1 }; let x: A;", "const lazy = () => require(FROM_A);"]) {
+  for (const erased of ["import type { A } from FROM_A;", "export { type A } from FROM_A;", "import { A } from FROM_A; export type { A };", "import { A } from FROM_A; const o = { A: 1 }; let x: A;", "const lazy = () => require(FROM_A);", "import a = require(FROM_A);"]) {
     assert.deepEqual(await sampleCycles(erased), [], `no run-time cycle in: ${erased}`);
   }
   assert.equal(resolve('gateway/server-v2.ts', './creative/onnx/'), files.has('gateway/creative/onnx/index.ts') ? 'gateway/creative/onnx/index.ts' : null);
@@ -110,7 +121,7 @@ async function main(): Promise<void> {
     file, new Set([...source.matchAll(/['"`](\.[^'"`\n]*)['"`]/g)].map((match) => resolve(file, match[1])).filter((target): target is string => !!target && target !== file)),
   ]));
   const suspects = new Set(findCycles(mentioned).flat());
-  const cycles = findCycles(await runtimeGraph(new Map([...suspects].map((file) => [file, files.get(file)!])), resolve));
+  const cycles = await runtimeCycles(new Map([...suspects].map((file) => [file, files.get(file)!])), resolve);
   assert.ok(files.size > 500);
   assert.deepEqual(
     cycles.sort((a, b) => a[0].localeCompare(b[0])),
