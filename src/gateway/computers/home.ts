@@ -249,12 +249,13 @@ export class ComputerHome {
       else if (job.state === 'returning') this.settle(job, { state: 'finished', bringError: 'Prometheus restarted while files were coming back. They are still on that computer.' });
       else if ([...ON_DEVICE, 'disconnected'].includes(job.state)) this.lost(job);
     }
-    this.inherited = new Set([...this.jobs.values()].filter((job) => this.maybeRunning(job)).map((job) => job.id));
+    // Also those the owner stopped waiting for: a stop for one may still be on its way.
+    this.inherited = new Set([...this.jobs.values()].filter((job) => this.maybeRunning(job) || (job.clearedAt && !job.receipt)).map((job) => job.id));
     for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
       const file = path.join(this.stopsDir, name);
       if (Date.now() - (await fs.promises.stat(file).catch(() => ({ mtimeMs: 0 }))).mtimeMs > STOP_KEPT_MS) await fs.promises.rm(file, { force: true });
     }
-    if (this.inherited.size) { this.watchStops(); await this.save(); }
+    if ([...this.jobs.values()].some((job) => this.maybeRunning(job))) { this.watchStops(); await this.save(); }
   }
 
   get lifetime(): AbortSignal { return this.over.signal; }
@@ -819,7 +820,8 @@ export class ComputerHome {
       const saved = await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!, { flag: 'wx' }).then(() => true, () => false);
       if (!saved) { log = null; missing.push({ path: 'output.log', reason: 'a different file is in its place here' }); }
     }
-    job.seenOnly = !log && saved.seenOnly === true ? true : undefined;
+    // A log that came and found another file in its place is not what was seen here.
+    job.seenOnly = !receipt.log && !log && saved.seenOnly === true ? true : undefined;
     const here = new Set([...changes.map((file) => file.path), ...(log ? ['output.log'] : [])]);
     return { ...receipt, log, changes, notReturned: [...receipt.notReturned.filter((item) => !here.has(item.path)), ...missing] };
   }

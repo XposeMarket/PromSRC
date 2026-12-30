@@ -704,10 +704,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([fs.readFileSync(path.join(folderOf, 'files', 'c.txt'), 'utf8'), fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8')], ['edited', 'printed\n']);
     // A log that is held open and cannot be moved stays as it is, and is not called ours.
     fs.writeFileSync(path.join(folderOf, 'output.log'), 'my notes');
+    const record = path.join(folderOf, 'receipt.json');
+    fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), seenOnly: true }));
     const move = fs.promises.rename;
     (fs.promises as any).rename = async (from: string, to: string) => { if (/output\.log$/.test(from) || from === folderOf) throw Object.assign(new Error('in use'), { code: 'EPERM' }); return move(from, to); };
     await again(whole, [logged, Buffer.from('three')]);
     assert.deepEqual([fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8'), twice.receipt!.log, twice.receipt!.notReturned.map((file) => file.path)], ['my notes', null, ['c.txt', 'output.log']]);
+    assert.equal(twice.seenOnly, undefined, 'someone else\'s file was shown as its output');
     fs.writeFileSync(path.join(folderOf, 'receipt.json'), '{ cut');
     await again(whole, [logged, Buffer.from('three')]);
     (fs.promises as any).rename = move;
@@ -822,6 +825,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.home = new ComputerHome(bench.options);
     await bench.home.load();
     assert.match(bench.home.job(waiting.id)!.notRun!, /restarted before/);
+
+    // A stop left for the Home that ends is kept over one more restart, also when the owner stopped waiting for that job.
+    const stops = path.join(path.dirname(bench.options.stateFile), 'stops');
+    const ended = bench.home.job(finishing.id)!;
+    await bench.home.close();
+    fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: [{ ...ended, id: 'cleared', state: 'unknown', receipt: undefined, clearedAt: 5 }, { ...ended, id: 'open', state: 'unknown', receipt: undefined, clearedAt: undefined }] }));
+    fs.mkdirSync(stops, { recursive: true });
+    for (const name of ['cleared', 'nobody']) fs.writeFileSync(path.join(stops, name), '');
+    const third = new ComputerHome(bench.options);
+    await third.load();
+    await until('it to look', () => !fs.existsSync(path.join(stops, 'nobody')));
+    assert.ok(fs.existsSync(path.join(stops, 'cleared')), 'a stop was thrown away before anyone could act on it');
+    await third.close();
+    fs.writeFileSync(bench.options.stateFile, JSON.stringify({ v: 1, devices: JSON.parse(saved.toString()).devices, jobs: [ended] }));
+    bench.home = new ComputerHome(bench.options);
+    await bench.home.load();
 
     // An unknown ending survives any number of restarts and any amount of newer history.
     const done = bench.home.job(finishing.id)!;

@@ -288,6 +288,16 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     write();
     await until('it to be written', () => project.writing === 0);
     assert.equal(store.promised(null), 5);
+    // A commit that waits for a slow disk keeps its space, whatever else asks meanwhile.
+    let slow!: () => void;
+    project.transfer.queue = new Promise<void>((resolve) => { slow = resolve; });
+    project.transfer.need.set('missing', { hash: 'x', size: 0, got: 0, parts: [] });
+    const waiting = assert.rejects(store.commit({ id: 'second-0123456789', transfer }), code('incomplete'));
+    await until('it to wait', () => project.placing);
+    project.transfer.at -= 11 * 60_000;
+    assert.equal(store.promised(null), 5, 'space was taken from a copy that is being put in place');
+    slow();
+    await waiting;
     project.transfer.at -= 11 * 60_000;
     assert.deepEqual([store.promised(null), store.receiving], [0, false], 'a copy nobody goes on with keeps its space');
     assert.equal(project.transfer, null, 'space was given away and could be taken back');

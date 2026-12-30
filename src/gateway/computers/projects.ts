@@ -255,7 +255,7 @@ export class ProjectStore {
 
   get receiving(): boolean { return [...this.open.values()].some((project) => project.placing || this.moving(project)); }
 
-  private release(project: Project): void { project.transfer = null; project.claimed = 0; }
+  private release(project: Project): void { project.transfer = null; if (!project.placing) project.claimed = 0; }
 
   /** Home gave up on this copy. Blocks that arrived stay for the next try. */
   drop(params: any): object {
@@ -277,13 +277,19 @@ export class ProjectStore {
       if (project.transfer && !this.moving(project)) this.release(project);
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
-      transfer.at = performance.now();
-      await transfer.queue;
-      if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
-      if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');
-      project.transfer = null;
+      // From here to the end its space stays its own, however slow the disk is.
       project.placing = true;
-      try { return await this.putInPlace(project, transfer, alive); } finally { project.placing = false; if (!project.transfer) project.claimed = 0; }
+      try {
+        await transfer.queue;
+        if (project.transfer !== transfer) throw new ComputerError('stale', 'That copy was ended meanwhile. Start it again.');
+        if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
+        if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');
+        project.transfer = null;
+        return await this.putInPlace(project, transfer, alive);
+      } finally {
+        project.placing = false;
+        if (project.transfer) project.transfer.at = performance.now(); else project.claimed = 0;
+      }
     });
   }
 
