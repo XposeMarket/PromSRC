@@ -1652,6 +1652,7 @@ export function deleteManagedTeam(id: string): boolean {
   store.teams = store.teams.filter(t => t.id !== id);
   if (store.teams.length === before) return false;
   saveManagedTeamStore(store);
+  managerInboxPictures.delete(id);
   return true;
 }
 
@@ -2790,11 +2791,16 @@ export function drainAgentMessages(teamId: string, agentId: string): string[] {
   return messages;
 }
 
+type ManagerPicture = { base64: string; mimeType: string; name: string };
+const MANAGER_INBOX_LIMIT = 20;
+/** One entry per inbox message queued by this process, in the same order. Pictures stay in memory; the saved team keeps only text. */
+const managerInboxPictures = new Map<string, ManagerPicture[][]>();
+
 /**
  * Queue a message from a subagent to the team manager.
- * The message is injected into the manager's next review context.
+ * The message, with any pictures sent with it, goes into the manager's next turn.
  */
-export function queueManagerMessage(teamId: string, fromAgentId: string, message: string): boolean {
+export function queueManagerMessage(teamId: string, fromAgentId: string, message: string, pictures: ManagerPicture[] = []): boolean {
   invalidateCache();
   const team = getManagedTeam(teamId);
   if (!team) return false;
@@ -2802,8 +2808,9 @@ export function queueManagerMessage(teamId: string, fromAgentId: string, message
   if (!team.pendingManagerMessages) team.pendingManagerMessages = [];
   const entry = `[From ${fromAgentId}]: ${String(message).slice(0, 1500)}`;
   team.pendingManagerMessages.push(entry);
-  // Cap at 20 messages to prevent unbounded growth
-  team.pendingManagerMessages = team.pendingManagerMessages.slice(-20);
+  // Capped to prevent unbounded growth. A dropped message takes its pictures with it.
+  team.pendingManagerMessages = team.pendingManagerMessages.slice(-MANAGER_INBOX_LIMIT);
+  managerInboxPictures.set(teamId, [...(managerInboxPictures.get(teamId) || []), pictures].slice(-MANAGER_INBOX_LIMIT));
   const fromAgent = getAgentById(fromAgentId) as any;
   roomState.managerInbox = [
     ...(roomState.managerInbox || []),
@@ -2823,10 +2830,12 @@ export function queueManagerMessage(teamId: string, fromAgentId: string, message
  * Drain all pending messages to the manager.
  * Called at the start of each manager review — returns messages and clears the queue.
  */
-export function drainManagerMessages(teamId: string): string[] {
+export function drainManagerMessages(teamId: string): { messages: string[]; pictures: ManagerPicture[] } {
   invalidateCache();
   const team = getManagedTeam(teamId);
-  if (!team || !team.pendingManagerMessages?.length) return [];
+  const pictures = (managerInboxPictures.get(teamId) || []).flat();
+  managerInboxPictures.delete(teamId);
+  if (!team || !team.pendingManagerMessages?.length) return { messages: [], pictures: [] };
   const roomState = ensureTeamRoomState(team);
   const messages = [...team.pendingManagerMessages];
   team.pendingManagerMessages = [];
@@ -2834,7 +2843,7 @@ export function drainManagerMessages(teamId: string): string[] {
     entry.drainedAt ? entry : { ...entry, drainedAt: Date.now() }
   );
   saveManagedTeam(team);
-  return messages;
+  return { messages, pictures };
 }
 
 /**

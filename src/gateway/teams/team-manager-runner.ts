@@ -43,8 +43,6 @@ type ActiveManagerRun = {
   startedAt: number;
   kind: 'conversation' | 'review';
   queuedCount: number;
-  /** Pictures from the queued messages. The inbox keeps only text, so the follow-up run gets them from here. */
-  queuedAttachments: NonNullable<ManagerAttachments>;
   promise: Promise<any>;
   released: Promise<void>;
 };
@@ -55,10 +53,7 @@ function queueForActiveManager(teamId: string, from: string, message: string, at
   const text = String(message || '').trim();
   if (!text) return false;
   const active = activeManagerRuns.get(teamId);
-  if (active) {
-    active.queuedCount += 1;
-    active.queuedAttachments.push(...(attachments || []));
-  }
+  if (active) active.queuedCount += 1;
   return queueManagerMessage(
     teamId,
     from,
@@ -68,6 +63,7 @@ function queueForActiveManager(teamId: string, from: string, message: string, at
       '',
       'Treat this as new user/system context for the current run. Do not restart or duplicate work that is already in progress; update, supersede, or acknowledge only if it changes the active objective.',
     ].join('\n'),
+    attachments,
   );
 }
 
@@ -76,7 +72,7 @@ export async function runWithManagerSingleFlight<T>(
   kind: ActiveManagerRun['kind'],
   queuedMessage: string,
   run: () => Promise<T>,
-  onQueuedMessages?: (attachments: ManagerAttachments) => Promise<void>,
+  onQueuedMessages?: () => Promise<void>,
   exclusive?: { waiting(): void; acquired(): void },
   attachments?: ManagerAttachments,
 ): Promise<{ queued: true } | { queued: false; value: T }> {
@@ -98,7 +94,6 @@ export async function runWithManagerSingleFlight<T>(
     startedAt: Date.now(),
     kind,
     queuedCount: 0,
-    queuedAttachments: [],
     promise, released,
   });
   try {
@@ -106,7 +101,7 @@ export async function runWithManagerSingleFlight<T>(
     const activeRun = activeManagerRuns.get(teamId);
     while (activeRun && activeRun.promise === promise && activeRun.queuedCount > 0 && onQueuedMessages) {
       activeRun.queuedCount = 0;
-      await onQueuedMessages(activeRun.queuedAttachments.splice(0));
+      await onQueuedMessages();
     }
     return { queued: false, value };
   } finally {
@@ -500,12 +495,12 @@ export async function handleManagerConversation(
     'conversation',
     userMessage,
     () => runCoordinatorConversation(teamId, userMessage, broadcastFn, autoContinue, options),
-    (attachments) => runCoordinatorConversation(
+    () => runCoordinatorConversation(
       teamId,
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      { ...options, attachments },
+      { ...options, attachments: undefined }, // the queued messages bring their own
     ),
     undefined,
     options.attachments,
@@ -527,12 +522,12 @@ export async function handleManagerConversationDetailed(
     'conversation',
     userMessage,
     () => runCoordinatorConversationDetailed(teamId, userMessage, broadcastFn, autoContinue, options),
-    (attachments) => runCoordinatorConversationDetailed(
+    () => runCoordinatorConversationDetailed(
       teamId,
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      { ...options, attachments },
+      { ...options, attachments: undefined }, // the queued messages bring their own
     ).then(() => undefined),
     exclusive,
     options.attachments,
