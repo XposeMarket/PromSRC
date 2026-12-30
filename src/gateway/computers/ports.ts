@@ -30,8 +30,6 @@ export const pipeId = (): string => crypto.randomBytes(32).toString('hex');
 
 export class Pipes {
   private readonly open = new Map<string, Pipe>();
-  /** Ended before they were made here, while this side was still connecting. */
-  private readonly ended = new Set<string>();
   constructor(private readonly link: Link) {}
 
   get size(): number { return this.open.size; }
@@ -41,7 +39,6 @@ export class Pipes {
   add(id: string, socket: net.Socket): { start: () => void } {
     if (this.open.size >= MOST_PIPES) throw new ComputerError('too_many', 'Too many connections are open to that computer.');
     if (this.open.has(id)) throw new ComputerError('protocol', 'That connection already exists.');
-    if (this.ended.delete(id)) throw new ComputerError('ended', 'That connection was closed before it was made.');
     const pipe: Pipe = { socket, tag: Buffer.from(id, 'hex'), started: false, sent: 0, passedOn: 0, got: 0, owed: 0, told: false };
     this.open.set(id, pipe);
     socket.pause();
@@ -63,7 +60,15 @@ export class Pipes {
       if (!pipe.told) this.link.send({ t: 'pipe', id, gone: true });
     });
     if (socket.destroyed) this.open.delete(id);
-    return { start: () => { pipe.started = true; this.flow(id, pipe); } };
+    return {
+      start: () => {
+        if (this.open.get(id) !== pipe) return;
+        pipe.started = true;
+        // Says that it exists here now. A side that gave it up meanwhile answers that it is over.
+        if (!pipe.told) this.link.send({ t: 'pipe', id, got: 0 });
+        this.flow(id, pipe);
+      },
+    };
   }
 
   /** Reads on only while the other side keeps up and the line is free. */
@@ -100,12 +105,8 @@ export class Pipes {
   control(message: any): void {
     if (!isPipeId(message?.id)) return;
     const pipe = this.open.get(message.id);
-    if (!pipe) {
-      if (message.gone !== true) return;
-      this.ended.add(message.id);
-      if (this.ended.size > 1_000) this.ended.delete(this.ended.values().next().value!);
-      return;
-    }
+    // The other side still has one that is over here, for example because it was given up while that side was connecting.
+    if (!pipe) { if (message.gone !== true) this.link.send({ t: 'pipe', id: message.id, gone: true }); return; }
     if (pipe.told) return;
     if (message.gone === true) this.finish(pipe);
     else if (message.end === true) pipe.socket.end();
@@ -131,7 +132,7 @@ export class Pipes {
     pipe.socket.destroy();
   }
 
-  closeAll(): void { for (const id of [...this.open.keys()]) this.drop(id, false); this.ended.clear(); }
+  closeAll(): void { for (const id of [...this.open.keys()]) this.drop(id, false); }
 }
 
 /** Connects to what listens on this computer's own localhost, on either kind of address. */

@@ -1354,8 +1354,10 @@ export class ComputerHome {
     const text = String(wanted || '').trim();
     const deviceId = computer ? this.find(computer, true).id : undefined;
     const mine = this.ports.list().filter((item) => (chatId === undefined || item.chatId === chatId) && (deviceId === undefined || item.deviceId === deviceId));
-    const found = mine.filter((item) => item.id === text || String(item.port) === text || String(item.local) === text);
-    const one = found.find((item) => item.id === text) || (found.length === 1 ? found[0] : null);
+    // The port there is what a chat knows. The one here only counts when no port there fits.
+    const found = [(item: OpenPort) => item.id === text, (item: OpenPort) => String(item.port) === text, (item: OpenPort) => String(item.local) === text]
+      .map((fits) => mine.filter(fits)).find((fitting) => fitting.length) || [];
+    const one = found.length === 1 ? found[0] : null;
     if (!one) throw new ComputerError(found.length ? 'ambiguous' : 'not_found', found.length ? 'That port is open for more than one computer. Name the computer too.' : 'No such port is open.');
     this.ports.close((item) => item.id === one.id);
     this.options.audit?.('computer_port_closed', { computer: this.deviceName(one.deviceId), id: one.deviceId, port: one.port });

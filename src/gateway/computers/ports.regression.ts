@@ -119,10 +119,12 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
     const asked = looks;
     await pause(300);
     assert.ok(looks - asked < 40, `${looks - asked} looks at a full line in 0.3 seconds`);
-    // Closed while the other side was still connecting: it is not made after that.
+    // Given up here while the other side was still connecting: told so as soon as that side has it. A goodbye gets no answer.
     const late = pipeId();
+    told.length = 0;
+    pipes.control({ t: 'pipe', id: late, got: 0 });
     pipes.control({ t: 'pipe', id: late, gone: true });
-    assert.throws(() => pipes.add(late, stuck()), code('ended'));
+    assert.deepEqual(told, [{ t: 'pipe', id: late, gone: true }]);
     pipes.closeAll();
     // Two requests at once share one port, and the limit counts those on their way.
     const desk = new PortDesk(1);
@@ -177,6 +179,7 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
   const visitor = talk(held.local, 'hello');
   await connecting;
   assert.equal(home.closePort(String(held.port), 'chat').id, held.id);
+  for (let i = 0; i < 1_100; i += 1) (executor as any).pipes.control({ t: 'pipe', id: pipeId(), gone: true });
   await pause(300);
   go();
   assert.equal(await visitor, null);
@@ -198,6 +201,9 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
   assert.equal(home.closePort(String(there), 'chat').id, port.id);
   await closed(port.local);
   const second = (await open(there)).open;
+  // The number of one port there may be the number of another one here. The port there is meant.
+  const { open: other } = await open(second.local);
+  assert.equal(home.closePort(String(second.local), 'chat', 'PC').id, other.id);
   await home.endAccess('chat', 'PC');
   await closed(second.local);
   assert.deepEqual(home.openPorts(), []);
