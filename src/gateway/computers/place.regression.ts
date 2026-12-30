@@ -169,13 +169,14 @@ async function files(): Promise<void> {
       io[step] = async (...given: unknown[]) => {
         calls += 1;
         if (calls === nth && how === 'error') throw Object.assign(new Error('disk'), { code: 'EIO' });
-        const answer = await real.apply(io, given);
-        if (calls === nth) place.halt(3);
-        return answer;
+        const now = calls;
+        try { return await real.apply(io, given); } finally { if (now === nth && how === 'no') place.halt(3); }
       };
       let failed = '';
       try { await place.perform({ folder: there, do: action, args }, 3); } catch (error: any) { failed = error.message; } finally { io[step] = real; place.reset(); }
       reached = calls >= nth;
+      // Only the step that finishes it, or tidying after it, can be too late for a no.
+      if (reached && how === 'no' && !['link', 'rename', 'rm'].includes(step)) assert.ok(failed, `${action} went on after a no at ${step} ${nth}`);
       const now = all();
       // A leftover that the disk refuses to remove is a second name for something, never the only one.
       if (step === 'rm' && how === 'error') for (const name of Object.keys(now)) if (/(^|\/)\.[^/]+\.(new|old|undo)$/.test(name)) delete now[name];
@@ -183,6 +184,15 @@ async function files(): Promise<void> {
     }
   }
   fs.rmSync(room, { recursive: true, force: true });
+  // The disk fails just when someone saves the old name again: both versions stay, and the answer says where.
+  const open = io.open;
+  fs.writeFileSync(path.join(there, 'src-file'), 'mine');
+  io.open = async (file: string, ...rest: unknown[]) => { if (!file.endsWith('.new')) return open(file, ...rest); fs.writeFileSync(path.join(there, 'src-file'), 'parallel'); throw Object.assign(new Error('disk.'), { code: 'EIO' }); };
+  const said = await act('move', { source: 'src-file', destination: 'dest-file' }).then(() => '', (error) => error.message);
+  io.open = open;
+  const keptAs = /What was in src-file before is kept as (\.[0-9a-f]+\.new)\./.exec(said)?.[1] || said;
+  assert.deepEqual([read('src-file'), read(keptAs), fs.existsSync(path.join(there, 'dest-file'))], ['parallel', 'mine', false]);
+  fs.rmSync(path.join(there, keptAs));
   // Someone saves the file under its old name while it is being moved: that version stays.
   const link = fs.promises.link;
   fs.writeFileSync(path.join(there, 'src-file'), 'mine');

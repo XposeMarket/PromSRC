@@ -75,11 +75,12 @@ export async function safeTarget(root: string, name: string): Promise<string> {
 /**
  * Puts a finished file in place only if nothing is there. False when something is;
  * `from` is then left alone. Once it is in place that stands: a `from` that cannot be
- * removed is only a second name for it.
+ * removed is only a second name for it. `check` may still refuse until the very step.
  */
-export async function installNew(from: string, to: string): Promise<boolean> {
+export async function installNew(from: string, to: string, check?: () => void): Promise<boolean> {
   const done = async (): Promise<boolean> => { await fs.promises.rm(from, { force: true }).catch(() => { /* in place all the same */ }); return true; };
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
+  check?.();
   try {
     await fs.promises.link(from, to);
     return await done();
@@ -88,8 +89,22 @@ export async function installNew(from: string, to: string): Promise<boolean> {
     if (!['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL', 'UNKNOWN'].includes(error?.code)) throw error;
   }
   // This disk has no second names for a file, or it is another disk.
+  check?.();
   try { await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL); } catch (error: any) { if (error?.code === 'EEXIST') return false; throw error; }
   return done();
+}
+
+/** Back under its own name. When something else is there now, both stay and the answer says where. */
+export async function putBack(kept: string, full: string, shown = path.basename(full)): Promise<string> {
+  if (await installNew(kept, full).catch(() => false)) return '';
+  const at = path.relative(path.dirname(full), kept).split(path.sep).join('/');
+  return ` What was in ${shown} before is kept as ${/^\.\.\/|:/.test(at) ? at : path.posix.join(path.posix.dirname(shown), at)}.`;
+}
+
+/** The same error, which now also says what was kept where. */
+export function noting(error: unknown, left: string[]): unknown {
+  if (error instanceof Error) error.message += left.join('');
+  return error;
 }
 
 /**
@@ -115,7 +130,7 @@ export async function takeAside(target: string, keep: string): Promise<{ sha256:
       await pause(50 * Math.min(attempt + 1, 10));
     }
   }
-  try { return { sha256: (await hashFile(free)).sha256, kept: free }; } catch (error) { await installNew(free, target).catch(() => { /* the first error says more */ }); throw error; }
+  try { return { sha256: (await hashFile(free)).sha256, kept: free }; } catch (error) { throw noting(error, [await putBack(free, target)]); }
 }
 
 export type Placed = 'done' | 'left';

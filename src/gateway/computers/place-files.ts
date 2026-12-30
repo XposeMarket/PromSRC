@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { ComputerError, sha256 } from './protocol';
-import { hashFile, installNew, nameKey, takeAside } from './safe-files';
+import { hashFile, installNew, nameKey, noting, putBack, takeAside } from './safe-files';
 import { SKIP_DIRS, listFiles, pathProblem, secretName } from './snapshot';
 
 const MOST_BYTES = 8 * 1024 * 1024;
@@ -427,7 +427,7 @@ export class PlaceFiles {
         } else done.push({ change, aside, placed: '' });
         check();
         if (change.bytes) {
-          if (!await installNew(side(change, i, 'new'), change.full)) throw other(change);
+          if (!await installNew(side(change, i, 'new'), change.full, check)) throw other(change);
           done[done.length - 1].placed = side(change, i, 'undo');
         }
       }
@@ -437,24 +437,12 @@ export class PlaceFiles {
         // Only what this put there is taken away again.
         const mine = placed ? await takeAside(change.full, placed).catch(() => null) : null;
         if (mine?.sha256 === sha256(change.bytes || '')) await fs.promises.rm(mine.kept, { force: true }).catch(() => { /* not in the way */ });
-        else if (mine) left.push(await this.putBack(mine.kept, change));
-        if (aside) left.push(await this.putBack(aside, change));
+        else if (mine) left.push(await putBack(mine.kept, change.full, change.shown));
+        if (aside) left.push(await putBack(aside, change.full, change.shown));
       }
-      throw this.noting(error, left);
+      throw noting(error, left);
     } finally { for (const [i, change] of real.entries()) await fs.promises.rm(side(change, i, 'new'), { force: true }).catch(() => { /* never in the way */ }); }
     for (const { aside } of done) if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
-  }
-
-  /** Back under its own name. When something else is there now, both stay and the answer says where. */
-  private async putBack(kept: string, { full, shown }: { full: string; shown: string }): Promise<string> {
-    if (await installNew(kept, full).catch(() => false)) return '';
-    const at = slash(path.relative(path.dirname(full), kept));
-    return ` What was in ${shown} before is kept as ${at.startsWith('..') ? at : path.posix.join(path.posix.dirname(shown), at)}.`;
-  }
-
-  private noting(error: unknown, left: string[]): unknown {
-    if (error instanceof Error) error.message += left.join('');
-    return error;
   }
 
   /** Windows refuses for a moment while a virus scanner or an editor has the file open. */
@@ -560,14 +548,14 @@ export class PlaceFiles {
         if (taken?.sha256 !== old) throw other;
         check();
       }
-      if (stat.isFile()) { if (!await installNew(ready, to.full)) throw other; }
+      if (stat.isFile()) { if (!await installNew(ready, to.full, check)) throw other; }
       else await this.settle(async () => { check(); await fs.promises.rename(ready || from.full, to.full); });
     } catch (error) {
       const left: string[] = [];
-      if (ready && move) left.push(await this.putBack(ready, from));
+      if (ready && move) left.push(await putBack(ready, from.full, from.shown));
       else if (ready) await fs.promises.rm(ready, { recursive: true, force: true }).catch(() => { /* only a copy */ });
-      if (aside) left.push(await this.putBack(aside, to));
-      throw this.noting(error, left);
+      if (aside) left.push(await putBack(aside, to.full, to.shown));
+      throw noting(error, left);
     }
     if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
     return `${move ? 'Moved' : 'Copied'} ${from.shown} to ${to.shown}.`;
