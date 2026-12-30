@@ -26,11 +26,14 @@ for (const [api, name] of [[fs, 'readdirSync'], [fs, 'readdir'], [fs, 'opendir']
     encoding: 'utf8', env: { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir, TSX_DISABLE_CACHE: '', NODE_OPTIONS: `--require "${hook.replaceAll('\\', '/')}"` },
   });
   const first = run();
-  assert.equal(first.stdout.trim(), '42', first.stderr);
-  const cache = fs.readdirSync(dir, { withFileTypes: true }).find((entry) => entry.isDirectory() && entry.name.startsWith('tsx-'));
-  assert.ok(cache && fs.readdirSync(path.join(dir, cache.name)).length >= 2, 'the compiled files are cached');
+  assert.deepEqual([first.status, first.stdout.trim()], [0, '42'], first.stderr);
+  // tsx also makes a tsx-<user> folder for its own messages, so look for compiled files, not for a name.
+  const folders = fs.readdirSync(dir).filter((name) => name.startsWith('tsx-'));
+  const compiled = folders.flatMap((name) => fs.readdirSync(path.join(dir, name))).filter((name) => /^\d+-[0-9a-f]{40}$/.test(name));
+  assert.ok(compiled.length >= 2, 'the compiled files are cached');
   fs.rmSync(log, { force: true }); // the first writer of the day may clear out old entries
-  assert.equal(run().stdout.trim(), '42');
+  const second = run();
+  assert.deepEqual([second.status, second.stdout.trim()], [0, '42'], second.stderr);
   assert.ok(!fs.existsSync(log), 'a start with a warm cache must not list the cache folder');
   console.log('tsx finds cached files without listing the cache folder');
 } finally {
