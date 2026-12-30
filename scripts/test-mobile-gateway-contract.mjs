@@ -42,7 +42,7 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
@@ -407,6 +407,46 @@ async function run() {
   assert.equal(transientProbeCalls, 2, 'send-time liveness should retry one transient failure');
   assert.equal(afterHandoff.status, 'online');
   ctx.fetch = normalFetch;
+
+  // A computer that works for a gateway keeps no chats of its own there. Choosing it shows the gateway's chats that used it.
+  {
+    const asked = [];
+    let computers = [{ id: 'pc_mac', name: 'Studio', host: `${mac.name}.local`, online: true }, { id: 'pc_box', name: 'Render box', host: 'box', online: false }];
+    ctx.fetch = async (url, options) => {
+      const u = new URL(url);
+      const only = u.searchParams.get('computer');
+      if (!['/api/mobile/gateway/catalog', '/api/sessions', '/api/sessions/search'].includes(u.pathname)) return normalFetch(url, options);
+      asked.push([u.hostname.split('.')[0], u.pathname.split('/').pop(), only]);
+      const own = u.hostname === 'mac.example' ? ['mac-chat'] : only ? ['used-it'] : ['used-it', 'plain'];
+      return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: own.map(id => ({ id, pinnedAt: 1 })), total: own.length, computers: u.hostname === 'mac.example' ? [] : computers }) };
+    };
+    const ids = (page) => Array.from(page.sessions, s => s.id).sort();
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::plain', 'gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The Mac is paired too and shown once. The other one is only known through its gateway.
+    assert.deepEqual(Array.from(c.loadGatewayViews(), v => [v.gatewayId, v.name, v.status]).sort(), [['gw-desktop#pc_box', 'Render box', 'offline'], ['gw-desktop', desktop.name, 'online'], ['gw-mac', mac.name, 'online']]);
+    c.setGatewayFilter(['gw-mac']);
+    asked.length = 0;
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    assert.ok(asked.some(([host, path, only]) => host === 'desktop' && path === 'catalog' && only === 'pc_mac') && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), JSON.stringify(asked));
+    asked.length = 0;
+    await c.searchMobileGatewaySessions('x');
+    await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' });
+    assert.ok(asked.length >= 3 && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), `search or pins showed other chats: ${JSON.stringify(asked)}`);
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, Array.from(e.computers)]), [['gw-desktop', ['pc_box']]]);
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it']);
+    // The gateway itself chosen too: all of its chats, once.
+    c.setGatewayFilter(['gw-desktop', 'gw-desktop#pc_box']);
+    assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, e.computers]), [['gw-desktop', undefined]]);
+    // Removed there, or turned off: gone here with the next answer, and a filter for it shows everything again.
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    computers = [];
+    await load({ limit: 20 });
+    assert.equal(c.loadGatewayViews().length, 2);
+    assert.equal(c.getGatewayFilter().mode, 'all');
+    c.setGatewayFilter(['gw-mac', 'gw-desktop']);
+    ctx.fetch = normalFetch;
+  }
 
   c.updateGatewayStatus(desktop.gatewayId, { status: 'offline' });
   await assert.rejects(() => c.gatewayFetchJson(desktop.gatewayId, '/api/mobile/gateway/catalog'), (error) => error.code === 'GATEWAY_OFFLINE');

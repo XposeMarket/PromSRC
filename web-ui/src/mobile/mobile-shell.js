@@ -25,7 +25,7 @@ import {
   getGateway,
   gatewayDisplayName, getGatewayFilter, filterGatewayEntries,
   setGatewayFilter,
-  loadGatewayCatalog,
+  loadGatewayCatalog, loadGatewayViews,
   gatewayStatusLabel,
   isMobileGatewayCatalogEnabled,
   gatewayFetchJson,
@@ -52,7 +52,7 @@ const _projectSnapshots = new Map();
 let _projectScope = '';
 function _currentProjectScope() {
   if (!isMobileGatewayCatalogEnabled()) return `origin:${window.__pmMobileActiveGatewayOrigin || location.origin}`;
-  return JSON.stringify(filterGatewayEntries().map(entry => [entry.gatewayId, entry.origin]));
+  return JSON.stringify(filterGatewayEntries().map(entry => [entry.gatewayId, entry.origin, entry.computers]));
 }
 function _clearDrawerProjects() {
   ++_drawerSearchSeq;
@@ -1659,7 +1659,7 @@ function _renderDrawerGatewayFilterPanel() {
     panel.innerHTML = '';
     return;
   }
-  const entries = loadGatewayCatalog();
+  const entries = loadGatewayViews();
   if (!isMobileGatewayCatalogEnabled() || entries.length <= 1) {
     panel.hidden = true;
     panel.innerHTML = '';
@@ -1678,7 +1678,7 @@ function _renderDrawerGatewayFilterPanel() {
     button.addEventListener('click', () => {
       const id = String(button.getAttribute('data-drawer-gateway-filter') || '').trim();
       const current = getGatewayFilter();
-      const currentEntries = loadGatewayCatalog();
+      const currentEntries = loadGatewayViews();
       const currentSelected = new Set(current.mode === 'all' ? currentEntries.map((entry) => entry.gatewayId) : current.gatewayIds);
       if (id === 'all') {
         setGatewayFilter(currentEntries.map((entry) => entry.gatewayId));
@@ -1705,7 +1705,7 @@ function _mountDrawerGatewayFilterPanel() {
   } catch {}
   _drawerGatewayFilterCleanup = onGatewayCatalogChanged((detail) => {
     const type = String(detail?.type || '');
-    if (['filter_changed', 'gateway_upserted', 'gateway_forgotten'].includes(type) && _projectScope !== _currentProjectScope()) {
+    if (['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'computers_changed'].includes(type) && _projectScope !== _currentProjectScope()) {
       _clearDrawerProjects();
       _resetDrawerPageState();
       _clearDrawerKeepDepth();
@@ -1735,7 +1735,7 @@ function _mountDrawerGatewayFilterPanel() {
         }
       }
     }
-    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed'].includes(String(detail.type || ''))) {
+    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed', 'computers_changed'].includes(String(detail.type || ''))) {
       _renderDrawerGatewayFilterPanel();
     }
   });
@@ -2108,7 +2108,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       const pageState = _drawerPageStateFor();
       head.innerHTML = '<div class="pm-drawer-section-title">' + (_drawerSessionView === 'settled' ? 'Settled' : 'Sessions') + '</div>';
       _renderDrawerProjects();
-      sessionList.innerHTML = _sessionPageHtml(pageState, 'No chats yet.');
+      sessionList.innerHTML = _sessionPageHtml(pageState, _noChatsText());
       const pins = _drawerPinnedSessions?.filter(s => pageState.projectRuns?.has(s.gatewayId || ''));
       _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, pins);
       _wireDrawerInfiniteScroll({ loadSessions, onOpenSession, searchSessions, onNewChat });
@@ -2124,7 +2124,8 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
     function enrich(gatewayId) {
       if (_drawerSessionView === 'settled' || enriched.has(gatewayId)) return;
       enriched.add(gatewayId);
-      _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
+      // Whole projects would bring back the chats that never used the chosen computer.
+      if (!_onlyUsedComputers(gatewayId)) _loadDrawerProjects(_drawerRequest(gatewayId)).then((projects) => {
           if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor() || !requestedPage.projectRuns.has(gatewayId)) return;
           _projectSnapshots.set(gatewayId, projects);
           requestedPage.projectsResolved.add(gatewayId);
@@ -2498,7 +2499,7 @@ function _renderVisibleDrawerSessionPage() {
   _syncDrawerPriorityUi();
   const pageState = _drawerPageStateFor();
   _renderDrawerProjects();
-  sessionList.innerHTML = _sessionPageHtml(pageState, 'No chats yet.');
+  sessionList.innerHTML = _sessionPageHtml(pageState, _noChatsText());
   _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, _drawerPinnedSessions);
 }
 
@@ -2624,6 +2625,11 @@ function _sessionStateMeta(session) {
     stateName: activeRun ? 'working' : (unread ? 'unread' : (settled ? 'settled' : 'idle')),
     stateLabel: activeRun ? '<span class="pm-session-working-spinner" role="status" aria-label="Working" style="animation-delay:-' + (Date.now() % 800) + 'ms"></span>' : (unread ? '<span class="pm-session-state">Unread</span>' : (settled ? '<span class="pm-session-state">Settled</span>' : '')),
   };
+}
+
+const _onlyUsedComputers = (gatewayId) => Boolean(gatewayId && isMobileGatewayCatalogEnabled() && filterGatewayEntries().find(entry => entry.gatewayId === gatewayId)?.computers);
+function _noChatsText() {
+  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chat has used this computer yet.' : 'No chats yet.';
 }
 
 function _renderDrawerProjects() {

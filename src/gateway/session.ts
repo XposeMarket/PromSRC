@@ -496,6 +496,8 @@ export interface SessionListOptions {
   state?: 'active' | 'settled' | 'all';
   /** Return only sessions that are currently pinned. */
   pinnedOnly?: boolean;
+  /** Return only these sessions. */
+  only?: Set<string>;
   // When true and a first-party chat channel is requested, also include
   // automated scheduled-task sessions (auto_*, stored under 'system'). This
   // lets each client surface those shared threads in its primary chat list.
@@ -1853,7 +1855,8 @@ export function listSessionSummaries(channel?: Session['channel']): SessionSumma
 export function listSessionSummaries(options: SessionListOptions): SessionListPage;
 export function listSessionSummaries(input?: Session['channel'] | SessionListOptions): SessionSummary[] | SessionListPage {
   const options = typeof input === 'object' && input !== null ? input : { channel: input };
-  const sorted = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const all = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const sorted = options.only ? all.filter((summary) => options.only!.has(summary.id)) : all;
   if (typeof input !== 'object' || input === null) return sorted;
 
   const limit = Number.isFinite(Number(options.limit))
