@@ -435,7 +435,7 @@ export class PlaceFiles {
       const left: string[] = [];
       for (const { change, aside, placed } of done.reverse()) {
         // Only what this put there is taken away again.
-        const mine = placed ? await takeAside(change.full, placed).catch(() => null) : null;
+        const mine = placed ? await takeAside(change.full, placed).catch((failed) => { left.push(` ${change.shown} could not be undone: ${String(failed?.message || failed).replace(/\.?$/, '.')}`); return null; }) : null;
         if (mine?.sha256 === sha256(change.bytes || '')) await fs.promises.rm(mine.kept, { force: true }).catch(() => { /* not in the way */ });
         else if (mine) left.push(await putBack(mine.kept, change.full, change.shown));
         if (aside) left.push(await putBack(aside, change.full, change.shown));

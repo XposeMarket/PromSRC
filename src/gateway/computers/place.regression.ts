@@ -193,6 +193,15 @@ async function files(): Promise<void> {
   const keptAs = /What was in src-file before is kept as (\.[0-9a-f]+\.new)\./.exec(said)?.[1] || said;
   assert.deepEqual([read('src-file'), read(keptAs), fs.existsSync(path.join(there, 'dest-file'))], ['parallel', 'mine', false]);
   fs.rmSync(path.join(there, keptAs));
+  // The same while a set of changes is undone: what someone saved in between is kept, named, and the rest is still undone.
+  const [linkNow, openNow] = [io.link, io.open];
+  io.link = async (from: string, to: string) => { await linkNow(from, to); if (path.basename(to) === 'set-b') { fs.writeFileSync(to, 'editor 1'); place.halt(3); } };
+  io.open = async (file: string, ...rest: unknown[]) => { if (!file.endsWith('-1.undo')) return openNow(file, ...rest); fs.writeFileSync(path.join(there, 'set-b'), 'editor 2'); throw Object.assign(new Error('disk'), { code: 'EIO' }); };
+  const undone = await place.perform({ folder: there, do: 'patchset', args: { edits: ['set-a', 'set-b', 'set-c'].map((filename) => ({ filename, op: 'create_file', content: 'mine' })) } }, 3).then(() => '', (error) => error.message);
+  Object.assign(io, { link: linkNow, open: openNow }); place.reset();
+  const setKept = /set-b could not be undone: .* is kept as (\.[0-9a-f]+-1\.undo)\./.exec(undone)?.[1] || undone;
+  assert.deepEqual([read(setKept), read('set-b'), fs.existsSync(path.join(there, 'set-a')), fs.existsSync(path.join(there, 'set-c'))], ['editor 1', 'editor 2', false, false]);
+  fs.rmSync(path.join(there, setKept)); fs.rmSync(path.join(there, 'set-b'));
   // Someone saves the file under its old name while it is being moved: that version stays.
   const link = fs.promises.link;
   fs.writeFileSync(path.join(there, 'src-file'), 'mine');
