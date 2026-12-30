@@ -83,7 +83,7 @@ async function permissions(): Promise<void> {
   await until('it to join', online);
   await pause(500);
   cards.length = 0;
-  type More = { signal?: AbortSignal; task?: any; deliver?: (answer: any, check: () => void) => Promise<any> };
+  type More = { signal?: AbortSignal; deliver?: (answer: any, check: () => void) => Promise<any> };
   const use = (caller: Caller, params: object = { do: 'see' }, more: More = {}): Promise<any> => home.control({ caller, computer: 'PC', surface: 'screen', params: params as any, deliver: async (value) => value, ...more });
   const click = { do: 'click', x: 10, y: 10 };
   const { id } = home.list()[0];
@@ -205,7 +205,7 @@ async function permissions(): Promise<void> {
   // Ending reaches what is being done and what waits in line there.
   const endings: Array<[string, () => unknown]> = [
     ['the Stop button', () => home.endControl(id)], ['ending the chat', () => home.endAccess('one', 'PC')], ['pausing', () => home.setDevice('PC', { paused: true }, { owner: true })],
-    ['tests only', () => home.setDevice('PC', { testsOnly: true }, { owner: true })], ['stopping the turn', () => turn.abort()],
+    ['stopping the turn', () => turn.abort()],
   ];
   let turn = new AbortController();
   for (const [name, end] of endings) {
@@ -225,8 +225,7 @@ async function permissions(): Promise<void> {
     assert.ok(!desk.did.includes('click 2'), `${name}: a click still waiting there was done`);
     assert.equal(home.list()[0].screen, null);
     const before: number = cards.length;
-    const { paused, testsOnly } = home.find('PC');
-    if (paused || testsOnly) await home.setDevice('PC', { paused: false, testsOnly: false }, { owner: true, lifting: home.lifts(home.find('PC'), { paused: false, testsOnly: false }) });
+    if (home.find('PC').paused) await home.setDevice('PC', { paused: false }, { owner: true, lifting: home.lifts(home.find('PC'), { paused: false }) });
     await use(chat('one'));
     assert.equal(cards.length, before + (name === 'stopping the turn' ? 0 : 1), `${name}: the yes is not as it should be`);
   }
@@ -240,15 +239,14 @@ async function permissions(): Promise<void> {
   home.endControl(id);
   yes(true);
   await late;
-  const limited = assert.rejects(use(chat('one'), click), /ended|stopped|kept for tests/);
+  const limited = assert.rejects(use(chat('one'), click), /ended|stopped|paused/);
   await pause(100);
-  await home.setDevice('PC', { testsOnly: true }, { owner: true });
+  await home.setDevice('PC', { paused: true }, { owner: true });
   yes(true);
   await limited;
   answer = () => true;
-  await assert.rejects(use(chat('one')), code('tests_only'));
-  await use(chat('one'), { do: 'see' }, { task: 'test' });
-  await home.setDevice('PC', { testsOnly: false }, { owner: true, lifting: home.lifts(home.find('PC'), { testsOnly: false }) });
+  await assert.rejects(use(chat('one')), code('paused'));
+  await home.setDevice('PC', { paused: false }, { owner: true, lifting: home.lifts(home.find('PC'), { paused: false }) });
 
   // A picture that is being prepared is not handed over once the yes is gone.
   await use(chat('one'));

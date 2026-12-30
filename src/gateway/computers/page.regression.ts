@@ -127,35 +127,31 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- limits apply at once; lifting them needs the owner ----
   const { id } = state.computers[0];
-  assert.equal((await call('none', `/api/computers/${id}`, { paused: true, testsOnly: true })).status, 200);
-  assert.deepEqual([(await page()).computers[0].paused, (await page()).computers[0].testsOnly], [true, true]);
+  // The phone's list of chats asks which of them used a computer. A chat that was refused did not.
+  const { chatsByComputer } = await import('./routes');
+  const refused = home.submit({ chatId: 'chat_refused', caller: callerFor('chat_refused'), computer: 'Laptop', command: 'echo no' });
+  const no = await until('the other chat to ask', () => pending());
+  resolveApprovalDecision({ approvalId: no.id, decision: 'rejected' });
+  await refused;
+  const used = await chatsByComputer(id);
+  assert.deepEqual([used.computers.map((item) => [item.id, item.name, item.host, item.online]), [...used.only!]], [[[id, 'Laptop', os.hostname().replace(/\.local$/i, ''), true]], ['chat_1']]);
+  assert.deepEqual([(await chatsByComputer('')).only, [...(await chatsByComputer('pc_unknown')).only!]], [undefined, []], 'an unknown computer was answered with every chat');
+  assert.equal((await call('none', `/api/computers/${id}`, { paused: true, note: 'renders' })).status, 200);
+  assert.deepEqual([(await page()).computers[0].paused, (await page()).computers[0].note], [true, 'renders']);
   const lift = await call('desktop', `/api/computers/${id}`, { paused: false });
   assert.deepEqual([lift.status, (await page()).computers[0].paused], [202, true]);
   resolveApprovalDecision({ approvalId: lift.approvalId, decision: 'approved', ownerVerified: true });
   await until('it to resume', async () => (await page()).computers[0].paused === false);
-  assert.equal((await call('paired_device', `/api/computers/${id}`, { testsOnly: false })).status, 200);
-  assert.equal((await page()).computers[0].testsOnly, false);
-  // The card names every limit it would lift, and a limit set while it is open is not lifted by it.
-  await call('none', `/api/computers/${id}`, { paused: true, testsOnly: true });
-  const both = await call('desktop', `/api/computers/${id}`, { paused: false, testsOnly: false });
-  assert.match(pending().remoteComputer.summary, /let work run there again and let it take all kinds of work/);
-  resolveApprovalDecision({ approvalId: both.approvalId, decision: 'approved', ownerVerified: true });
-  await until('both to be lifted', async () => { const [device] = (await page()).computers; return !device.paused && !device.testsOnly; });
+  assert.equal((await call('paired_device', `/api/computers/${id}`, { note: '' })).status, 200);
+  assert.equal((await page()).computers[0].note, '');
+  // A change that lifts the pause waits for the yes as a whole.
   await call('none', `/api/computers/${id}`, { paused: true });
-  const one = await call('desktop', `/api/computers/${id}`, { paused: false, testsOnly: false });
-  assert.ok(!/all kinds of work/.test(pending().remoteComputer.summary));
-  await call('none', `/api/computers/${id}`, { testsOnly: true });
-  resolveApprovalDecision({ approvalId: one.approvalId, decision: 'approved', ownerVerified: true });
-  await until('the reason', async () => /changed after you were asked/.test((await page()).problem));
-  assert.deepEqual([(await page()).computers[0].paused, (await page()).computers[0].testsOnly], [true, true], 'a yes lifted something its card did not name');
-  await call('paired_device', `/api/computers/${id}`, { paused: false, testsOnly: false });
+  const resumed = await call('desktop', `/api/computers/${id}`, { paused: false, note: 'games' });
+  assert.match(pending().remoteComputer.summary, /let work run there again/);
+  assert.equal((await page()).computers[0].note, '', 'part of a change was done before the yes');
+  resolveApprovalDecision({ approvalId: resumed.approvalId, decision: 'approved', ownerVerified: true });
+  await until('it to resume again', async () => { const [device] = (await page()).computers; return !device.paused && device.note === 'games'; });
   assert.equal((await page()).problem, '');
-
-  await call('desktop', '/api/computers/rules', { project: 'games', computer: id });
-  assert.deepEqual((await page()).rules.map((rule: any) => [rule.project, rule.computer]), [['games', 'Laptop']]);
-  await call('desktop', '/api/computers/rules', { project: 'games', remove: true });
-  assert.deepEqual((await page()).rules, []);
-  assert.equal((await call('desktop', '/api/computers/rules', { project: '../x', computer: id })).status, 409);
   const lines = await call('desktop', '/api/computers/invite', { name: 'Mac' });
   assert.match(lines.posix + lines.windows, /^curl .* \| sh.*iex \(irm /);
 
@@ -186,15 +182,14 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const before = now;
   now = await on();
   assert.notEqual(now, before);
-  await call('desktop', '/api/computers/rules', { project: 'kept', computer: id });
+  await call('desktop', `/api/computers/${id}`, { note: 'kept' });
   for (const approvalId of [joinCard.id, resume.approvalId]) resolveApprovalDecision({ approvalId, decision: 'approved', ownerVerified: true });
   await assert.rejects(before.setDevice(id, { paused: false }, { owner: true }), /not saved/);
   await new Promise((resolve) => setTimeout(resolve, 500));
   const saved = JSON.parse(fs.readFileSync(path.join(cm.getConfigDir(), 'computers', 'home.json'), 'utf8'));
-  assert.deepEqual([saved.devices.filter((device: any) => !device.removedAt).map((device: any) => [device.name, device.paused]), saved.rules.map((rule: any) => rule.project)], [[['Laptop', true]], ['kept']], 'something from before was written over it');
+  assert.deepEqual([saved.devices.filter((device: any) => !device.removedAt).map((device: any) => [device.name, device.paused, device.note])], [[['Laptop', true, 'kept']]], 'something from before was written over it');
   assert.deepEqual([(await page()).invites, now.hasOpenJoin(invited.id)], [[], false]);
   await guest.close();
-  await call('desktop', '/api/computers/rules', { project: 'kept', remove: true });
   await call('paired_device', `/api/computers/${id}`, { paused: false });
   await until('Laptop to be back', async () => (await page()).computers[0]?.online);
 

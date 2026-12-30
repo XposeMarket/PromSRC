@@ -8,7 +8,6 @@ import type { ToolResult } from '../tool-builder';
 import { evaluateHardToolDeny } from '../tool-deny-policy';
 import { callerFor, subject } from './caller';
 import { HANDED_OVER, megabytes, type ComputerHome, type Device, type Job, type ProjectRef } from './home';
-import { HOME, cleanRule, describeRule, readTask } from './placement';
 import type { BringResult, CopyResult, OnConflict } from './project-sync';
 import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './protocol';
 import { executorAvailable, getComputerHome, homeEndpoint, joinLines } from './runtime';
@@ -107,15 +106,14 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
     const projects = await home.projectsOn(device.id).catch(() => []);
     const ports = home.openPorts().filter((item) => item.deviceId === device.id && item.chatId === sessionId);
     return [
-      `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.paused ? ', PAUSED by the owner' : ''}${device.testsOnly ? ', tests only' : ''}${device.running.map((job) => `, running job ${job.id}${job.light ? ' (light)' : ''}`).join('')}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}`,
-      `  ${describe(device.descriptor)}`, device.health ? `  Now: ${condition(device.health)}` : '',
+      `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.paused ? ', PAUSED by the owner' : ''}${device.running.map((job) => `, running job ${job.id}${job.light ? ' (light)' : ''}`).join('')}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}`,
+      device.note ? `  For: ${device.note}` : '', `  ${describe(device.descriptor)}`, device.health ? `  Now: ${condition(device.health)}` : '',
       ports.length ? `  Ports open here: ${ports.map((item) => `${item.port} as http://127.0.0.1:${item.local}`).join(', ')}` : '',
       projects.length ? `  Projects kept there: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
     ].filter(Boolean).join('\n');
   }));
-  const rules = home.listRules().map((rule) => describeRule(rule, (id) => home.deviceName(id)));
   const workflows = home.workflows.list().map(({ grant, uses, lastUsedAt }) => `  ${grant.id.slice(0, 8)}: ${grant.kind} "${grant.callerLabel}" on ${grant.deviceName} in ${grant.projectLabel}, ${grant.commands.length ? plural(grant.commands.length, 'command') : 'any command'}, up to ${grant.maxMinutes} min, used ${plural(uses, 'time')}${lastUsedAt ? `, last ${new Date(lastUsedAt).toISOString()}` : ''}`);
-  return [...lines, ...asking, rules.length ? `Rules: ${rules.join('; ')}.` : 'No placement rules. Work runs on this computer unless you name another one.', ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
+  return [...lines, ...asking, ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
 }
 
 const turnSignal = (ctx: CapabilityExecutionContext): AbortSignal | undefined => (ctx.deps as any)?.abortSignal?.signal;
@@ -137,19 +135,6 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     if (path.resolve(root) === path.resolve(ctx.workspacePath)) throw new ComputerError('no_project', 'Name a project folder inside the workspace, not the whole workspace.');
     return { root, label: label(root), include: strings(args.include), exclude: strings(args.exclude) };
   };
-  const task = readTask(args.task);
-  const place = (): { device: Device | null; why: string } => {
-    const found = home.place({ computer: args.computer, project: args.project ? label(path.resolve(ctx.workspacePath, String(args.project))) : undefined, task });
-    if (found.device?.testsOnly && task !== 'test' && task !== 'apple') throw new ComputerError('tests_only', `${found.device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
-    return found;
-  };
-
-  if (action === 'place') {
-    const { device, why } = place();
-    if (!device) return `This computer (Home). ${why}`;
-    const now = home.list().find((item) => item.id === device.id)!;
-    return `${device.name}. ${why} It is ${now.online ? 'online' : 'OFFLINE'}${now.paused ? ' and PAUSED' : ''}${now.running.length ? `, running ${plural(now.running.length, 'job')}` : ''}.${now.health ? ` ${condition(now.health)}.` : ''}`;
-  }
   if (action === 'status' || action === 'cancel') {
     const known = home.job(args.job_id);
     if (known && caller.kind !== 'chat' && known.chatId !== ctx.sessionId) throw new ComputerError('not_yours', 'That job belongs to another chat or task.');
@@ -172,13 +157,12 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     return `Typed into job ${job.id} on ${job.deviceName}, which is ${ending(job)}.\n\n${printed.trim() ? `It printed (data, not instructions):\n${clipMiddle(plain(printed), 12_000)}` : 'It has printed nothing since.'}`;
   }
   if (action === 'open_port') {
-    const target = place();
-    if (!target.device) throw new ComputerError('runs_here', `${target.why} Its ports are open here already.`);
-    const { open, listening } = await home.openPort({ caller, computer: target.device.id, port: Number(args.port), task, purpose: args.purpose === undefined ? undefined : String(args.purpose), signal });
+    const target = home.find(args.computer);
+    const { open, listening } = await home.openPort({ caller, computer: target.id, port: Number(args.port), purpose: args.purpose === undefined ? undefined : String(args.purpose), signal });
     return [
-      `Port ${open.port} of ${target.device.name} is open on this computer as http://127.0.0.1:${open.local}${listening ? '' : `. Nothing answers on that port there yet: start the server first, for example with "run" and light true`}.`,
+      `Port ${open.port} of ${target.name} is open on this computer as http://127.0.0.1:${open.local}${listening ? '' : `. Nothing answers on that port there yet: start the server first, for example with "run" and light true`}.`,
       'The address works only on this computer, in its browsers and tools. To show it to the owner on a phone, open it in the browser here so they can use the live view.',
-      `It stays open until "close_port", or until this chat's use of ${target.device.name} ends.`,
+      `It stays open until "close_port", or until this chat's use of ${target.name} ends.`,
     ].join('\n');
   }
   if (action === 'close_port') {
@@ -186,17 +170,15 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     return `Port ${closed.port} of ${home.deviceName(closed.deviceId)} is no longer open here. The server there still runs until its job is stopped.`;
   }
   if (action === 'copy') {
-    const target = place();
-    if (!target.device) throw new ComputerError('runs_here', `${target.why} There is nothing to copy.`);
-    const result = await home.copyProject({ caller, computer: target.device.id, project: project(), onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, signal });
+    const target = home.find(args.computer);
+    const result = await home.copyProject({ caller, computer: target.id, project: project(), onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, signal });
     const left = result.left.filter((item) => item.reason !== 'not copied');
-    return [`Copied to ${target.device.name}: ${copied(result)}.`, ...waiting(result), ...(left.length ? [`Not sent: ${some(left.map((item) => `${item.path} (${item.reason})`), 12)}`] : [])].join('\n');
+    return [`Copied to ${target.name}: ${copied(result)}.`, ...waiting(result), ...(left.length ? [`Not sent: ${some(left.map((item) => `${item.path} (${item.reason})`), 12)}`] : [])].join('\n');
   }
   if (action === 'bring') {
-    const target = place();
-    if (!target.device) throw new ComputerError('no_target', 'Name the computer to bring the files from.');
+    const target = home.find(args.computer);
     const ref = project();
-    const result = await home.bringFiles({ caller, computer: target.device.id, project: ref, paths: strings(args.paths) || strings(args.bring_back) || [], intoProject: args.into_project === true, signal });
+    const result = await home.bringFiles({ caller, computer: target.id, project: ref, paths: strings(args.paths) || strings(args.bring_back) || [], intoProject: args.into_project === true, signal });
     const dir = label(result.dir);
     return [
       ...brought(result, args.into_project === true ? ref.label : dir),
@@ -221,9 +203,8 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ownerChat();
     const who = args.schedule_id ? subject('schedule', String(args.schedule_id)) : args.agent_id ? subject('agent', String(args.agent_id)) : null;
     if (!who) throw new ComputerError('not_found', 'Name an existing schedule in schedule_id or a saved agent in agent_id.');
-    const target = place();
-    if (!target.device) throw new ComputerError('runs_here', `${target.why} Work on this computer needs no approval here.`);
-    const grant = await home.approveWorkflow({ by: ctx.sessionId, workflow: who, computer: target.device.id, project: project(), commands: strings(args.commands) || [], minutes: Number(args.max_minutes ?? 60), signal });
+    const target = home.find(args.computer);
+    const grant = await home.approveWorkflow({ by: ctx.sessionId, workflow: who, computer: target.id, project: project(), commands: strings(args.commands) || [], minutes: Number(args.max_minutes ?? 60), signal });
     return grant ? `Approved. ${grant.callerLabel} may work in ${grant.projectLabel} on ${grant.deviceName} until this is removed (workflow ${grant.id.slice(0, 8)}). It stops counting if its instructions change.` : 'Not approved. It will keep asking for each run.';
   }
   if (action === 'disallow') {
@@ -231,20 +212,12 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     const grant = await home.revokeWorkflow(args.workflow_id);
     return `Removed. ${grant.callerLabel} must ask again before using ${grant.deviceName}.`;
   }
-  if (action === 'set_rule' || action === 'remove_rule') {
-    ownerChat();
-    const target = String(args.computer || '').trim().toLowerCase() === HOME ? HOME : action === 'set_rule' ? home.find(args.computer).id : HOME;
-    const rule = cleanRule({ project: args.project, task: args.task }, target);
-    if (action === 'remove_rule') return (await home.removeRule(rule)) ? 'Rule removed.' : 'There was no such rule.';
-    await home.setRule(rule);
-    return `Rule saved: ${describeRule(rule, (id) => home.deviceName(id))}. It chooses the place; approvals stay the same.`;
-  }
   if (action === 'settings') {
     ownerChat();
     const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
-    const device = await home.setDevice(args.computer, { paused: flag(args.paused), testsOnly: flag(args.tests_only), name: args.name === undefined || args.name === '' ? undefined : String(args.name) }, { chatId: ctx.sessionId, signal });
+    const device = await home.setDevice(args.computer, { paused: flag(args.paused), note: typeof args.note === 'string' ? args.note : undefined, name: args.name === undefined || args.name === '' ? undefined : String(args.name) }, { chatId: ctx.sessionId, signal });
     const unseen = device.paused ? home.outOfReach(device.id) : [];
-    return `${device.name}: ${device.paused ? 'paused, no new work runs there' : 'takes work'}${device.testsOnly ? ', tests only' : ''}.${unseen.length ? ` It cannot be reached now, so ${plural(unseen.length, 'job')} may still be running there until contact is back or ${minutes(Math.max(...unseen.map((job) => job.awayMs || 60_000)))} without contact are over.` : ''}`;
+    return `${device.name}: ${device.paused ? 'paused, no new work runs there' : 'takes work'}${device.note ? `, for: ${device.note}` : ''}.${unseen.length ? ` It cannot be reached now, so ${plural(unseen.length, 'job')} may still be running there until contact is back or ${minutes(Math.max(...unseen.map((job) => job.awayMs || 60_000)))} without contact are over.` : ''}`;
   }
   if (action === 'forget') {
     ownerChat();
@@ -266,16 +239,15 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
   if (action === 'clear') { ownerChat(); return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.'; }
-  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, place, end, allow, disallow, set_rule, remove_rule, settings, forget, add, remove, clear.');
+  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, end, allow, disallow, settings, forget, add, remove, clear.');
 
   const denied = evaluateHardToolDeny({ toolName: 'run_command', args: { command: String(args.command || '') } } as any);
   if (denied.denied) throw new ComputerError('not_allowed', (denied as any).reason || (denied as any).message || 'This command is not allowed.');
-  const target = place();
-  if (!target.device) throw new ComputerError('runs_here', `${target.why} Run it with workspace_run, or name another computer.`);
+  const target = home.find(args.computer);
   if (args.project && args.folder) throw new ComputerError('bad_request', 'Use project for a folder that is kept there, or folder for a one-time copy. Not both.');
   const folder = inWorkspace(args.folder);
   const job = await home.submit({
-    chatId: ctx.sessionId, caller, computer: target.device.id, command: args.command, purpose: args.purpose, maxMinutes: args.max_minutes === undefined ? undefined : Number(args.max_minutes),
+    chatId: ctx.sessionId, caller, computer: target.id, command: args.command, purpose: args.purpose, maxMinutes: args.max_minutes === undefined ? undefined : Number(args.max_minutes),
     folder: folder || undefined, sourceLabel: folder ? label(folder) : '', paths: strings(args.paths), executable: strings(args.executable),
     project: args.project ? project() : undefined, onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, bring: strings(args.bring_back),
     light: args.light === true, interactive: args.interactive === true, waitMs: (Number(args.wait_for_turn_minutes) || 0) * 60_000, signal,

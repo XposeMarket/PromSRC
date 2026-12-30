@@ -898,7 +898,7 @@ export function startFunnelWatchdog(intervalMs: number = 5 * 60_000): void {
 // safe target metadata without forwarding a desktop account cookie/session to
 // another computer. It never returns transcript text, workspace paths,
 // credentials, tool state, or mutation affordances.
-router.get('/api/mobile/gateway/catalog', (req, res) => {
+router.get('/api/mobile/gateway/catalog', async (req, res) => {
   if (!MOBILE_GATEWAY_CATALOG_ENABLED) {
     res.status(404).json({ success: false, error: 'Mobile gateway catalog is disabled.' });
     return;
@@ -910,12 +910,15 @@ router.get('/api/mobile/gateway/catalog', (req, res) => {
     const state = ['active', 'settled', 'all'].includes(rawState) ? rawState as 'active' | 'settled' | 'all' : 'active';
     const limit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit || 50) || 50)));
     const offset = Math.max(0, Math.floor(Number(req.query.offset || 0) || 0));
+    // A list for one computer is never answered with every chat. Without one, chats go on when computers cannot be read.
+    const found = await import('../computers/routes').then((computers) => computers.chatsByComputer(req.query.computer)).catch((error) => { if (req.query.computer) throw error; return undefined; });
     const sessionPage = listSessionSummaries({
       scope: 'all',
       state,
       includeAutomated: true,
       limit,
       offset,
+      only: found?.only,
     }) as any;
     // The compact index has no project fields. Join once per page before
     // sanitizing, so the first paint doesn't depend on a second request.
@@ -943,6 +946,8 @@ router.get('/api/mobile/gateway/catalog', (req, res) => {
       limit,
       offset,
       hasMore: sessionPage.hasMore === true,
+      computers: found?.computers,
+      computer: found?.only ? req.query.computer : undefined,
       agents,
       tasks,
     });

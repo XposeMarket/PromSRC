@@ -2,7 +2,6 @@
 // the phone's Gateway Connections page; each passes its own building blocks.
 import { sendApproval } from '../approvals/owner-approval.js';
 
-const TASKS = { build: 'Builds', test: 'Tests', play: 'Running games and apps', media: 'Recording and video', apple: 'Apple tests', other: 'Other work' };
 const STATES = {
   awaiting_approval: 'Waiting for your approval', waiting: 'Waiting for its turn', copying: 'Copying files', sending: 'Starting', running: 'Running', returning: 'Bringing files back',
   stopping: 'Stopping', disconnected: 'Connection lost', unknown: 'Ending not known',
@@ -37,9 +36,7 @@ function condition(computer) {
   ].filter(Boolean).join(' · ');
 }
 
-const ruleText = (rule) => [rule.task ? TASKS[rule.task] || rule.task : 'All work', rule.project ? `in ${rule.project}` : ''].filter(Boolean).join(' ');
-
-/** `kit` has section, row, button, note and code. `extra` is what only one surface shows. */
+/** `kit` has section, row, button, field, note and code. `extra` is what only one surface shows. */
 export function renderComputers(state, kit, extra = {}) {
   const { data, error, invite } = state;
   if (!data) return kit.section('Computers', error ? kit.note(error) + kit.button('Try again', 'refresh') : kit.note('Loading…'));
@@ -68,11 +65,11 @@ export function renderComputers(state, kit, extra = {}) {
       lines: [
         [system.os, system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · '),
         condition(computer),
-        computer.testsOnly ? 'Used for tests only' : '',
+        computer.note && state.editing !== computer.id ? `For: ${computer.note}` : '',
         computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
         computer.blockedBy && !computer.outOfReach?.length ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
       ],
-      children: [...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
+      children: [...(state.editing === computer.id ? [kit.field({ id: computer.id, label: `What ${computer.name} is for`, value: computer.note, hint: 'In your own words. Prom reads this when it chooses a computer.' })] : []), ...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
         small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
       })), ...(computer.ports || []).map((item) => kit.row({
         small: true, name: `Port ${item.port} is open on this Prometheus computer`, lines: [item.url], buttons: [kit.button('Close', 'close-port', { id: item.id })],
@@ -82,20 +79,15 @@ export function renderComputers(state, kit, extra = {}) {
       }))],
       buttons: [
         kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
-        kit.button(computer.testsOnly ? 'Use for all work' : 'Tests only', 'tests', { id: computer.id, value: String(!computer.testsOnly) }),
+        state.editing === computer.id ? '' : kit.button('What it\'s for', 'edit-note', { id: computer.id }),
         kit.button('Remove', 'remove', { id: computer.id, name: computer.name }, 'danger'),
-      ],
+      ].filter(Boolean),
     });
   });
   const adding = invite ? kit.note('Run one line on the computer you want to add. It works once, for 15 minutes. Approve only if both screens show the same code.')
     + kit.code('Windows, in PowerShell', invite.windows) + kit.code('Mac or Linux, in Terminal', invite.posix) : '';
   parts.push(kit.section('Computers', (rows.join('') || kit.note('No other computer has been added yet.')) + adding + (extra.canAdd || ''), kit.button(invite ? 'Close' : 'Add a computer', invite ? 'close-invite' : 'invite')));
 
-  if (data.computers.length || data.rules.length) {
-    parts.push(kit.section('Where work goes', data.rules.map((rule) => kit.row({
-      name: ruleText(rule), lines: [`Runs on ${rule.computer === 'this computer (Home)' ? 'this computer' : rule.computer}`], buttons: [kit.button('Remove', 'remove-rule', { project: rule.project || '', task: rule.task || '' })],
-    })).join('') || kit.note('Everything runs on this computer unless you name another one. Tell Prom, for example, "run my games on the laptop".')));
-  }
   if (data.workflows.length) {
     parts.push(kit.section('Runs without asking', data.workflows.map((item) => kit.row({
       name: item.who, lines: [
@@ -114,12 +106,26 @@ export function renderComputers(state, kit, extra = {}) {
   return parts.join('');
 }
 
+const NOTE = '[data-computers-note]';
+/** Brings `old` up to date around the field someone types in, which stays the same element with its text and keyboard. */
+function redrawAround(field, old, next) {
+  if (old === field) return;
+  const held = [...old.childNodes].find((node) => node.contains(field));
+  const nodes = [...next.childNodes];
+  const at = nodes.findIndex((node) => node.matches?.(NOTE) || node.querySelector?.(NOTE));
+  for (const node of [...old.childNodes]) if (node !== held) node.remove();
+  held.before(...nodes.slice(0, at));
+  held.after(...nodes.slice(at + 1));
+  if (held !== field) held.className = nodes[at].className;
+  redrawAround(field, held, nodes[at]);
+}
+
 /**
  * Keeps a page current and handles its buttons. `request(path, options)` talks to
  * this gateway. Returns { refresh, stop }.
  */
 export function mountComputers(root, { kit, request, toast, confirm = (text) => window.confirm(text), extra = () => ({}), visible = () => root.isConnected, sessionId = '' }) {
-  const state = { data: null, error: '', invite: null };
+  const state = { data: null, error: '', invite: null, editing: '' };
   let shown = '';
   let stopped = false;
   let busy = false;
@@ -132,12 +138,24 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   const usable = (invite) => Boolean(invite) && state.data?.invites?.includes(invite.id) === true;
   const draw = () => {
     if (state.invite && !usable(state.invite)) state.invite = null;
+    if (!state.data?.computers?.some((computer) => computer.id === state.editing)) state.editing = '';
     const html = renderComputers(state, kit, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
     if (html === shown || pressed) return;
+    const field = root.querySelector(NOTE);
+    if (field && field.dataset.computersNote === state.editing) {
+      shown = html;
+      const next = document.createElement('div');
+      next.innerHTML = html;
+      redrawAround(field, root, next);
+      return;
+    }
     const focused = root.contains(document.activeElement) ? JSON.stringify({ ...document.activeElement.dataset }) : '';
     shown = html;
     root.innerHTML = html;
+    if (state.editing) { root.querySelector(NOTE)?.focus({ preventScroll: true }); return; }
+    // Back to where the field was opened from.
+    if (field) { [...root.querySelectorAll('[data-computers-action="edit-note"]')].find((button) => button.dataset.id === field.dataset.computersNote)?.focus({ preventScroll: true }); return; }
     if (focused) [...root.querySelectorAll('button')].find((button) => JSON.stringify({ ...button.dataset }) === focused)?.focus({ preventScroll: true });
   };
   const refresh = async () => {
@@ -169,12 +187,16 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     },
     'close-invite': () => { state.invite = null; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
-    tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
+    'edit-note': ({ id }) => { state.editing = id; },
+    'close-note': () => { state.editing = ''; },
+    'save-note': async ({ id }) => {
+      await post(`/api/computers/${encodeURIComponent(id)}`, { note: root.querySelector(NOTE)?.value || '' });
+      state.editing = '';
+    },
     remove: ({ id, name }) => confirm(`Remove ${name}? Work running there is stopped. If it is out of reach that can take up to 15 minutes. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
     stop: ({ id }) => post(`/api/computers/jobs/${encodeURIComponent(id)}/stop`),
     'close-port': ({ id }) => post(`/api/computers/ports/${encodeURIComponent(id)}/close`),
     'stop-screen': ({ id }) => post(`/api/computers/${encodeURIComponent(id)}/screen/stop`),
-    'remove-rule': ({ project, task }) => post('/api/computers/rules', { project: project || undefined, task: task || undefined, remove: true }),
     'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),
     start: () => post('/api/computers/self/start'),
     leave: () => confirm('Stop working for that Prometheus? Work running here for it ends now.') && post('/api/computers/self/leave'),
@@ -190,13 +212,15 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     button.disabled = true;
     try { await action(details); } catch (error) { toast(error?.message || 'It did not work.', true); } finally { busy = false; button.disabled = false; await refresh(); }
   };
+  const onKey = (event) => { if (event.key === 'Enter' && event.target.matches?.(NOTE)) root.querySelector('[data-computers-action="save-note"]')?.click(); };
   root.addEventListener('click', onClick);
+  root.addEventListener('keydown', onKey);
   root.addEventListener('pointerdown', onPress);
   for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, onRelease);
   const timer = setInterval(() => { if (!busy && visible() && !document.hidden) void refresh(); }, 5000);
   draw();
   void refresh();
-  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); root.removeEventListener('pointerdown', onPress); for (const name of ['pointerup', 'pointercancel']) window.removeEventListener(name, onRelease); } };
+  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); root.removeEventListener('keydown', onKey); root.removeEventListener('pointerdown', onPress); for (const name of ['pointerup', 'pointercancel']) window.removeEventListener(name, onRelease); } };
 }
 
 /** A button. Its details travel as data attributes, always escaped. */

@@ -2,7 +2,8 @@ import { targetNamespacedId } from './mobile-gateway-catalog.js';
 
 // Join by raw id only within one gateway. The drawer and every action it opens
 // use scoped ids, including children which weren't on the latest chat page.
-export function projectView(snapshot, page, gatewayId, pinned) {
+// `limited`: only chats the page has, in the project's own order.
+export function projectView(snapshot, page, gatewayId, pinned, limited = false) {
   const groups = new Map(snapshot.map(p => [String(p.id), { ...p, sessions: [] }]));
   const members = new Map();
   const live = new Map();
@@ -23,6 +24,7 @@ export function projectView(snapshot, page, gatewayId, pinned) {
   const runs = page.projectRuns?.get(gatewayId);
   for (const [id, { owner, row }] of members) {
     const current = live.get(id);
+    if (limited && !current) continue;
     const child = { ...row, ...current, id: targetNamespacedId(gatewayId, id) || id, targetSessionId: id, gatewayId };
     if (runs instanceof Set) {
       child.activeRunKnown = true;
@@ -30,7 +32,7 @@ export function projectView(snapshot, page, gatewayId, pinned) {
     }
     groups.get(owner).sessions.push(child);
   }
-  return [...groups.values()].map(project => ({
+  return [...groups.values()].filter(project => !limited || project.sessions.length).map(project => ({
     ...project, gatewayId, id: targetNamespacedId(gatewayId, project.id) || project.id,
   }));
 }

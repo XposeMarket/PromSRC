@@ -18,9 +18,8 @@ import { ownerSurfaceState } from '../routes/secure-access.router';
 import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
 import { HANDED_OVER, ComputerHome, type ApprovalCard } from './home';
-import { describeRule } from './placement';
 import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
-import { computersEnabled, setPlacementText } from './tool-def';
+import { computersEnabled, setKnownComputers } from './tool-def';
 
 // Reserved vault namespace: config, MCP and model tools cannot read or write it.
 const HOME_KEY = 'secure.access.computers.home-key';
@@ -88,6 +87,12 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   }
 }
 
+const SYSTEMS: Record<string, string> = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' };
+function whoIsOnline(home: ComputerHome): string {
+  const now = home.list().map((device) => `${device.name} (${SYSTEMS[device.descriptor.platform] || device.descriptor.platform}) ${device.paused ? 'paused by the owner' : device.online ? 'online' : 'offline'}`);
+  return now.length ? `Other computers for computer_ops: ${now.join(', ')}.` : '';
+}
+
 let starting: Promise<ComputerHome> | null = null;
 let ending: Promise<void> | null = null;
 let handedOver = false;
@@ -99,12 +104,12 @@ export function getComputerHome(): Promise<ComputerHome> {
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
-    const home = new ComputerHome({
+    const home: ComputerHome = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
       keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, screenHelper, progress: (chatId) => noteToolProgress(chatId),
       waiting: (chatId, ms) => { const wait = openToolWait(chatId); wait.until(ms); return wait.close; },
       program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
-      onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
+      onComputers: (computers) => setKnownComputers(computers, () => whoIsOnline(home)),
     });
     await home.load();
     return home;
@@ -253,6 +258,8 @@ export const executorAvailable = (): boolean => executorBundle() !== null;
 
 export function attachComputers(server: HttpServer): { close: () => void } {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
+  // The first turn after a start should know which computers there are, also when none has connected yet.
+  if (computersEnabled()) void getComputerHome().catch((error) => console.warn('[computers] not available:', error?.message || error));
   server.on('upgrade', (req, socket, head) => {
     if (String(req.url || '').split('?', 1)[0] !== CONNECT_PATH) return;
     // Browsers always send Origin; the executor never does.

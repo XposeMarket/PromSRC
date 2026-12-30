@@ -787,7 +787,7 @@
       "run": "node scripts/test-mobile-stale-gateway-route-recovery.mjs",
       "seconds": 1
     },
-    { "name": "Verify mobile composer popover geometry and layering", "fixtures": ["src/gateway/computers/placement.ts"], "run": "node scripts/test-mobile-composer-popovers.mjs", "seconds": 1 },
+    { "name": "Verify mobile composer popover geometry and layering", "run": "node scripts/test-mobile-composer-popovers.mjs", "seconds": 1 },
     {
       "name": "Verify mobile request deadlines and shared WebSocket reconnect backoff",
       "run": "node scripts/test-mobile-connection-budget.mjs",
@@ -870,7 +870,6 @@
     },
     {
       "name": "Verify mobile and desktop chat regression audit",
-      "fixtures": ["src/gateway/computers/placement.ts"],
       "needs": ["web-ui"],
       "run": [
         "node scripts/test-mobile-css-ownership.mjs",
