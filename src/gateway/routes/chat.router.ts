@@ -137,6 +137,7 @@ import { persistentTurnActive } from '../chat/persistent-turn';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../session';
+import { refusedTurn } from '../computers/place';
 import { captureSpokenRoute } from '../voice/work-route';
 import { bindExternalAgentForRequest } from '../external-agents/turn-runner';
 import { isExternalAgentId } from '../external-agents/types';
@@ -2197,6 +2198,8 @@ router.post('/api/chat', async (req, res) => {
       return;
     }
     agentRequest = requestedAgent && (requestedAgent.id === 'prometheus' || isExternalAgentId(requestedAgent.id)) ? { ...requestedAgent, id: requestedAgent.id } : null;
+    const refused = await refusedTurn(resolvedSessionId, agentRequest?.id);
+    if (refused) { res.status(409).json({ success: false, ...refused, sessionId: resolvedSessionId }); return; }
     const bound = bindExternalAgentForRequest(resolvedSessionId, agentRequest, { dryRun: true });
     if (!bound.ok) {
       res.status(bound.status).json({ success: false, code: bound.code, error: bound.error, sessionId: resolvedSessionId });

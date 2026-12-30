@@ -42,7 +42,7 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, chatTargetOf, newChatView, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
@@ -104,7 +104,7 @@ function assertContractFiles() {
   assert.match(pages, /document\.addEventListener\('click', onClick, true\)/);
   assert.match(pages, /pm-mobile-context-popover-open/);
   assert.match(pages, /requestedSession === MOBILE_CHAT_SESSION_ID \? `/, 'gateway selector must be limited to the new-chat draft');
-  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !targetChip/, 'existing chats must not open the gateway selector');
+  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| view === targetView/, 'an existing chat must not change its computer');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');
   assert.match(pages, /probeGateway\(selectedGateway, \{ retryTransient: true \}\)/, 'chat sends must retry a transient liveness failure before admission');
   assert.match(pages, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'opening a stale remote chat must refresh execution metadata before loading history');
@@ -425,6 +425,15 @@ async function run() {
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::plain', 'gw-desktop::used-it', 'gw-mac::mac-chat']);
     // The Mac is paired too and shown once. The other one is only known through its gateway.
     assert.deepEqual(Array.from(c.loadGatewayViews(), v => [v.gatewayId, v.name, v.status]).sort(), [['gw-desktop#pc_box', 'Render box', 'offline'], ['gw-desktop', desktop.name, 'online'], ['gw-mac', mac.name, 'online']]);
+    // A new chat for either is kept by the gateway they work for, and works on that computer. Never by a computer's own Prometheus.
+    const target = (id) => { const { gatewayId, computer } = c.chatTargetOf(id); return [gatewayId, computer]; };
+    assert.deepEqual([target('gw-mac'), target('gw-desktop#pc_box'), target('gw-desktop')], [['gw-desktop', 'pc_mac'], ['gw-desktop', 'pc_box'], ['gw-desktop', '']]);
+    // It starts on the computer the list shows, when that is only one.
+    const starts = (...ids) => { c.setGatewayFilter(ids); return c.newChatView(); };
+    const here = ctx.API;
+    ctx.API = desktop.origin;
+    assert.deepEqual([starts('gw-mac'), starts('gw-desktop#pc_box'), starts('gw-mac', 'gw-desktop#pc_box'), starts('gw-desktop')], ['gw-mac', 'gw-desktop#pc_box', 'gw-desktop', 'gw-desktop']);
+    ctx.API = here;
     c.setGatewayFilter(['gw-mac']);
     asked.length = 0;
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);

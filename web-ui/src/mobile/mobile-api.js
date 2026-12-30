@@ -1862,6 +1862,7 @@ function _normalizeSessionSummary(s) {
     // the plain chat list while the cached project list is still stale).
     projectId: String(s?.projectId || '').trim() || null,
     projectName: String(s?.projectName || '').trim() || null,
+    computerName: String(s?.computerName || ''),
     settledAt: Number(s?.settledAt || 0) || null,
     settled: s?.settled === true || Number(s?.settledAt || 0) > 0,
     mobileLastReadAt: Number(s?.mobileLastReadAt || 0) || null,
@@ -1900,10 +1901,14 @@ function _normalizeSessionSummary(s) {
 export async function createMobileChatSession(sessionId, { title = 'New Chat' } = {}) {
   const sid = String(sessionId || '').trim();
   if (!sid) throw new Error('Session id required');
-  return mfetch('/api/sessions', {
+  // Set while a new chat is meant for another computer. Refused there means no chat, never one here instead.
+  const computer = window.__pmMobileNewChatComputer || undefined;
+  const made = await mfetch('/api/sessions', {
     method: 'POST',
-    body: JSON.stringify({ id: sid, channel: 'mobile', title }),
+    body: JSON.stringify({ id: sid, channel: 'mobile', title, computer }),
   });
+  window.__pmMobileNewChatComputer = '';
+  return made;
 }
 
 export async function createMobileProject(name, workspacePath = '', request = mfetch) {

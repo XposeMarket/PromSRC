@@ -2633,7 +2633,7 @@ function _agentChatsShown(rows) {
   return new Set(rows.filter(s => s.gatewayId === active).map(s => s.targetSessionId));
 }
 function _noChatsText() {
-  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No project lives on this computer yet.' : 'No chats yet.';
+  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chats on this computer yet.' : 'No chats yet.';
 }
 
 function _renderDrawerProjects() {
@@ -2790,7 +2790,7 @@ function _sessionButtonHtml(session, options = {}) {
   const time = timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : '';
   return `
     <button class="pm-session-row${state.stateClass}${activeClass}${importedClass}${options.projectChild ? ' pm-project-chat-row' : ''}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(session?.computerName ? `${title} · ${session.computerName}` : title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
       ${roomRoster ? `<span class="pm-session-subline"><span class="pm-session-gateway">${escapeHtml(roomRoster)}</span></span>` : ''}
     </button>
   `;
@@ -2810,7 +2810,7 @@ function _searchResultButtonHtml(session, query) {
   const isActive = _isActiveDrawerSession(session?.id);
   const activeClass = isActive ? ' is-active-session' : '';
   const ariaCurrent = isActive ? ' aria-current="page"' : '';
-  const projectLabel = session?.projectName ? escapeHtml(session.projectName) : '';
+  const projectLabel = escapeHtml(session?.projectName || session?.computerName || '');
   // Origin channel is intentionally not shown in search results either.
   return `
     <button class="pm-session-row pm-search-result-row${state.stateClass}${activeClass}${importedClass}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>

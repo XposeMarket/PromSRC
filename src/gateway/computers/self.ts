@@ -9,6 +9,8 @@ import os from 'os';
 import path from 'path';
 import { backgroundOn, turnOff } from './autostart';
 import { forgetHome } from './executor';
+import { getComputerHome } from './runtime';
+import { computersEnabled } from './tool-def';
 import { readJson, writeJson } from './json-file';
 import { ComputerError, generateKeys, normalizeEndpoint, type KeyPair } from './protocol';
 
@@ -26,6 +28,19 @@ const run = (args: string[]): Promise<{ ok: boolean; text: string }> => new Prom
 });
 const identity = (): Promise<Identity | null> => readJson<Identity>(path.join(dir(), 'identity.json')).catch(() => null);
 const connected = async (): Promise<boolean> => /is running and connected/.test((await run(['status'])).text);
+
+/**
+ * What to tell someone who starts a chat in the Prometheus of a computer that works for another
+ * one, or '' where chats start as usual. One place for new chats: that Home, which can work here.
+ * Chats from before stay, and leaving that Home brings new ones back.
+ */
+export async function newChatsStartAt(): Promise<string> {
+  const saved = await identity();
+  if (!saved?.enrolled) return '';
+  // A computer that joined itself is still its own Home.
+  if (computersEnabled() && (await getComputerHome().catch(() => null))?.homeKey === saved.homeKey) return '';
+  return `This computer now works for another Prometheus, so new chats start there: ${saved.endpoint.replace(/^https?:\/\//, '')}. Choose this computer in its list to work here. To use this one by itself again, open Settings > Computers and choose "Stop working for it".`;
+}
 
 export async function selfState(warning?: string): Promise<SelfState> {
   const saved = await identity();

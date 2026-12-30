@@ -28,7 +28,12 @@ import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely 
 import { findTaskSummaryBySessionId, listTaskSummaries } from '../../tasks/task-store';
 import { buildNeedsYouItems } from '../../needs-you';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
-import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
+import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent, sessionExists, setSessionComputer } from '../../session';
+import { isSafeStorageId } from '../../storage/storage-paths';
+import { chatPlace, workLike } from '../../computers/place';
+import { ComputerError } from '../../computers/protocol';
+import { newChatsStartAt } from '../../computers/self';
+import { computerName } from '../../computers/tool-def';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata, visibleChatHistory, withoutVerifiedLegacyDeliveryCopies } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
 import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError, resolveChatModelRouteSource, validateChatModelRoute, withPendingChatModel } from '../../chat/chat-model-route';
@@ -222,9 +227,9 @@ export function attachProjectMembershipToSessionList<T extends any>(input: T): T
   const attach = (session: any) => {
     if (!session || typeof session !== 'object') return session;
     const project = projectBySessionId.get(String(session.id || '').trim());
-    return project
-      ? { ...session, projectId: project.id, projectName: project.name }
-      : session;
+    if (project) return { ...session, projectId: project.id, projectName: project.name };
+    // A project says itself where it lives.
+    return session.computer ? { ...session, computerName: computerName(session.computer.id) } : session;
   };
   if (Array.isArray(input)) return input.map(attach) as T;
   if (input && typeof input === 'object' && Array.isArray((input as any).sessions)) {
@@ -386,9 +391,15 @@ router.post('/api/sessions/reorder', (req, res) => {
   }
 });
 
-router.post('/api/sessions', (req, res) => {
+router.post('/api/sessions', async (req, res) => {
   try {
     const id = String(req.body?.id || req.body?.sessionId || '').trim() || `prom_${crypto.randomUUID()}`;
+    const elsewhere = sessionExists(id) ? '' : await newChatsStartAt();
+    if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
+    // Which computer a chat works on is chosen when it starts.
+    const computer = String(req.body?.computer || '').trim();
+    if (computer && sessionExists(id)) { res.status(409).json({ success: false, code: 'chat_exists', error: 'This chat already exists. Start a new one for another computer.' }); return; }
+    const place = computer ? await chatPlace(computer) : null;
 
     const requestedChannel = String(req.body?.channel || '').trim();
     const validChannels = ['terminal', 'telegram', 'web', 'mobile', 'voice_room', 'discord', 'whatsapp', 'system'];
@@ -406,9 +417,11 @@ router.post('/api/sessions', (req, res) => {
         ? req.body.voiceRoom as VoiceRoomMetadata
         : undefined,
     });
+    if (place) setSessionComputer(id, { id: place.computer, folder: place.folder });
     flushSession(id);
-    res.json({ success: true, session: { id: session.id, channel: session.channel, title: getSessionDisplayTitle(session), createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, pinnedAt: session.pinnedAt || null, settledAt: session.settledAt || null, settled: !!session.settledAt } });
+    res.json({ success: true, session: { id: session.id, ...(place ? { computerName: computerName(place.computer) } : {}), channel: session.channel, title: getSessionDisplayTitle(session), createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, pinnedAt: session.pinnedAt || null, settledAt: session.settledAt || null, settled: !!session.settledAt } });
   } catch (err: any) {
+    if (err instanceof ComputerError) { res.status(409).json({ success: false, code: err.code, error: err.message }); return; }
     console.error('[/api/sessions POST] Error:', err);
     res.status(500).json({ error: err.message || 'Failed to create session' });
   }
@@ -518,6 +531,13 @@ router.delete('/api/thread-supervisions/:id', requireSafeSessionParam, (req, res
     console.error('[/api/thread-supervisions/:id DELETE] Error:', e);
     res.status(500).json({ success: false, error: e.message || 'Failed to cancel managed-thread supervision' });
   }
+});
+
+/** For a side chat: it works where the chat it belongs to works. */
+router.post('/api/sessions/:id/computer', requireSafeSessionParam, (req, res) => {
+  const like = String(req.body?.like || '').trim();
+  if (!sessionExists(req.params.id) || !isSafeStorageId(like) || !sessionExists(like)) { res.status(404).json({ success: false, error: 'Session not found.' }); return; }
+  res.json({ success: true, computerName: workLike(req.params.id, like) });
 });
 
 router.post('/api/sessions/:id/settle', requireSafeSessionParam, (req, res) => {
@@ -956,7 +976,8 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
         ...(() => {
           try {
             const project = findProjectBySessionId(session.id);
-            return project ? { projectId: project.id, projectName: project.name } : {};
+            if (project) return { projectId: project.id, projectName: project.name };
+            return session.computer ? { computerName: computerName(session.computer.id) } : {};
           } catch { return {}; }
         })(),
       }

@@ -19,7 +19,7 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
-import { PlaceFiles, foldersIn, openFolder } from './place-files';
+import { PlaceFiles, chatsFolder, foldersIn, openFolder } from './place-files';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
@@ -156,7 +156,7 @@ export class Executor {
     this.descriptor = {
       name: this.identity.name, host: os.hostname().replace(/\.local$/i, ''), platform: process.platform, osVersion: await osVersion(), arch: process.arch, shell: jobShell().shell,
       cpus: os.cpus().length, memoryGb: Math.round(os.totalmem() / 1073741824), tools: await detectTools(), instanceId: this.instanceId,
-      gpu: await detectGpu(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program, declined: this.options.declined,
+      gpu: await detectGpu(), chats: chatsFolder(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program, declined: this.options.declined,
     };
     await this.reconcileLedger();
     this.every(1_000, () => this.checkLease());

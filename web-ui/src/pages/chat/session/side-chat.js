@@ -268,6 +268,8 @@ export async function createSideChat(options = {}) {
   saveChatSessions();
   saveSideChatLinks();
   await syncSessionHistoryToServerById(id, side.history, { resetCompaction: true });
+  // It works on the same computer as the chat it belongs to.
+  if (parent.computerName || parent.projectId) await api(`/api/sessions/${encodeURIComponent(id)}/computer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ like: parentSessionId }) });
   showSideChatSplit(id);
   if (initialText) {
     setTimeout(() => sendSideChatMessage(initialText), 0);

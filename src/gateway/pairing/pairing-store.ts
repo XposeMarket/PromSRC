@@ -61,7 +61,13 @@ export interface PairingPendingRequest {
   deviceId?: string;       // populated on approval
   deviceToken?: string;    // plaintext, only held until phone polls
   tokenDeliveryPending?: boolean; // persisted without the plaintext token
+  /** Set when another Prometheus claimed the code to use this computer. It never gets a device token. */
+  home?: PairingHome;
+  deviceKey?: string;      // this computer's public key for that Home, set on approval
+  joined?: boolean;        // the one join that approval allows was started
 }
+
+export interface PairingHome { endpoint: string; homeKey: string; name: string }
 
 export interface PairedDevice {
   id: string;
@@ -176,6 +182,9 @@ function _load(): void {
             status,
             deviceId: value?.deviceId ? String(value.deviceId) : undefined,
             tokenDeliveryPending: value?.tokenDeliveryPending === true,
+            ...(value?.home?.endpoint && value.home.homeKey ? { home: { endpoint: String(value.home.endpoint), homeKey: String(value.home.homeKey), name: String(value.home.name || '') } } : {}),
+            deviceKey: value?.deviceKey ? String(value.deviceKey) : undefined,
+            joined: value?.joined === true,
           };
           if (!request.id || !request.challengeId || request.expiresAt <= now) continue;
           _requests.set(request.id, request);
@@ -304,9 +313,12 @@ export function createPendingRequest(input: {
   deviceFingerprint: string;
   userAgent: string;
   ipHint: string;
+  home?: PairingHome;
 }): PairingPendingRequest {
   _load(); _sweep();
   const now = Date.now();
+  // Asked again by the same Prometheus: only the new request counts, so there is one to allow.
+  if (input.home) for (const old of _requests.values()) if (old.status === 'pending' && old.home?.homeKey === input.home.homeKey) old.status = 'denied';
   const req: PairingPendingRequest = {
     id: 'req_' + _randomBase64Url(10),
     challengeId: input.challengeId,
@@ -317,6 +329,7 @@ export function createPendingRequest(input: {
     createdAt: now,
     expiresAt: now + REQUEST_TTL_MS,
     status: 'pending',
+    ...(input.home ? { home: input.home } : {}),
   };
   _requests.set(req.id, req);
   const challenge = _challenges.get(input.challengeId);
@@ -372,7 +385,8 @@ export function approvePendingRequest(id: string, overrideName?: string, desktop
 } | null {
   _load(); _sweep();
   const req = _requests.get(id);
-  if (!req || req.status !== 'pending') return null;
+  // A Prometheus that wants to use this computer is not a phone: see approveComputerRequest.
+  if (!req || req.status !== 'pending' || req.home) return null;
 
   const deviceToken = _randomBase64Url(32);
   const tokenHash = _hashToken(deviceToken);
@@ -399,6 +413,27 @@ export function approvePendingRequest(id: string, overrideName?: string, desktop
   _persistSessionState();
 
   return { request: req, device, deviceToken };
+}
+
+/** The owner let that Prometheus use this computer. Nothing but this computer's public key goes back. */
+export function approveComputerRequest(id: string, deviceKey: string): boolean {
+  _load(); _sweep();
+  const req = _requests.get(id);
+  if (!req?.home || req.status !== 'pending') return false;
+  req.status = 'approved';
+  req.deviceKey = deviceKey;
+  _persistSessionState();
+  return true;
+}
+
+/** One join for one approval. */
+export function takeComputerJoin(id: string): PairingHome | null {
+  _load(); _sweep();
+  const req = _requests.get(id);
+  if (!req?.home || req.status !== 'approved' || req.joined) return null;
+  req.joined = true;
+  _persistSessionState();
+  return req.home;
 }
 
 export function denyPendingRequest(id: string): boolean {

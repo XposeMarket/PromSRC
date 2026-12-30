@@ -304,9 +304,8 @@ function _pairedWith(computer, home, entries) {
 }
 
 /**
- * What the drawer lets someone choose: every paired computer, and those that work
- * for one of them. Such a computer keeps no chats of its own there, so its chats
- * are those that used it. One that is also paired with this phone is shown once.
+ * What someone chooses from, in the drawer and for a new chat: every paired computer,
+ * and those that work for one of them. One that is both is shown once.
  */
 export function loadGatewayViews(entries = loadGatewayCatalog()) {
   const views = entries.map((entry) => ({ ...entry, uses: [] }));
@@ -322,6 +321,20 @@ export function loadGatewayViews(entries = loadGatewayCatalog()) {
     }
   }
   return views;
+}
+
+/** Where a chat on that computer is kept, and the computer it works on when that is another one. */
+export function chatTargetOf(viewId) {
+  const uses = loadGatewayViews().find((view) => view.gatewayId === viewId)?.uses || [];
+  return uses.find((use) => isCurrentGateway(getGateway(use.gatewayId))) || uses[0] || { gatewayId: viewId, computer: '' };
+}
+
+/** The computer a new chat starts on: the only one the list shows, when its chats are kept here. Otherwise this one. */
+export function newChatView() {
+  const here = loadGatewayCatalog().find(isCurrentGateway)?.gatewayId;
+  const { mode, gatewayIds } = getGatewayFilter();
+  const only = mode === 'selected' && gatewayIds.length === 1 ? gatewayIds[0] : '';
+  return only && chatTargetOf(only).gatewayId === here ? only : here;
 }
 
 export function getGatewayFilter() {

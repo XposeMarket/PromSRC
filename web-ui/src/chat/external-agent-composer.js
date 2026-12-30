@@ -21,13 +21,9 @@ export function mountMinimalAgentComposer(enabled) {
   if (voice) { remember(voice); footer.appendChild(voice); }
   remember(send); footer.appendChild(send);
   const dock = document.getElementById('chat-new-context-dock');
-  const captionComputer = document.createElement('span');
-  captionComputer.className = 'ea-caption-computer';
-  captionComputer.title = 'Agents run on this gateway computer';
-  captionComputer.innerHTML = '<span aria-hidden="true">·</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>This PC</span>';
-  if (dock && area.parentElement) { remember(dock); area.after(dock); dock.classList.add('ea-composer-caption'); dock.appendChild(captionComputer); }
+  if (dock && area.parentElement) { remember(dock); area.after(dock); dock.classList.add('ea-composer-caption'); }
   restore = () => {
     for (const [element, marker] of moved) marker.replaceWith(element);
-    captionComputer.remove(); dock?.classList.remove('ea-composer-caption'); area.classList.remove('ea-minimal-composer');
+    dock?.classList.remove('ea-composer-caption'); area.classList.remove('ea-minimal-composer');
   };
 }

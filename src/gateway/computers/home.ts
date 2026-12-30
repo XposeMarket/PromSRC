@@ -156,6 +156,7 @@ function cleanDescriptor(raw: any): Descriptor {
     instanceId: /^[a-f0-9-]{36}$/.test(String(raw?.instanceId)) ? raw.instanceId : '',
     gpu: (Array.isArray(raw?.gpu) ? raw.gpu.slice(0, 4) : []).map((name: unknown) => clip(name, 60)).filter(Boolean),
     features: (Array.isArray(raw?.features) ? raw.features.slice(0, 20) : []).map(String).filter((name: string) => /^[a-z]+\/\d{1,3}$/.test(name)),
+    chats: /^([A-Za-z]:\\|\/)[^\x00-\x1f]{1,400}$/.test(String(raw?.chats)) ? String(raw.chats) : undefined,
     program: /^[a-f0-9]{64}$/.test(String(raw?.program)) ? raw.program : undefined,
     declined: (Array.isArray(raw?.declined) ? raw.declined.slice(0, 20) : []).map(String).filter((hash: string) => /^[a-f0-9]{64}$/.test(hash)),
   };
@@ -338,6 +339,9 @@ export class ComputerHome {
   get homeKey(): string { return this.options.keys.publicKey; }
   get name(): string { return this.options.name; }
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
+
+  /** The computer that holds this key, once it has joined. */
+  withKey(key: string): Device | null { const device = this.devices.get(deviceIdFor(key)); return device && !device.removedAt ? device : null; }
 
   /** Exact id or unique name. Never falls back to another computer. */
   find(wanted: string, ending = false): Device {

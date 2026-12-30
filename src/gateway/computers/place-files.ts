@@ -32,10 +32,14 @@ function run(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<
   });
 }
 
+/** Where a chat works that is in no project. Its own folder, so what it makes does not end up between a person's files. */
+export const chatsFolder = (): string => path.join(os.homedir(), 'prometheus-chats');
+
 /** The same rules a linked folder on Home has: a project folder, never a disk, the system or everything a person has. */
 export async function openFolder(wanted: unknown, own: string): Promise<string> {
   const given = String(wanted || '').trim().replace(/^~(?=$|[\\/])/, os.homedir());
   if (!path.isAbsolute(given)) throw new ComputerError('bad_folder', 'Choose the folder of the project on that computer, or give its full path.');
+  if (given === chatsFolder()) await fs.promises.mkdir(given, { recursive: true });
   const folder = await fs.promises.realpath(given).catch(() => '');
   if (!folder || !(await fs.promises.stat(folder)).isDirectory()) throw new ComputerError('no_folder', `There is no folder ${given} on that computer.`);
   if (path.parse(folder).root === folder) throw new ComputerError('bad_folder', 'A whole disk cannot be a project. Choose a folder inside it.');

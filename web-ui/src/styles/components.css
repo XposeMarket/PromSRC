@@ -1701,6 +1701,9 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   line-height: 1.2;
 }
 .chat-new-context-chevron svg { width: 14px; height: 14px; }
+/* Beside the project: which computer the chat works on. */
+.chat-new-computer-trigger { width: auto; max-width: 45%; flex: 0 0 auto; }
+.chat-new-context-option-copy small { display: block; color: var(--muted); font-size: 10px; line-height: 1.3; }
 .chat-new-context-popover {
   position: absolute;
   right: 0;

@@ -4,6 +4,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { getSession, getWorkspace, sessionExists } from '../session';
 import { executeWebFetch } from '../../tools/web';
+import { workLike } from '../computers/place';
 import {
   assertSafeStorageId,
   isStorageBoundaryError,
@@ -155,6 +156,7 @@ router.post('/api/sessions/:sessionId/resources/copy-from', (req, res) => {
   try {
     const destinationSessionId = threadIdParam(req);
     const sourceSessionId = assertSafeStorageId(String(req.body?.sourceSessionId || req.body?.source_session_id || ''), 'source session');
+    if (sessionExists(destinationSessionId) && sessionExists(sourceSessionId)) workLike(destinationSessionId, sourceSessionId);
     const destinationWorkspace = getWorkspace(destinationSessionId);
     const sourceWorkspace = getWorkspace(sourceSessionId);
     if (!destinationWorkspace || !sourceWorkspace || path.resolve(destinationWorkspace) !== path.resolve(sourceWorkspace)) {

@@ -435,7 +435,13 @@ export interface Session {
    * first message, immutable after. Never coexists with externalImport.
    */
   externalAgent?: ExternalAgentBinding;
+  /** Set when this chat works on another computer. A project it is in goes before this. */
+  computer?: SessionComputer;
 }
+
+/** Another computer the owner joined, and the folder a chat works in there. */
+export interface SessionComputer { id: string; folder: string }
+const normalizeSessionComputer = (value: any): SessionComputer | undefined => (typeof value?.id === 'string' && value.id && typeof value.folder === 'string' && value.folder ? { id: value.id, folder: value.folder } : undefined);
 
 export interface SessionMutationScope {
   allowedFiles?: string[];
@@ -478,6 +484,7 @@ export interface SessionSummary {
   externalImport?: Pick<ExternalImportBinding, 'version' | 'source' | 'continuation' | 'sourceResume' | 'importedAt'>;
   /** Live connected agent (Codex, ...). Never carries anything from the agent's auth. */
   externalAgent?: ExternalAgentSummary;
+  computer?: SessionComputer;
 }
 
 export interface SessionSearchResult extends SessionSummary {
@@ -1530,6 +1537,7 @@ function buildSessionSummary(session: Session): SessionSummary {
         }
       : undefined,
     externalAgent: session.externalImport ? undefined : summarizeExternalAgentBinding(session.externalAgent),
+    computer: normalizeSessionComputer(session.computer),
   };
 }
 
@@ -1627,6 +1635,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       voiceRoom: data?.voiceRoom && typeof data.voiceRoom === 'object' ? data.voiceRoom as VoiceRoomMetadata : null,
       externalImport: normalizeExternalImport(data?.externalImport),
       externalAgent: data?.externalImport ? undefined : summarizeExternalAgentBinding(normalizeExternalAgentBinding(data?.externalAgent)),
+      computer: normalizeSessionComputer(data?.computer),
     };
   } catch {
     return null;
@@ -2849,6 +2858,7 @@ export function getSession(id: string): Session {
         chatModelRoute: normalizeChatModelRoute(data.chatModelRoute),
         externalImport: normalizeExternalImport(data.externalImport),
         externalAgent: data.externalImport ? undefined : normalizeExternalAgentBinding(data.externalAgent),
+        computer: normalizeSessionComputer(data.computer),
       };
       sessions.set(sessionId, session);
       setSessionCacheWeight(sessionId, session, raw.length);
@@ -3899,6 +3909,23 @@ export function setSessionExternalAgent(id: string, binding: ExternalAgentBindin
   flushSession(id);
   return session.externalAgent;
 }
+
+/** Where a chat works when that is another computer. Never creates a chat that does not exist. */
+export function getSessionComputer(id: string): SessionComputer | undefined {
+  const sessionId = String(id || '').trim();
+  if (!sessionId) return undefined;
+  const cached = sessions.get(sessionId);
+  if (cached) return cached.computer;
+  return sessionExists(sessionId) ? getSession(sessionId).computer : undefined;
+}
+
+export function setSessionComputer(id: string, computer: SessionComputer | null): void {
+  getSession(id).computer = normalizeSessionComputer(computer);
+  flushSession(id);
+}
+
+/** Every listed chat that has a computer of its own. */
+export const sessionsWithComputer = (): SessionSummary[] => Object.values(loadSessionIndex().summaries).filter((summary) => summary.computer);
 
 export function cleanupSessions(nowMs: number = Date.now()): { deleted: number; scanned: number } {
   ensureSessionDir();
