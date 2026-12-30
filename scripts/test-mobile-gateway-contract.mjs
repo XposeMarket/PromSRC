@@ -463,6 +463,13 @@ async function run() {
     await load({ limit: 20 });
     for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The same when that gateway answers under a new id the first time it is asked.
+    c.forgetGateway('gw-desktop');
+    c.upsertGateway({ ...desktop, gatewayId: 'gw-old', status: 'online' }, { token: 'desktop-token' });
+    c.setGatewayFilter(['gw-mac']);
+    await load({ limit: 20 });
+    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
     // The gateway gets a new id: its computers and the choice stay.
     computers = [{ id: 'pc_box', name: 'Render box', host: 'box', online: true }];
     c.setGatewayFilter(['gw-mac', 'gw-desktop']);

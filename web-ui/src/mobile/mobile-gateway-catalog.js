@@ -1065,8 +1065,8 @@ function _askOthersForComputers(chosen) {
     if (chosen.some((item) => item.gatewayId === entry.gatewayId) || Date.now() - (_askedAt.get(entry.gatewayId) || 0) < 60_000) continue;
     _askedAt.set(entry.gatewayId, Date.now());
     probeGateway(entry)
-      .then((live) => gatewayFetchJson(live, '/api/mobile/gateway/catalog?state=active&limit=1&offset=0'))
-      .then((result) => _rememberComputers(entry.gatewayId, result?.computers))
+      // It may answer under a new id, which is the one the catalog has from then on.
+      .then(async (live) => _rememberComputers(live.gatewayId, (await gatewayFetchJson(live, '/api/mobile/gateway/catalog?state=active&limit=1&offset=0'))?.computers))
       .catch(() => _askedAt.delete(entry.gatewayId));
   }
 }

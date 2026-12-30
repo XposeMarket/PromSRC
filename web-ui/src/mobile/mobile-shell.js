@@ -2627,6 +2627,12 @@ function _sessionStateMeta(session) {
 }
 
 const _onlyUsedComputers = (gatewayId) => Boolean(gatewayId && isMobileGatewayCatalogEnabled() && filterGatewayEntries().find(entry => entry.gatewayId === gatewayId)?.computers);
+// Agent folders come from the open chat's gateway. Unless all of its chats are chosen, only those in the list count.
+function _agentChatsShown(rows) {
+  const active = String(window.__pmMobileActiveGatewayId || '');
+  if (!isMobileGatewayCatalogEnabled() || !getGateway(active) || filterGatewayEntries().some(entry => entry.gatewayId === active && !entry.computers)) return undefined;
+  return new Set(rows.filter(s => s.gatewayId === active).map(s => s.targetSessionId));
+}
 function _noChatsText() {
   return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chat has used this computer yet.' : 'No chats yet.';
 }
@@ -2645,10 +2651,9 @@ function _renderDrawerProjects() {
   }
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
-  const active = String(window.__pmMobileActiveGatewayId || '');
   const harness = harnessProjectsHtml({
     surface: 'mobile',
-    only: _onlyUsedComputers(active) ? new Set([...pageSessions, ...(_drawerPinnedSessions || [])].filter(s => s.gatewayId === active).map(s => s.targetSessionId)) : undefined,
+    only: _agentChatsShown([...pageSessions, ...(_drawerPinnedSessions || [])]),
     chatRow: (c) => _sessionButtonHtml({ id: c.id, title: c.title, lastMessageAt: c.lastMessageAt, ...(pageSessions.find((s) => String(s?.id || '') === c.id) || {}) }, { projectChild: true }),
   });
   projectsEl.innerHTML = (projects.length || harness)
