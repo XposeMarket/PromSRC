@@ -856,6 +856,7 @@
       "run": "npm run test:gateway-restart-churn",
       "seconds": 7
     },
+    { "name": "Verify root deletion is judged per command", "run": "npx tsx src/gateway/tool-deny-root-delete.regression.ts", "seconds": 2 },
     {
       "name": "Verify a chat model and effort switch stays in that chat",
       "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
