@@ -154,11 +154,13 @@ export class ProjectStore {
 
   /** What copies of other projects still need: data on its way, and files made from it. */
   private promised(except: Project): number {
+    // Its space is given away here, so it is really over, whatever a clock says later.
+    for (const project of this.open.values()) if (project.transfer && !project.placing && !this.moving(project)) this.release(project);
     return [...this.open.values()].filter((project) => project !== except).reduce((sum, project) => sum + project.writing
       + (project.placing || this.moving(project) ? project.claimed + [...project.transfer?.need.values() || []].reduce((more, item) => more + item.size, 0) : 0), 0);
   }
 
-  private moving(project: Project): boolean { return project.transfer !== null && Date.now() - project.transfer.at < QUIET_MS; }
+  private moving(project: Project): boolean { return project.transfer !== null && performance.now() - project.transfer.at < QUIET_MS; }
 
   private async expectNow(project: Project, name: string, expect: string | null): Promise<void> {
     await safeTarget(project.files, name);
@@ -212,7 +214,7 @@ export class ProjectStore {
       if (total + sending + this.promised(project) + SPARE_BYTES > free) throw new ComputerError('no_space', `That computer does not have enough free space: this copy needs ${((total + sending) / 1024 ** 3).toFixed(1)} GB for a moment, plus 2 GB spare and what other copies need.`);
       // The connection that asked may be gone by now. Its data will never come.
       alive();
-      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve(), at: Date.now() };
+      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve(), at: performance.now() };
       project.claimed = total;
       return { transfer: id, need: [...wanted], sending, total };
     });
@@ -229,7 +231,7 @@ export class ProjectStore {
       if (!transfer || !want) continue;
       // Its space may be promised to another copy by now, so it has to ask again. What arrived is kept.
       if (!this.moving(project)) { this.release(project); return false; }
-      transfer.at = Date.now();
+      transfer.at = performance.now();
       const chunk = Buffer.from(frame.subarray(32));
       want.got += chunk.length;
       if (!chunk.length || want.got > want.size) { this.release(project); throw new ComputerError('unexpected_data', 'Received more file data than declared.'); }
@@ -275,7 +277,7 @@ export class ProjectStore {
       if (project.transfer && !this.moving(project)) this.release(project);
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
-      transfer.at = Date.now();
+      transfer.at = performance.now();
       await transfer.queue;
       if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
       if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');

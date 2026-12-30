@@ -702,6 +702,17 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await again(whole, [logged, Buffer.from('three')]);
     assert.deepEqual([twice.receipt!.changes, twice.receipt!.notReturned.map((file) => file.path)], [[], ['c.txt']]);
     assert.deepEqual([fs.readFileSync(path.join(folderOf, 'files', 'c.txt'), 'utf8'), fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8')], ['edited', 'printed\n']);
+    // A log that is held open and cannot be moved stays as it is, and is not called ours.
+    fs.writeFileSync(path.join(folderOf, 'output.log'), 'my notes');
+    const move = fs.promises.rename;
+    (fs.promises as any).rename = async (from: string, to: string) => { if (/output\.log$/.test(from) || from === folderOf) throw Object.assign(new Error('in use'), { code: 'EPERM' }); return move(from, to); };
+    await again(whole, [logged, Buffer.from('three')]);
+    assert.deepEqual([fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8'), twice.receipt!.log, twice.receipt!.notReturned.map((file) => file.path)], ['my notes', null, ['c.txt', 'output.log']]);
+    fs.writeFileSync(path.join(folderOf, 'receipt.json'), '{ cut');
+    await again(whole, [logged, Buffer.from('three')]);
+    (fs.promises as any).rename = move;
+    assert.notEqual(twice.resultDir, folderOf);
+    assert.deepEqual([fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8'), fs.readFileSync(path.join(twice.resultDir!, 'output.log'), 'utf8')], ['my notes', 'printed\n']);
     // A folder whose record cannot be read is moved aside, never deleted.
     fs.writeFileSync(path.join(folderOf, 'receipt.json'), '{ cut');
     await again(whole, [logged, Buffer.from('three')]);

@@ -134,8 +134,8 @@ const clip = (value: unknown, max: number): string => String(value ?? '').replac
 const SHOWN_FILES = 500;
 /** An update that was not taken is offered again after this long. */
 const OFFER_AGAIN_MS = 10 * 60_000;
-/** A stop left for the other Home, which looks every second. */
-const STOP_SEEN_MS = 15_000;
+/** Longer than a Home that ends can go on. A stop left for it is thrown away after this. */
+const STOP_KEPT_MS = 24 * 60 * 60_000;
 const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
 export const megabytes = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
@@ -250,7 +250,11 @@ export class ComputerHome {
       else if ([...ON_DEVICE, 'disconnected'].includes(job.state)) this.lost(job);
     }
     this.inherited = new Set([...this.jobs.values()].filter((job) => this.maybeRunning(job)).map((job) => job.id));
-    if (this.inherited.size) { this.watchStops(); await this.save(); } else await fs.promises.rm(this.stopsDir, { recursive: true, force: true });
+    for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
+      const file = path.join(this.stopsDir, name);
+      if (Date.now() - (await fs.promises.stat(file).catch(() => ({ mtimeMs: 0 }))).mtimeMs > STOP_KEPT_MS) await fs.promises.rm(file, { force: true });
+    }
+    if (this.inherited.size) { this.watchStops(); await this.save(); }
   }
 
   get lifetime(): AbortSignal { return this.over.signal; }
@@ -753,7 +757,7 @@ export class ComputerHome {
     if (!job.receipt) {
       if (this.finishing.has(job.id)) return;
       this.finishing.add(job.id);
-      const dir = path.join(this.options.resultsDir, job.id);
+      let dir = path.join(this.options.resultsDir, job.id);
       try {
         // Its receipt is written last. With one for this job there, that result is whole, and someone may be using it: a restarted
         // Home gets it twice, and the second time files may be missing over there. The first one stays.
@@ -761,7 +765,8 @@ export class ComputerHome {
         if (saved?.jobDigest === job.digest && saved.receipt?.jobId === job.id) receipt = await this.addKept(job, receipt, saved, dir, blobs);
         else {
           // An attempt that was cut off, or a folder someone changed. It is moved aside, because it may hold someone's work.
-          if ((await fs.promises.readdir(dir).catch(() => [])).length) await fs.promises.rename(dir, `${dir}-earlier-${Date.now()}`);
+          // When something there is open and it cannot be moved, this result gets a folder of its own.
+          if ((await fs.promises.readdir(dir).catch(() => [])).length) await fs.promises.rename(dir, `${dir}-earlier-${Date.now()}`).catch(() => { dir = `${dir}-${Date.now()}`; });
           await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
           if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
           else if (this.liveOutput(job.id)) { await fs.promises.writeFile(path.join(dir, 'output.log'), this.liveOutput(job.id)); job.seenOnly = true; }
@@ -808,10 +813,11 @@ export class ComputerHome {
       changes.splice(changes.indexOf(file), 1);
       missing.push({ path: file.path, reason: failed });
     }
-    const log = receipt.log || (await holds('output.log', saved.receipt.log) ? saved.receipt.log : null);
+    let log = receipt.log || (await holds('output.log', saved.receipt.log) ? saved.receipt.log : null);
     if (receipt.log && !await holds('output.log', receipt.log)) {
-      await fs.promises.rename(path.join(dir, 'output.log'), path.join(dir, `output-earlier-${Date.now()}.log`)).catch(() => { /* there was none */ });
-      await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+      await fs.promises.rename(path.join(dir, 'output.log'), path.join(dir, `output-earlier-${Date.now()}.log`)).catch(() => { /* there was none, or it is open and stays */ });
+      const saved = await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!, { flag: 'wx' }).then(() => true, () => false);
+      if (!saved) { log = null; missing.push({ path: 'output.log', reason: 'a different file is in its place here' }); }
     }
     job.seenOnly = !log && saved.seenOnly === true ? true : undefined;
     const here = new Set([...changes.map((file) => file.path), ...(log ? ['output.log'] : [])]);
@@ -923,19 +929,16 @@ export class ComputerHome {
     if (this.stopWatch) return;
     const over = (): boolean => (this.handedOver ? ![...this.jobs.values()].some((job) => ON_DEVICE.includes(job.state)) : ![...this.inherited].some((id) => { const job = this.jobs.get(id); return job && this.maybeRunning(job); }));
     const look = async (): Promise<void> => {
-      let left = false;
       for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
         if (this.closed) return;
         const job = this.jobs.get(name);
         if (this.handedOver) { if (job && ON_DEVICE.includes(job.state) && !job.stopRequested) await this.cancel(name); continue; }
-        // Only for jobs from before. It stays until the job is over, because the earlier Home may hold its computer,
-        // and long enough for that one to see it, also when the owner stopped waiting for its ending.
-        const file = path.join(this.stopsDir, name);
+        // Only for jobs from before. It stays until that computer said how the job ended, because the earlier Home may
+        // hold the line to it, also when the owner stopped waiting for its ending.
         if (job && this.inherited.has(name) && this.maybeRunning(job)) { if (!job.stopRequested) await this.cancel(name); }
-        else if (!this.inherited.has(name) || Date.now() - (await fs.promises.stat(file).catch(() => ({ mtimeMs: 0 }))).mtimeMs > STOP_SEEN_MS) await fs.promises.rm(file, { force: true });
-        else left = true;
+        else if (!job || !this.inherited.has(name) || job.receipt || job.notRun) await fs.promises.rm(path.join(this.stopsDir, name), { force: true });
       }
-      if (over() && !left && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
+      if (over() && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
     };
     this.stopWatch = setInterval(() => void look().catch((error) => console.warn('[computers] could not read a stop request:', error?.message || error)), 1_000);
     this.stopWatch.unref();
