@@ -9,7 +9,7 @@ import {
 import {
   gatewayDisplayName, setGatewayNickname, gatewayStatusLabel,
   getGatewayFilter,
-  loadGatewayCatalog,
+  loadGatewayCatalog, loadGatewayViews,
   refreshGatewayStatuses,
   onGatewayCatalogChanged,
   setGatewayFilter,
@@ -115,7 +115,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
     const filter = getGatewayFilter();
     const selected = new Set(filter.gatewayIds || []);
     filterAll.setAttribute('aria-pressed', String(filter.mode === 'all'));
-    optionsEl.innerHTML = entries.map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(gatewayDisplayName(entry))}</span></label>`).join('');
+    optionsEl.innerHTML = loadGatewayViews().map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(gatewayDisplayName(entry))}</span></label>`).join('');
     optionsEl.querySelectorAll('[data-gateway-filter-id]').forEach((input) => input.addEventListener('change', () => {
       const next = [...optionsEl.querySelectorAll('input:checked')].map((item) => item.getAttribute('data-gateway-filter-id'));
       setGatewayFilter(next);
@@ -170,7 +170,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   page.querySelector('#pm-gateway-device-add')?.addEventListener('click', () => navigate?.('#mobile/pair/add'));
   page.querySelector('#pm-gateway-scan')?.addEventListener('click', () => _openPairingScanner(navigate));
   page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { void computers.rescan(); await refreshGatewayStatuses(); renderList(); });
-  filterAll?.addEventListener('click', () => { setGatewayFilter(entries.map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
+  filterAll?.addEventListener('click', () => { setGatewayFilter(loadGatewayViews().map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
   const unsubscribe = onGatewayCatalogChanged(detail => {
     if (detail?.type === 'gateway_identity_migrated' && detail.fromGatewayIds.includes(editingId)) editingId = detail.gateway.gatewayId;
     const paired = entries.map((entry) => entry.gatewayId).join();

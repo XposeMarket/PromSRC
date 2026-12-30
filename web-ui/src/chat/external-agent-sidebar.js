@@ -97,7 +97,7 @@ function shortLabel(label, path) {
   return text;
 }
 
-function harnessGroups() {
+function harnessGroups(only) {
   void refreshHarnessSessionMap();
   return knownHarnesses().filter((id) => isHarnessVisible(id) && !CONTACT_AGENTS.has(id)).map((id) => {
     const folders = new Map();
@@ -105,16 +105,16 @@ function harnessGroups() {
     // that project instead: one project, any agent.
     for (const f of cachedFolders(id)) if (f?.path && !f.projectId) folders.set(normPath(f.path), { key: normPath(f.path), path: f.path, label: shortLabel(f.label, f.path), chats: [] });
     for (const [sid, entry] of Object.entries(st.map)) {
-      if (entry?.agentId !== id || entry.projectId) continue;
+      if (entry?.agentId !== id || entry.projectId || (only && !only.has(sid))) continue;
       const key = entry.cwd ? normPath(entry.cwd) : '~imported';
       if (!folders.has(key)) folders.set(key, { key, path: entry.cwd || '', label: entry.cwd ? baseName(entry.cwd) : 'Imported chats', chats: [] });
       folders.get(key).chats.push({ id: sid, title: entry.title, at: entry.at });
     }
-    const list = [...folders.values()];
+    const list = [...folders.values()].filter((f) => !only || f.chats.length);
     list.forEach((f) => f.chats.sort((a, b) => b.at - a.at));
     list.sort((a, b) => (b.chats[0]?.at || 0) - (a.chats[0]?.at || 0));
     return { id, name: agentName(id), folders: list, chatCount: list.reduce((n, f) => n + f.chats.length, 0) };
-  });
+  }).filter((group) => !only || group.chatCount);
 }
 
 const CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
@@ -122,10 +122,11 @@ const FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 
 /**
  * Harness sections for the Projects list. `chatRow({ id, title, lastMessageAt })`
- * returns the surface's own chat row HTML. Empty string when no harness is on.
+ * returns the surface's own chat row HTML. `only` limits it to these chat ids.
+ * Empty string when no harness is on.
  */
-export function harnessProjectsHtml({ chatRow, surface = 'desktop' } = {}) {
-  const groups = harnessGroups();
+export function harnessProjectsHtml({ chatRow, surface = 'desktop', only } = {}) {
+  const groups = harnessGroups(only);
   if (!groups.length) return '';
   return `<div class="ea-harness-projects ea-harness-${surface}">${groups.map((g) => {
     const hKey = `h:${g.id}`;

@@ -12,6 +12,14 @@ import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerA
 import { joinHome, leaveHome, prepareSelf, selfState, startSelf } from './self';
 import { computersEnabled } from './tool-def';
 
+/** For the phone's list of chats: the computers of this Home, and the chats that used the asked ones. */
+export async function chatsByComputer(asked: unknown): Promise<{ computers: Array<{ id: string; name: string; host: string; online: boolean }>; only?: Set<string> }> {
+  const ids = String(asked || '').split(',').map((id) => id.trim()).filter(Boolean).slice(0, 50);
+  if (!computersEnabled()) return { computers: [], ...(ids.length ? { only: new Set<string>() } : {}) };
+  const home = await getComputerHome();
+  return { computers: home.list().map(({ id, name, online, descriptor }) => ({ id, name, host: descriptor.host || '', online })), ...(ids.length ? { only: home.chatsOn(ids) } : {}) };
+}
+
 const text = (value: unknown, most = 200): string => (typeof value === 'string' ? value.trim().slice(0, most) : '');
 
 const route = (work: (req: Request, res: Response) => Promise<unknown>) => async (req: Request, res: Response): Promise<void> => {

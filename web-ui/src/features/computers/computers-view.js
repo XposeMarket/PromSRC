@@ -138,7 +138,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   const usable = (invite) => Boolean(invite) && state.data?.invites?.includes(invite.id) === true;
   const draw = () => {
     if (state.invite && !usable(state.invite)) state.invite = null;
-    if (!state.data?.computers.some((computer) => computer.id === state.editing)) state.editing = '';
+    if (!state.data?.computers?.some((computer) => computer.id === state.editing)) state.editing = '';
     const html = renderComputers(state, kit, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
     if (html === shown || pressed) return;

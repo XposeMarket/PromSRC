@@ -966,8 +966,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run'){setInterval(()=>{},1000);return}\n"), original]);
     offer();
     await until('it to be tried', () => fs.readFileSync(installed).equals(program));
-    await until('the one before, again', () => now() === sha256(newer));
-    assert.equal(bench.home.list()[0].descriptor.declined?.length, 2);
+    // Until it connects again, the list still shows how it was before the try.
+    await until('the one before, again', () => now() === sha256(newer) && bench.home.list()[0].descriptor.declined?.length === 2);
     // One that ends by itself, saying it cannot go on, is on probation as well.
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run')process.exit(3);\n"), original]);
     offer();
