@@ -16,7 +16,7 @@ import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
 import { getCompositeDefs, getCompositeManagementTools, loadComposites } from './tools/composite-tools';
 import { getToolSearchDefinitions } from './tool-search';
-import { computerOpsTool, computerPlacement, computerScreenTool, computersEnabled } from './computers/tool-def';
+import { computerOpsTool, computerScreenTool, computersEnabled, knownComputers } from './computers/tool-def';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
 import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
@@ -1170,7 +1170,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       `devTools:${devToolsVisible ? '1' : '0'}`,
       `subagent:${subagentMode ? '1' : '0'}`,
       `agentBuilder:${agentBuilderEnabled ? '1' : '0'}`,
-      `computers:${otherComputers ? computerPlacement() || '1' : '0'}`,
+      `computers:${otherComputers ? knownComputers() || '1' : '0'}`,
       `workspaceMode:${workspaceToolMode}`,
       `problemReports:${problemReportMode}`,
       `brainThought:${includeBrainThoughtTools ? '1' : '0'}`,

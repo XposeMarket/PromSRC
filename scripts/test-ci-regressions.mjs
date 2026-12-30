@@ -58,19 +58,14 @@ for (const bad of ['a', ['../unsafe'], ['scripts/*'], [null]]) {
 for (const workflow of ['pr-regression', 'storage-layout-contract']) {
   assert.ok(select('.github/workflows/' + workflow + '.yml').includes('scripts/test-ci-passes.mjs'));
 }
-// Both tests import a module called placement, from different directories.
-// Construct fixture names without making this runner test a textual match itself.
-const placementFile = (dir, ext) => [dir, 'placement'].join('/') + '.' + ext;
-const mobilePlacement = placementFile('web-ui/src/mobile/chat/composer', 'js');
-const computerPlacement = placementFile('src/gateway/computers', 'ts');
+// A front-end module and a gateway module each select their own tests.
+// Construct file names without making this runner test a textual match itself.
 const mobileTest = ['scripts/test-mobile-composer', 'launcher.mjs'].join('-');
 const computerTest = ['src/gateway/computers/projects', 'regression.ts'].join('.');
-const mobileChecks = select(mobilePlacement);
-const computerChecks = select(computerPlacement);
+const mobileChecks = select(['web-ui/src/mobile/chat/composer/placement', 'js'].join('.'));
+const computerChecks = select(['src/gateway/computers/project-sync', 'ts'].join('.'));
 assert.ok(mobileChecks.includes(mobileTest) && !mobileChecks.includes(computerTest));
 assert.ok(computerChecks.includes(computerTest) && !computerChecks.includes(mobileTest));
-const both = planRelated(manifest, [mobilePlacement, computerPlacement]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
-assert.ok(both.includes(mobileTest) && both.includes(computerTest));
 const html = select('web-ui/index.html');
 assert.ok(html.includes('scripts/test-desktop-chat-layout-contract.mjs'));
 assert.ok(!html.includes('src/gateway/coding/terminal-change-tracker.regression.ts'));
@@ -86,7 +81,7 @@ const popoverTest = ['scripts/test-mobile-composer', 'popovers.mjs'].join('-');
 const sheetGeometry = ['web-ui/src/mobile/mobile-reasoning-sheet', 'geometry.js'].join('-');
 assert.ok(select(popoverTest).includes(popoverTest));
 assert.ok(select(sheetGeometry).includes(popoverTest));
-assert.ok(!select(['src/gateway/computers/placement', 'ts'].join('.')).includes(popoverTest));
+assert.ok(!select(['src/gateway/computers/project-sync', 'ts'].join('.')).includes(popoverTest));
 ok('mobile popover coverage follows sheet geometry without adding it to gateway-only changes');
 
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.

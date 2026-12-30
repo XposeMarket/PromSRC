@@ -99,6 +99,8 @@ export type Receipt = {
 
 export type Descriptor = {
   name: string;
+  /** What the computer calls itself, whatever name it has here. */
+  host?: string;
   platform: string;
   osVersion: string;
   arch: string;

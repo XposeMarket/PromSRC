@@ -212,15 +212,12 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
   await home.endAccess('chat', 'PC');
   await closed(second.local);
   assert.deepEqual(home.openPorts(), []);
-  // Kept for tests from now on, also for one that was already asked for.
-  const asked = assert.rejects(open(there), code('tests_only'));
-  await home.setDevice('PC', { testsOnly: true }, { owner: true });
+  // Paused while one was being asked for. What was open for it closes, and nothing new opens.
+  const asked = assert.rejects(open(there), code('paused'));
+  await home.setDevice('PC', { paused: true }, { owner: true });
   await asked;
-  await assert.rejects(open(there), code('tests_only'));
-  const test = (await home.openPort({ caller: caller(), computer: 'PC', port: there, task: 'test' })).open;
-  assert.match(await (await fetch(`http://127.0.0.1:${test.local}`)).text(), /Hello/);
-  assert.equal(home.closePort(String(there), 'chat', 'PC').id, test.id);
-  await home.setDevice('PC', { testsOnly: false }, { owner: true, lifting: ['let it take all kinds of work, not only tests'] });
+  await assert.rejects(open(there), code('paused'));
+  await home.setDevice('PC', { paused: false }, { owner: true, lifting: ['let work run there again'] });
   const third = (await open(there)).open;
   await home.setDevice('PC', { paused: true }, { owner: true });
   await closed(third.local);

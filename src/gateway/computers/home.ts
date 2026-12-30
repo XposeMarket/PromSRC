@@ -19,7 +19,6 @@ import { AGENT_CONTROL_MS, ControlDesk, type ControlSurface } from './control-ho
 import { mono } from './executor';
 import { writeJson } from './json-file';
 import { Pipes, PortDesk, isPort, pipeId, type OpenPort } from './ports';
-import { HOME, pickRule, sameRule, type Rule, type Task } from './placement';
 import { HashCache, indexDigest, indexProject, pinRoot, sameRoot, type Left, type Root } from './project-index';
 import { SeenOutput } from './output';
 import { bringBack, copyToComputer, type BringResult, type CopyResult, type OnConflict } from './project-sync';
@@ -28,8 +27,10 @@ import { captureSnapshot, pathProblem, validateFiles, writeFiles, type Snapshot 
 import { Workflows, type ActiveIds, type Caller, type Operation, type SavedWorkflow, type Workflow } from './workflows';
 
 export type Device = { id: string; key: string; name: string; endpoint: string; descriptor: Descriptor; joinedAt: number; epoch: number; lastSeenAt: number; removedAt?: number;
-  /** Takes test work only. */
-  testsOnly?: boolean;
+  /** What the owner wants it for, in their own words. It guides the choice of a computer and gives no permission. */
+  note?: string;
+  /** The chats that worked there, and when last. The newest are kept. */
+  chats?: Record<string, number>;
   /** Joined, but the owner does not want work there for now. */
   paused?: boolean;
 };
@@ -73,6 +74,9 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
   deviceKey?: string;
   /** The name on the owner's approval card, while that card is open. */
   asking?: string };
+const MOST_CHATS = 1_000;
+/** The chat people see. Runs of a schedule each have their own id and report in one thread. */
+const threadOf = (chatId: string): string => chatId.replace(/^cron_(?:script_|precheck_)?(.+)_\d+$/, 'auto_$1');
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; pipes: Pipes; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { data: Map<string, Buffer>; seen: SeenOutput };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
@@ -97,7 +101,8 @@ export type HomeOptions = {
   onOutput?: (job: Job, text: string) => void;
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
-  onRules?: (rules: Rule[], name: (deviceId: string) => string) => void;
+  /** Which computers there are, or what they are for, may have changed. */
+  onComputers?: (computers: Array<{ name: string; note?: string }>) => void;
   /** The program that can see and use the screen of that kind of computer. */
   screenHelper?: (descriptor: Descriptor) => { data: Buffer; sha256: string } | null;
   /** The program other computers should be running. */
@@ -145,7 +150,7 @@ function cleanDescriptor(raw: any): Descriptor {
   const tools: Record<string, string> = {};
   for (const name of ['node', 'npm', 'git', 'python', 'python3', 'ffmpeg', 'swift', 'xcodebuild']) if (raw?.tools?.[name]) tools[name] = clip(raw.tools[name], 60).replace(/[^\w.+() -]/g, '');
   return {
-    name: clip(raw?.name, 60) || 'Computer', platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
+    name: clip(raw?.name, 60) || 'Computer', host: clip(raw?.host, 120) || undefined, platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
     arch: clip(raw?.arch, 12), shell: clip(raw?.shell, 80), cpus: Number(raw?.cpus) || 0, memoryGb: Number(raw?.memoryGb) || 0, tools,
     instanceId: /^[a-f0-9-]{36}$/.test(String(raw?.instanceId)) ? raw.instanceId : '',
     gpu: (Array.isArray(raw?.gpu) ? raw.gpu.slice(0, 4) : []).map((name: unknown) => clip(name, 60)).filter(Boolean),
@@ -205,7 +210,6 @@ export class ComputerHome {
   /** Aborted when this Home stops taking work: open cards close, and nothing they answered counts. */
   private readonly over = new AbortController();
   private readonly sockets = new Set<WebSocket>();
-  private rules: Rule[] = [];
   private projects: Record<string, SavedProject> = {};
   private readonly caches = new Map<string, HashCache>();
   private readonly health = new Map<string, Health>();
@@ -236,12 +240,13 @@ export class ComputerHome {
     let raw: string;
     try { raw = await fs.promises.readFile(this.options.stateFile, 'utf8'); } catch (error: any) { if (error?.code === 'ENOENT') return; throw error; }
     // An unreadable file must not look like "no computers and no unknown jobs".
-    const saved = JSON.parse(raw) as { devices: Device[]; jobs: Job[]; workflows?: SavedWorkflow[]; rules?: Rule[]; projects?: Record<string, SavedProject> };
+    const saved = JSON.parse(raw) as { devices: Device[]; jobs: Job[]; workflows?: SavedWorkflow[]; projects?: Record<string, SavedProject> };
     this.workflows = this.makeWorkflows(saved.workflows || []);
-    this.rules = saved.rules || [];
     this.projects = saved.projects || {};
     this.devices = new Map(saved.devices.map((device) => [device.id, device]));
-    this.options.onRules?.(this.rules, (id) => this.deviceName(id));
+    // Records from before chats were kept with their computer.
+    for (const device of saved.devices) device.chats ||= Object.fromEntries(saved.jobs.filter((job) => job.deviceId === device.id && job.approvedAt).map((job) => [threadOf(job.chatId), job.approvedAt!]));
+    this.announce();
     // All of them first: settling one saves the whole list.
     for (const job of saved.jobs) this.jobs.set(job.id, job);
     for (const job of saved.jobs) {
@@ -269,20 +274,22 @@ export class ComputerHome {
     return yes && !this.over.signal.aborted;
   }
 
+  private announce(): void { this.options.onComputers?.([...this.devices.values()].filter((device) => !device.removedAt).map(({ name, note }) => ({ name, note }))); }
+
   private save(): Promise<void> {
     if (this.retired) {
       const refused = Promise.reject(new ComputerError('ended', 'Using other computers was turned off or restarted, so this was not saved.'));
       refused.catch(() => { /* callers that depend on it await it */ });
       return refused;
     }
-    this.options.onRules?.(this.rules, (id) => this.deviceName(id));
+    this.announce();
     // Only jobs whose ending is settled are ever dropped.
     const settled = [...this.jobs.values()].filter((job) => job.state === 'finished' || job.clearedAt).sort((a, b) => b.createdAt - a.createdAt);
     for (const job of settled.slice(200)) {
       this.jobs.delete(job.id);
       void fs.promises.rm(path.join(this.options.resultsDir, job.id), { recursive: true, force: true }).catch(() => { /* left on disk */ });
     }
-    const body = JSON.parse(JSON.stringify({ v: 1, writer: this.writer, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), rules: this.rules, projects: this.projects }));
+    const body = JSON.parse(JSON.stringify({ v: 1, writer: this.writer, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), projects: this.projects }));
     const next = this.saving.catch(() => { /* reported to its own caller */ }).then(() => writeJson(this.options.stateFile, body));
     this.saving = next;
     next.catch(() => { /* callers that depend on it await it */ });
@@ -303,6 +310,14 @@ export class ComputerHome {
     if (exact || wanted.length < 8) return exact || null;
     const matches = [...this.jobs.values()].filter((job) => job.id.startsWith(wanted));
     return matches.length === 1 ? matches[0] : null;
+  }
+  /** Chats that ran something on, saw or opened a port of any of these computers. */
+  chatsOn(ids: string[]): Set<string> { return new Set(ids.flatMap((id) => Object.keys(this.devices.get(id)?.chats || {}))); }
+  /** The caller saves. */
+  private usedBy(device: Device, chatId: string): void {
+    device.chats = { ...device.chats, [chatId]: Date.now() };
+    const all = Object.entries(device.chats);
+    if (all.length > MOST_CHATS) device.chats = Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, MOST_CHATS));
   }
   recentJobs(limit = 30): Job[] { return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit); }
   liveOutput(id: string): string { return this.live.get(id)?.seen.text() || ''; }
@@ -331,7 +346,7 @@ export class ComputerHome {
     if (!ending) this.stillMine();
     const text = String(wanted || '').trim();
     const active = [...this.devices.values()].filter((device) => !device.removedAt);
-    if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => device.name).join(', ') || 'none have joined yet'}.`);
+    if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => (device.note ? `${device.name} (for: ${device.note})` : device.name)).join(', ') || 'none have joined yet'}. Work on this computer does not need this tool.`);
     const byId = active.find((device) => device.id === text);
     if (byId) return byId;
     const named = active.filter((device) => device.name.toLowerCase() === text.toLowerCase());
@@ -351,45 +366,20 @@ export class ComputerHome {
   outOfReach(deviceId: string): Job[] { return [...this.jobs.values()].filter((job) => job.deviceId === deviceId && !ON_DEVICE.includes(job.state) && this.maybeRunning(job)); }
   private running(deviceId: string): Job[] { return [...this.jobs.values()].filter((job) => job.deviceId === deviceId && ['copying', 'returning', ...ON_DEVICE].includes(job.state)); }
 
-  // ---- where work goes -----------------------------------------------------
+  // ---- each computer --------------------------------------------------------
 
-  listRules(): Rule[] { return this.rules; }
-  deviceName(id: string): string { return id === HOME ? 'this computer (Home)' : this.devices.get(id)?.name || 'a removed computer'; }
-
-  async setRule(rule: Rule): Promise<void> {
-    this.rules = [...this.rules.filter((item) => !sameRule(item, rule)), rule];
-    await this.save();
-  }
-  async removeRule(rule: Rule): Promise<boolean> {
-    const before = this.rules.length;
-    this.rules = this.rules.filter((item) => !sameRule(item, rule));
-    await this.save();
-    return this.rules.length < before;
-  }
-
-  /** The named computer, or the one a rule names. Null means this computer. Never a substitute for one that is off. */
-  place(work: { computer?: string; project?: string; task: Task }): { device: Device | null; why: string } {
-    const named = String(work.computer || '').trim();
-    if (named.toLowerCase() === HOME) return { device: null, why: 'You asked for this computer.' };
-    if (named && named.toLowerCase() !== 'auto') return { device: this.find(named), why: 'You named it.' };
-    const rule = pickRule(this.rules, work);
-    if (!rule) return { device: null, why: 'No rule covers this work, so it belongs on this computer (Home).' };
-    if (rule.deviceId === HOME) return { device: null, why: 'A rule keeps this work on this computer (Home).' };
-    const device = this.devices.get(rule.deviceId);
-    if (!device || device.removedAt) throw new ComputerError('not_found', 'The rule for this work names a computer that was removed. Name a computer, or change the rule.');
-    return { device, why: `A rule sends ${[rule.task && `${rule.task} work`, rule.project && `work in ${rule.project}`].filter(Boolean).join(' and ')} there.` };
-  }
+  deviceName(id: string): string { return this.devices.get(id)?.name || 'a removed computer'; }
 
   /** Every limit this change would lift, in the words the owner reads. */
-  lifts(device: Device, change: { testsOnly?: boolean; paused?: boolean }): string[] {
-    return [device.paused && change.paused === false ? 'let work run there again' : '', device.testsOnly && change.testsOnly === false ? 'let it take all kinds of work, not only tests' : ''].filter(Boolean);
+  lifts(device: Device, change: { paused?: boolean }): string[] {
+    return device.paused && change.paused === false ? ['let work run there again'] : [];
   }
   liftCard(device: Device, lifting: string[]): Omit<ApprovalCard, 'chatId'> {
     return { type: 'clear', title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'), facts: ['Each chat, schedule and agent still needs its own approval.'] };
   }
 
-  /** Stopping or limiting work takes effect at once. Lifting what the owner set needs the owner. `lifting` is what the owner already said yes to. */
-  async setDevice(wanted: string, change: { testsOnly?: boolean; paused?: boolean; name?: string }, by: { owner: true; lifting?: string[] } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
+  /** A pause takes effect at once. Lifting it needs the owner. `lifting` is what the owner already said yes to. */
+  async setDevice(wanted: string, change: { paused?: boolean; name?: string; note?: string }, by: { owner: true; lifting?: string[] } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
     const device = this.find(wanted);
     let agreed = 'owner' in by ? by.lifting : [];
     if (!('owner' in by)) {
@@ -404,10 +394,10 @@ export class ComputerHome {
       if (!name || [...this.devices.values()].some((other) => other !== device && !other.removedAt && other.name.toLowerCase() === name.toLowerCase())) throw new ComputerError('bad_name', 'Choose a name no other computer has.');
       device.name = name;
     }
-    if (change.testsOnly !== undefined) device.testsOnly = change.testsOnly || undefined;
+    if (change.note !== undefined) device.note = clip(change.note, 300) || undefined;
     if (change.paused !== undefined) device.paused = change.paused || undefined;
     // Before the first wait, so nothing slips in between.
-    if (change.paused || change.testsOnly) { this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
+    if (change.paused) { this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
     await this.save();
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
@@ -622,7 +612,6 @@ export class ComputerHome {
     this.endControl(device.id);
     this.ports.close((item) => item.deviceId === device.id);
     this.workflows.remove((grant) => grant.deviceId === device.id);
-    this.rules = this.rules.filter((rule) => rule.deviceId !== device.id);
     await this.save();
     this.options.audit?.('computer_removed', { computer: device.name, id: device.id });
     const connection = this.connections.get(device.id);
@@ -1019,12 +1008,11 @@ export class ComputerHome {
    * one for commands. For anyone else it is for this run, an hour at most.
    * `deliver` gets the answer and a check to ask until it has been handed over.
    */
-  async control<T>(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; task?: Task; purpose?: string; signal?: AbortSignal; deliver: (answer: any, check: () => void) => Promise<T> }): Promise<T> {
+  async control<T>(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; purpose?: string; signal?: AbortSignal; deliver: (answer: any, check: () => void) => Promise<T> }): Promise<T> {
     const device = this.find(input.computer);
-    const { caller, surface, params, task } = input;
+    const { caller, surface, params } = input;
     const reach = (): Connection => {
       if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was done there.`);
-      if (device.testsOnly && task !== 'test' && task !== 'apple') throw new ComputerError('tests_only', `${device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
       const connection = this.online(device.id);
       if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was done, there or here.`);
       return connection;
@@ -1061,6 +1049,8 @@ export class ComputerHome {
         this.options.progress?.(caller.chatId);
         if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
         this.desk.allow(owner, caller.chatId, device, ms);
+        this.usedBy(device, threadOf(caller.chatId));
+        void this.save().catch(() => { /* written with the next change */ });
         allowed = this.desk.check(owner, device)!;
         this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: isChat ? undefined : caller.label });
       }
@@ -1300,7 +1290,7 @@ export class ComputerHome {
   // ---- a port of that computer, opened here --------------------------------
 
   /** Under the chat's yes for commands there, which already reach everything on that computer's localhost. */
-  async openPort(input: { caller: Caller; computer: string; port: number; task?: Task; purpose?: string; signal?: AbortSignal }): Promise<{ open: OpenPort; listening: boolean }> {
+  async openPort(input: { caller: Caller; computer: string; port: number; purpose?: string; signal?: AbortSignal }): Promise<{ open: OpenPort; listening: boolean }> {
     const { caller, port } = input;
     if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can open a port of another computer here.');
     if (!isPort(port)) throw new ComputerError('bad_port', 'Give the port number the server there listens on, for example 5173.');
@@ -1308,7 +1298,6 @@ export class ComputerHome {
     const usable = (): void => {
       if (device.removedAt) throw new ComputerError('removed', `${device.name} was removed.`);
       if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was opened.`);
-      if (device.testsOnly && input.task !== 'test' && input.task !== 'apple') throw new ComputerError('tests_only', `${device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
     };
     const reach = (): Connection => {
       usable();
@@ -1343,6 +1332,8 @@ export class ComputerHome {
         pipe.start();
       },
     });
+    this.usedBy(device, caller.chatId);
+    void this.save().catch(() => { /* written with the next change */ });
     this.options.audit?.('computer_port_opened', { computer: device.name, id: device.id, chatId: caller.chatId, port, local: open.local });
     return { open, listening: listening === true };
   }
@@ -1486,6 +1477,7 @@ export class ComputerHome {
       // Known from the first moment, so removing the workflow finds this job while it still waits.
       job.workflowId = permit.workflow?.grant.id;
       job.approvedAt = Date.now();
+      this.usedBy(device, threadOf(job.chatId));
 
       let connection = free();
       const over = connection ? undefined : this.options.waiting?.(job.chatId, waitMs);

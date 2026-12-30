@@ -18,6 +18,8 @@ const kit = {
   section: (title, body, action = '') => `<section>${title ? `<div class="pm-gateway-section-head"><h2>${esc(title)}</h2>${action}</div>` : ''}<div class="pm-gateway-list">${body}</div></section>`,
   row,
   button: (label, action, details, kind = '') => buttonHtml(`pm-btn ghost${kind === 'danger' ? ' danger' : ''}`, label, action, details),
+  field: ({ id, label, value, hint }) => `<div class="pm-computer-note"><input class="pm-input" data-computers-note="${esc(id)}" value="${esc(value)}" maxlength="300" aria-label="${esc(label)}" placeholder="${esc(label)}"><p>${esc(hint)}</p>
+    <div class="pm-gateway-card-actions">${buttonHtml('pm-btn ghost', 'Save', 'save-note', { id })}${buttonHtml('pm-btn ghost', 'Cancel', 'close-note')}</div></div>`,
   note: (text) => `<div class="pm-gateway-empty">${esc(text)}</div>`,
   code: (label, text) => row({ name: label, lines: [text], buttons: [buttonHtml('pm-btn ghost', 'Copy', 'copy', { text })] }),
 };
