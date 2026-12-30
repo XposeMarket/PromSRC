@@ -53,6 +53,19 @@ for (const bad of ['a', ['../unsafe'], ['scripts/*'], [null]]) {
 for (const workflow of ['pr-regression', 'storage-layout-contract']) {
   assert.ok(select('.github/workflows/' + workflow + '.yml').includes('scripts/test-ci-passes.mjs'));
 }
+// Both tests import a module called placement, from different directories.
+// Construct fixture names without making this runner test a textual match itself.
+const placementFile = (dir, ext) => [dir, 'placement'].join('/') + '.' + ext;
+const mobilePlacement = placementFile('web-ui/src/mobile/chat/composer', 'js');
+const computerPlacement = placementFile('src/gateway/computers', 'ts');
+const mobileTest = ['scripts/test-mobile-composer', 'launcher.mjs'].join('-');
+const computerTest = ['src/gateway/computers/projects', 'regression.ts'].join('.');
+const mobileChecks = select(mobilePlacement);
+const computerChecks = select(computerPlacement);
+assert.ok(mobileChecks.includes(mobileTest) && !mobileChecks.includes(computerTest));
+assert.ok(computerChecks.includes(computerTest) && !computerChecks.includes(mobileTest));
+const both = planRelated(manifest, [mobilePlacement, computerPlacement]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+assert.ok(both.includes(mobileTest) && both.includes(computerTest));
 const html = select('web-ui/index.html');
 assert.ok(html.includes('scripts/test-desktop-chat-layout-contract.mjs'));
 assert.ok(!html.includes('src/gateway/coding/terminal-change-tracker.regression.ts'));

@@ -43,7 +43,7 @@
     { "name": "Vendor-retired models (Sonnet 4.5, Opus 4.8 fast, grok-build-0.1) are remapped and not offered", "run": "npx tsx src/providers/retired-models.regression.ts", "seconds": 2 },
     { "name": "Jobs on another computer: join, approve, run, stop, lost connection, crash, removal and tampering", "run": "npx tsx src/gateway/computers/computers.regression.ts", "seconds": 40 },
     { "name": "Jobs on another computer: owner-only approval, off means absent, the pasted join command and computer_ops", "run": "npx tsx src/gateway/computers/gateway.regression.ts", "seconds": 20 },
-    { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
+    { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "fixtures": ["web-ui/src/mobile/chat/composer/placement.js"], "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
     { "name": "Other computers during a restart: handed over once, nothing lost, repeated or blocked", "run": "npx tsx src/gateway/computers/handover.regression.ts", "seconds": 60 },
     { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },
@@ -838,6 +838,7 @@
     },
     {
       "name": "Verify mobile and desktop chat regression audit",
+      "fixtures": ["src/gateway/computers/placement.ts"],
       "needs": ["web-ui"],
       "run": "npm run test:mobile-regression-audit",
       "seconds": 8
