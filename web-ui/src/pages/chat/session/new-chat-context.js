@@ -177,7 +177,10 @@ export function renderDesktopNewChatContextDock() {
 function renderDesktopNewChatContextProjects(projects = []) {
   const popover = document.getElementById('chat-new-context-popover');
   if (!popover) return;
-  const options = [{ id: '', name: 'Chat' }, ...projects.filter((project) => project?.id)];
+  // Only what is on the chosen computer, so a project and a computer always fit together.
+  const { computerId, computerName } = desktopNewChatContext;
+  const there = projects.filter((project) => project?.id && (project.place?.computer || '') === computerId);
+  const options = [{ id: '', name: 'Chat' }, ...there];
   popover.dataset.mode = 'projects';
   popover.innerHTML = `
     <div class="chat-new-context-popover-title">Directed chat</div>
@@ -191,10 +194,11 @@ function renderDesktopNewChatContextProjects(projects = []) {
       const selected = id === String(desktopNewChatContext.projectId || '').trim();
       return `<button type="button" class="chat-new-context-option" data-desktop-project-id="${escHtml(id)}" aria-selected="${String(selected)}">
         <span class="chat-new-context-option-icon" aria-hidden="true">${desktopNewChatContextIcon(id ? 'folder' : 'chat')}</span>
-        <span class="chat-new-context-option-copy"><strong>${escHtml(project.place?.name ? `${project.name} · ${project.place.name}` : project.name || 'Chat')}</strong></span>
+        <span class="chat-new-context-option-copy"><strong>${escHtml(project.name || 'Chat')}</strong></span>
         <span class="chat-new-context-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
       </button>`;
-    }).join('')}`;
+    }).join('')}
+    ${there.length ? '' : `<div class="chat-new-context-loading">No projects on ${escHtml(computerName || THIS_COMPUTER)} yet.</div>`}`;
 
   popover.querySelector('[data-desktop-new-project]')?.addEventListener('click', (event) => {
     event.preventDefault();

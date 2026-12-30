@@ -28,6 +28,8 @@ try {
       if (hold) await hold;
       return refuse ? route.fulfill({ status: 409, json: { success: false, error: 'Not now.' } }) : route.fulfill({ json: { success: true } });
     }
+    if (p === '/api/projects') return route.fulfill({ json: { projects: [{ id: 'proj_here', name: 'Website', sessions: [] }, { id: 'proj_there', name: 'Neon Drift', sessions: [], place: { computer: 'pc_studio', folder: 'D:/neon', name: 'Studio' } }] } });
+    if (p === '/api/computers') return route.fulfill({ json: { computers: [{ id: 'pc_studio', name: 'Studio', online: true }, { id: 'pc_laptop', name: 'Laptop', online: true }] } });
     if (p.startsWith('/api/')) return route.fulfill({ json: p === '/api/account/status' ? { authenticated: true, accountRequired: false } : p === '/api/onboarding/status' ? { nextStep: 'done', modelConnected: true } : {} });
     const file = path.resolve(root, '.' + (p === '/' ? '/index.html' : p));
     return file.startsWith(root + path.sep) && existsSync(file) ? route.fulfill({ path: file }) : route.fulfill({ status: 404, body: '' });
@@ -125,6 +127,24 @@ try {
   hold = null;
   refuse = false;
   await input.fill('');
+
+  // The project list follows the computer: only what is on it, on this one too.
+  await page.evaluate(() => { window.newChatSession(); });
+  await page.waitForSelector('#chat-welcome .pm-glance');
+  const listed = async (computer) => {
+    await page.locator('#chat-new-computer-trigger').click();
+    await page.locator(`[data-desktop-computer-id="${computer}"]`).click();
+    await page.locator('#chat-new-context-trigger').click();
+    await page.locator('[data-desktop-project-id=""]').waitFor();
+    const names = await page.locator('[data-desktop-project-id] strong').allInnerTexts();
+    const note = await page.locator('#chat-new-context-popover .chat-new-context-loading').allInnerTexts();
+    await page.keyboard.press('Escape');
+    return [names, note];
+  };
+  assert.deepEqual(await listed('pc_studio'), [['Chat', 'Neon Drift'], []]);
+  assert.deepEqual(await listed(''), [['Chat', 'Website'], []]);
+  assert.deepEqual(await listed('pc_laptop'), [['Chat'], ['No projects on Laptop yet.']]);
+  await listed('');
 
   // Closing a split on an empty chat: the landing must leave the split grid.
   await page.evaluate(() => { window.newChatSession(); });

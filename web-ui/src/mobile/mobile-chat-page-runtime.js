@@ -1208,9 +1208,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     try {
       const data = await mobileGatewayFetch('/api/projects');
       if (mobilePageDisposed || view !== targetView) return;
-      // Another computer has only its own projects.
+      // Each computer has only its own projects, this one too.
       const { computer } = chatTargetOf(view);
-      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (!computer || project.place?.computer === computer));
+      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (project.place?.computer || '') === computer);
       nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId);
     } catch {
       // Keep the remembered selection and project creation available offline.
