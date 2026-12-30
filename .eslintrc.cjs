@@ -7,6 +7,9 @@ module.exports = {
     ecmaFeatures: {
       jsx: true,
     },
+    // The promise rules need types.
+    project: './tsconfig.json',
+    tsconfigRootDir: __dirname,
   },
   env: {
     browser: true,
@@ -21,5 +24,17 @@ module.exports = {
     'release*/**',
     'src/**/*-legacy.ts',
   ],
-  rules: {},
+  // Rules that find bugs, not style. `npm run lint` (scripts/check-lint.mjs) enforces them in CI.
+  rules: {
+    '@typescript-eslint/no-floating-promises': 'error',
+    '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: false }],
+    '@typescript-eslint/switch-exhaustiveness-check': 'error',
+    'no-async-promise-executor': 'error',
+    'no-constant-condition': ['error', { checkLoops: false }],
+    'no-dupe-keys': 'error',
+    'no-fallthrough': 'error',
+    'no-self-compare': 'error',
+    'no-unreachable': 'error',
+    'no-unsafe-finally': 'error',
+  },
 };

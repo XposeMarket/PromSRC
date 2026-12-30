@@ -57,6 +57,11 @@ Between them the shards run:
    fitting** (`npm run test:small-context-fit`), web-UI build id stability
    (`npm run test:webui-build-id-stability`) and the **docs-evidence** check
    (`npm run test:docs-evidence`).
+9. **Lint** (`npm run lint`): the bug-finding ESLint rules in `.eslintrc.cjs`, such as a
+   promise nobody handles. Problems older than the gate are counted per file in
+   `scripts/lint.baseline.json`; one more fails. After fixing one, run
+   `node scripts/check-lint.mjs --shrink-baseline`. To check only the files you
+   changed, run `node scripts/check-lint.mjs src/a.ts src/b.ts`.
 
 `storage-layout-contract.yml` additionally pins the on-disk data layout.
 
