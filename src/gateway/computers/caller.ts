@@ -27,6 +27,9 @@ export type WorkflowSubject = { kind: 'schedule' | 'agent'; id: string; label: s
 
 const CHAT = /^(mobile_|prom_|chat_|side_|telegram_|discord_|whatsapp_|cli_|voice_room_)|^(default|main)$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Others may be able to write in these, so each asks for itself. */
+const FROM_OUTSIDE = /^(telegram_|discord_|whatsapp_)/i;
+
 /** Its instructions and settings, without counters that change as it works. */
 export function agentDigest(agent: Agent, instructions: string): string {
   const { id, name, description, model, allowed_tools: tools, tools: moreTools, systemPrompt, system_prompt: prompt } = agent;
@@ -92,8 +95,8 @@ export function callerFor(sessionId: string, from: Workforce = live): Caller {
     const now = task ? agentDigest(agent, from.instructions(agent)) : undefined;
     return { ...base, kind: 'agent', id, label: `the agent "${agent.name || id}"`, digest: now && from.began(String(task.id)) === now ? now : undefined };
   }
-  if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat' };
+  if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat', own: !FROM_OUTSIDE.test(sid) };
   // A chat that hosts a live task of its own kind (a goal, a plan) is still that chat.
-  if (!run && task && CHAT.test(sid) && !task.parentTaskId && task.taskKind !== 'run_once') return { ...base, kind: 'chat', id: sid, label: 'this chat' };
+  if (!run && task && CHAT.test(sid) && !task.parentTaskId && task.taskKind !== 'run_once') return { ...base, kind: 'chat', id: sid, label: 'this chat', own: !FROM_OUTSIDE.test(sid) };
   return { ...base, kind: 'other', id: sid, label: `background work${task?.title ? ` "${String(task.title).slice(0, 80)}"` : ''}` };
 }

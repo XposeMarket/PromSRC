@@ -239,8 +239,8 @@ window.renderPriorityProjectGroups = function() {
             : '';
         }).join('');
       return `<section class="priority-project-group${collapsed ? ' is-collapsed' : ''}" data-priority-project-id="${projectId}">
-        <div class="priority-project-title project-chat-row${importedLogo ? ' imported-project' : ''}" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}" data-project-row-action="toggle-priority" title="${escHtmlLocal(project.workspacePath || project.externalImport?.sourcePath || project.name)}">
-          <div class="priority-project-title-name"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span>${projectName}</span></div>
+        <div class="priority-project-title project-chat-row${importedLogo ? ' imported-project' : ''}" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}" data-project-row-action="toggle-priority" title="${escHtmlLocal(window.__pmProjectFolder?.text(project) || project.externalImport?.sourcePath || project.name)}">
+          <div class="priority-project-title-name"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span>${projectName}</span>${computerTag(project)}</div>
           <span class="priority-project-time">${timeAgo(projectLastActivity(project))}</span>
           <button class="project-chat-new-btn priority-project-action" type="button" data-project-row-action="new-session" data-project-id="${projectId}" title="New chat in project" aria-label="New chat in project">+</button>
           <button class="project-chat-pin-btn priority-project-action${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${projectId}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
@@ -249,6 +249,11 @@ window.renderPriorityProjectGroups = function() {
       </section>`;
     }).join('');
 };
+
+/** The computer a project lives on, when that is not this one. */
+function computerTag(project) {
+  return project.place ? ` <small class="project-computer-tag">${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
+}
 
 async function createProjectApi(name, workspacePath = '') {
   return await api('/api/projects', {
@@ -413,9 +418,9 @@ function renderProjectCard(p, options = {}) {
   return `
 <div class="project-card${projectClass}${isOpen ? ' open' : ''}${isActiveProject ? ' active-project' : ''}"
      id="proj-card-${p.id}">
-  <div class="project-card-header${options.sidebar ? ` job-item chat-session-item project-sidebar-row${projectRowState}` : ''}" data-project-action="toggle" data-project-id="${escHtmlLocal(p.id)}" title="${escHtmlLocal(p.workspacePath || p.externalImport?.sourcePath || p.name)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
+  <div class="project-card-header${options.sidebar ? ` job-item chat-session-item project-sidebar-row${projectRowState}` : ''}" data-project-action="toggle" data-project-id="${escHtmlLocal(p.id)}" title="${escHtmlLocal(window.__pmProjectFolder?.text(p) || p.externalImport?.sourcePath || p.name)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
      <div class="project-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></div>
-     <div class="job-item-head job-item-head--pinned project-row-content"><div class="job-item-title-wrap"><div class="job-item-title">${escHtmlLocal(p.name)}</div></div></div>
+     <div class="job-item-head job-item-head--pinned project-row-content"><div class="job-item-title-wrap"><div class="job-item-title">${escHtmlLocal(p.name)}${computerTag(p)}</div></div></div>
      <span class="project-sidebar-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
      <button class="project-card-add-btn" title="New chat in project" data-project-action="new-session" data-project-id="${escHtmlLocal(p.id)}">+</button>
      <button class="project-card-pin-btn${projectPinnedState ? ' active' : ''}" title="${projectPinnedState ? 'Unpin' : 'Pin'} project" aria-label="${projectPinnedState ? 'Unpin' : 'Pin'} project" data-project-action="pin-project" data-project-id="${escHtmlLocal(p.id)}">${renderProjectStarIcon(projectPinnedState)}</button>
@@ -1002,9 +1007,9 @@ async function saveProjectFolder(projectId, workspacePath) {
   if (data?.error) throw new Error(data.error);
   const project = _projects.find((p) => p.id === projectId);
   // PATCH answers with the saved project; its workspacePath is the resolved folder.
-  if (project) project.workspacePath = String(data && typeof data === 'object' && 'id' in data ? (data.workspacePath || '') : workspacePath);
+  if (project) { project.workspacePath = String(data?.workspacePath || ''); project.place = data?.place; }
   window.refreshSourcePanel?.();
-  return project?.workspacePath || '';
+  return window.__pmProjectFolder?.text(project) || '';
 }
 
 // Link, change or unlink the project's folder inside the card.
@@ -1014,7 +1019,7 @@ function mountFolderEditor(project, value, focus = false) {
   const field = window.__pmProjectFolder;
   if (!slot || !field) return;
   const projectId = project.id;
-  slot.innerHTML = `${field.html('proj-panel', value ?? project.workspacePath ?? '')}
+  slot.innerHTML = `${field.html('proj-panel', value ?? field.value(project))}
     <div class="pm-move-new-project-error" role="alert" hidden></div>
     <div class="prc-edit-foot"><small>Clear the path and save to unlink.</small><div class="prc-btns"><button type="button" class="prc-btn" data-folder-cancel>Cancel</button><button type="button" class="prc-btn is-primary" data-folder-save>Save</button></div></div>`;
   slot.hidden = false;

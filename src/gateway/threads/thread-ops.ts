@@ -29,6 +29,8 @@ import {
   resolveAllowedProjectDirectory,
   type Project,
 } from '../projects/project-store';
+import { chatsLivingOn, placeOf, projectIn, putInProject } from '../computers/place';
+import { computerName } from '../computers/tool-def';
 import { unsettleSessionSafely } from '../session-settlement';
 import { wakeThreadOrigin } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
@@ -273,6 +275,12 @@ function sessionSummaryWithRuntime(session: any): Record<string, any> {
   return { ...session, runtime: activeRuntimeForSession(session.id), chatModelRoute: sessionRouteState(session.id) };
 }
 
+/** The project of a chat, and the folder it works in when that is on another computer. */
+function livesIn(sessionId: string): Record<string, any> {
+  const project = findProjectBySessionId(sessionId);
+  return project ? { project: project.name, ...(project.place ? { computer: computerName(project.place.computer), folder: project.place.folder } : {}) } : {};
+}
+
 // list/find are inventory calls. Full summaries embedded each session's live
 // progress log and route internals (~5KB per chat), flooding model context.
 // Return the fields a caller needs to pick a thread; use status/read for depth.
@@ -292,6 +300,7 @@ function compactSessionSummary(session: any): Record<string, any> {
     activeRun: !!(session.activeRun || runtime),
     ...(runtime ? { runtime: { id: runtime.id, kind: runtime.kind, status: runtime.status, startedAt: runtime.startedAt } } : {}),
     ...(getPendingDetachedRun(session.id) ? { queuedRun: true } : {}),
+    ...livesIn(session.id),
     ...(effective.providerId ? { model: `${effective.providerId}/${effective.model || ''}`, reasoning: effective.reasoningEffort } : {}),
   };
 }
@@ -389,7 +398,8 @@ function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit
     id: session.id,
     title: getSessionDisplayTitle(session),
     channel: session.channel,
-    workspace: session.workspace,
+    ...(placeOf(sessionId) ? {} : { workspace: session.workspace }),
+    ...livesIn(sessionId),
     createdAt: session.createdAt,
     lastActiveAt: session.lastActiveAt,
     pinnedAt: session.pinnedAt || null,
@@ -671,6 +681,7 @@ function createManagedThread(
   input: any,
   defaults: any,
   deps: PrometheusThreadOpsDeps,
+  project?: Project,
 ): Record<string, any> {
   const title = String(input?.title || defaults?.title || 'New Prometheus thread').replace(/\s+/g, ' ').trim().slice(0, 80);
   const prompt = String(input?.prompt || input?.instruction || defaults?.prompt || '').trim();
@@ -699,9 +710,11 @@ function createManagedThread(
         ...(routeState!.effective.accountId ? { accountId: routeState!.effective.accountId } : {}),
       })
     : undefined;
-  const workspace = String(input?.workspace || defaults?.workspace || getWorkspace(ownerSessionId)).trim();
+  const workspace = String((project?.place ? '' : input?.workspace || defaults?.workspace) || getWorkspace(ownerSessionId)).trim();
   if (workspace) setWorkspace(targetSessionId, workspace);
   flushSession(targetSessionId);
+  // Before its first turn, which already works in the project's folder.
+  if (project) putInProject(project, targetSessionId);
 
   const supervision = follow && (objective || prompt)
     ? createThreadSupervision({
@@ -721,6 +734,8 @@ function createManagedThread(
   if (turnPrompt) {
     runDetached(deps, ownerSessionId, targetSessionId, turnPrompt, {
       supervisionId: supervision?.id,
+      // Work handed to another computer reports back to the chat that handed it over.
+      notifyOrigin: launchMode === 'ping' && Boolean(project?.place) && input?.notify_origin !== false,
       notifyOnComplete: launchMode === 'ping',
       notifyOnFailure: launchMode === 'ping',
     });
@@ -729,7 +744,8 @@ function createManagedThread(
   return {
     id: session.id,
     title,
-    workspace,
+    ...(project?.place ? {} : { workspace }),
+    ...livesIn(targetSessionId),
     started: !!turnPrompt,
     mode: launchMode,
     route: MANAGED_THREAD_LAUNCH_ROUTES[launchMode],
@@ -862,11 +878,29 @@ function formatProjectCandidates(projects: Project[]): string {
   return projects.map((project) => `"${project.name}" (id ${project.id})`).join(', ');
 }
 
+/**
+ * Where a new chat belongs: the named project, or the one in that folder on that
+ * computer, which is made when there is none yet. Nothing when neither is given.
+ */
+async function projectForNewChat(ownerSessionId: string, input: any, defaults: any): Promise<Project | undefined> {
+  const value = (key: string): string => String(input?.[key] ?? defaults?.[key] ?? '').trim();
+  if (value('project_id') || value('project_name')) return resolveProjectLocator(value('project_id') ? { project_id: value('project_id') } : { project_name: value('project_name') });
+  if (!value('computer')) return undefined;
+  if (!value('workspace')) throw new Error('Give workspace too: the full path of the folder on that computer, for example from list_projects or computer_ops.');
+  return projectIn(value('computer'), value('workspace'), ownerSessionId);
+}
+
 function requireExistingSessionId(args: any): string {
   const sessionId = String(args?.session_id || '').trim();
   if (!sessionId) throw new Error('session_id is required.');
   if (!sessionExists(sessionId)) throw new Error(`Session not found: ${sessionId}`);
   return sessionId;
+}
+
+/** The chats that live on a computer, by its name or id. */
+async function chatsOnNamed(computer: unknown): Promise<Set<string>> {
+  const { getComputerHome } = await import('../computers/runtime');
+  return chatsLivingOn([(await getComputerHome()).find(String(computer)).id]);
 }
 
 export async function executePrometheusThreadOps(
@@ -891,13 +925,16 @@ export async function executePrometheusThreadOps(
     // limit caps the chats listed per project; sessionCount always reports the full count.
     const perProject = Math.max(1, Math.min(200, Math.floor(Number(args?.limit)) || 20));
     let truncated = 0;
-    const projects = listSidebarProjects().map((project) => {
+    const wanted = String(args?.computer || '').trim().toLowerCase();
+    const all = listSidebarProjects();
+    const projects = all.filter((project) => !wanted || (project.place && [project.place.computer, computerName(project.place.computer)].some((name) => name.toLowerCase() === wanted))).map((project) => {
       const more = Math.max(0, project.sessions.length - perProject);
       if (more) truncated++;
       return {
         id: project.id,
         name: project.name,
         ...(project.workspacePath ? { workspacePath: project.workspacePath } : {}),
+        ...(project.place ? { computer: computerName(project.place.computer), folder: project.place.folder } : {}),
         ...(project.pinnedAt ? { pinnedAt: project.pinnedAt } : {}),
         sessionCount: project.sessions.length,
         sessions: project.sessions.slice(0, perProject).map((sess) => ({ id: sess.id, title: sess.title })),
@@ -921,6 +958,10 @@ export async function executePrometheusThreadOps(
   if (action === 'create_project') {
     const title = String(args?.title || '').trim();
     if (!title) throw new Error('create_project requires a non-empty title.');
+    if (args?.computer) {
+      const there = await projectIn(String(args.computer), String(args?.workspace || ''), actorSessionId, title);
+      return { project: { id: there.id, name: there.name, computer: computerName(there.place!.computer), folder: there.place!.folder } };
+    }
     const workspace = resolveAllowedProjectDirectory(args?.workspace);
     const project = createProject(title, workspace);
     return { project: { id: project.id, name: project.name } };
@@ -954,6 +995,8 @@ export async function executePrometheusThreadOps(
       channel: args?.channel || undefined,
       includeAutomated: args?.include_automated === true,
       state,
+      // A computer is asked about as a whole, whichever app its chats began in.
+      ...(args?.computer ? { only: await chatsOnNamed(args.computer), scope: 'all' as const } : {}),
       limit: Math.max(1, Math.min(200, Number(args?.limit) || 50)),
       offset: Math.max(0, Number(args?.offset) || 0),
     });
@@ -991,7 +1034,7 @@ export async function executePrometheusThreadOps(
           ? 'supervise'
           : undefined;
     const createArgs = launchMode ? { ...args, launch_mode: launchMode } : args;
-    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps) };
+    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps, await projectForNewChat(actorSessionId, createArgs, undefined)) };
   }
 
   if (action === 'create_many' || action === 'start_many' || ['create_many_and_ping', 'create_many_and_forget', 'create_many_and_supervise'].includes(action)) {
@@ -1005,7 +1048,10 @@ export async function executePrometheusThreadOps(
           ? 'supervise'
           : undefined;
     const defaults = launchMode ? { ...args, launch_mode: launchMode } : args;
-    const created = inputs.map((input: any) => createManagedThread(ownerSessionId, input, defaults, deps));
+    // All of them first, so none has started when one cannot.
+    const homes: Array<Project | undefined> = [];
+    for (const input of inputs) homes.push(await projectForNewChat(actorSessionId, input, args));
+    const created = inputs.map((input: any, i: number) => createManagedThread(ownerSessionId, input, defaults, deps, homes[i]));
     return { created, count: created.length };
   }
 

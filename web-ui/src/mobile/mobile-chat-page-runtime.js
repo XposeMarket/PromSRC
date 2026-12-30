@@ -1352,8 +1352,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     scrim.type = 'button';
     scrim.className = 'pm-chat-target-popover-scrim';
     scrim.setAttribute('aria-label', 'Close new project dialog');
-    document.body.append(scrim);
-    contextDock.append(wrapper);
+    // Beside its scrim, not in the dock: the dock lies under the scrim, which then took every tap meant for a list or menu in here.
+    document.body.append(scrim, wrapper);
     const popoverGuard = installMobileContextPopoverGuard({
       wrapper,
       scrim,

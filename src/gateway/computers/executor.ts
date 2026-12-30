@@ -19,6 +19,7 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
+import { PlaceFiles, foldersIn, lookAt, openFolder } from './place-files';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
@@ -97,6 +98,7 @@ export class Executor {
   private connectionId = '';
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly projects: ProjectStore;
+  private readonly places: PlaceFiles;
   private readonly control: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   private lastOp = 0;
   private working = 0;
@@ -125,6 +127,7 @@ export class Executor {
   constructor(private readonly options: ExecutorOptions) {
     this.leaseMs = Math.min(options.leaseMs ?? LEASE_MS, LEASE_MS);
     this.control = options.control || new Control(this.file('control'), (line) => this.log(line));
+    this.places = new PlaceFiles(options.dir);
     this.projects = new ProjectStore(options.projectsDir || this.file('projects'), (id, by) => [...this.jobs.values()].some((job) => (by === 'any' || !job.spec.light) && job.spec.project?.id === id));
   }
 
@@ -345,6 +348,7 @@ export class Executor {
     validateFiles(spec.files, LIMITS);
     if ((spec.light !== undefined && spec.light !== true) || (spec.interactive !== undefined && spec.interactive !== true) || (spec.awayMs !== undefined && !(Number.isSafeInteger(spec.awayMs) && spec.awayMs > 0 && spec.awayMs <= AWAY_MS))) throw new ComputerError('altered', 'The job type is invalid.');
     if (spec.project && (!isProjectId(spec.project.id) || !/^[a-f0-9]{64}$/.test(spec.project.revision) || spec.files.length)) throw new ComputerError('altered', 'The project is invalid.');
+    if (spec.folder !== undefined && (typeof spec.folder !== 'string' || spec.project || spec.files.length)) throw new ComputerError('altered', 'The folder is invalid.');
 
     let wake = (): void => {};
     const finished = new Promise<void>((resolve) => { wake = resolve; });
@@ -402,10 +406,10 @@ export class Executor {
   // ---- running -------------------------------------------------------------
 
   private async execute(job: ActiveJob): Promise<void> {
-    const { project } = job.spec;
-    const work = project ? await this.projects.enter(project.id, project.revision) : path.join(this.jobDir(job.spec.jobId), 'work');
+    const { project, folder } = job.spec;
+    const work = folder !== undefined ? await openFolder(folder, this.options.dir) : project ? await this.projects.enter(project.id, project.revision) : path.join(this.jobDir(job.spec.jobId), 'work');
     if (project) job.before = await this.projects.stamp(project.id);
-    else {
+    else if (folder === undefined) {
       await fs.promises.mkdir(work, { recursive: true, mode: 0o700 });
       await writeFiles(work, job.spec.files, job.blobs.done);
     }
@@ -532,7 +536,7 @@ export class Executor {
       }
       await fs.promises.mkdir(out, { recursive: true, mode: 0o700 });
       if (ran && job.spec.project) receipt.project = await this.projects.changes(job.spec.project.id, job.before || new Map());
-      else if (ran) {
+      else if (ran && job.spec.folder === undefined) {
         const found = await collectChanges(path.join(dir, 'work'), job.spec.files);
         for (const [hash, bytes] of found.data) await fs.promises.writeFile(path.join(out, hash), bytes);
         Object.assign(receipt, { changes: found.changes, deleted: found.deleted, notReturned: [...receipt.notReturned, ...found.notReturned] });
@@ -607,6 +611,9 @@ export class Executor {
         }
         return {};
       }
+      case 'place.look': return lookAt(params.folder, this.options.dir);
+      case 'place.folders': return foldersIn(params.folder);
+      case 'place.file': alive(); return this.places.perform(params);
       case 'job.input': alive(); return this.input(params);
       case 'port.open': return this.openPort(params, alive);
       default:

@@ -109,6 +109,7 @@ export function mobileApprovalCardCopy(approval = {}, { resolvedTitle = '' } = {
   const eyebrowParts = [];
   if (pending) eyebrowParts.push('Needs your OK');
   if (approval?.remoteComputer?.type === 'chat') eyebrowParts.push('for this chat');
+  else if (approval?.remoteComputer?.type === 'chats') eyebrowParts.push('for all your chats');
   else if (oneShot) eyebrowParts.push('one time');
   if (riskText) eyebrowParts.push(`risk ${Number(approval?.riskScore)}/10`);
 
