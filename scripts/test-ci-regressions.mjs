@@ -34,6 +34,11 @@ for (const entry of [...manifest.regressions, ...Object.values(manifest.setups)]
     }
   }
 }
+// Keep the standalone audit and the worker pool's independently runnable files identical.
+const mobileAudit = manifest.regressions.find(entry => entry.name === 'Verify mobile and desktop chat regression audit');
+assert.ok(mobileAudit, 'mobile regression audit must stay registered');
+assert.deepEqual(commandsOf(mobileAudit), pkg.scripts['test:mobile-regression-audit'].split(' && '),
+  'keep the complete mobile audit in the same order as its standalone npm script');
 ok(`manifest has ${manifest.regressions.length} valid regressions whose scripts and files exist`);
 
 assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x' }, { name: 'a', run: 'y' }] }), /duplicate regression name/);
