@@ -404,7 +404,7 @@ export class PlaceFiles {
     const id = crypto.randomBytes(6).toString('hex');
     const real = changes.filter((change) => (change.bytes ? sha256(change.bytes) : null) !== change.old);
     const side = (change: Change, i: number, kind: string): string => path.join(path.dirname(change.full), `.${id}-${i}.${kind}`);
-    const done: Array<{ change: Change; aside: string; placed: boolean }> = [];
+    const done: Array<{ change: Change; aside: string; placed: string }> = [];
     const other = (change: Change): ComputerError => new ComputerError('changed', `${change.shown} was changed by someone else just now, so nothing was changed. Read it again.`);
     try {
       for (const [i, change] of real.entries()) {
@@ -422,24 +422,39 @@ export class PlaceFiles {
           const taken = await takeAside(change.full, side(change, i, 'old'));
           if (!taken) throw other(change);
           aside = taken.kept;
-          done.push({ change, aside, placed: false });
+          done.push({ change, aside, placed: '' });
           if (taken.sha256 !== change.old) throw other(change);
-        } else done.push({ change, aside, placed: false });
+        } else done.push({ change, aside, placed: '' });
         check();
         if (change.bytes) {
           if (!await installNew(side(change, i, 'new'), change.full)) throw other(change);
-          done[done.length - 1].placed = true;
+          done[done.length - 1].placed = side(change, i, 'undo');
         }
       }
     } catch (error) {
+      const left: string[] = [];
       for (const { change, aside, placed } of done.reverse()) {
         // Only what this put there is taken away again.
-        if (placed && await hashFile(change.full).then((now) => now.sha256 === sha256(change.bytes!), () => false)) await fs.promises.rm(change.full, { force: true });
-        if (aside) await installNew(aside, change.full);
+        const mine = placed ? await takeAside(change.full, placed).catch(() => null) : null;
+        if (mine?.sha256 === sha256(change.bytes || '')) await fs.promises.rm(mine.kept, { force: true }).catch(() => { /* not in the way */ });
+        else if (mine) left.push(await this.putBack(mine.kept, change));
+        if (aside) left.push(await this.putBack(aside, change));
       }
-      throw error;
+      throw this.noting(error, left);
     } finally { for (const [i, change] of real.entries()) await fs.promises.rm(side(change, i, 'new'), { force: true }).catch(() => { /* never in the way */ }); }
     for (const { aside } of done) if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
+  }
+
+  /** Back under its own name. When something else is there now, both stay and the answer says where. */
+  private async putBack(kept: string, { full, shown }: { full: string; shown: string }): Promise<string> {
+    if (await installNew(kept, full).catch(() => false)) return '';
+    const at = slash(path.relative(path.dirname(full), kept));
+    return ` What was in ${shown} before is kept as ${at.startsWith('..') ? at : path.posix.join(path.posix.dirname(shown), at)}.`;
+  }
+
+  private noting(error: unknown, left: string[]): unknown {
+    if (error instanceof Error) error.message += left.join('');
+    return error;
   }
 
   /** Windows refuses for a moment while a virus scanner or an editor has the file open. */
@@ -527,22 +542,33 @@ export class PlaceFiles {
     const old = there ? (await hashFile(to.full)).sha256 : '';
     if (there) await this.keepOld(to.full);
     await fs.promises.mkdir(path.dirname(to.full), { recursive: true });
-    check();
-    const taken = there ? await takeAside(to.full, path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.old`)) : null;
-    const aside = taken?.kept || '';
+    const near = path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}`);
+    const other = new ComputerError('changed', `${to.shown} was changed by someone else just now, so it was left alone.`);
+    let [ready, aside] = ['', ''];
     try {
-      const other = new ComputerError('changed', `${to.shown} was changed by someone else just now, so it was left alone.`);
-      if (there && taken?.sha256 !== old) throw other;
       check();
-      if (move && stat.isFile()) {
-        // Out of its old name in one step, so what someone saves under that name after this is not touched.
-        const moving = await takeAside(from.full, path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.new`));
-        if (!moving) throw new ComputerError('changed', `${from.shown} was moved or deleted by someone else just now.`);
-        if (!await installNew(moving.kept, to.full)) { await installNew(moving.kept, from.full); throw other; }
+      // First everything that takes time, beside its new place. A file leaves its old name in one step, so what someone saves under that name after this is not touched.
+      if (!move) { ready = `${near}.new`; await fs.promises.cp(from.full, ready, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true }); }
+      else if (stat.isFile()) {
+        ready = (await takeAside(from.full, `${near}.new`))?.kept || '';
+        if (!ready) throw new ComputerError('changed', `${from.shown} was moved or deleted by someone else just now.`);
       }
-      else if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
-      else await fs.promises.cp(from.full, to.full, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
-    } catch (error) { if (aside) await installNew(aside, to.full); throw error; }
+      check();
+      if (there) {
+        const taken = await takeAside(to.full, `${near}.old`);
+        aside = taken?.kept || '';
+        if (taken?.sha256 !== old) throw other;
+        check();
+      }
+      if (stat.isFile()) { if (!await installNew(ready, to.full)) throw other; }
+      else await this.settle(async () => { check(); await fs.promises.rename(ready || from.full, to.full); });
+    } catch (error) {
+      const left: string[] = [];
+      if (ready && move) left.push(await this.putBack(ready, from));
+      else if (ready) await fs.promises.rm(ready, { recursive: true, force: true }).catch(() => { /* only a copy */ });
+      if (aside) left.push(await this.putBack(aside, to));
+      throw this.noting(error, left);
+    }
     if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });
     return `${move ? 'Moved' : 'Copied'} ${from.shown} to ${to.shown}.`;
   }

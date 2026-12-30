@@ -147,6 +147,42 @@ async function files(): Promise<void> {
       assert.deepEqual(['block', 'one', 'marked.txt'].map(read), before, `${action} at moment ${moment}`);
     }
   }
+  // One disk error, or the owner's no, at every single step: it is all done or all as before, and never under another name.
+  const io = fs.promises as any;
+  const room = path.join(there, 'steps');
+  const all = (): Record<string, string> => Object.fromEntries(fs.readdirSync(room, { recursive: true }).map(String).filter((name) => fs.statSync(path.join(room, name)).isFile()).map((name) => [name.replace(/\\/g, '/'), fs.readFileSync(path.join(room, name), 'utf8')]));
+  const start = { src: 'mine', dest: 'old', 'dir/in': 'inner' };
+  const jobs: Array<[string, Record<string, unknown>, Record<string, string>]> = [
+    ['move', { source: 'steps/src', destination: 'steps/dest', overwrite: true }, { dest: 'mine', 'dir/in': 'inner' }],
+    ['move', { source: 'steps/src', destination: 'steps/new' }, { new: 'mine', dest: 'old', 'dir/in': 'inner' }],
+    ['move', { source: 'steps/dir', destination: 'steps/dir2' }, { src: 'mine', dest: 'old', 'dir2/in': 'inner' }],
+    ['copy', { source: 'steps/src', destination: 'steps/dest', overwrite: true }, { ...start, dest: 'mine' }],
+    ['copy', { source: 'steps/dir', destination: 'steps/dir2' }, { ...start, 'dir2/in': 'inner' }],
+    ['patchset', { edits: [{ filename: 'steps/src', op: 'write_file', content: 'a' }, { filename: 'steps/dest', op: 'write_file', content: 'b' }] }, { ...start, src: 'a', dest: 'b' }],
+  ];
+  for (const [action, args, after] of jobs) for (const how of ['error', 'no']) for (const step of ['open', 'lstat', 'stat', 'mkdir', 'copyFile', 'writeFile', 'cp', 'link', 'rename', 'rm']) {
+    for (let nth = 1, reached = true; reached; nth += 1) {
+      fs.rmSync(room, { recursive: true, force: true });
+      for (const [name, text] of Object.entries(start)) { fs.mkdirSync(path.dirname(path.join(room, name)), { recursive: true }); fs.writeFileSync(path.join(room, name), text); }
+      const real = io[step];
+      let calls = 0;
+      io[step] = async (...given: unknown[]) => {
+        calls += 1;
+        if (calls === nth && how === 'error') throw Object.assign(new Error('disk'), { code: 'EIO' });
+        const answer = await real.apply(io, given);
+        if (calls === nth) place.halt(3);
+        return answer;
+      };
+      let failed = '';
+      try { await place.perform({ folder: there, do: action, args }, 3); } catch (error: any) { failed = error.message; } finally { io[step] = real; place.reset(); }
+      reached = calls >= nth;
+      const now = all();
+      // A leftover that the disk refuses to remove is a second name for something, never the only one.
+      if (step === 'rm' && how === 'error') for (const name of Object.keys(now)) if (/(^|\/)\.[^/]+\.(new|old|undo)$/.test(name)) delete now[name];
+      assert.deepEqual(now, failed ? start : after, `${action} ${how} at ${step} ${nth}: ${failed}`);
+    }
+  }
+  fs.rmSync(room, { recursive: true, force: true });
   // Someone saves the file under its old name while it is being moved: that version stays.
   const link = fs.promises.link;
   fs.writeFileSync(path.join(there, 'src-file'), 'mine');
