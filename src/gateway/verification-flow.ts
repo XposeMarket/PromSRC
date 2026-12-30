@@ -36,7 +36,7 @@ export interface ApprovalRecord {
   toolArgs: Record<string, any>;
   approvalKind?: 'command' | 'elevated_command' | 'tool' | 'dev_source_edit' | 'dev_apply_live' | 'final_action' | 'path_access' | 'remote_computer';
   /** What a remote_computer card shows. Fixed when created, and never shortened: the owner approves exactly this. */
-  remoteComputer?: { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow' | 'control'; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
+  remoteComputer?: { type: 'join' | 'chat' | 'chats' | 'clear' | 'job' | 'workflow' | 'control'; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
   /** Path approval fields — populated for direct path approvals and terminal
    * approvals that reference a path outside the configured workspace. */
   pathAccess?: { requestedPath: string; requestedPaths?: string[] };

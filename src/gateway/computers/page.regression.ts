@@ -117,7 +117,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal((await call('paired_device', '/api/computers/self/prepare', {})).code, 'already_joined');
   // Joined is not allowed: the first command still asks.
   const home = await getComputerHome();
-  const first = home.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'echo hi' });
+  const first = home.submit({ chatId: 'telegram_1', caller: callerFor('telegram_1'), computer: 'Laptop', command: 'echo hi' });
   const card = await until('the card', pending);
   assert.equal(card.remoteComputer.type, 'chat');
   resolveApprovalDecision({ approvalId: card.id, decision: 'approved', ownerVerified: true });
@@ -127,14 +127,10 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- limits apply at once; lifting them needs the owner ----
   const { id } = state.computers[0];
-  // The phone's list of chats asks which of them used a computer. A chat that was refused did not.
+  // The phone's list asks which chats belong to a computer. Running something there once does not make a chat one of them.
   const { chatsByComputer } = await import('./routes');
-  const refused = home.submit({ chatId: 'chat_refused', caller: callerFor('chat_refused'), computer: 'Laptop', command: 'echo no' });
-  const no = await until('the other chat to ask', () => pending());
-  resolveApprovalDecision({ approvalId: no.id, decision: 'rejected' });
-  await refused;
   const used = await chatsByComputer(id);
-  assert.deepEqual([used.computers.map((item) => [item.id, item.name, item.host, item.online]), [...used.only!]], [[[id, 'Laptop', os.hostname().replace(/\.local$/i, ''), true]], ['chat_1']]);
+  assert.deepEqual([used.computers.map((item) => [item.id, item.name, item.host, item.online]), [...used.only!]], [[[id, 'Laptop', os.hostname().replace(/\.local$/i, ''), true]], []]);
   assert.deepEqual([(await chatsByComputer('')).only, [...(await chatsByComputer('pc_unknown')).only!]], [undefined, []], 'an unknown computer was answered with every chat');
   assert.equal((await call('none', `/api/computers/${id}`, { paused: true, note: 'renders' })).status, 200);
   assert.deepEqual([(await page()).computers[0].paused, (await page()).computers[0].note], [true, 'renders']);
@@ -156,13 +152,13 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match(lines.posix + lines.windows, /^curl .* \| sh.*iex \(irm /);
 
   // ---- turning it off ends what runs there, and turning it on again finds the same computers ----
-  const endless = await home.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
+  const endless = await home.submit({ chatId: 'telegram_1', caller: callerFor('telegram_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
   await until('it to run', () => endless.state === 'running');
   assert.equal((await call('none', '/api/computers/enabled', { enabled: false })).status, 200);
-  assert.deepEqual([endless.receipt?.state, (await page()).computers, home.accessLeft('chat_1', id)], ['cancelled', [], 0], 'work went on after it was turned off');
+  assert.deepEqual([endless.receipt?.state, (await page()).computers, home.accessLeft('telegram_1', id)], ['cancelled', [], 0], 'work went on after it was turned off');
   await call('paired_device', '/api/computers/enabled', { enabled: true });
   await until('Laptop to come back', async () => (await page()).computers[0]?.online);
-  assert.equal((await getComputerHome()).accessLeft('chat_1', id), 0);
+  assert.equal((await getComputerHome()).accessLeft('telegram_1', id), 0);
 
   // ---- nothing from before it was turned off reaches the time after ----
   const off = () => call('none', '/api/computers/enabled', { enabled: false });
@@ -194,7 +190,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   await until('Laptop to be back', async () => (await page()).computers[0]?.online);
 
   // A job that was out of reach at that moment is ended when its computer comes back, not continued.
-  const far = now.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
+  const far = now.submit({ chatId: 'telegram_1', caller: callerFor('telegram_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
   resolveApprovalDecision({ approvalId: (await until('the card', pending)).id, decision: 'approved', ownerVerified: true });
   const away = await far;
   await until('it to run', () => away.state === 'running');
@@ -207,8 +203,8 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // The same right after a restart, before anything has asked for Home. Fresh modules are what a new process has.
   const endlessJob = async (): Promise<any> => {
-    const sent = now.submit({ chatId: 'chat_1', caller: callerFor('chat_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
-    if (!now.accessLeft('chat_1', id)) resolveApprovalDecision({ approvalId: (await until('the card', pending)).id, decision: 'approved', ownerVerified: true });
+    const sent = now.submit({ chatId: 'telegram_1', caller: callerFor('telegram_1'), computer: 'Laptop', command: 'node -e "setInterval(()=>{},1000)"' });
+    if (!now.accessLeft('telegram_1', id)) resolveApprovalDecision({ approvalId: (await until('the card', pending)).id, decision: 'approved', ownerVerified: true });
     const job = await sent;
     await until('it to run', () => job.state === 'running');
     return job;

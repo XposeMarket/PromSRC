@@ -17015,7 +17015,7 @@ body.pm-mobile-active:has(#pm-composer:is(.is-focused, .has-attachments)) .pm-ne
 .pm-new-chat-context-chevron { flex: 0 0 18px; display: grid; place-items: center; color: var(--pm-muted); }
 .pm-new-chat-context-chevron svg { width: 15px; height: 15px; }
 .pm-new-chat-context-popover { position: absolute; top: auto; right: 0; bottom: calc(100% + 6px); left: 0; z-index: 1; width: auto; max-width: none; max-height: min(56dvh, 420px); overflow: auto; isolation: isolate; pointer-events: auto !important; touch-action: manipulation; }
-.pm-new-project-popover { position: fixed !important; top: 50%; right: auto; bottom: auto; left: 50%; width: min(calc(100vw - 24px), 420px) !important; max-width: 420px !important; max-height: min(72dvh, 520px, var(--pm-new-project-available-height, calc(100dvh - 24px))); box-sizing: border-box; overflow-y: auto; transform: translate3d(-50%, -50%, 0); z-index: 2; }
+.pm-new-project-popover { position: fixed !important; top: 50%; right: auto; bottom: auto; left: 50%; width: min(calc(100vw - 24px), 420px) !important; max-width: 420px !important; max-height: min(72dvh, 620px, var(--pm-new-project-available-height, calc(100dvh - 24px))); box-sizing: border-box; overflow-y: auto; transform: translate3d(-50%, -50%, 0); z-index: 10040; }
 .pm-new-project-popover.pm-new-project-keyboard-open { top: auto; bottom: 8px; max-height: min(72dvh, var(--pm-new-project-available-height, calc(100dvh - 16px))); transform: translate3d(-50%, var(--pm-new-project-keyboard-shift, 0px), 0); }
 .pm-new-chat-context-popover-title { padding: 8px 10px 6px; color: var(--pm-text); font-size: 15px; line-height: 1.15; font-weight: 700; white-space: nowrap; }
 .pm-new-chat-context-popover-subtitle { padding: 0 10px 7px; color: var(--pm-muted); font-size: 11px; line-height: 1.35; }
@@ -17062,6 +17062,8 @@ body.pm-mobile-active:has(#pm-composer:is(.is-focused, .has-attachments)) .pm-ne
 .pm-new-chat-context-dock.pm-context-popover-open .pm-new-chat-context-popover,
 .pm-new-chat-context-dock.pm-context-popover-open .pm-new-chat-context-popover * { pointer-events: auto !important; }
 body.pm-mobile-context-popover-open .pm-chat-body { pointer-events: none !important; }
+/* A form over the page needs a quieter page than a short menu does. */
+body.pm-new-project-dialog-open .pm-chat-target-popover-scrim { background: rgba(0,0,0,.62); }
 body.pm-new-project-dialog-open .pm-composer { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
 
 body.pm-mobile-active .pm-page .pm-title,

@@ -309,6 +309,22 @@ textarea.pm-project-folder-input { resize: vertical; min-height: 96px; line-heig
 }
 .pm-project-folder-chip.is-active, .pm-project-folder-chip:hover { background: color-mix(in srgb, var(--ea-line) 55%, transparent); }
 .pm-project-folder-hint { color: var(--ea-muted); font-size: 11px; line-height: 1.35; }
+.pm-project-folder-hint.is-warn { color: var(--danger, #e5484d); }
+.pm-project-folder [hidden] { display: none; }
+.pm-project-folder-browse { display: grid; gap: 5px; min-width: 0; }
+.pm-project-folder-browse > .pm-project-folder-hint { overflow-wrap: anywhere; }
+.pm-project-folder-rows { display: grid; max-height: 190px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--ea-line); border-radius: 8px; }
+.pm-project-folder-row {
+  appearance: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px;
+  border: 0; border-bottom: 1px solid var(--ea-line); background: transparent; color: var(--ea-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.pm-project-folder-row:last-child { border-bottom: 0; }
+.pm-project-folder-row:hover, .pm-project-folder-row:focus-visible { background: color-mix(in srgb, var(--ea-line) 45%, transparent); outline: none; }
+.pm-project-folder-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-project-folder-row > small { color: var(--ea-muted); font-size: 11px; }
+.pm-msheet .pm-project-folder-row, .pm-new-project-popover .pm-project-folder-row { min-height: 44px; font-size: 15px; }
+/* The project's own name comes first when there is little room. */
+.project-computer-tag { flex: 0 1000 auto; min-width: 0; margin-left: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; opacity: .65; }
 .pm-move-new-project { display: grid; gap: 6px; }
 .pm-move-new-project-error { color: var(--danger, #e5534b); font-size: 12px; }
 .pm-move-new-project-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }

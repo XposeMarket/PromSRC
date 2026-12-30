@@ -73,11 +73,16 @@ export interface ProjectExternalImportBinding {
   linkState: 'linked' | 'permission_required' | 'unavailable';
 }
 
+/** A real folder on another computer the owner joined. */
+export interface ProjectPlace { computer: string; folder: string }
+
 export interface Project {
   id: string;
   name: string;
   /** Optional user-selected directory that scopes this project's work. */
   workspacePath?: string;
+  /** Set when the project lives on another computer. It then has no folder here. */
+  place?: ProjectPlace;
   /** The user's project instructions. Injected in full; the model never edits them. */
   instructions: string;
   /** Legacy field, kept for old clients. Folded into the notes by the v2 cleanup. */
@@ -754,14 +759,18 @@ export function pruneUnstartedProjectChats<T extends { id: string; sessions?: Pr
   return { ...project, sessions: kept };
 }
 
-export function createProject(name: string, workspacePath = ''): Project {
+const linkTo = (project: Project, folder: string | ProjectPlace): void => {
+  project.place = folder && typeof folder === 'object' ? { computer: folder.computer, folder: folder.folder } : undefined;
+  project.workspacePath = folder && typeof folder === 'string' ? path.resolve(folder) : undefined;
+};
+
+export function createProject(name: string, folder: string | ProjectPlace = ''): Project {
   const id = generateId();
   const now = Date.now();
   ensureProjectDirs(id);
 
   const project: Project = {
     id, name,
-    ...(workspacePath ? { workspacePath: path.resolve(workspacePath) } : {}),
     instructions: '',
     memorySnapshot: '',
     contextVersion: 2,
@@ -770,6 +779,7 @@ export function createProject(name: string, workspacePath = ''): Project {
     createdAt: now,
     updatedAt: now,
   };
+  linkTo(project, folder);
   ensureProjectContextFile(project);
   saveProject(project);
   console.log(`[ProjectStore] Created project "${name}" (${id})`);
@@ -798,13 +808,13 @@ export function findProjectByExternalImportDedupeKey(dedupeKey: string): Project
 
 export function updateProject(
   id: string,
-  updates: Partial<Pick<Project, 'name' | 'workspacePath' | 'instructions' | 'memorySnapshot' | 'pinnedAt'>>
+  updates: Partial<Pick<Project, 'name' | 'instructions' | 'memorySnapshot' | 'pinnedAt'>> & { workspacePath?: string | ProjectPlace }
 ): Project | null {
   const project = loadProjectFromDisk(id);
   if (!project) return null;
 
   if (updates.name !== undefined) project.name = updates.name;
-  if (updates.workspacePath !== undefined) project.workspacePath = updates.workspacePath ? path.resolve(updates.workspacePath) : undefined;
+  if (updates.workspacePath !== undefined) linkTo(project, updates.workspacePath);
   if (updates.instructions !== undefined) project.instructions = updates.instructions;
   if (updates.memorySnapshot !== undefined) project.memorySnapshot = updates.memorySnapshot;
   if (updates.pinnedAt !== undefined) project.pinnedAt = updates.pinnedAt ? Number(updates.pinnedAt) : undefined;

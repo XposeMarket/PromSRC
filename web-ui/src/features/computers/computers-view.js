@@ -66,6 +66,8 @@ export function renderComputers(state, kit, extra = {}) {
         [system.os, system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · '),
         condition(computer),
         computer.note && state.editing !== computer.id ? `For: ${computer.note}` : '',
+        computer.projects?.length ? `Projects there: ${computer.projects.join(', ')}` : '',
+        computer.chats ? 'All your chats may work there.' : 'A chat asks you before it works there.',
         computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
         computer.blockedBy && !computer.outOfReach?.length ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
       ],
@@ -79,6 +81,7 @@ export function renderComputers(state, kit, extra = {}) {
       }))],
       buttons: [
         kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
+        kit.button(computer.chats ? 'Turn off chats' : 'Allow chats', 'chats', { id: computer.id, value: String(!computer.chats) }),
         state.editing === computer.id ? '' : kit.button('What it\'s for', 'edit-note', { id: computer.id }),
         kit.button('Remove', 'remove', { id: computer.id, name: computer.name }, 'danger'),
       ].filter(Boolean),
@@ -187,6 +190,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     },
     'close-invite': () => { state.invite = null; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
+    chats: ({ id, value }) => (value === 'true' || confirm('Turn off your chats there? What they run there is stopped. The next one asks you first.')) && post(`/api/computers/${encodeURIComponent(id)}`, { chats: value === 'true' }),
     'edit-note': ({ id }) => { state.editing = id; },
     'close-note': () => { state.editing = ''; },
     'save-note': async ({ id }) => {

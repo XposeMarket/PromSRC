@@ -9,15 +9,16 @@ import { getConfig } from '../../config/config';
 import { ownerSurfaceState } from '../routes/secure-access.router';
 import { ComputerError } from './protocol';
 import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval, turnOffComputers } from './runtime';
+import { chatsLivingOn, projectsLivingOn } from './place';
 import { joinHome, leaveHome, prepareSelf, selfState, startSelf } from './self';
 import { computersEnabled } from './tool-def';
 
-/** For the phone's list of chats: the computers of this Home, and the chats that used the asked ones. */
+/** For the phone's list of chats: the computers of this Home, and the chats of projects that live on the asked ones. */
 export async function chatsByComputer(asked: unknown): Promise<{ computers: Array<{ id: string; name: string; host: string; online: boolean }>; only?: Set<string> }> {
   const ids = String(asked || '').split(',').map((id) => id.trim()).filter(Boolean).slice(0, 50);
   if (!computersEnabled()) return { computers: [], ...(ids.length ? { only: new Set<string>() } : {}) };
   const home = await getComputerHome();
-  return { computers: home.list().map(({ id, name, online, descriptor }) => ({ id, name, host: descriptor.host || '', online })), ...(ids.length ? { only: home.chatsOn(ids) } : {}) };
+  return { computers: home.list().map(({ id, name, online, descriptor }) => ({ id, name, host: descriptor.host || '', online })), ...(ids.length ? { only: chatsLivingOn(ids) } : {}) };
 }
 
 const text = (value: unknown, most = 200): string => (typeof value === 'string' ? value.trim().slice(0, most) : '');
@@ -70,8 +71,8 @@ router.get('/api/computers', route(async (req) => {
   const ports = home.openPorts();
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
-    computers: home.list().map(({ id, name, online, paused, note, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
-      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, note: note || '', lastSeenAt, health,
+    computers: home.list().map(({ id, name, online, paused, chats, note, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
+      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, chats, holdsProjects: descriptor.features?.includes('place/1') === true, projects: projectsLivingOn([id]).map((project) => project.name), note: note || '', lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
@@ -140,16 +141,23 @@ router.post('/api/computers/self/start', route(async (req, res) => {
   return withOwner(req, res, { title: 'Run work for that Home here?', summary: `Starts the program that works for ${home}, now and each time you sign in.`, detail: home, facts: ['Work its owner approves runs as the person signed in here. It is not sandboxed.'] }, async () => ({ self: await startSelf() }), new AbortController().signal);
 }));
 
+/** For choosing the folder of a project that lives there. Names of folders only, and only for the owner. */
+router.get('/api/computers/:id/folders', route(async (req) => {
+  if (!['desktop', 'paired_device'].includes(ownerSurface(req).surface)) throw new ComputerError('owner_only', 'Only the owner can look for a folder there. Type its full path instead.');
+  const home = await getComputerHome();
+  return home.foldersOn(home.find(String(req.params.id)).id, text(req.query.path, 1_000));
+}));
 router.post('/api/computers/:id/screen/stop', route(async (req) => { const home = await getComputerHome(); home.endControl(home.find(String(req.params.id)).id); return {}; }));
 router.post('/api/computers/:id/remove', route(async (req) => { await (await getComputerHome()).remove(String(req.params.id)); return {}; }));
 router.post('/api/computers/:id', route(async (req, res) => {
   const home = await getComputerHome();
   const device = home.find(String(req.params.id));
   const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
-  const change = { paused: flag(req.body?.paused), note: typeof req.body?.note === 'string' ? req.body.note : undefined, name: typeof req.body?.name === 'string' ? req.body.name : undefined };
+  const change = { paused: flag(req.body?.paused), chats: flag(req.body?.chats), note: typeof req.body?.note === 'string' ? req.body.note : undefined, name: typeof req.body?.name === 'string' ? req.body.name : undefined };
   // The owner's yes counts for exactly what the card says.
   const lifting = home.lifts(device, change);
-  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting }); };
+  const asked = home.limited(device.id);
+  const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting, asked }); };
   if (!lifting.length) { await apply(); return {}; }
   return withOwner(req, res, home.liftCard(device, lifting), apply, home.lifetime);
 }));

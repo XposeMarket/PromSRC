@@ -237,7 +237,7 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   secure_access: { read: ['status', 'list'] },
   // run, copy, bring, forget, allow, add and clear have their own owner approval, which no
   // permission mode can skip or give, so they get no second card here. run asks once per
-  // chat, for up to 8 hours. cancel, end and disallow only take away. What a computer
+  // computer, until the owner turns that off. cancel, end and disallow only take away. What a computer
   // is for is a note that allows nothing. Lifting a pause asks the owner.
   computer_ops: {
     read: ['list', 'status', 'run', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end'], write: ['remove', 'copy', 'bring', 'forget', 'settings'],

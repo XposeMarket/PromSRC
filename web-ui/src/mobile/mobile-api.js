@@ -1909,7 +1909,8 @@ export async function createMobileChatSession(sessionId, { title = 'New Chat' } 
 export async function createMobileProject(name, workspacePath = '', request = mfetch) {
   const projectName = String(name || '').trim();
   if (!projectName) throw new Error('Project name required');
-  const folder = String(workspacePath || '').trim();
+  // A folder on another computer is { computer, folder }.
+  const folder = workspacePath && typeof workspacePath === 'object' ? workspacePath : String(workspacePath || '').trim();
   return request('/api/projects', {
     method: 'POST',
     body: JSON.stringify({ name: projectName, ...(folder ? { workspacePath: folder } : {}) }),

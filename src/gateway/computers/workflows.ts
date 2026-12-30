@@ -12,6 +12,8 @@ export type Caller = {
   kind: 'chat' | 'schedule' | 'agent' | 'other';
   id: string;
   label: string;
+  /** A chat in the Prometheus app itself, not one that came in over a messenger. One yes covers all of those. */
+  own?: boolean;
   /** Where approval cards appear. */
   chatId: string;
   /** Fingerprint of what it was told to do. A changed one is a different workflow. */
@@ -20,7 +22,7 @@ export type Caller = {
   again?: () => Caller;
 };
 /** `run` brings its project up to date first and may bring named results to a results folder. `bring_home` writes into the project here. */
-export type Operation = 'run' | 'copy' | 'bring' | 'bring_home' | 'forget' | 'port';
+export type Operation = 'run' | 'copy' | 'bring' | 'bring_home' | 'forget' | 'port' | 'place';
 export type Request = { op: Operation; deviceId: string; projectId?: string; command?: string; minutes: number;
   /** Set when it would replace files changed there or remove many. */
   force?: boolean };
@@ -79,6 +81,7 @@ export class Workflows {
     const same = here.filter(({ grant }) => Boolean(caller.digest) && grant.callerDigest === caller.digest);
     if (!same.length) return { why: 'Its instructions changed after it was approved.' };
     if (request.op === 'bring_home') return { why: 'Changing files on this computer always needs its own approval.' };
+    if (request.op === 'place') return { why: 'Working in a project there needs a chat with the owner.' };
     if (request.op === 'port') return { why: 'Opening a port of that computer needs a chat with the owner.' };
     if (request.op === 'forget') return { why: 'Deleting a project folder always needs its own approval.' };
     if (request.force) return { why: 'This may replace or remove files on that computer, which needs its own approval.' };

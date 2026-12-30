@@ -627,7 +627,8 @@ function extractPatchTargetPaths(patchText: string): string[] {
 function extractTouchedFilesFromToolResult(result: any, workspacePath: string): string[] {
   const toolName = String(result?.name || result?.toolName || '').trim();
   if (!isTurnFileMutationTool(toolName)) return [];
-  if (result?.error === true) return [];
+  // Done on another computer. A file here with the same name is not what changed.
+  if (result?.error === true || result?.extra?.place) return [];
   const args = result?.args && typeof result.args === 'object' ? result.args : {};
   const candidates: any[] = [];
   for (const source of [result?.extra, result?.data, result]) {
