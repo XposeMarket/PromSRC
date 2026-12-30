@@ -28,10 +28,10 @@ if(innerWidth>760){document.querySelector('#chat').innerHTML=renderDesktopConnec
   for(const [surface,viewport] of [['mobile',{width:390,height:844}],['desktop',{width:1100,height:850}]]) {
    const page=await browser.newPage({viewport}); const errors=[];page.on('pageerror',e=>errors.push(e.message));
    await page.goto(`http://127.0.0.1:${server.address().port}`);
-   await page.getByRole('button',{name:'Open setup'}).waitFor();
+   await page.getByRole('button',{name:'Connect',exact:true}).waitFor();
    assert.equal(await page.locator('[data-connection-chat-card]').count(),1);
    await page.screenshot({path:path.join(output,`${surface}-connection-card.png`)});
-   await page.getByRole('button',{name:'Open setup'}).click();
+   await page.getByRole('button',{name:'Connect',exact:true}).click();
    await page.getByLabel('Client Secret',{exact:true}).fill('synthetic-test-only');
    await page.getByLabel('Client ID',{exact:true}).fill('fixture-client');
    await page.evaluate(()=>{window.retained=document.querySelector('input[type=password]');Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));});
@@ -45,17 +45,17 @@ if(innerWidth>760){document.querySelector('#chat').innerHTML=renderDesktopConnec
    await page.screenshot({path:path.join(output,`${surface}-protected-form.png`)});
    await page.getByRole('button',{name:'Cancel',exact:true}).click();
    assert.equal(await page.evaluate(()=>window.retained.value),'');
-   await page.getByRole('button',{name:'Open setup'}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
+   await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
    await page.evaluate(()=>{window.retained=document.querySelector('input[type=password]');window.dispatchEvent(new Event('pagehide'));});
    assert.equal(await page.evaluate(()=>window.retained.value),'');assert.equal(await page.locator('[data-protected-plugin-card]').count(),0);
-   await page.getByRole('button',{name:'Open setup'}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
+   await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
    await page.evaluate(()=>{window.retained=document.querySelector('input[type=password]');window.dispatchEvent(new Event('hashchange'));});
    assert.equal(await page.evaluate(()=>window.retained.value),'');
-   await page.getByRole('button',{name:'Open setup'}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
+   await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByLabel('Client Secret',{exact:true}).fill('temporary');
    await page.evaluate(()=>{window.retained=document.querySelector('input[type=password]');Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));const now=Date.now;Date.now=()=>now()+300001;Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});document.dispatchEvent(new Event('visibilitychange'));Date.now=now;});
    assert.equal(await page.evaluate(()=>window.retained.value),'');assert.equal(await page.locator('[data-protected-plugin-card]').count(),0);
-   await page.evaluate(()=>window.mismatch=true);await page.getByRole('button',{name:'Open setup'}).click();await page.getByText('Unable to open setup',{exact:true}).waitFor();assert.equal(await page.locator('input').count(),0);await page.getByRole('button',{name:'Close',exact:true}).click();
-   await page.evaluate(()=>{window.allowed=false;window.mismatch=false;});await page.getByRole('button',{name:'Open setup'}).click();await page.getByText('Pair this device first',{exact:true}).waitFor();assert.equal(await page.locator('input').count(),0);
+   await page.evaluate(()=>window.mismatch=true);await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByText('Unable to open setup',{exact:true}).waitFor();assert.equal(await page.locator('input').count(),0);await page.getByRole('button',{name:'Close',exact:true}).click();
+   await page.evaluate(()=>{window.allowed=false;window.mismatch=false;});await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByText('Pair this device first',{exact:true}).waitFor();assert.equal(await page.locator('input').count(),0);
    assert.deepEqual(errors,[]);await page.close();console.log(surface+': render/resume/app-switch/no-leak/cancel/pagehide/navigation/timeout/identity/owner PASS');
   }
   const runtime=fs.readFileSync('web-ui/src/mobile/mobile-chat-renderer-runtime.js','utf8');assert.match(runtime,/renderConnectionChatCards\(turnPresentation\)/);for(const host of ['threadEl','patchedEl','host'])assert.ok(runtime.includes('wireConnectionChatCards('+host+', mobileGatewayFetch)'));

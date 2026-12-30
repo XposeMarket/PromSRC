@@ -94,42 +94,19 @@ body.ea-agent-codex #chat-context-window-btn { display: none !important; }
 .ea-sheet .ea-menu-input { font-size: 16px; }
 
 /* ---- Harness request cards ------------------------------------------------ */
-/* The card itself uses the native approval classes (.pm-chat-approval / .chat-approval-card).
-   Only harness-specific pieces live here. The host sits at the end of the phone chat or at the top
-   of the desktop composer, so it inherits the surface font and never floats. */
-.ea-request-host { display: grid; gap: 8px; margin: 0 0 8px; font-family: var(--pm-font, inherit); }
+/* The card itself is the shared ask card (ask-card.css), docked with the message box. Without a
+   chat on screen it sits in a corner. */
 .ea-request-host:empty { display: none; }
-/* Phone: same spacing as Prometheus's own inline approval cards in the chat. */
-body.pm-mobile-active .ea-request-host { margin: 10px 0 2px; }
 .ea-request-host.ea-request-fallback { position: fixed; z-index: 10080; right: 20px; bottom: 120px; width: min(420px, calc(100vw - 40px)); }
 body.pm-mobile-active .ea-request-host.ea-request-fallback { left: 10px; right: 10px; width: auto; bottom: calc(var(--pm-tabbar-h, 0px) + env(safe-area-inset-bottom, 0px) + 140px); }
-.ea-request-host .ea-harness-card { margin: 0; }
-.ea-card-agent { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.ea-card-cwd, .ea-card-grant-label { margin: 8px 0 4px; font-size: 12px; color: var(--pm-muted, var(--muted, inherit)); }
-.ea-card-text, .ea-card-grants, .ea-card-preview, .ea-card-sub {
+.ea-card-grants {
   display: block; margin: 4px 0 0; font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
   white-space: pre-wrap; overflow-wrap: anywhere;
   /* Paths and content are shown exactly as given, whatever the native row style does to its label. */
   text-transform: none; letter-spacing: normal; font-weight: 400;
 }
-.ea-card-preview { max-height: 180px; overflow: auto; padding: 8px; border-radius: 8px; background: var(--pm-bg-soft, transparent); }
-/* Native rows uppercase their value span on desktop (.chat-approval-scope span) and the phone card
-   tracks text (.pm-chat-approval letter-spacing). The harness card wins by specificity, not !important:
-   paths, commands and previews are shown exactly as given, wrap, and a long preview scrolls. */
-.ea-harness-card .chat-approval-scope .ea-card-text,
-.ea-harness-card .ea-card-text,
-body.pm-mobile-active .ea-harness-card .ea-card-text { text-transform: none; letter-spacing: normal; font-weight: 400; }
 /* Phone: the native technical-details pre caps at 140px; the harness preview keeps its own 180px and scrolls. */
-body .ea-harness-card .ea-card-preview { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
 
-.ea-card-note { margin: 10px 0 0; font-size: 12px; color: var(--pm-muted, var(--muted, inherit)); }
-.ea-card-error { margin: 6px 0 0; font-size: 12px; color: var(--danger, var(--pm-red, #ef4444)); }
-.ea-card-q { margin: 8px 0; }
-.ea-card-q-prompt { margin-bottom: 4px; font-size: 13px; }
-.ea-card-choices { display: grid; gap: 4px; }
-.ea-card-choice { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.ea-card-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--pm-border, var(--line, #888)); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
-.ea-card-btn:disabled { opacity: .5; cursor: default; }
 /* A harness card whose markup failed to load: visible, never approvable. No Allow button. */
 .ea-card-fallback { display: grid; gap: 8px; margin: 2px 0 4px; padding: 12px 14px; box-sizing: border-box; border: 1px solid var(--ea-line); border-left: 3px solid var(--ea-warn); border-radius: 13px; background: var(--ea-surface); color: var(--ea-text); font-family: var(--pm-font, inherit); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .ea-card-fallback.ea-card-fallback-float { position: fixed; z-index: 10080; right: 20px; bottom: 120px; width: min(420px, calc(100vw - 40px)); }
@@ -214,7 +191,6 @@ body.pm-mobile-active #pm-chat-target-chip[hidden] { display: none !important; }
 body.pm-mobile-active #pm-new-chat-context-dock.ea-new-chat-context .pm-new-chat-context-icon .ea-logo { width: 20px; height: 20px; }
 .ea-menu-item { align-items: center; }
 .ea-menu-check { margin-left: auto; opacity: .8; font-size: 13px; }
-.ea-card-agent .ea-logo { width: 20px; height: 20px; }
 
 /* ---- Harness sections under Projects + Agents chat filter ------------------- */
 .ea-harness-projects, .ea-harness-filter-btn, .ea-folder-list {

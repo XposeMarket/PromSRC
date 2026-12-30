@@ -1,6 +1,6 @@
 import { buildNeedsYouItems, buildTaskDecisions, type TaskDecision, type NeedsYouItem } from './needs-you';
 import { getPrometheusQuestionQueue, serializePrometheusQuestionForClient } from './prometheus-questions';
-import { getApprovalQueue } from './verification-flow';
+import { approvalScope, getApprovalQueue } from './verification-flow';
 import { listProposals } from './proposals/proposal-store';
 import { listThreadSupervisions } from './threads/thread-supervision';
 import { listTaskSummaries } from './tasks/task-store';
@@ -29,6 +29,7 @@ export function collectNeedsYouItems(decisions?: TaskDecision[]): NeedsYouItem[]
   })), [] as any[]);
   const approvals = safe(() => getApprovalQueue().listAll().map((record: any) => ({
     ...record,
+    ...approvalScope(record),
     sourceSessionId: record.sessionId,
   })), [] as any[]);
   if (decisions) decisions.push(...buildTaskDecisions(approvals, questions));

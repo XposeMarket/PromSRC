@@ -12,6 +12,7 @@ import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/
 const roomTools = createRoomToolObserver('agents', api);
 import { escHtml, renderMd, bgtToast, timeAgo, showToast } from '../utils.js';
 import { beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
+import { renderDesktopApproval } from '../features/approvals/desktop-approval.js';
 import { wsEventBus } from '../ws.js';
 import { createAdaptiveStreamScheduler } from '../features/chat/timeline/adaptive-stream-scheduler.js';
 import { formatModelWithReasoning } from '../model-display.js';
@@ -127,14 +128,6 @@ function normalizeSubagentChatApproval(input = {}, fallback = {}) {
   const toolName = String(source.toolName || fallback.toolName || '').trim();
   const approvalKind = String(source.approvalKind || fallback.approvalKind || '').trim();
   const command = String(source.command || toolArgs.command || fallback.command || '').trim();
-  const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
-  const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
-  const isCommand = toolName === 'run_command';
-  const title = approvalKind === 'elevated_command' ? 'Administrator command'
-    : isDevSource ? 'Dev source edit approval'
-    : isFinalAction ? 'Final action approval'
-      : isCommand ? 'Command approval'
-        : toolName ? `${toolName.replace(/_/g, ' ')} approval` : 'Approval required';
   return {
     ...fallback,
     ...source,
@@ -144,7 +137,6 @@ function normalizeSubagentChatApproval(input = {}, fallback = {}) {
     toolName,
     toolArgs,
     approvalKind,
-    title,
     action: String(source.action || source.summary || fallback.action || fallback.summary || '').trim(),
     reason: String(source.reason || fallback.reason || '').trim(),
     command,
@@ -156,68 +148,10 @@ function normalizeSubagentChatApproval(input = {}, fallback = {}) {
     commandBoundary: source.commandBoundary || fallback.commandBoundary || null,
     devSourceEdit: source.devSourceEdit || fallback.devSourceEdit || null,
     finalAction: source.finalAction || fallback.finalAction || null,
-    oneShot: source.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isFinalAction,
+    oneShot: source.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command',
     status: String(source.status || fallback.status || 'pending').toLowerCase(),
     agentId: String(source.agentId || fallback.agentId || '').trim(),
   };
-}
-
-function subagentApprovalRiskLevel(score) {
-  const n = Number(score || 0);
-  if (n >= 7) return 'high';
-  if (n >= 4) return 'medium';
-  return 'low';
-}
-
-function renderSubagentInlineApprovalCard(input = {}) {
-  const approval = normalizeSubagentChatApproval(input);
-  if (!approval.id) return '';
-  const status = String(approval.status || 'pending').toLowerCase();
-  const pending = status === 'pending';
-  const statusLabel = status === 'rejected' ? 'denied' : status;
-  if (!pending) {
-    return typeof window.promApprovalResolvedReceipt === 'function'
-      ? window.promApprovalResolvedReceipt({ ...approval, resolvedAt: approval.resolvedAt || input.resolvedAt }, statusLabel)
-      : '';
-  }
-  const idArg = subagentChatJsArg(approval.id);
-  const approveEndpoint = subagentChatJsArg(`/api/approvals/${approval.id}/approve`);
-  const denyEndpoint = subagentChatJsArg(`/api/approvals/${approval.id}/deny`);
-  const isDevSource = approval.approvalKind === 'dev_source_edit' || approval.toolName === 'request_dev_source_edit';
-  const isFinalAction = approval.approvalKind === 'final_action' || approval.toolName === 'request_final_action_approval';
-  const isOneShot = approval.oneShot === true || approval.approvalKind === 'elevated_command' || isDevSource || isFinalAction;
-  const technicalText = approval.command || approval.scopedAction || approval.action;
-  const sourceFiles = Array.isArray(approval.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-  const sourceDirs = Array.isArray(approval.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
-  const boundary = approval.commandBoundary || null;
-  const boundaryScope = String(boundary?.scope || '').trim();
-  const boundaryPaths = Array.isArray(boundary?.externalPaths) ? boundary.externalPaths.filter(Boolean) : [];
-  return `<div class="chat-approval-card chat-approval-card-${subagentApprovalRiskLevel(approval.riskScore)} chat-approval-card-${escHtml(statusLabel)}" data-approval-id="${escHtml(approval.id)}">
-    <div class="chat-approval-head">
-      <div>
-        <div class="chat-approval-kicker">${pending ? 'Approval needed' : 'Approval result'}</div>
-        <div class="chat-approval-title">${escHtml(approval.title)}</div>
-      </div>
-      <div class="chat-approval-badges">
-        <span class="chat-approval-status chat-approval-status-${escHtml(statusLabel)}">${escHtml(statusLabel)}</span>
-        ${pending ? `<span class="chat-approval-risk" title="Risk score ${escHtml(String(approval.riskScore ?? 0))} of 10">${Number(approval.riskScore || 0) >= 7 ? 'high' : Number(approval.riskScore || 0) >= 4 ? 'medium' : 'low'} risk</span>` : ''}
-      </div>
-    </div>
-    ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
-    ${boundaryScope && boundaryScope !== 'workspace' ? `<div class="chat-approval-scope"><span>Boundary</span>${escHtml(boundaryScope.replace(/_/g, ' '))}${boundary?.reason ? `<br>${escHtml(String(boundary.reason))}` : ''}</div>` : ''}
-    ${boundaryPaths.length ? `<div class="chat-approval-scope"><span>External paths</span>${boundaryPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${sourceFiles.length ? `<div class="chat-approval-scope"><span>Files</span>${sourceFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${sourceDirs.length ? `<div class="chat-approval-scope"><span>Workspace docs</span>${sourceDirs.map((dir) => escHtml(String(dir))).join('<br>')}</div>` : ''}
-    ${technicalText ? `<details class="chat-approval-technical"><summary>Technical details</summary><pre class="chat-approval-command">${escHtml(technicalText)}</pre></details>` : ''}
-    ${pending
-      ? `<div class="chat-approval-actions">
-          <button class="chat-approval-btn chat-approval-approve" type="button" onclick="resolveSubagentInlineApproval(${idArg}, 'approve', ${approveEndpoint})">Approve</button>
-          <button class="chat-approval-btn chat-approval-deny" type="button" onclick="resolveSubagentInlineApproval(${idArg}, 'deny', ${denyEndpoint})">Reject</button>
-          ${isOneShot ? '' : `<button class="chat-approval-link" type="button" onclick="resolveSubagentInlineApproval(${idArg}, 'approve_session', ${approveEndpoint}, 'session')">Trust this session</button>
-          <button class="chat-approval-link" type="button" onclick="resolveSubagentInlineApproval(${idArg}, 'approve_always', ${approveEndpoint}, 'always')">Always allow</button>`}
-        </div>`
-      : `<div class="chat-approval-resolved">This request was ${escHtml(statusLabel)}.</div>`}
-  </div>`;
 }
 
 function approvalBelongsToSubagentChat(agentId, approvalInput = {}) {
@@ -258,7 +192,7 @@ function renderSubagentChatApprovals(agentId) {
   const list = (Array.isArray(subagentChatApprovalsByAgent[agentId]) ? subagentChatApprovalsByAgent[agentId] : [])
     .filter((item) => item && item.id && String(item.status || 'pending') === 'pending');
   if (!list.length) return '';
-  return `<div class="chat-live-approvals">${list.map(renderSubagentInlineApprovalCard).join('')}</div>`;
+  return `<div class="chat-live-approvals">${list.map((item) => renderDesktopApproval(item, { resolver: 'resolveSubagentInlineApproval', boxed: true })).join('')}</div>`;
 }
 
 async function resolveSubagentInlineApproval(id, action, endpoint, grantScope = '') {

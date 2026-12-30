@@ -574,7 +574,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([second.copy?.written, read(path.join(second.resultDir!, 'files'), 'dist/out.txt')], [1, 'TWO 2'], 'the folder did not stay between runs');
     assert.notEqual(second.inputDigest, first.inputDigest);
     assert.equal(bench.cards.length, 2, 'one card to join and one for the chat');
-    assert.match(bench.cards[1].facts.join('\n'), /copies the project games\/demo \(2 files/);
+    assert.match(bench.cards[1].facts.join('\n'), /Copies the project games\/demo \(2 files/);
     assert.deepEqual((await bench.home.projectsOn('PC')).map((item) => item.label), ['games/demo']);
     // Files changed only there are used as they are, and the result says so.
     assert.equal(second.ranDigest, second.inputDigest);
@@ -762,7 +762,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const dir = folder({ 'a.txt': 'a' });
     const other = folder({ 'a.txt': 'a' });
     const project = { root: dir, label: 'games/demo' };
-    const job = { id: 'job_1', name: 'Nightly', prompt: 'Build it' };
+    const job = { id: 'job_1', name: 'Nightly', prompt: 'Build it', schedule: '0 2 * * *' };
     const nightly = (digest = scheduleDigest(job)): Caller => ({ kind: 'schedule', id: 'job_1', label: 'the schedule "Nightly"', chatId: 'auto_job_1', digest });
     const run = (caller: Caller, more: Record<string, unknown> = {}): Promise<Job> => bench.run('echo built', { chatId: caller.chatId, caller, project, ...more });
     bench.cards = [];
@@ -781,6 +781,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const card = bench.cards.at(-1)!;
     assert.equal(card.type, 'workflow');
     assert.match([card.title, card.detail, ...card.facts].join('\n'), /Nightly[\s\S]*echo built[\s\S]*Build it/);
+    assert.equal(card.note, 'Every day at 2:00 AM, until you turn it off');
     bench.answer = () => false;
     bench.cards = [];
     const allowed = await run(nightly());

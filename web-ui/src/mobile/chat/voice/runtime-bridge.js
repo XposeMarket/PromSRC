@@ -71,7 +71,7 @@ import {
   _uploadMobileChatAttachments, _upsertMobileVoiceWorkgroup,
 } from '../renderer-bridge.js';
 import {
-  _pmApprovalCanSave, _pmApprovalTechnicalText, _pmHasProcessRun, _pmHumanApproval, _pmIsCommandApproval,
+  _pmApprovalCanSave, _pmHasProcessRun, _pmHumanApproval, _pmIsCommandApproval,
   _pmLoadApprovalProcessRun, _wireMobileProcessRunActions,
 } from '../approval-copy.js';
 
@@ -589,7 +589,6 @@ export const mobileVoicePageContext = Object.freeze(Object.defineProperties({}, 
   "_setReadyVoiceState": { enumerable: true, get: () => (...args) => { try { return __pmVoice.setReadyVoiceState?.(...args); } catch {} } },
   "_nowTime": { enumerable: true, get: () => _nowTime },
   "_pmApprovalCanSave": { enumerable: true, get: () => _pmApprovalCanSave },
-  "_pmApprovalTechnicalText": { enumerable: true, get: () => _pmApprovalTechnicalText },
   "_pmHasProcessRun": { enumerable: true, get: () => _pmHasProcessRun },
   "_pmHumanApproval": { enumerable: true, get: () => _pmHumanApproval },
   "_pmIsCommandApproval": { enumerable: true, get: () => _pmIsCommandApproval },

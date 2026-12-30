@@ -1,19 +1,14 @@
-// Approval cards: render, slide to confirm, resolve and reconcile.
-import { renderContentReview } from '../../components/ContentReview.js';
-import { escapeHtml } from '../mobile-shell.js';
+// Approval cards: render, resolve and reconcile.
+import { approvalReceipt, renderApprovalAsk } from '../../features/approvals/approval-ask.js';
+import { askEsc } from '../../features/approvals/ask-card.js';
 import { pmToast } from '../mobile-feedback.js';
-import { mobileApprovalCardCopy, mobileApprovalExpiryText, mobileApprovalRiskText, mobileApprovalSlideOutcome } from '../mobile-approval-copy.js';
-import { pmHaptic } from '../mobile-model-badge.js';
 import { MOBILE_CHAT_SESSION_ID, getDeviceToken, loadMobileApprovals, approveMobileApproval, denyMobileApproval } from '../mobile-api.js';
 import { wsEventBus } from '../../ws.js';
 import { __pmChat, _getMobileQueuedPrompts, _makeMobileQueuedPrompt, mobileChatRuntimeAdapter } from './state.js';
 import { __pmVoice } from './voice/state.js';
 import { PM_MOBILE_MAX_QUEUED_PROMPTS, _renderMobileQueuedPromptsPanel } from './steer.js';
 import { _flushThreadRender, _mobileBackgroundSpawnId, _mobileBackgroundSpawnLanes, _renderMobileBackgroundSpawnDock } from './renderer-bridge.js';
-import {
-  _pmApprovalCanSave, _pmApprovalTechnicalText, _pmCssEscape, _pmHumanApproval, _pmLoadApprovalProcessRun,
-  _pmRenderCommandRunLink, _wireMobileProcessRunActions,
-} from './approval-copy.js';
+import { _pmCssEscape } from './approval-copy.js';
 
 export function _normalizeMobileApproval(input = {}, fallback = {}) {
   const source = input && typeof input === 'object' ? input : {};
@@ -31,166 +26,24 @@ export function _normalizeMobileApproval(input = {}, fallback = {}) {
     approvalKind: String(source.approvalKind || fallback.approvalKind || '').trim(),
     action: String(source.action || source.summary || fallback.action || fallback.summary || '').trim(),
     reason: String(source.reason || fallback.reason || '').trim(),
-    riskScore: Number.isFinite(Number(source.riskScore)) ? Number(source.riskScore) : Number(fallback.riskScore || 0),
-    affectedSystems: Array.isArray(source.affectedSystems) ? source.affectedSystems : (Array.isArray(fallback.affectedSystems) ? fallback.affectedSystems : []),
-    commandBoundary: source.commandBoundary || fallback.commandBoundary || null,
-    devSourceEdit: source.devSourceEdit || fallback.devSourceEdit || null,
-    devApplyLive: source.devApplyLive || fallback.devApplyLive || null,
-    finalAction: source.finalAction || fallback.finalAction || null,
-    pathAccess: source.pathAccess || fallback.pathAccess || null,
     status: String(source.status || fallback.status || 'pending').toLowerCase(),
   };
 }
 
-function _pmApprovalStatusCopy(status = 'pending') {
-  const normalized = String(status || 'pending').toLowerCase();
-  if (normalized === 'pending') return 'Approval required';
-  if (normalized === 'approving') return 'Approving';
-  if (normalized === 'approved') return 'Approved';
-  if (normalized === 'rejected' || normalized === 'denied') return 'Denied';
-  if (normalized === 'running' || normalized === 'executing') return 'Running';
-  if (normalized === 'complete' || normalized === 'executed') return 'Completed';
-  if (normalized === 'failed' || normalized === 'error') return 'Failed';
-  if (normalized === 'expired') return 'Expired';
-  return normalized || 'Approval required';
-}
-
-function _pmApprovalParameterHtml(label, value, { code = false, multiline = false } = {}) {
-  const text = String(value ?? '').trim();
-  if (!text) return '';
-  const valueClass = ['pm-chat-approval-parameter-value', code ? 'code' : '', multiline ? 'multiline' : ''].filter(Boolean).join(' ');
-  return `<div class="pm-chat-approval-parameter">
-    <dt>${escapeHtml(label)}</dt>
-    <dd class="${valueClass}">${escapeHtml(text)}</dd>
-  </div>`;
-}
-
-function _pmApprovalParametersHtml(approval, human, technicalText, {
-  risk = 0,
-  boundaryScope = '',
-  boundaryPaths = [],
-  sourceDirs = [],
-  devFiles = [],
-  devPlan = null,
-  evidence = [],
-  steps = [],
-  expectedWorkflow = [],
-} = {}) {
-  const args = approval?.toolArgs && typeof approval.toolArgs === 'object' ? approval.toolArgs : {};
-  const rows = [];
-  const command = String(args.command || '').trim();
-  const directory = String(args.cwd || args.directory || args.workdir || '').trim();
-  const path = String(approval?.pathAccess?.requestedPath || args.path || '').trim();
-  const detail = String(human?.detail || '').trim();
-  if (command) rows.push(_pmApprovalParameterHtml('Command', command, { code: true, multiline: true }));
-  if (directory) rows.push(_pmApprovalParameterHtml('Directory', directory, { code: true }));
-  if (path && path !== detail) rows.push(_pmApprovalParameterHtml('Path', path, { code: true, multiline: true }));
-  if (detail && detail !== command && detail !== path) rows.push(_pmApprovalParameterHtml(
-    human?.label || (approval?.approvalKind === 'path_access' ? 'Path' : command && detail === command ? 'Command' : 'Target'),
-    detail,
-    { code: true, multiline: true },
-  ));
-  if (human?.facts?.length) rows.push(_pmApprovalParameterHtml('What to know', human.facts.join('\n'), { multiline: true }));
-  if (human?.files?.length) rows.push(_pmApprovalParameterHtml('Files sent', human.files.join('\n'), { code: true, multiline: true }));
-  if (boundaryScope && boundaryScope !== 'workspace') {
-    rows.push(_pmApprovalParameterHtml('Boundary', `${boundaryScope.replace(/_/g, ' ')}${approval?.commandBoundary?.reason ? ` — ${approval.commandBoundary.reason}` : ''}`));
-  }
-  if (boundaryPaths.length) rows.push(_pmApprovalParameterHtml('External paths', boundaryPaths.slice(0, 8).join('\n'), { code: true, multiline: true }));
-  if (sourceDirs.length) rows.push(_pmApprovalParameterHtml('Workspace docs', sourceDirs.join(', '), { code: true, multiline: true }));
-  if (devFiles.length) rows.push(_pmApprovalParameterHtml('Files', devFiles.slice(0, 12).join('\n'), { code: true, multiline: true }));
-  if (devPlan?.reasoning) rows.push(_pmApprovalParameterHtml('Reasoning', devPlan.reasoning, { multiline: true }));
-  if (evidence.length) rows.push(_pmApprovalParameterHtml(
-    'Evidence',
-    evidence.slice(0, 5).map((item) => `${item.file || 'file'}${item.lines ? `:${item.lines}` : ''} — ${item.finding || ''}`).join('\n'),
-    { multiline: true },
-  ));
-  if (steps.length) rows.push(_pmApprovalParameterHtml('Plan', steps.slice(0, 8).map((step, idx) => `${idx + 1}. ${step}`).join('\n'), { multiline: true }));
-  if (expectedWorkflow.length) rows.push(_pmApprovalParameterHtml('Expected workflow', expectedWorkflow.slice(0, 8).map((step, idx) => `${idx + 1}. ${step}`).join('\n'), { multiline: true }));
-  const riskText = mobileApprovalRiskText(risk, approval?.policyTier);
-  if (riskText) rows.push(_pmApprovalParameterHtml('Risk', riskText));
-  if (!rows.length && technicalText) rows.push(_pmApprovalParameterHtml('Technical details', technicalText, { code: true, multiline: true }));
-  return rows.filter(Boolean).join('');
-}
-
-export function _renderMobileApprovalCard(approvalInput = {}, { compact = false } = {}) {
+/** One quiet line once it is answered; nothing while it still waits. */
+export function _renderMobileApprovalReceipt(approvalInput = {}) {
   const approval = _normalizeMobileApproval(approvalInput);
-  if (!approval.id) return '';
-  const human = _pmHumanApproval(approval);
-  const technicalText = _pmApprovalTechnicalText(approval);
-  const status = String(approval.status || 'pending').toLowerCase();
-  const pending = status === 'pending';
-  const risk = Number(approval.riskScore || 0);
-  const statusLabel = _pmApprovalStatusCopy(status);
-  const copy = mobileApprovalCardCopy(approval, { resolvedTitle: human.title });
-  const devPlan = approval?.devSourceEdit?.plan || null;
-  const sourceDirs = Array.isArray(approval?.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
-  const devFiles = Array.isArray(approval?.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-  const evidence = Array.isArray(devPlan?.evidence) ? devPlan.evidence : [];
-  const steps = Array.isArray(devPlan?.steps) ? devPlan.steps : [];
-  const boundary = approval.commandBoundary || null;
-  const boundaryScope = String(boundary?.scope || '').trim();
-  const boundaryPaths = Array.isArray(boundary?.externalPaths) ? boundary.externalPaths.filter(Boolean) : [];
-  const expectedWorkflow = Array.isArray(devPlan?.expectedWorkflow)
-    ? devPlan.expectedWorkflow
-    : (Array.isArray(devPlan?.expected_workflow) ? devPlan.expected_workflow : []);
-  const parametersHtml = _pmApprovalParametersHtml(approval, human, technicalText, {
-    risk,
-    boundaryScope,
-    boundaryPaths,
-    sourceDirs,
-    devFiles,
-    devPlan,
-    evidence,
-    steps,
-    expectedWorkflow,
-  });
-  const { title, approveLabel, slideLabel, denyLabel, confirmMode, riskLevel, subtitle, eyebrow, detailsOpenByDefault, isFinalAction } = copy;
-  const id = escapeHtml(approval.id);
-  const expiresAt = Number(approval?.finalAction?.expiresAt || 0);
-  const expiryText = pending && expiresAt > 0 ? mobileApprovalExpiryText(expiresAt) : '';
-  const alwaysHtml = _pmApprovalCanSave(approval)
-    ? `<div class="pm-approval-secondary">
-        <button type="button" class="pm-chat-approval-btn always" data-pm-approval-action="approve_always" data-pm-approval-id="${id}">Always allow</button>
-        <button type="button" class="pm-chat-approval-btn session" data-pm-approval-action="approve_session" data-pm-approval-id="${id}">This session</button>
-      </div>`
-    : '';
-  let actionsHtml;
-  if (!pending) {
-    actionsHtml = `<div class="pm-chat-approval-done">${escapeHtml(statusLabel)}</div>`;
-  } else if (confirmMode === 'slide') {
-    actionsHtml = `<div class="pm-chat-approval-actions pm-approval-actions">
-      <div class="pm-approval-slide" data-pm-approval-action="approve" data-pm-approval-id="${id}" data-pm-approval-slide="1">
-        <div class="pm-approval-slide-fill" aria-hidden="true"></div>
-        <span class="pm-approval-slide-label">${escapeHtml(slideLabel)}</span>
-        <button type="button" class="pm-approval-slide-knob" aria-label="${escapeHtml(slideLabel)}. Drag to the end to confirm, or press Enter.">→</button>
-      </div>
-      <button type="button" class="pm-chat-approval-btn reject pm-approval-deny" data-pm-approval-action="reject" data-pm-approval-id="${id}">${escapeHtml(denyLabel)}</button>
-    </div>`;
-  } else {
-    actionsHtml = `<div class="pm-chat-approval-actions pm-approval-actions">
-      <button type="button" class="pm-chat-approval-btn approve pm-approval-primary" data-pm-approval-action="approve" data-pm-approval-id="${id}">${escapeHtml(approveLabel)}</button>
-      ${alwaysHtml}
-      <button type="button" class="pm-chat-approval-btn reject pm-approval-deny" data-pm-approval-action="reject" data-pm-approval-id="${id}">${escapeHtml(denyLabel)}</button>
-    </div>`;
-  }
-  return `<div class="pm-chat-approval pm-approval-sheet ${pending ? 'pending' : 'resolved'} ${compact ? 'compact' : ''} risk-${riskLevel || 'none'} mode-${confirmMode}" data-pm-approval-id="${id}">
-    <div class="pm-approval-meta">
-      <span class="pm-approval-dot" aria-hidden="true"></span>
-      <span class="pm-approval-eyebrow">${escapeHtml(pending ? eyebrow : statusLabel)}</span>
-      ${expiryText ? `<span class="pm-approval-expiry" data-pm-approval-expires-at="${escapeHtml(String(expiresAt))}">${escapeHtml(expiryText)}</span>` : ''}
-    </div>
-    <strong class="pm-chat-approval-title">${escapeHtml(title)}</strong>
-    ${subtitle ? `<div class="pm-approval-sub ${isFinalAction ? '' : 'mono'}">${escapeHtml(subtitle)}</div>` : ''}
-    ${renderContentReview(approval)}
-    ${human.summary ? `<blockquote class="pm-approval-quote">${escapeHtml(human.summary)}</blockquote>` : ''}
-    ${pending ? _pmRenderCommandRunLink(approval) : ''}
-    ${actionsHtml}
-    ${parametersHtml ? `<details class="pm-approval-technical pm-chat-approval-details" ${detailsOpenByDefault ? 'open' : ''}>
-      <summary>Details <span aria-hidden="true">›</span></summary>
-      <dl class="pm-chat-approval-parameters">${parametersHtml}</dl>
-    </details>` : ''}
-  </div>`;
+  const receipt = approval.id && approval.status !== 'pending' && approvalReceipt(approval, approval.status);
+  return receipt ? `<div class="ask-receipt" role="status" data-pm-approval-id="${askEsc(approval.id)}">${receipt}</div>` : '';
+}
 
+/** The waiting card. `boxed` is for places that are not the chat's message box. */
+export function _renderMobileApprovalCard(approvalInput = {}, { boxed = false, count = '' } = {}) {
+  const approval = _normalizeMobileApproval(approvalInput);
+  if (!approval.id || approval.status !== 'pending') return _renderMobileApprovalReceipt(approvalInput);
+  const mark = `data-pm-approval-id="${askEsc(approval.id)}"`;
+  const card = renderApprovalAsk(approval, (action) => `data-pm-approval-action="${action === 'deny' ? 'reject' : action}" ${mark}`, { count, attrs: mark });
+  return boxed ? `<div class="ask-box">${card}</div>` : card;
 }
 
 export function _mobileBackgroundSpawnIdFromSessionId(sessionId) {
@@ -329,103 +182,18 @@ function _mobileApprovalWasRecentlyResolved(id) {
   return false;
 }
 
-let _mobileApprovalExpiryTimer = null;
-
-function _tickMobileApprovalExpiry() {
-  const nodes = document.querySelectorAll('[data-pm-approval-expires-at]');
-  if (!nodes.length) {
-    clearInterval(_mobileApprovalExpiryTimer);
-    _mobileApprovalExpiryTimer = null;
-    return;
-  }
-  nodes.forEach((node) => {
-    const text = mobileApprovalExpiryText(Number(node.getAttribute('data-pm-approval-expires-at')));
-    node.textContent = text;
-    node.classList.toggle('expired', text === 'Expired');
-  });
-}
-
-export function _ensureMobileApprovalExpiryTicker() {
-  if (_mobileApprovalExpiryTimer) return;
-  if (!document.querySelector('[data-pm-approval-expires-at]')) return;
-  _mobileApprovalExpiryTimer = setInterval(_tickMobileApprovalExpiry, 1000);
-}
-
-function _wireMobileApprovalSlide(track) {
-  const knob = track.querySelector('.pm-approval-slide-knob');
-  if (!knob) return;
-  let startX = 0;
-  let max = 0;
-  let x = 0;
-  let dragging = false;
-  const setX = (value) => {
-    x = value;
-    knob.style.transform = `translateX(${value}px)`;
-    track.style.setProperty('--pm-slide-p', String(max ? value / max : 0));
-  };
-  const confirmSlide = async () => {
-    track.classList.add('done');
-    knob.textContent = '✓';
-    try { pmHaptic?.(18); } catch {}
-    const ok = await _resolveMobileApprovalButton(track);
-    if (ok) return;
-    track.classList.remove('done');
-    knob.textContent = '→';
-    setX(0);
-  };
-  // Pure decision (mobileApprovalSlideOutcome): cancel and lost capture never approve.
-  const decide = (type, detail = 1) => {
-    const outcome = mobileApprovalSlideOutcome({ type, x, max, detail, done: track.classList.contains('done'), dragging });
-    dragging = false;
-    if (outcome === 'approve') {
-      knob.style.transition = '';
-      setX(max);
-      confirmSlide();
-    } else if (outcome === 'reset') {
-      knob.style.transition = '';
-      setX(0);
-    }
-  };
-  knob.addEventListener('pointerdown', (event) => {
-    if (track.classList.contains('done')) return;
-    startX = event.clientX;
-    max = Math.max(0, track.clientWidth - knob.offsetWidth - 8);
-    dragging = true;
-    try { knob.setPointerCapture(event.pointerId); } catch {}
-    knob.style.transition = 'none';
-  });
-  knob.addEventListener('pointermove', (event) => {
-    if (!dragging) return;
-    setX(Math.min(max, Math.max(0, event.clientX - startX)));
-  });
-  knob.addEventListener('pointerup', (event) => decide('pointerup', event.detail));
-  knob.addEventListener('pointercancel', () => decide('pointercancel'));
-  knob.addEventListener('lostpointercapture', () => decide('lostpointercapture'));
-  // Keyboard / assistive-tech clicks arrive with detail === 0. A finger or mouse tap (detail >= 1) never approves.
-  knob.addEventListener('click', (event) => decide('click', event.detail));
-}
-
 export function _wireMobileApprovalActionButton(button) {
   if (!button || button.dataset?.pmApprovalWired === '1') return;
   button.dataset.pmApprovalWired = '1';
-  _ensureMobileApprovalExpiryTicker();
-  // Slide tracks carry data-pm-approval-action="approve": they must never get the plain click handler.
-  if (button.dataset?.pmApprovalSlide === '1') {
-    _wireMobileApprovalSlide(button);
-    return;
-  }
   button.addEventListener('click', () => _resolveMobileApprovalButton(button));
 }
 
+/** For screens without a message box to take the place of, such as the voice page. */
 export function _renderMobileApprovalSheet() {
-  const activeSessionId = _mobileApprovalSurfaceSessionId();
-  const pending = _getPendingApprovalsForSession(activeSessionId)
-    .filter((approval) => {
-      const id = String(approval?.id || '').trim();
-      if (!id) return false;
-      const selector = `[data-pm-approval-id="${_pmCssEscape(id)}"]`;
-      return ![...document.querySelectorAll(selector)].some((node) => !node.closest('#pm-global-approval-host'));
-    });
+  const docked = document.querySelector('#pm-mobile-question-popover:not([hidden]) .ask-approval');
+  const pending = docked ? [] : _getPendingApprovalsForSession(_mobileApprovalSurfaceSessionId())
+    .filter((approval) => ![...document.querySelectorAll(`[data-pm-approval-id="${_pmCssEscape(String(approval?.id || ''))}"]`)]
+      .some((node) => !node.closest('#pm-global-approval-host')));
   let host = document.getElementById('pm-global-approval-host');
   if (!pending.length) {
     host?.remove();
@@ -436,69 +204,14 @@ export function _renderMobileApprovalSheet() {
     host.id = 'pm-global-approval-host';
     document.body.appendChild(host);
   }
-  const openTerminals = {};
-  const approvalDetails = _captureMobileApprovalDetailsState(host);
-  try {
-    host.querySelectorAll('[data-process-approval-host][data-terminal-open="1"]').forEach((terminalHost) => {
-      const approvalId = String(terminalHost.getAttribute('data-process-approval-host') || '').trim();
-      if (!approvalId || !terminalHost.parentElement) return;
-      const toggle = terminalHost.parentElement.querySelector?.('[data-pm-process-action="load-approval"]') || null;
-      openTerminals[approvalId] = {
-        host: terminalHost,
-        toggleText: toggle?.textContent || 'Close terminal',
-      };
-    });
-  } catch {}
-  host.innerHTML = `<div class="pm-global-approval-backdrop"></div>
+  const markup = `<div class="pm-global-approval-backdrop"></div>
     <div class="pm-global-approval-sheet" role="dialog" aria-live="polite" aria-label="Approval required">
-      ${pending.map((approval) => _renderMobileApprovalCard(approval)).join('')}
+      ${pending.map((approval) => _renderMobileApprovalCard(approval, { boxed: true })).join('')}
     </div>`;
-  try {
-    _restoreMobileApprovalDetailsState(host, approvalDetails);
-    Object.entries(openTerminals).forEach(([approvalId, snapshot]) => {
-      const nextHost = host.querySelector(`[data-process-approval-host="${_pmCssEscape(approvalId)}"]`);
-      if (!nextHost || !snapshot?.host) return;
-      nextHost.replaceWith(snapshot.host);
-      snapshot.host.dataset.terminalOpen = '1';
-      const toggle = snapshot.host.parentElement?.querySelector?.('[data-pm-process-action="load-approval"]');
-      if (toggle) toggle.textContent = snapshot.toggleText || 'Close terminal';
-    });
-  } catch {}
+  if (host.__askMarkup === markup) return;
+  host.__askMarkup = markup;
+  host.innerHTML = markup;
   host.querySelectorAll('[data-pm-approval-action][data-pm-approval-id]').forEach(_wireMobileApprovalActionButton);
-  _wireMobileProcessRunActions(host);
-}
-
-export function _captureMobileApprovalDetailsState(root) {
-  const out = {};
-  try {
-    root?.querySelectorAll?.('[data-approval-id], [data-pm-approval-id]').forEach((card) => {
-      const approvalId = String(card.getAttribute('data-approval-id') || card.getAttribute('data-pm-approval-id') || '').trim();
-      if (!approvalId) return;
-      card.querySelectorAll('details.pm-approval-technical').forEach((details) => {
-        const label = String(details.querySelector('summary')?.textContent || '').trim();
-        if (!label) return;
-        out[`${approvalId}::${label}`] = details.open === true;
-      });
-    });
-  } catch {}
-  return out;
-}
-
-export function _restoreMobileApprovalDetailsState(root, map) {
-  if (!map) return;
-  try {
-    root?.querySelectorAll?.('[data-approval-id], [data-pm-approval-id]').forEach((card) => {
-      const approvalId = String(card.getAttribute('data-approval-id') || card.getAttribute('data-pm-approval-id') || '').trim();
-      if (!approvalId) return;
-      card.querySelectorAll('details.pm-approval-technical').forEach((details) => {
-        const label = String(details.querySelector('summary')?.textContent || '').trim();
-        const key = `${approvalId}::${label}`;
-        if (!Object.prototype.hasOwnProperty.call(map, key)) return;
-        if (map[key]) details.setAttribute('open', '');
-        else details.removeAttribute('open');
-      });
-    });
-  } catch {}
 }
 
 export async function _resolveMobileApprovalButton(button) {
@@ -507,7 +220,6 @@ export async function _resolveMobileApprovalButton(button) {
   if (!id || !action) return false;
   if (mobileApprovalActionsInFlight.has(id)) {
     console.debug('[mobile approvals] duplicate action ignored', { id, action, reason: 'in_flight' });
-    // Share the in-flight outcome so a second surface's slide doesn't snap back while it's pending.
     return mobileApprovalActionsInFlight.get(id);
   }
   if (_mobileApprovalWasRecentlyResolved(id)) {
@@ -516,14 +228,14 @@ export async function _resolveMobileApprovalButton(button) {
   }
   const approved = action === 'approve' || action === 'approve_session' || action === 'approve_always';
   const grantScope = action === 'approve_session' ? 'session' : action === 'approve_always' ? 'always' : '';
-  const scope = button.closest('.pm-chat-approval, .pm-global-approval-sheet');
+  const scope = button.closest('.ask-card');
   scope?.querySelectorAll('button')?.forEach((btn) => { btn.disabled = true; });
   const request = (async () => {
     try {
       const result = approved ? await approveMobileApproval(id, grantScope) : await denyMobileApproval(id);
       mobileApprovalResolvedAt.set(id, Date.now());
       const updated = _updateMobilePendingApproval(id, { status: approved ? 'approved' : 'rejected' });
-      pmToast(approved ? (grantScope === 'always' ? 'Always allowed' : grantScope === 'session' ? 'Allowed this session' : 'Approved') : 'Rejected', approved ? 'success' : 'info');
+      pmToast(approved ? (grantScope === 'always' ? 'Always allowed' : grantScope === 'session' ? 'Allowed in this chat' : 'Allowed') : 'Denied', approved ? 'success' : 'info');
       const sid = _mobileApprovalVisibleSessionId(updated || result?.approval || { id }) || updated?.sessionId || updated?.sourceSessionId || __pmChat.activeSessionId;
       _renderMobileBackgroundSpawnDock(document.getElementById('pm-background-spawn-dock'), sid || __pmChat.activeSessionId);
       if (String(sid || '') === String(__pmChat.activeSessionId || '')) {
@@ -533,10 +245,6 @@ export async function _resolveMobileApprovalButton(button) {
       }
       _renderMobileApprovalSheet();
       if (approved) {
-        setTimeout(() => {
-          const host = document.querySelector(`[data-process-approval-host="${_pmCssEscape(id)}"]`);
-          if (host) _pmLoadApprovalProcessRun(id, host).then(() => _wireMobileProcessRunActions(host)).catch(() => {});
-        }, 100);
         const resumePrompt = String(result?.resumePrompt || '').trim();
         if (resumePrompt) {
           const resumeSid = String(result?.approval?.sessionId || updated?.sessionId || updated?.sourceSessionId || __pmChat.activeSessionId || '').trim();

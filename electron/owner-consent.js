@@ -123,7 +123,7 @@ function approvalConsentView(view) {
   if (!view || typeof view.title !== 'string' || typeof view.summary !== 'string' || typeof view.detail !== 'string' || !Array.isArray(view.facts))
     throw new Error('This request was already answered or is no longer needed.');
   const files = Array.isArray(view.files) && view.files.length ? [`Files sent:\n${view.files.map(String).join('\n')}`] : [];
-  return { action: view.title, detail: [view.summary, view.detail, ...view.facts.map(String), ...files].join('\n\n') };
+  return { action: view.title, detail: [view.note, view.summary, view.detail, ...view.facts.map(String), ...files].filter(Boolean).join('\n\n') };
 }
 
 function consentAction(method, routePath) {

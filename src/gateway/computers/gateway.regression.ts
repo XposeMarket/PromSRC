@@ -50,7 +50,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
 
   // ---- only the owner can approve ----
-  const card = { type: 'chat' as const, chatId: 'chat_main', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
+  const card = { type: 'chat' as const, chatId: 'chat_main', title: 'Run this on Mac?', note: 'For 8 hours', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
   const ask = async (): Promise<{ id: string; answer: Promise<boolean>; abort: AbortController }> => {
     const abort = new AbortController();
     const answer = requestOwnerApproval(card, abort.signal);
@@ -121,7 +121,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- the desktop's native window shows the gateway's copy ----
   const native = require('../../../electron/owner-consent.js');
-  assert.deepEqual(native.approvalConsentView(card), { action: card.title, detail: `s\n\n${card.detail}\n\nf` });
+  assert.deepEqual(native.approvalConsentView(card), { action: card.title, detail: `For 8 hours\n\ns\n\n${card.detail}\n\nf` }, 'the owner window left out how long a yes lasts');
   for (const bad of [null, {}, { ...card, detail: undefined }]) assert.throws(() => native.approvalConsentView(bad));
   assert.ok(native.consentAction('POST', '/api/approvals/0f0e-1/approve'));
   for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(native.consentAction('POST', other), '', other);
@@ -298,7 +298,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   // A project folder that stays.
   const kept = ops({ action: 'run', computer: 'Test Mac', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
   const keptCard = await until('the project card', pending);
-  assert.match(keptCard.remoteComputer.facts.join('\n'), /copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
+  assert.match(keptCard.remoteComputer.facts.join('\n'), /Copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
   resolveApprovalDecision({ approvalId: keptCard.id, decision: 'approved', ownerVerified: true });
   const keptResult = (await kept).result;
   assert.match(keptResult, /succeeded \(exit 0\)[\s\S]*Project: demo[\s\S]*1 file updated[\s\S]*report\.json \(added[\s\S]*Brought back 1 file/);

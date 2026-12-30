@@ -1,135 +1,15 @@
-// Approval titles, human text, process run card and task journal.
+// Approval wording for places without a card, process run card and task journal.
 import { escapeHtml } from '../mobile-shell.js';
 import { pmToast } from '../mobile-feedback.js';
 import { formatMobileChatTime as _formatChatTime } from '../mobile-format.js';
-import { remoteComputerCard } from '../../features/approvals/owner-approval.js';
+import { approvalAsk } from '../../features/approvals/approval-ask.js';
 import {
   loadMobileProcessRuns, loadMobileProcessRunLog, rerunMobileProcessRun, killMobileProcessRun, submitMobileProcessInput,
 } from '../mobile-api.js';
 
-function _pmApprovalToolLabel(tool = '') {
-  const name = String(tool || '').trim();
-  if (name === 'desktop_click') return 'Desktop click';
-  if (name === 'desktop_press_key') return 'Desktop keypress';
-  if (name === 'browser_click') return 'Browser click';
-  if (name === 'browser_press_key' || name === 'browser_key') return 'Browser keypress';
-  if (name === 'run_command') return 'Command';
-  return name ? name.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()) : 'Action';
-}
-
 export function _pmHumanApproval(approval = {}) {
-  const tool = String(approval?.toolName || '').trim();
-  const kind = String(approval?.approvalKind || '').trim();
-  const args = approval?.toolArgs && typeof approval.toolArgs === 'object' ? approval.toolArgs : {};
-  const finalAction = approval?.finalAction || null;
-  const isDevSource = kind === 'dev_source_edit' || tool === 'request_dev_source_edit';
-  const isDevApply = kind === 'dev_apply_live' || tool === 'prom_apply_dev_changes';
-  const isFinalAction = kind === 'final_action' || tool === 'request_final_action_approval';
-  const remote = remoteComputerCard(approval);
-  if (remote) return remote;
-  if (isFinalAction) {
-    const actionKind = String(finalAction?.actionKind || args.action_kind || 'continue').trim();
-    const target = String(finalAction?.targetLabel || args.target_label || 'final action').trim();
-    return {
-      title: 'Final action approval',
-      summary: String(finalAction?.summary || approval?.reason || `Ready to ${actionKind}.`).trim(),
-      detail: target,
-    };
-  }
-  if (isDevSource) {
-    const files = Array.isArray(approval?.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-    return {
-      title: 'Dev source edit approval',
-      summary: String(approval?.reason || 'Approve scoped source edits for this session.').trim(),
-      detail: files.length ? `${files.length} file${files.length === 1 ? '' : 's'} requested` : '',
-    };
-  }
-  if (isDevApply) {
-    const apply = approval?.devApplyLive || {};
-    const files = Array.isArray(apply.files) ? apply.files : [];
-    const members = Array.isArray(apply.memberIds) ? apply.memberIds : [];
-    return {
-      title: 'Apply verified dev changes live',
-      summary: 'Restart/reload Prometheus for the verified changes.',
-      detail: `${members.length || 1} edit${members.length === 1 ? '' : 's'}, ${files.length} file${files.length === 1 ? '' : 's'} · auto-rejects in 30 minutes`,
-    };
-  }
-  if (kind === 'path_access') {
-    const p = String(approval?.pathAccess?.requestedPath || args.path || '').trim();
-    return {
-      title: 'Path access',
-      summary: 'Prometheus needs to access a directory outside the workspace.',
-      detail: p,
-    };
-  }
-  if (kind === 'elevated_command') {
-    return {
-      title: 'Administrator command',
-      summary: 'Run this exact command with Windows administrator privileges after your one-shot approval.',
-      detail: String(args.command || '').trim(),
-    };
-  }
-  if (tool === 'run_command' || tool === 'shell' || tool === 'run_command_supervised' || tool === 'start_process') {
-    const boundary = approval?.commandBoundary || null;
-    const scope = String(boundary?.scope || '').trim();
-    return {
-      title: scope && scope !== 'workspace' ? 'Outside-workspace command' : 'Command approval',
-      summary: scope && scope !== 'workspace' ? `May change ${scope.replace(/_/g, ' ')} state.` : (args.cwd ? `Run command in ${args.cwd}` : 'Run command'),
-      detail: String(args.command || '').trim(),
-    };
-  }
-  if (tool.startsWith('desktop_')) {
-    const windowLabel = String(args.window_name || '').trim();
-    const target = args.element != null
-      ? `Element ${args.element}`
-      : Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))
-        ? `Point ${Number(args.x)}, ${Number(args.y)}`
-        : '';
-    return {
-      title: 'Desktop action',
-      summary: `${_pmApprovalToolLabel(tool)}${windowLabel ? ` in ${windowLabel}` : ''}.`,
-      detail: target,
-    };
-  }
-  if (tool.startsWith('browser_')) {
-    const target = String(args.element || args.selector || (args.ref != null ? `ref ${args.ref}` : '')).trim();
-    return {
-      title: 'Browser action',
-      summary: _pmApprovalToolLabel(tool),
-      detail: target,
-    };
-  }
-  return {
-    title: _pmApprovalTitle(approval),
-    summary: String(approval?.reason || approval?.action || approval?.summary || '').trim(),
-    detail: '',
-  };
-}
-
-export function _pmApprovalTechnicalText(approval = {}) {
-  const args = approval?.toolArgs && typeof approval.toolArgs === 'object' ? approval.toolArgs : {};
-  const parts = [];
-  const reason = String(approval?.reason || '').trim();
-  const action = String(approval?.action || '').trim();
-  if (reason) parts.push(`Reason: ${reason}`);
-  if (action) parts.push(`Action: ${action}`);
-  if (Object.keys(args).length) {
-    try { parts.push(JSON.stringify(args, null, 2)); }
-    catch { parts.push(String(args)); }
-  }
-  return parts.join('\n\n').trim();
-}
-
-export function _pmApprovalTitle(approval) {
-  const tool = String(approval?.toolName || '').trim();
-  if (approval?.approvalKind === 'elevated_command') return 'Administrator command';
-  if (approval?.approvalKind === 'dev_source_edit' || tool === 'request_dev_source_edit') return 'Dev source edit approval';
-  if (approval?.approvalKind === 'dev_apply_live' || tool === 'prom_apply_dev_changes') return 'Apply verified dev changes live';
-  if (approval?.approvalKind === 'final_action' || tool === 'request_final_action_approval') return 'Final action approval';
-  if (tool === 'run_command') return 'Command approval';
-  if (tool.startsWith('desktop_')) return 'Desktop action';
-  if (tool.startsWith('browser_')) return 'Browser action';
-  return 'Tool approval';
+  const { title, note, code, quote } = approvalAsk(approval);
+  return { title, summary: note || code || quote, detail: code };
 }
 
 export function _pmIsCommandApproval(approval = {}) {
@@ -237,20 +117,10 @@ function _pmRestoreProcessLogSnapshot(root, snapshot) {
   requestAnimationFrame(apply);
 }
 
-export function _pmRenderCommandRunLink(approval = {}) {
-  if (!_pmHasProcessRun(approval) || !approval.id) return '';
-  return `<div class="pm-process-approval-link">
-    <button type="button" data-pm-process-action="load-approval" data-approval-id="${escapeHtml(approval.id)}">Open terminal</button>
-    <div class="pm-process-approval-host" data-process-approval-host="${escapeHtml(approval.id)}"></div>
-  </div>`;
-}
-
 export async function _pmLoadApprovalProcessRun(approvalId, host) {
   if (!approvalId || !host) return;
-  const toggle = host.parentElement?.querySelector?.('[data-pm-process-action="load-approval"]');
   const scrollSnapshot = _pmProcessLogSnapshot(host);
   host.dataset.terminalOpen = '1';
-  if (toggle) toggle.textContent = 'Close terminal';
   if (!host.querySelector('.pm-process-card')) host.innerHTML = '<div class="pm-process-loading">Loading command run...</div>';
   try {
     let run = null;
@@ -306,18 +176,7 @@ export function _wireMobileProcessRunActions(root = document) {
       const runId = btn.getAttribute('data-run-id') || '';
       const card = btn.closest('.pm-process-card');
       try {
-        if (action === 'load-approval') {
-          const approvalId = btn.getAttribute('data-approval-id') || '';
-          const host = btn.parentElement?.querySelector(`[data-process-approval-host="${_pmCssEscape(approvalId)}"]`);
-          if (host?.dataset.terminalOpen === '1') {
-            host.innerHTML = '';
-            host.dataset.terminalOpen = '0';
-            btn.textContent = 'Open terminal';
-            return;
-          }
-          await _pmLoadApprovalProcessRun(approvalId, host);
-          _wireMobileProcessRunActions(host || root);
-        } else if (action === 'tab') {
+        if (action === 'tab') {
           await _pmRefreshMobileProcessCard(card, btn.getAttribute('data-tab') || 'combined');
         } else if (action === 'refresh' || action === 'full-log') {
           await _pmRefreshMobileProcessCard(card, card?.getAttribute('data-pm-process-tab') || 'combined');
@@ -378,11 +237,7 @@ export function _pmRenderTaskJournal(journal) {
 }
 
 
-export function _pmApprovalCanSave(approval = {}) {
-  return _pmIsCommandApproval(approval)
-    && approval?.oneShot !== true
-    && String(approval?.approvalKind || '').trim() !== 'elevated_command';
-}
+export const _pmApprovalCanSave = (approval = {}) => approvalAsk(approval).save;
 
 export function _pmHasProcessRun(approval = {}) {
   return _pmIsCommandApproval(approval)

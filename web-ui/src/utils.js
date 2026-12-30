@@ -8,6 +8,7 @@
  *   import { escHtml, timeAgo, showToast, renderMd } from './utils.js';
  */
 
+import { renderAskCard } from './features/approvals/ask-card.js';
 import { installGameProjectCards } from './components/game-project-card.js';
 import { extractCardFences, hasCardFence, installPromCards, renderDataCard, citeChips, extractInlineCards, withoutInlineCards, INLINE_CARD_RE } from './cards/index.js';
 import { imageActions } from './image-actions-markup.js';
@@ -174,18 +175,19 @@ export function bgtToast(title, body) {
 export function showConfirm(message, onConfirm, onCancel, opts = {}) {
   const { title = 'Confirm', confirmText = 'Confirm', cancelText = 'Cancel', danger = false, details = '', onDismiss = null } = opts;
   const overlay = document.createElement('div');
-  overlay.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;animation:scToastIn 0.15s ease';
+  overlay.className = 'ask-overlay';
   const box = document.createElement('div');
-  box.style.cssText = 'background:var(--panel);border:1.5px solid var(--line);border-radius:14px;padding:24px 24px 18px;max-width:560px;width:92%;box-shadow:0 8px 40px rgba(0,0,0,0.18);font-family:var(--font)';
-  box.innerHTML = `
-    <div style="font-size:15px;font-weight:800;margin-bottom:10px">${escHtml(title)}</div>
-    <div style="font-size:13px;color:var(--muted);line-height:1.6;margin-bottom:18px">${escHtml(message)}</div>
-    ${details ? `<pre style="margin:0 0 18px;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);font-size:11px;line-height:1.65;color:var(--text);white-space:pre-wrap;word-break:break-word;font-family:'Cascadia Code','Fira Code','Consolas',monospace">${escHtml(details)}</pre>` : ''}
-    <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button id="__sc-confirm-cancel" style="border:1px solid var(--line);background:var(--panel-2);color:var(--muted);border-radius:8px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer">${escHtml(cancelText)}</button>
-      <button id="__sc-confirm-ok" style="border:none;background:${danger ? '#dc2626' : 'var(--brand)'};color:#fff;border-radius:8px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer">${escHtml(confirmText)}</button>
-    </div>
-  `;
+  box.className = 'ask-box';
+  const text = String(message ?? '').trim();
+  // Without a title of its own, a short message is the question.
+  const asks = !opts.title && text.length <= 90;
+  box.innerHTML = renderAskCard({
+    id: '__sc-confirm', title: asks ? text : title, note: asks ? '' : text, code: details,
+    deny: { label: cancelText, attrs: 'id="__sc-confirm-cancel"' },
+    allow: { label: confirmText, danger, attrs: 'id="__sc-confirm-ok"' },
+  });
+  box.firstElementChild.setAttribute('role', 'alertdialog');
+  box.firstElementChild.setAttribute('aria-modal', 'true');
   overlay.appendChild(box);
   document.body.appendChild(overlay);
   const close = () => overlay.remove();
@@ -1064,7 +1066,7 @@ function pruneOrphanVisualAdornments(parent) {
   });
 }
 
-const liveCardSelector = '.chat-question-card[data-question-id], .chat-approval-card[data-approval-id]';
+const liveCardSelector = '.chat-question-card[data-question-id], .ask-approval[data-approval-id]';
 function liveCardKey(node) {
   return node?.matches?.(liveCardSelector)
     ? `card:${node.dataset.questionId ? 'q:' + node.dataset.questionId : 'a:' + node.dataset.approvalId}` : '';

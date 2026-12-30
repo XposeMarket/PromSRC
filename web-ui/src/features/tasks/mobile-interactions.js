@@ -6,7 +6,6 @@ export function createTaskInteractions(c) {
     approval: payload => c.approval(payload),
     wire(root, entries, refresh) {
       root.querySelectorAll('[data-pm-approval-action][data-pm-approval-id]').forEach(c.wireApproval);
-      c.wireProcess(root); c.expiry();
       for (const entry of entries) {
         const q=entry.item?.payload;
         if (!q?.id || !['question','browser_login'].includes(entry.kind)) continue;
@@ -34,9 +33,9 @@ export function createTaskInteractions(c) {
           card.outerHTML=render(q,next);
           this.wire(root,entries,refresh);
         };});
-        const submit=card.querySelector('[data-pm-q-submit]');
-        if(submit)submit.onclick=async event=>{
+        for(const submit of card.querySelectorAll('[data-pm-q-submit],[data-pm-q-choice]'))submit.onclick=async event=>{
           event.stopPropagation();if(submit.disabled)return;submit.disabled=true;
+          if(submit.dataset.pmQChoice)c.choose(submit);
           const normalized=c.normalize(q);
           const result=await c.controller.submit(q.id,{
             sessionId:entry.sessionId, readAnswers:()=>c.collect(normalized),

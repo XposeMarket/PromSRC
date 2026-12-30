@@ -40,6 +40,7 @@ import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
 import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, syncHarnessComputer } from '../chat/external-agent-sidebar.js';
 import { attachNativePicker, projectPickerOptions } from './mobile-native-picker.js';
+import { askDockSlot, askDockShowing } from '../features/approvals/ask-dock.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
 import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-hold-menu.js';
@@ -99,7 +100,7 @@ import { _handleMobileEmailComposerAction } from './chat/messages/rich-artifacts
 import { _mobileAssistantWorkStartedAt } from './chat/messages/work-timer.js';
 import { _refreshMobileChatPushButton, _toggleMobileChatPushNotifications } from './chat/push.js';
 import {
-  _ensureMobileQuestionController, _getPendingQuestionForSession, _mobileQuestionRememberDraft, _normalizeMobileQuestion,
+  _ensureMobileQuestionController, _getPendingQuestionForSession, _mobileAskPending, _mobileQuestionRememberDraft, _normalizeMobileQuestion,
   _submitMobileQuestionFromComposer, _upsertMobileQuestion,
 } from './chat/questions.js';
 import {
@@ -713,9 +714,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // Protected access cards: same shared renderer as desktop. The dock stops
   // polling and wipes card inputs when this chat page leaves the DOM.
   {
-    const secureAccessHost = document.createElement('div');
-    secureAccessHost.className = 'sa-dock-mobile';
-    (form?.parentElement || page).appendChild(secureAccessHost);
+    const secureAccessHost = askDockSlot('access', form);
     const secureAccessSessionAtMount = String(requestedSession || '').trim();
     mountSecureAccessDock(secureAccessHost, {
       fetchJson: (path, opts = {}) => mobileGatewayFetch(path, opts),
@@ -736,7 +735,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       // Entry lives in a sibling host, NOT the polled dock: refresh() replaceChildren would remove the button/form while typing.
       const addSecretHost = document.createElement('div');
       addSecretHost.className = 'sa-add-secret-host-mobile';
-      secureAccessHost.insertAdjacentElement('beforebegin', addSecretHost);
+      form.parentElement.appendChild(addSecretHost);
       // Empty until the guard opens the protected card; CSS lifts the card above the composer/tab bar.
       installComposerSecretGuard(protectedInput, { fetchJson: protectedFetch, form, sendButton: page.querySelector('#pm-send-btn'), cardHost: addSecretHost });
       // Placement tracks the dock/launcher/composer; re-run on layout changes.
@@ -1871,7 +1870,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const hasText = !!String(input?.value || '').trim();
     const hasAttachments = getPendingAttachments().length > 0;
     const focused = document.activeElement === input || !!composerControlHold;
-    const questionPending = !!_getPendingQuestionForSession(requestedSession);
+    const questionPending = _mobileAskPending(requestedSession) || askDockShowing(form);
     if (questionPending && modeLauncher && !composerModeOpen) {
       setChatComposerMode(true, {
         animate: false,
@@ -5066,17 +5065,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     });
   }
   function _isQuestionKeyboardTarget(target) {
-    return !!(target?.matches?.('[data-pm-q-text], [data-pm-q-other], [data-pm-q-general]')
-      && questionHost?.contains(target));
+    return !!target?.matches?.('textarea, input:not([type="radio"], [type="checkbox"])')
+      && !!target.closest('.pm-mobile-question-popover');
   }
   function _revealQuestionInput(field) {
-    if (!_isQuestionKeyboardTarget(field) || !questionHost) return;
-    const hostRect = questionHost.getBoundingClientRect();
+    if (!_isQuestionKeyboardTarget(field)) return;
+    const host = field.closest('.pm-mobile-question-popover');
+    const hostRect = host.getBoundingClientRect();
     const fieldRect = field.getBoundingClientRect();
     // Scroll only the card, never the page or transcript. Preserve the same
     // textarea/caret through viewport resizes and streamed message updates.
-    if (fieldRect.bottom > hostRect.bottom - 12) questionHost.scrollTop += fieldRect.bottom - hostRect.bottom + 12;
-    else if (fieldRect.top < hostRect.top + 12) questionHost.scrollTop -= hostRect.top + 12 - fieldRect.top;
+    if (fieldRect.bottom > hostRect.bottom - 12) host.scrollTop += fieldRect.bottom - hostRect.bottom + 12;
+    else if (fieldRect.top < hostRect.top + 12) host.scrollTop -= hostRect.top + 12 - fieldRect.top;
   }
   function _pmKbActiveComposer() {
     const sideFocused = sideSheet?.classList?.contains('open');
@@ -8845,8 +8845,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   questionHost?.addEventListener('input', (event) => {
     const field = event.target?.closest?.('[data-pm-q-text], [data-pm-q-other], [data-pm-q-general]');
     if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${field.scrollHeight}px`;
     _mobileQuestionRememberDraft(field);
     updateChatComposerSpace();
     _scheduleKeyboardOffset();

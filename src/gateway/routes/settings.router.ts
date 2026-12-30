@@ -82,7 +82,7 @@ const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oa
 import { normalizeLlmApiKeys } from '../../auth/api-key-normalize';
 import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
 import { detectGpu } from '../gpu-detector';
-import { getApprovalQueue } from '../verification-flow';
+import { approvalScope, getApprovalQueue } from '../verification-flow';
 import {
   addCommandPermissionGrant,
   listCommandPermissionGrants,
@@ -1675,30 +1675,7 @@ router.get('/api/approvals', requireGatewayAuth, (req, res) => {
     .map((record) => ({
       ...record,
       command: String(record.toolArgs?.command || ''),
-      oneShot: record.approvalKind === 'elevated_command'
-        || record.approvalKind === 'remote_computer'
-        || record.approvalKind === 'dev_source_edit'
-        || record.approvalKind === 'dev_apply_live'
-        || record.approvalKind === 'final_action',
-      scopedAction: record.commandPermissionCandidate?.action || '',
-      scopedTarget: record.commandPermissionCandidate?.targetDisplay || '',
-      commandBoundary: record.commandPermissionCandidate ? {
-        scope: record.commandPermissionCandidate.boundaryScope || 'workspace',
-        reason: record.commandPermissionCandidate.boundaryReason || '',
-        externalPaths: record.commandPermissionCandidate.externalPaths || [],
-        environmentChanges: record.commandPermissionCandidate.environmentChanges || [],
-        packageManager: record.commandPermissionCandidate.packageManager || '',
-        requiresExplicitApproval: record.commandPermissionCandidate.requiresExplicitApproval === true,
-        requiresAdmin: record.commandPermissionCandidate.requiresAdmin === true,
-      } : record.approvalKind === 'elevated_command' ? {
-        scope: 'admin_required',
-        reason: 'This exact command will run through the installed administrator broker after one-shot approval. Broker setup may require UAC once.',
-        externalPaths: [],
-        environmentChanges: [],
-        packageManager: '',
-        requiresExplicitApproval: true,
-        requiresAdmin: true,
-      } : undefined,
+      ...approvalScope(record),
       sourceSessionId: record.sessionId,
     }));
   res.json({ approvals });

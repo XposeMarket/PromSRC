@@ -18,7 +18,7 @@ import './chat/creative/mode.js';
 import './chat/creative/hyperframes.js';
 import {
   cancelInlinePrometheusQuestion, handleDesktopQuestionOptionChange, navigateInlinePrometheusQuestion,
-  renderInlinePrometheusQuestion, skipInlinePrometheusQuestion, submitInlinePrometheusQuestion, toggleQuestionRadio,
+  renderInlinePrometheusQuestion, submitInlinePrometheusQuestion, toggleQuestionRadio,
   upsertInlinePrometheusQuestion,
 } from './chat/approvals/questions.js';
 import './chat/session/new-chat-context.js';
@@ -106,7 +106,7 @@ import './chat/creative/commands.js';
 import './chat/design/design-sources.js';
 import { ensureChatPasteListener } from './chat/composer/attachments.js';
 import {
-  loadApprovalProcessRun, loadSessionApprovals, renderInlineApprovalRequest, resolveInlineApproval, resolveSessionApproval,
+  loadSessionApprovals, renderInlineApprovalRequest, resolveInlineApproval, resolveSessionApproval,
 } from './chat/approvals/approvals.js';
 import './chat/session/channels.js';
 import './chat/session/session-events.js';
@@ -146,10 +146,8 @@ window.submitInlinePrometheusQuestion ||= submitInlinePrometheusQuestion;
 window.renderInlinePrometheusQuestion ||= renderInlinePrometheusQuestion;
 window.cancelInlinePrometheusQuestion ||= cancelInlinePrometheusQuestion;
 window.navigateInlinePrometheusQuestion ||= navigateInlinePrometheusQuestion;
-window.skipInlinePrometheusQuestion ||= skipInlinePrometheusQuestion;
 if (typeof window.toggleQuestionRadio !== 'function') window.toggleQuestionRadio = toggleQuestionRadio;
 if (typeof window.handleDesktopQuestionOptionChange !== 'function') window.handleDesktopQuestionOptionChange = handleDesktopQuestionOptionChange;
-if (typeof window.loadApprovalProcessRun !== 'function') window.loadApprovalProcessRun = loadApprovalProcessRun;
 window.showToast = showToast;
 window.bgtToast = bgtToast;
 window.showConfirm = showConfirm;
@@ -216,8 +214,4 @@ export function prepareTaskQuestionCards(items) {
     if (!['question', 'browser_login'].includes(item.kind)) continue;
     upsertInlinePrometheusQuestion({ ...item.payload, sessionId: item.sessionId }, { create: true });
   }
-}
-
-export function renderTaskOriginalApprovalCard(approval) {
-  return renderInlineApprovalRequest(approval);
 }

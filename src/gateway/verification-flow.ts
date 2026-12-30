@@ -36,7 +36,7 @@ export interface ApprovalRecord {
   toolArgs: Record<string, any>;
   approvalKind?: 'command' | 'elevated_command' | 'tool' | 'dev_source_edit' | 'dev_apply_live' | 'final_action' | 'path_access' | 'remote_computer';
   /** What a remote_computer card shows. Fixed when created, and never shortened: the owner approves exactly this. */
-  remoteComputer?: { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow' | 'control'; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
+  remoteComputer?: { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow' | 'control'; title: string; summary: string; note?: string; detail: string; facts: string[]; files?: string[] };
   /** Path approval fields — populated for direct path approvals and terminal
    * approvals that reference a path outside the configured workspace. */
   pathAccess?: { requestedPath: string; requestedPaths?: string[] };
@@ -109,11 +109,12 @@ export function registerApprovalResolutionListener(listener: ApprovalResolutionL
   return () => approvalResolutionListeners.delete(listener);
 }
 
-function truncateApprovalValue(value: any, max = 4000): any {
+/** Only a guard against absurd sizes: the owner has to be able to read all of what they approve. */
+function truncateApprovalValue(value: any, max = 200_000): any {
   if (value == null) return value;
   if (typeof value === 'string') return value.length > max ? `${value.slice(0, max)}...` : value;
   if (typeof value === 'number' || typeof value === 'boolean') return value;
-  if (Array.isArray(value)) return value.slice(0, 40).map((item) => truncateApprovalValue(item, Math.floor(max / 2)));
+  if (Array.isArray(value)) return value.slice(0, 5_000).map((item) => truncateApprovalValue(item, Math.floor(max / 2)));
   if (typeof value === 'object') {
     const out: Record<string, any> = {};
     for (const [key, item] of Object.entries(value).slice(0, 80)) {
@@ -124,32 +125,16 @@ function truncateApprovalValue(value: any, max = 4000): any {
   return String(value);
 }
 
-export function serializeApprovalForClient(record: ApprovalRecord): Record<string, any> {
+/** What a yes covers and how long it can last. Every list of approvals sends this, so every card offers the same. */
+export function approvalScope(record: ApprovalRecord): Record<string, any> {
   return {
-    id: record.id,
-    sessionId: record.sessionId,
-    sourceSessionId: record.sessionId,
-    taskId: record.taskId,
-    agentId: record.agentId,
-    originType: record.originType,
-    originLabel: record.originLabel,
-    contentReview: record.contentReview,
-    toolName: record.toolName,
-    toolArgs: truncateApprovalValue(record.toolArgs || {}),
-    approvalKind: record.approvalKind,
-    pathAccess: record.pathAccess ? truncateApprovalValue(record.pathAccess) : undefined,
-    remoteComputer: record.remoteComputer,
+    scopedAction: record.commandPermissionCandidate?.action || '',
+    scopedTarget: record.commandPermissionCandidate?.targetDisplay || '',
     oneShot: record.approvalKind === 'elevated_command'
       || record.approvalKind === 'remote_computer'
       || record.approvalKind === 'dev_source_edit'
       || record.approvalKind === 'dev_apply_live'
       || record.approvalKind === 'final_action',
-    action: record.action,
-    summary: record.action,
-    reason: record.reason,
-    policyTier: record.policyTier,
-    riskScore: record.riskScore,
-    affectedSystems: Array.isArray(record.affectedSystems) ? record.affectedSystems : [],
     commandBoundary: record.commandPermissionCandidate ? {
       scope: record.commandPermissionCandidate.boundaryScope || 'workspace',
       reason: record.commandPermissionCandidate.boundaryReason || '',
@@ -167,6 +152,31 @@ export function serializeApprovalForClient(record: ApprovalRecord): Record<strin
       requiresExplicitApproval: true,
       requiresAdmin: true,
     } : undefined,
+  };
+}
+
+export function serializeApprovalForClient(record: ApprovalRecord): Record<string, any> {
+  return {
+    id: record.id,
+    sessionId: record.sessionId,
+    sourceSessionId: record.sessionId,
+    taskId: record.taskId,
+    agentId: record.agentId,
+    originType: record.originType,
+    originLabel: record.originLabel,
+    contentReview: record.contentReview,
+    toolName: record.toolName,
+    toolArgs: { ...truncateApprovalValue(record.toolArgs || {}), ...(typeof record.toolArgs?.command === 'string' ? { command: record.toolArgs.command } : {}) },
+    approvalKind: record.approvalKind,
+    pathAccess: record.pathAccess ? truncateApprovalValue(record.pathAccess) : undefined,
+    remoteComputer: record.remoteComputer,
+    ...approvalScope(record),
+    action: record.action,
+    summary: record.action,
+    reason: record.reason,
+    policyTier: record.policyTier,
+    riskScore: record.riskScore,
+    affectedSystems: Array.isArray(record.affectedSystems) ? record.affectedSystems : [],
     devSourceEdit: record.devSourceEdit ? truncateApprovalValue(record.devSourceEdit) : undefined,
     finalAction: record.finalAction ? { ...truncateApprovalValue(record.finalAction), contentReview: record.finalAction.contentReview } : undefined,
     contentReviewFeedback: record.contentReviewFeedback,

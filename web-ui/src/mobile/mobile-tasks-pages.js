@@ -1,7 +1,7 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
 import { goalFeed, goalCard } from '../features/tasks/task-goals.js';
 import { mergeTaskHistory, syncPhoneFilters } from '../features/tasks/task-filters.js';
-import { renderContentReview } from '../components/ContentReview.js';
+import { taskAskHtml, wireTaskAsks } from '../features/tasks/task-asks.js';
 
 import { api } from '../api.js';
 import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
@@ -671,13 +671,14 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     const payload = { ...entry.item?.payload, sessionId: entry.sessionId };
     const original = ['question', 'browser_login'].includes(entry.kind) ? taskInteractions?.question(payload)
       : ['tool_approval', 'final_action_approval'].includes(entry.kind) ? taskInteractions?.approval(payload) : '';
-    if (original) return `<article class="pm-card pm-ny-entry" data-ny-entry="${escapeHtml(entry.id)}" style="padding:12px;min-width:0;overflow-wrap:anywhere"><div class="pm-ny-original">${original}</div><div class="pm-ny-footer"><button class="pm-btn ghost" data-ny-open="${escapeHtml(entry.sessionId)}">Open chat</button></div></article>`;
+    const ask = taskAskHtml(entry, original);
+    if (ask) return ask;
     const id = escapeHtml(entry.id);
     const origin = escapeHtml(entry.sessionId);
     const isApproval = entry.kind === 'tool_approval' || entry.kind === 'final_action_approval';
     const rawId = escapeHtml(entry.rawId);
     let actions;
-    if (isApproval) actions = `<button class="pm-btn" data-ny-deny="${rawId}">Reject</button><button class="pm-btn pm-btn-primary" data-ny-approve="${rawId}">Approve</button>`;
+    if (isApproval) actions = `<button class="pm-btn" data-ny-deny="${rawId}">Deny</button><button class="pm-btn pm-btn-primary" data-ny-approve="${rawId}">Allow</button>`;
     else if (entry.kind === 'question' || entry.kind === 'browser_login') actions = `<button class="pm-btn" data-ny-skip="${rawId}">Cancel</button><button class="pm-btn pm-btn-primary" data-ny-open="${origin}">Answer in chat</button>`;
     else actions = `<button class="pm-btn pm-btn-primary" data-ny-open="${origin}">Open thread</button>`;
     const facts = nyExpandedId === entry.id && entry.facts.length
@@ -692,7 +693,6 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--pm-muted);gap:10px;">
         <span>${escapeHtml(entry.source)}</span><span>${escapeHtml(nyRelTime(entry.createdAt))}</span>
       </div>
-      ${renderContentReview(payload)}
       ${facts}
       <div class="pm-card-actions">${actions}</div>
     </article>`;
@@ -700,7 +700,9 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
 
   // Every action shows a busy state and surfaces failures; a failure re-enables the buttons.
   function wireNyEntries() {
-    taskInteractions?.wire(listEl, needsYouEntries(needsYouItems), () => load({ force: true }));
+    const entries = needsYouEntries(needsYouItems);
+    taskInteractions?.wire(listEl, entries, () => load({ force: true }));
+    wireTaskAsks(listEl, entries, { open: (entry) => nyOpenThread(entry.sessionId), done: () => load({ force: true }).catch(() => {}), fail: (message) => pmToast(message, 'error') });
     const busy = (el, run, okMessage) => el.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -719,15 +721,15 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       }
       load({ force: true }).catch(() => {});
     });
-    listEl.querySelectorAll('[data-ny-approve]').forEach((el) => busy(el, (b) => approveMobileApproval(b.dataset.nyApprove, '', { source: 'mobile' }), 'Approved'));
-    listEl.querySelectorAll('[data-ny-deny]').forEach((el) => busy(el, (b) => denyMobileApproval(b.dataset.nyDeny, { source: 'mobile' }), 'Rejected'));
+    listEl.querySelectorAll('[data-ny-approve]').forEach((el) => busy(el, (b) => approveMobileApproval(b.dataset.nyApprove, '', { source: 'mobile' }), 'Allowed'));
+    listEl.querySelectorAll('[data-ny-deny]').forEach((el) => busy(el, (b) => denyMobileApproval(b.dataset.nyDeny, { source: 'mobile' }), 'Denied'));
     listEl.querySelectorAll('[data-ny-skip]').forEach((el) => busy(el, (b) => cancelMobileQuestion(b.dataset.nySkip), 'Cancelled'));
     listEl.querySelectorAll('[data-ny-open]').forEach((el) => { el.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
       nyOpenThread(el.dataset.nyOpen);
     }; });
-    listEl.querySelectorAll('.pm-ny-entry:not(:has([data-pm-q-card])):not(:has([data-pm-approval-id]))').forEach((card) => { card.onclick = (e) => {
+    listEl.querySelectorAll('.pm-ny-entry').forEach((card) => { card.onclick = (e) => {
       if (e.target.closest('button, a, input, textarea')) return;
       const id = card.getAttribute('data-ny-entry') || '';
       nyExpandedId = nyExpandedId === id ? '' : id;

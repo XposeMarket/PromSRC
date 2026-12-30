@@ -28,7 +28,7 @@ import {
 } from '../stream/live-trace.js';
 import { collapseDuplicateAssistantMessageEntries } from '../session/history-merge.js';
 import { getRuntimePlanItems } from '../progress-panel.js';
-import { renderInlineApprovalRequest, renderStreamingApprovals } from '../approvals/approvals.js';
+import { renderStreamingApprovals, renderTimelineApproval } from '../approvals/approvals.js';
 
 function extractGoalContinuationDirective(content) {
   const text = String(content || '').replace(/\r\n/g, '\n').trim();
@@ -159,7 +159,10 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       : (isGoalMsg
         ? renderGoalContinuationMessage(msg)
         : `${isWorkerHandoff ? '<div class="msg-role voice-handoff-role">Voice Agent to Worker</div>' : ''}${renderUserMessageContent(msg)}`);
-    const assistantApprovalHtml = !isUser ? renderInlineApprovalRequest(msg.approvalRequest) : '';
+    const renderSessionId = String(options.sessionId || window.activeChatSessionId || '').trim();
+    // The active chat's waiting approval sits above the message box, like a question.
+    const docked = options.readonly !== true && !isSideBoundary && renderSessionId === String(window.activeChatSessionId || '').trim();
+    const assistantApprovalHtml = !isUser ? renderTimelineApproval(msg.approvalRequest, docked) : '';
     // Pending questions are owned by the composer popover. Keep the history
     // copy out of the message stream so the prompt has one stable, actionable
     // surface directly above the composer. Answered, cancelled and expired
@@ -169,11 +172,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     // renders nothing here.
     const questionStatus = msg.questionRequest ? String(msg.questionRequest.status || 'pending').toLowerCase() : '';
     const isPendingQuestionMsg = questionStatus === 'pending';
-    const renderSessionId = String(options.sessionId || window.activeChatSessionId || '').trim();
-    const suppressDockedQuestion = (isPendingQuestionMsg
-      && !isSideBoundary
-      && options.readonly !== true
-      && renderSessionId === String(window.activeChatSessionId || '').trim())
+    const suppressDockedQuestion = (isPendingQuestionMsg && docked)
       || (!!questionStatus && !isPendingQuestionMsg);
     if (suppressDockedQuestion && !msg.content && !msg.approvalRequest) return '';
     // A finished approval leaves no row behind (no empty bubble and no
@@ -181,7 +180,8 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     if (!isUser && msg.approvalRequest && !assistantApprovalHtml && !msg.questionRequest
       && !String(msg.content || '').trim()
       && !(msg.processEntries?.length || msg.liveTraceEntries?.length || msg.toolCalls?.length || msg.steps?.length || msg.attachments?.length)) return '';
-    const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
+    const questionCard = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
+    const assistantQuestionHtml = questionCard && `<div class="ask-box">${questionCard}</div>`;
     const assistantBody = restartNotice
       ? `<div class="unified-live-progress" data-restart-notice>${escHtml(restartNotice)}</div>`
       : (!isUser && msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : '');
@@ -341,7 +341,7 @@ export function renderSessionThinkingBodyHtml(sessionId) {
   // Transport/setup diagnostics are not conversation content. Match mobile:
   // keep the three-dot placeholder until reasoning, tools or an answer arrive.
   const liveTraceHtml = renderLiveTurnTrace(st.liveTraceEntries || [], { streaming: true });
-  const liveApprovalsHtml = renderStreamingApprovals(st.pendingApprovals || []);
+  const liveApprovalsHtml = renderStreamingApprovals(st.pendingApprovals || [], sessionId === window.activeChatSessionId);
   const hasPlan = !!getRuntimePlanItems(st.runtimeProgressState).length;
   const answerStarted = !!(st.finalResponseStarted || String(st.streamingAIText || '').trim());
   const showAnswerText = answerStarted && !!String(st.streamingAIText || '');
