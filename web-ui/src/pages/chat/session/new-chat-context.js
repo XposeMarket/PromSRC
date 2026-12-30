@@ -1,7 +1,7 @@
 // New-chat landing, project picker and session load notices.
 import { api } from '../../../api.js';
 import { getAgentChoice, onExternalAgentsChange, setAgentChoice } from '../../../chat/external-agent-ui.js';
-import { escHtml } from '../../../utils.js';
+import { escHtml, showToast } from '../../../utils.js';
 import { loadNewChatGlance, glanceTarget } from '../../../chat/new-chat-glance.js';
 import { encodeInlineJsString } from '../shared.js';
 import { getDesktopSessionLoadState, syncActiveChat } from './session-switch.js';
@@ -390,7 +390,23 @@ export function resetDesktopNewChatContext() {
   closeDesktopNewChatContextPopover();
 }
 
-export async function beginDesktopProjectChatSession() {
+/** Makes the new chat where the pickers say, before anything is sent in it. False when it could not be, or is being made. */
+export async function startDesktopNewChat() {
+  if (!(desktopNewChatContext.projectId || desktopNewChatContext.computerId) || !isDesktopNewChatDraft()) return true;
+  if (desktopNewChatContext.starting) return false;
+  desktopNewChatContext.starting = true;
+  try {
+    await beginDesktopProjectChatSession();
+    return true;
+  } catch (error) {
+    showToast(desktopNewChatContext.projectId ? 'Could not open project' : 'Could not start a chat there', error?.message || String(error), 'error');
+    return false;
+  } finally {
+    desktopNewChatContext.starting = false;
+  }
+}
+
+async function beginDesktopProjectChatSession() {
   const projectId = String(desktopNewChatContext.projectId || '').trim();
   const projectName = String(desktopNewChatContext.projectName || '').trim();
   const { computerId } = desktopNewChatContext;

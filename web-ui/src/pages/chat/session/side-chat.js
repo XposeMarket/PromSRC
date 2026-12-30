@@ -27,6 +27,7 @@ import {
   renderUnifiedDesktopLiveMessageHtml, renderVisibleChatHistoryHtml,
 } from '../messages/history-view.js';
 import { sendChat } from '../composer/send.js';
+import { startDesktopNewChat } from './new-chat-context.js';
 import { backgroundAgentEventsToLiveTraceEntries } from '../background-agents/lanes.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
@@ -233,6 +234,7 @@ export async function syncSessionHistoryToServerById(sessionId, history = [], op
 }
 
 export async function createSideChat(options = {}) {
+  if (!(await startDesktopNewChat())) return null;
   ensureActiveChatSessionExists();
   const parentSessionId = String(window.activeChatSessionId || '').trim();
   const parent = getChatSessionById(parentSessionId);
@@ -257,7 +259,10 @@ export async function createSideChat(options = {}) {
     computerName: parent.computerName || '',
   };
   try {
-    await syncSessionHistoryToServerById(id, side.history, { resetCompaction: true, from: parentSessionId });
+    await syncSessionHistoryToServerById(id, side.history, {
+      // A chat nothing was said in yet is not saved, and has no place of its own.
+      resetCompaction: true, from: parent.history?.length || parent.computerName || parent.projectId ? parentSessionId : '',
+    });
   } catch (error) {
     showToast('Could not start a side chat', error?.message || String(error), 'error');
     return null;
@@ -285,7 +290,7 @@ export async function createSideChat(options = {}) {
   return side;
 }
 
-export function openOrCreateSideChat(initialText = '') {
+export async function openOrCreateSideChat(initialText = '') {
   const existing = getSideChatLinksForParent()[0];
   if (existing && !initialText) {
     showSideChatSplit(existing.id);

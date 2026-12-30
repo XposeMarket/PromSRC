@@ -8,7 +8,8 @@ const root = path.resolve('web-ui'), origin = 'https://desktop-send.test';
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
-  const errors = [], posts = [], started = [];
+  const errors = [], posts = [], started = [], copies = [];
+  let refuse = false;
   page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url()), p = url.pathname;
@@ -21,6 +22,10 @@ try {
       started.push(route.request().postDataJSON().computer);
       await new Promise((resolve) => setTimeout(resolve, 400));
       return route.fulfill({ json: { success: true, session: { id: `prom_there_${started.length}`, computer: 'pc_studio', computerName: 'Studio' } } });
+    }
+    if (p.endsWith('/history') && route.request().method() === 'POST' && route.request().postDataJSON()?.from) {
+      copies.push(route.request().postDataJSON());
+      return refuse ? route.fulfill({ status: 409, json: { success: false, error: 'Not now.' } }) : route.fulfill({ json: { success: true } });
     }
     if (p.startsWith('/api/')) return route.fulfill({ json: p === '/api/account/status' ? { authenticated: true, accountRequired: false } : p === '/api/onboarding/status' ? { nextStep: 'done', modelConnected: true } : {} });
     const file = path.resolve(root, '.' + (p === '/' ? '/index.html' : p));
@@ -83,6 +88,29 @@ try {
   await waitReply(3);
   await page.waitForTimeout(600);
   assert.deepEqual([started, posts.slice(2).map((post) => [post.sessionId, post.message])], [['pc_studio'], [['prom_there_1', 'Only once']]]);
+
+  // A side chat as the first thing in such a chat: its parent is made there first, and it says where it comes from.
+  const side = async (text) => {
+    await page.evaluate(() => { window.newChatSession(); });
+    await page.waitForSelector('#chat-welcome .pm-glance');
+    await page.evaluate(async () => { const { desktopNewChatContext } = await import('/src/pages/chat/session/new-chat-context.js'); Object.assign(desktopNewChatContext, { computerId: 'pc_studio', computerName: 'Studio' }); });
+    await input.fill(text);
+    await input.press('Enter');
+  };
+  await side('/side look there');
+  await page.locator('.toast, [class*=toast]').getByText('Side chat opened').first().waitFor();
+  await page.waitForFunction(() => window.sideChatLinks?.[0]?.parentSessionId === 'prom_there_2');
+  for (let i = 0; i < 40 && posts.length < 4; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([started.length, copies.at(-1)?.from, posts.length, /^side_/.test(posts.at(-1).sessionId)], [2, 'prom_there_2', 4, true]);
+  // Refused: nothing is sent, nothing is called opened, and the words stay.
+  await page.evaluate(() => window.closeSideChatSplit?.());
+  refuse = true;
+  const links = await page.evaluate(() => window.sideChatLinks.length);
+  await side('/side keep me');
+  await page.waitForFunction(() => document.getElementById('chat-input').value === '/side keep me');
+  assert.deepEqual([posts.length, await page.evaluate(() => window.sideChatLinks.length)], [4, links]);
+  refuse = false;
+  await input.fill('');
 
   // Closing a split on an empty chat: the landing must leave the split grid.
   await page.evaluate(() => { window.newChatSession(); });

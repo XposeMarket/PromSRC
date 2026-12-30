@@ -51,7 +51,6 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         applySessionCreativeMode,
         applyStreamStateToWindow,
         applyToolActivityEvent,
-        beginDesktopProjectChatSession,
         beginFinalResponse,
         buildCombinedCallerContext,
         buildFileContextNote,
@@ -71,7 +70,6 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         designMultiSelectedElements,
         designSelectionToAttachmentPreview,
         desktopChatRuntime,
-        desktopNewChatContext,
         desktopTraceThoughtKind,
         ensureActiveChatSessionExists,
         ensureCreativeFeatureRuntime,
@@ -100,7 +98,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         isBareThinkingLiveTraceText,
         isBrowserDesignMode,
         isDesktopChatTransportDisconnect,
-        isDesktopNewChatDraft,
+        startDesktopNewChat,
         isDesktopProgressNarration,
         isDesktopSummaryThoughtEvent,
         isDesktopTraceThoughtType,
@@ -223,19 +221,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ? normalizeSelectedSkillIds(queuedTurn.selectedSkillIds || queuedTurn.forcedSkillIds || queuedTurn.matchedSkillIds)
       : normalizeSelectedSkillIds(selectedComposerSkillIds));
     const forcedSessionId = String(options.sessionIdOverride || options.composerSessionId || '').trim();
-    if (!forcedSessionId && !queuedTurn && (desktopNewChatContext.projectId || desktopNewChatContext.computerId) && isDesktopNewChatDraft()) {
-      // Pressed again while the chat is still being made.
-      if (desktopNewChatContext.starting) return;
-      desktopNewChatContext.starting = true;
-      try {
-        await beginDesktopProjectChatSession();
-      } catch (error) {
-        showToast(desktopNewChatContext.projectId ? 'Could not open project' : 'Could not start a chat there', error?.message || String(error), 'error');
-        return;
-      } finally {
-        desktopNewChatContext.starting = false;
-      }
-    }
+    if (!forcedSessionId && !queuedTurn && !(await startDesktopNewChat())) return;
     if (!forcedSessionId) ensureActiveChatSessionExists();
     const thisSessionId = forcedSessionId || window.activeChatSessionId; // capture at send time — stable through async closure
     const goalChoice = !queuedTurn && /^\/goal\s/i.test(message) && !window.__promExternalAgent?.fieldForSend?.(thisSessionId)

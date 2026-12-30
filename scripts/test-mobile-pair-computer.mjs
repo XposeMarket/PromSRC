@@ -29,4 +29,19 @@ assert.deepEqual(await shown(['waiting', null, 'joining', 'done']), ['Studio is 
 // Stopped on the desktop, or Home restarted: nothing was added.
 assert.deepEqual(await shown(['waiting', '']), ['Studio was not added', 0]);
 assert.deepEqual(await shown(['waiting', 'failed']), ['Studio was not added', 0]);
+// A side chat opened first in a new chat: its parent is made once, on the chosen computer.
+const chat = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const at = chat.indexOf('  async function ensureMobileSideParentSession() {');
+const body = chat.slice(at, chat.indexOf('\n  }\n', at) + 4);
+async function parent(computer, fails = false) {
+  const made = [], window = { __pmMobileNewChatComputer: computer, history: { replaceState() {} }, location: {} };
+  const create = async () => { made.push(window.__pmMobileNewChatComputer); if (fails) throw new Error('offline'); window.__pmMobileNewChatComputer = ''; };
+  const run = new Function('window', 'createMobileChatSession', `let requestedSession = 'draft'; const MOBILE_CHAT_SESSION_ID = 'draft', __pmChat = { threads: {}, attachments: {} };
+    const createMobileChatSessionId = () => 'mobile_1', getPendingAttachments = () => [], _rememberMobileLastChatSession = () => {}, invalidateMobileDrawerSessions = () => {}, updateMobileChatSessionHistory = async () => {}, _mobileHistoryForServer = (x) => x;
+    ${body}\nreturn ensureMobileSideParentSession;`)(window, create);
+  return [await run().catch((error) => error.message), made];
+}
+assert.deepEqual(await parent('studio'), ['mobile_1', ['studio']]);
+assert.deepEqual(await parent(''), ['mobile_1', ['']]);
+assert.deepEqual(await parent('studio', true), ['offline', ['studio']], 'it went on here instead');
 console.log('PASS adding a computer from the phone tells added, refused and stopped apart');

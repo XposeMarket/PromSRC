@@ -28,7 +28,7 @@ import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely 
 import { findTaskSummaryBySessionId, listTaskSummaries } from '../../tasks/task-store';
 import { buildNeedsYouItems } from '../../needs-you';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
-import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent, sessionExists, setSessionComputer } from '../../session';
+import { clearChatModelRoute, setChatModelRoute, getLoadedSession, getSessionExternalAgent, sessionExists, setSessionComputer } from '../../session';
 import { isSafeStorageId } from '../../storage/storage-paths';
 import { chatPlace, refusedChat, workLike } from '../../computers/place';
 import { ComputerError } from '../../computers/protocol';
@@ -673,11 +673,12 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, async (req, re
       res.status(400).json({ success: false, error: 'Expected a history array.' });
       return;
     }
-    const elsewhere = sessionExists(id) ? '' : await refusedChat(id);
+    const elsewhere = getLoadedSession(id) || sessionExists(id) ? '' : await refusedChat(id);
     if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
     // A side chat or a copy says which chat it comes from, and works where that one does from its first message on.
     const from = String(req.body.from || '').trim();
-    if (isSafeStorageId(from) && sessionExists(from)) workLike(id, from);
+    if (from && !(isSafeStorageId(from) && sessionExists(from))) { res.status(409).json({ success: false, code: 'source_gone', error: 'The chat this comes from is no longer in Prometheus. Reload it, or start a new chat.' }); return; }
+    if (from) workLike(id, from);
     const rawHistory = withoutVerifiedLegacyDeliveryCopies(req.body.history, getSession(id).history);
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({

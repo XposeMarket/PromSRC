@@ -4248,7 +4248,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (requestedSession !== MOBILE_CHAT_SESSION_ID) return requestedSession;
     const sid = createMobileChatSessionId();
     // Meant for another computer: it starts there, or not at all.
-    if (window.__pmMobileNewChatComputer) await createMobileChatSession(sid, { title: 'Mobile chat' });
+    const there = Boolean(window.__pmMobileNewChatComputer);
+    if (there) await createMobileChatSession(sid, { title: 'Mobile chat' });
     const currentThread = [];
     __pmChat.threads[sid] = currentThread;
     __pmChat.attachments[sid] = getPendingAttachments().slice();
@@ -4258,7 +4259,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     __pmChat.attachments[requestedSession] = [];
     requestedSession = sid;
     try {
-      await createMobileChatSession(sid, { title: 'Mobile chat' });
+      if (!there) await createMobileChatSession(sid, { title: 'Mobile chat' });
       if (currentThread.length) await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(currentThread), { resetCompaction: true });
     } catch (err) {
       console.warn('[mobile side chat] failed to create parent session:', err);

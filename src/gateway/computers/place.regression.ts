@@ -510,6 +510,8 @@ async function chats(): Promise<void> {
   assert.match((await tool('side_1', 'workspace_read', { action: 'read', path: 'list.md' })).result, /milk/);
   assert.equal((await call('desktop', '/api/sessions/side_2/history', { history: copied, from: 'chat_other' })).success, true);
   assert.equal(session2.getSessionComputer('side_2'), undefined);
+  const orphan = await call('desktop', '/api/sessions/side_3/history', { history: copied, from: 'prom_deleted' });
+  assert.deepEqual([orphan.status, orphan.code, session2.sessionExists('side_3')], [409, 'source_gone', false], 'a copy of a chat that is gone was made here');
   // An agent that works only here is not run here for a chat that works there, also when the message does not name it.
   const { refusedTurn } = await import('./place');
   assert.deepEqual([(await refusedTurn('prom_lone', 'codex'))?.code, await refusedTurn('prom_lone', 'prometheus')], ['agent_not_there', null]);
