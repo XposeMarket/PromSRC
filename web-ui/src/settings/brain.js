@@ -93,8 +93,12 @@ export async function mountBrain(host, fetchJson) {
     const settings = node('section');
     const save = button(
       'Save settings',
-      () =>
-        send({ action: 'configure', mode: mode.value, enabled: Object.keys(boxes).filter((k) => boxes[k].checked) }),
+      () => {
+        const enabled = Object.keys(boxes).filter((k) => boxes[k].checked);
+        const dropped = s.mode === 'off' ? [] : s.enabled.filter((k) => mode.value === 'off' || !enabled.includes(k));
+        if (dropped.length && !confirm(`Turn off ${dropped.map((k) => lanes[k]).join(', ')}? This clears their reviews and undo links. Saved changes stay in place.`)) return;
+        send({ action: 'configure', mode: mode.value, enabled });
+      },
       true,
     );
     const changed = () => {

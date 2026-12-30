@@ -106,6 +106,7 @@ async function submitXApiOAuthCode() {
 }
 
 async function disconnectXApiOAuth() {
+  if (!confirm('Disconnect X? Prometheus loses access until you connect it again.')) return;
   await postJson(api, '/api/auth/x-api/disconnect');
   await refreshXApiStatus();
   setSettingsStatus(document.getElementById('x-api-oauth-status'), 'info', 'X API OAuth disconnected.');

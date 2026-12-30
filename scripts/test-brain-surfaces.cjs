@@ -201,6 +201,14 @@ async function run(mobile) {
         await panel.getByText('Resolved elsewhere', { exact: true }).click();
         await panel.getByText(/No fix was performed or verified/).waitFor();
         await panel.getByLabel('Learning mode').selectOption('off');
+        // Turning it off clears history: Cancel sends nothing, OK sends it.
+        let posts = 0;
+        p.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/secure-access/brain')) posts += 1; });
+        p.once('dialog', (d) => d.dismiss());
+        await panel.getByText('Save settings', { exact: true }).click();
+        assert.equal(posts, 0);
+        assert.equal(j.view().mode, 'approved');
+        p.once('dialog', (d) => d.accept());
         await panel.getByText('Save settings', { exact: true }).click();
         await panel.getByText(/Off stops intake/).waitFor();
         await p.waitForFunction(() => !document.querySelector('.bl-root article'));
