@@ -679,7 +679,7 @@ export async function runInteractiveTurn(
     sendSSE('ui_preflight', { message: 'Checking paused task follow-up...' });
     const blockedFollowupLookupStartedAt = Date.now();
     turnTiming.mark('blocked_recovery_followup_lookup_start');
-    followupHandled = await tryHandleBlockedTaskFollowup(sessionId, message);
+    followupHandled = await tryHandleBlockedTaskFollowup(sessionId, message, attachments);
     turnTiming.mark('blocked_recovery_followup_lookup_done', {
       durationMs: Date.now() - blockedFollowupLookupStartedAt,
       handled: !!followupHandled,

@@ -230,6 +230,9 @@ async function main(): Promise<void> {
   await router.handleTaskRecoveryMessage(task.id, 'What does this error mean?', { sourceSessionId: owner, source: 'task_panel', visionAttachments: [picture] });
   assert.equal(lastTurn[7], undefined, 'the pictures were passed as the execution mode');
   assert.deepEqual(lastTurn[9], [picture], 'the model never got the picture');
+  // The same from the main chat.
+  assert.ok(await router.tryHandleBlockedTaskFollowup(owner, `what does this picture mean for task ${task.id}`, [picture]));
+  assert.deepEqual(lastTurn[9], [picture], 'main chat dropped the picture');
   // The chat that started the task keeps its own messages.
   const startedHere = taskApi.loadTask(task.id)!;
   for (const message of ['ok', 'continue', 'Look at job 7f3a1c22-0b6e-4cfc-a8ac-2692b9c8db51 please', goalText]) {

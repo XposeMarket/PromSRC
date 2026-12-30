@@ -2669,6 +2669,7 @@ router.post('/api/teams/:id/chat/stream', async (req, res) => {
         {
           sourceSessionId: req.params.id,
           source: 'team_chat',
+          visionAttachments: attachmentContext.visionAttachments,
         },
       );
       const reply = recovery.reply || '';
