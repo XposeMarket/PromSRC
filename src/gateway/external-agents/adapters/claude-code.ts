@@ -1,3 +1,4 @@
+import { externalAgentEnv } from '../child-env';
 import { execFile } from 'child_process';
 import { claudeToolToNative, toolResultText } from '../native-tool-map';
 import crypto from 'crypto';
@@ -181,7 +182,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     const query = this.options.query || (await importDriver()).createQuery;
     const lifetime = new AbortController();
     async function* idle(): AsyncGenerator<never> { if (!lifetime.signal.aborted) await new Promise<void>(resolve => lifetime.signal.addEventListener('abort', () => resolve(), { once: true })); }
-    const runtime = query({ prompt: idle(), options: { cwd: context.cwd, pathToClaudeCodeExecutable: executable(command), systemPrompt: { type: 'preset', preset: 'claude_code' }, canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery only.' }) } });
+    const runtime = query({ prompt: idle(), options: { cwd: context.cwd, env: externalAgentEnv(), pathToClaudeCodeExecutable: executable(command), systemPrompt: { type: 'preset', preset: 'claude_code' }, canUseTool: async () => ({ behavior: 'deny', message: 'Model discovery only.' }) } });
     const key = `models-${crypto.randomUUID()}`;
     const close = () => { lifetime.abort(); runtime.close(); };
     this.active.set(key, { close });
@@ -256,7 +257,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
         if (!lifetime.signal.aborted) await new Promise<void>((resolve) => lifetime.signal.addEventListener('abort', () => resolve(), { once: true }));
       }
       runtime = query({ prompt: prompt(), options: {
-        pathToClaudeCodeExecutable: executable(command), cwd: input.cwd,
+        pathToClaudeCodeExecutable: executable(command), cwd: input.cwd, env: externalAgentEnv(),
         ...(input.upstreamSessionId ? { resume: sessionId } : { sessionId }),
         includePartialMessages: true, canUseTool,
         ...(input.model ? { model: input.model } : {}),
