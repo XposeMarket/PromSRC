@@ -219,7 +219,7 @@ export function ensureWSConnected(options = {}) {
   const current = window.ws;
   if (current && current.readyState === WebSocket.OPEN) return current;
   if (current && current.readyState === WebSocket.CONNECTING) return current;
-  return connectWS({ ...options, reconnectDelayMs: 0 });
+  return connectWS(options);
 }
 
 function isMobileSurface() {
@@ -259,7 +259,7 @@ function probeWsOnResume() {
       if (window.ws !== current || current.readyState !== WebSocket.OPEN) return;
       if (_wsLastMessageAt > now) return;
       wsEventBus._dispatch({ type: 'ws:stale', timestamp: Date.now(), inboundAgeMs: Date.now() - _wsLastMessageAt, source: 'resume' });
-      connectWS({ force: true, timeoutMs: 6000, reconnectDelayMs: 0 });
+      connectWS({ force: true, timeoutMs: 6000 });
     }, 12000);
     return;
   }
@@ -279,7 +279,7 @@ const _wsLivenessTimer = setInterval(() => {
   const inboundAgeMs = now - _wsLastMessageAt;
   if (inboundAgeMs <= _WS_STALE_AFTER_MS) return;
   wsEventBus._dispatch({ type: 'ws:stale', timestamp: now, inboundAgeMs, source: 'watchdog' });
-  connectWS({ force: true, timeoutMs: 6000, reconnectDelayMs: 0 });
+  connectWS({ force: true, timeoutMs: 6000 });
 }, _WS_LIVENESS_CHECK_MS);
 try { _wsLivenessTimer?.unref?.(); } catch {}
 
