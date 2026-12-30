@@ -127,6 +127,15 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
 
   // ---- limits apply at once; lifting them needs the owner ----
   const { id } = state.computers[0];
+  // The phone's list of chats asks which of them used a computer. A chat that was refused did not.
+  const { chatsByComputer } = await import('./routes');
+  const refused = home.submit({ chatId: 'chat_refused', caller: callerFor('chat_refused'), computer: 'Laptop', command: 'echo no' });
+  const no = await until('the other chat to ask', () => pending());
+  resolveApprovalDecision({ approvalId: no.id, decision: 'rejected' });
+  await refused;
+  const used = await chatsByComputer(id);
+  assert.deepEqual([used.computers.map((item) => [item.id, item.name, item.host, item.online]), [...used.only!]], [[[id, 'Laptop', os.hostname().replace(/\.local$/i, ''), true]], ['chat_1']]);
+  assert.deepEqual([(await chatsByComputer('')).only, [...(await chatsByComputer('pc_unknown')).only!]], [undefined, []], 'an unknown computer was answered with every chat');
   assert.equal((await call('none', `/api/computers/${id}`, { paused: true, note: 'renders' })).status, 200);
   assert.deepEqual([(await page()).computers[0].paused, (await page()).computers[0].note], [true, 'renders']);
   const lift = await call('desktop', `/api/computers/${id}`, { paused: false });

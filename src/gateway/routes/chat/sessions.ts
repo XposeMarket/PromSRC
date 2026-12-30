@@ -316,7 +316,8 @@ router.get('/api/sessions', async (req, res) => {
     const pinnedOnly = req.query.pinned === '1'
       || req.query.pinned === 'true';
 
-    const hasPaging = req.query.limit != null || req.query.offset != null || scope === 'all' || req.query.state != null || req.query.pinned != null;
+    const only = req.query.computer ? (await (await import('../../computers/routes')).chatsByComputer(req.query.computer)).only : undefined;
+    const hasPaging = Boolean(only) || req.query.limit != null || req.query.offset != null || scope === 'all' || req.query.state != null || req.query.pinned != null;
     if (hasPaging) {
       const listStartedAt = Date.now();
       const page = listSessionSummaries({
@@ -327,6 +328,7 @@ router.get('/api/sessions', async (req, res) => {
         includeAutomated,
         state: state as any,
         pinnedOnly,
+        only,
       });
       profileSessions('list', listStartedAt, `count=${page.sessions.length} total=${page.total}`);
       const projectStartedAt = Date.now();
@@ -338,7 +340,7 @@ router.get('/api/sessions', async (req, res) => {
       const responseStartedAt = Date.now();
       const payload = req.query.full === '1' ? withActiveRuns : slimSessionList(withActiveRuns);
       // Serialized once: the ETag (and 304) and the possibly compressed body share it.
-      sendJsonText(req, res, JSON.stringify(payload));
+      sendJsonText(req, res, JSON.stringify(only ? { ...payload, computer: req.query.computer } : payload));
       profileSessions('response', responseStartedAt, `routeMs=${Date.now() - routeStartedAt}`);
       return;
     }
@@ -421,7 +423,7 @@ export function registerSessionsDetailRoutes(router: Router, deps: {
   storageAwareStatus: (error: unknown) => number;
 }): void {
   const { requireSafeSessionParam, editRerunAbortResetSessions, broadcastMainChatGoalState, storageAwareStatus } = deps;
-router.get('/api/sessions/search', (req, res) => {
+router.get('/api/sessions/search', async (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
     const channel = String(req.query.channel || '').trim();
@@ -450,12 +452,14 @@ router.get('/api/sessions/search', (req, res) => {
       res.status(400).json({ error: 'Invalid search mode. Valid values: title, content' });
       return;
     }
+    const only = req.query.computer ? (await (await import('../../computers/routes')).chatsByComputer(req.query.computer)).only : undefined;
     const sessions = searchSessionSummaries(q, {
       channel: channel ? channel as any : undefined,
       scope: scope === 'all' ? 'all' : undefined,
       state: state as any,
       includeAutomated: req.query.includeAutomated === '1' || req.query.includeAutomated === 'true',
       limit,
+      only,
       includeContent: mode !== 'title',
     }).map((session) => {
       const project = findProjectBySessionId(session.id);
@@ -471,6 +475,7 @@ router.get('/api/sessions/search', (req, res) => {
       query: q,
       mode,
       state,
+      computer: req.query.computer,
       sessions: markActiveRunsOnSessionList(sessions),
     });
   } catch (err: any) {

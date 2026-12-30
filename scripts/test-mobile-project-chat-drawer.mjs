@@ -62,6 +62,16 @@ assert.equal(remote.id, 'gw_b::proj_1');
 assert.deepEqual(remote.sessions.map(s => s.id), ['gw_b::p1','gw_b::p2','gw_b::a']);
 assert.ok(!remote.sessions.some(s => s.activeRun), 'runs do not leak between computers');
 assert.equal(view([project], {sessions:[]}, '')[0].sessions[0].id, 'p1', 'legacy single computer uses plain IDs');
+// Agent folders belong to the open chat's gateway: all of them when it is chosen, else only what the list has.
+const agentChats = (chosen, active = 'gw_a') => new Function('window', 'isMobileGatewayCatalogEnabled', 'getGateway', 'filterGatewayEntries', `${extractFunction(shell, '_agentChatsShown')}; return _agentChatsShown;`)({ __pmMobileActiveGatewayId: active }, () => true, id => id ? { gatewayId: id } : null, () => chosen)([{ gatewayId: 'gw_a', targetSessionId: 'a' }, { gatewayId: 'gw_b', targetSessionId: 'b' }]);
+assert.equal(agentChats([{ gatewayId: 'gw_a' }]), undefined);
+assert.equal(agentChats([{ gatewayId: 'gw_b' }], ''), undefined);
+assert.deepEqual([...agentChats([{ gatewayId: 'gw_a', computers: ['pc'] }])], ['a']);
+assert.deepEqual([...agentChats([{ gatewayId: 'gw_c', computers: ['pc'] }])], ['a']);
+// A list for one computer keeps the project's order and leaves out what the list does not have.
+const listed = { sessions: ['p2', 'p1'].map(id => ({ id: `gw_a::${id}`, targetSessionId: id, gatewayId: 'gw_a', projectId: 'proj_1' })), projectsResolved: new Set(['gw_a']) };
+const wholeProjects = [{ ...project, sessions: [{ id: 'p1' }, { id: 'p0' }, { id: 'p2' }] }, { id: 'proj_2', name: 'Other', sessions: [{ id: 'x' }] }];
+assert.deepEqual(view(wholeProjects, listed, 'gw_a', [], true).map(p => [p.id, p.sessions.map(s => s.targetSessionId)]), [['gw_a::proj_1', ['p1', 'p2']]]);
 const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_drawerRowMeta')}; ${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
 const pinnedProject = new Function('_getPinnedProjectIds', `${extractFunction(shell, '_isProjectPinned')}; return _isProjectPinned;`)(() => ['stale']);
 assert.equal(pinnedProject({id:'stale'}), false, 'a remote unpin wins over a legacy local pin');
