@@ -29,7 +29,6 @@ import {
   gatewayStatusLabel,
   isMobileGatewayCatalogEnabled,
   gatewayFetchJson,
-  loadMobileGatewayPinnedSessions,
   refreshGatewayStatuses,
   onGatewayCatalogChanged,
   parseTargetNamespacedId,
@@ -2131,7 +2130,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
           renderContent();
         }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
       _migrateLegacyPinnedSessionsToServer()
-        .then(() => gatewayId ? loadMobileGatewayPinnedSessions({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
+        .then(() => gatewayId ? loadSessions.loadPinned({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
         .then((remotePinned) => {
           if (!isCurrent() || !requestedPage.projectRuns.has(gatewayId) || !Array.isArray(remotePinned)) return;
           const otherPins = (_drawerPinnedSessions || []).filter(s => (s.gatewayId || '') !== gatewayId);

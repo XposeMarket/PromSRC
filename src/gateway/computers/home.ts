@@ -313,12 +313,11 @@ export class ComputerHome {
   }
   /** Chats that ran something on, saw or opened a port of any of these computers. */
   chatsOn(ids: string[]): Set<string> { return new Set(ids.flatMap((id) => Object.keys(this.devices.get(id)?.chats || {}))); }
+  /** The caller saves. */
   private usedBy(device: Device, chatId: string): void {
-    const known = device.chats?.[chatId];
     device.chats = { ...device.chats, [chatId]: Date.now() };
     const all = Object.entries(device.chats);
     if (all.length > MOST_CHATS) device.chats = Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, MOST_CHATS));
-    if (!known) void this.save().catch(() => { /* written with the next change */ });
   }
   recentJobs(limit = 30): Job[] { return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit); }
   liveOutput(id: string): string { return this.live.get(id)?.seen.text() || ''; }
@@ -1051,6 +1050,7 @@ export class ComputerHome {
         if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
         this.desk.allow(owner, caller.chatId, device, ms);
         this.usedBy(device, threadOf(caller.chatId));
+        void this.save().catch(() => { /* written with the next change */ });
         allowed = this.desk.check(owner, device)!;
         this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: isChat ? undefined : caller.label });
       }
@@ -1333,6 +1333,7 @@ export class ComputerHome {
       },
     });
     this.usedBy(device, caller.chatId);
+    void this.save().catch(() => { /* written with the next change */ });
     this.options.audit?.('computer_port_opened', { computer: device.name, id: device.id, chatId: caller.chatId, port, local: open.local });
     return { open, listening: listening === true };
   }

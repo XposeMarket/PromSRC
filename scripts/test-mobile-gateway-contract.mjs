@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readPageSource(path.join(root, relative));
 
 function loadCatalogForTest() {
-  let source = read('web-ui/src/mobile/mobile-gateway-catalog.js');
+  let source = `${read('web-ui/src/mobile/mobile-gateway-catalog.js')}\n${read('web-ui/src/mobile/mobile-gateway-sessions.js').replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\/mobile-gateway-catalog\.js';/, '')}`;
   source = source.replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\/mobile-api\.js';/, '');
   source = source.replace(/\bexport\s+/g, '');
   const values = new Map();
@@ -42,13 +42,13 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions, loadMobileGatewayOverview\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
 
 function assertContractFiles() {
-  const catalog = read('web-ui/src/mobile/mobile-gateway-catalog.js');
+  const catalog = read('web-ui/src/mobile/mobile-gateway-catalog.js') + read('web-ui/src/mobile/mobile-gateway-sessions.js');
   const identity = read('src/gateway/gateway-identity.ts');
   const pairing = read('src/gateway/routes/pairing.router.ts');
   const auth = read('src/gateway/gateway-auth.ts');
@@ -436,7 +436,6 @@ async function run() {
     c.setGatewayFilter(['gw-desktop#pc_box']);
     assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, Array.from(e.computers)]), [['gw-desktop', ['pc_box']]]);
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it']);
-    assert.deepEqual(Array.from((await c.loadMobileGatewayOverview()).sessions, s => s.id), ['gw-desktop::used-it'], 'the overview showed other chats');
     // A gateway that ignores the question answers with every chat. None of them is shown.
     old = true;
     assert.deepEqual(ids(await load({ limit: 20 })), []);
