@@ -11,8 +11,8 @@ import fs from 'fs';
 import path from 'path';
 import WebSocket from 'ws';
 import {
-  BlobReceiver, ComputerError, HANDSHAKE_MS, JOIN_TTL_MS, LEASE_MS, LIMITS, PROTOCOL,
-  blobFrames, canonicalJson, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, sha256, sign, verify,
+  AWAY_MS, BlobReceiver, ComputerError, HANDSHAKE_MS, JOIN_TTL_MS, LEASE_MS, LIMITS, PROTOCOL,
+  blobFrames, canonicalJson, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, rollText, sha256, sign, verify,
   type Descriptor, type Health, type JobGrant, type JobSpec, type KeyPair, type Receipt, type Transcript,
 } from './protocol';
 import { AGENT_CONTROL_MS, ControlDesk, type ControlSurface } from './control-home';
@@ -45,6 +45,10 @@ export type Job = {
   notRun?: string;
   receipt?: Receipt; resultDir?: string; clearedAt?: number;
   light?: boolean;
+  /** How long it goes on there without contact. Absent when it stops with the lease. */
+  awayMs?: number;
+  /** It takes text while it runs. */
+  interactive?: boolean;
   project?: { id: string; label: string };
   copy?: CopyResult;
   /** The project as it really was there when the command started. Differs from inputDigest when files changed only there. */
@@ -63,8 +67,9 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
   deviceKey?: string;
   /** The name on the owner's approval card, while that card is open. */
   asking?: string };
-type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offered?: boolean; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
-type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
+type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
+/** `end` counts every character the job printed, also those left out of `output`. */
+type Live = { data: Map<string, Buffer>; output: string; end: number };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
 /** `since` is the same object while one yes follows another without a gap. After a gap it is a new one, and nothing from before counts under it. */
 type Access = { since: object; instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
@@ -93,6 +98,7 @@ export type HomeOptions = {
   /** The program other computers should be running. */
   program?: () => { data: Buffer; sha256: string } | null;
   /** Tests shorten these. */
+  awayMs?: number;
   graceMs?: number;
   accessMs?: number;
   screenMs?: number;
@@ -106,6 +112,8 @@ export type JobRequest = {
   /** Runs in this project's folder on that computer, after bringing it up to date. Used instead of `folder`. */
   project?: ProjectRef; onConflict?: OnConflict; allowDeletes?: boolean; bring?: string[];
   light?: boolean; waitMs?: number;
+  /** Keeps its input open for `sendInput`. */
+  interactive?: boolean;
 };
 type Ask = { op: Operation; command?: string; force?: boolean; minutes: number; project?: { id: string; label: string }; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
 
@@ -120,6 +128,8 @@ export const HANDED_OVER = 'Prometheus restarted while this turn was running, an
 const pair = (chatId: string, deviceId: string): string => JSON.stringify([chatId, deviceId]);
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max);
 const SHOWN_FILES = 500;
+/** An update that was not taken is offered again after this long. */
+const OFFER_AGAIN_MS = 10 * 60_000;
 const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
 export const megabytes = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
@@ -274,6 +284,11 @@ export class ComputerHome {
   }
   recentJobs(limit = 30): Job[] { return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit); }
   liveOutput(id: string): string { return this.live.get(id)?.output || ''; }
+  /** What it printed since `from`, and where that ends. */
+  outputSince(id: string, from: number): { text: string; end: number } {
+    const live = this.live.get(id);
+    return live && live.end > from ? { text: live.output.slice(-(live.end - from)), end: live.end } : { text: '', end: Math.max(from, live?.end || 0) };
+  }
   hasOpenJoin(id?: string): boolean {
     const now = Date.now();
     return id === undefined ? [...this.joins.values()].some((join) => join.expiresAt > now) : (this.joins.get(id)?.expiresAt || 0) > now;
@@ -308,6 +323,8 @@ export class ComputerHome {
   }
   private unresolved(job: Job): boolean { return !job.clearedAt && (job.state === 'unknown' || job.state === 'disconnected'); }
   private blocker(deviceId: string): Job | null { return [...this.jobs.values()].find((job) => job.deviceId === deviceId && this.unresolved(job)) || null; }
+  /** Running there, or it may be: contact was lost and it has not said how it ended. */
+  private maybeRunning(job: Job): boolean { return [...ON_DEVICE, 'disconnected'].includes(job.state) || (job.state === 'unknown' && !job.receipt && !job.clearedAt); }
   private running(deviceId: string): Job[] { return [...this.jobs.values()].filter((job) => job.deviceId === deviceId && ['copying', 'returning', ...ON_DEVICE].includes(job.state)); }
 
   // ---- where work goes -----------------------------------------------------
@@ -370,7 +387,7 @@ export class ComputerHome {
     await this.save();
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
-      await Promise.all(this.running(device.id).map((job) => this.cancel(job.id)));
+      await Promise.all([...this.jobs.values()].filter((job) => job.deviceId === device.id && (job.state === 'copying' || job.state === 'returning' || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
     }
     this.options.audit?.('computer_changed', { computer: device.name, id: device.id, ...change });
     return device;
@@ -408,15 +425,16 @@ export class ComputerHome {
     // Sending files takes time too, so a job can still be running when the time is up. It stops then.
     const timer = setTimeout(() => {
       this.forgetAccess(chatId, device.id);
-      void this.stopFor(chatId, device.id, ['waiting', 'copying', 'sending', 'running', 'disconnected']).catch(() => { /* the job keeps its own time limit */ });
+      void this.stopFor(chatId, device.id, ['waiting', 'copying']).catch(() => { /* the job keeps its own time limit */ });
     }, this.options.accessMs ?? ACCESS_MS);
     timer.unref();
     this.access.set(pair(chatId, device.id), { since, instanceId, mono: mono(), wall: Date.now(), timer });
     this.options.audit?.('computer_chat_allowed', { computer: device.name, id: device.id, chatId });
   }
 
-  private stopFor(chatId: string, deviceId: string, states: JobState[]): Promise<Job[]> {
-    return Promise.all([...this.jobs.values()].filter((job) => job.chatId === chatId && job.deviceId === deviceId && states.includes(job.state)).map((job) => this.cancel(job.id)));
+  /** What runs there or may still run, and jobs in one of `before`, which have not started. */
+  private stopFor(chatId: string, deviceId: string, before: JobState[]): Promise<Job[]> {
+    return Promise.all([...this.jobs.values()].filter((job) => job.chatId === chatId && job.deviceId === deviceId && (before.includes(job.state) || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
   }
 
   /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
@@ -428,7 +446,7 @@ export class ComputerHome {
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
-    const stopped = await this.stopFor(chatId, device.id, ['awaiting_approval', 'waiting', 'copying', ...ON_DEVICE, 'disconnected']);
+    const stopped = await this.stopFor(chatId, device.id, ['awaiting_approval', 'waiting', 'copying']);
     return { device, had, stopping: stopped.find((job) => job.approvedAt) || null };
   }
 
@@ -561,10 +579,10 @@ export class ComputerHome {
     return device;
   }
 
-  /** Takes effect here at once. An unreachable computer stops within its 30 second lease and cannot reconnect. */
+  /** Takes effect here at once. An unreachable computer cannot reconnect, and stops what it runs when its time without contact is over. */
   async remove(wanted: string): Promise<{ device: Device; stopping: Job | null; reachable: boolean }> {
     const device = this.find(wanted);
-    const there = [...this.jobs.values()].filter((job) => job.deviceId === device.id && [...ON_DEVICE, 'disconnected'].includes(job.state));
+    const there = [...this.jobs.values()].filter((job) => job.deviceId === device.id && this.maybeRunning(job));
     const stopping = there[0] || null;
     device.removedAt = Date.now();
     this.endPending((item) => item.deviceId === device.id, `Cancelled: ${device.name} was removed.`);
@@ -632,9 +650,15 @@ export class ComputerHome {
     } else if (message.t === 'output') {
       const job = mine(message.jobId);
       const live = job && this.live.get(job.id);
-      if (!job || !live || typeof message.text !== 'string' || live.output.length > LIMITS.logBytes) return;
-      live.output += message.text;
-      this.options.onOutput?.(job, message.text);
+      if (!job || !live || typeof message.text !== 'string') return;
+      // After a lost connection the last part comes again. An older program does not say where a piece ends.
+      const end = Number.isSafeInteger(message.end) ? Number(message.end) : live.end + message.text.length;
+      const start = end - message.text.length;
+      if (start < 0 || end <= live.end) return;
+      const fresh = start > live.end ? `\n[... ${start - live.end} characters printed while the connection was slow or gone; they are in the full output when it ends ...]\n${message.text}` : message.text.slice(live.end - start);
+      live.output = rollText(live.output + fresh, LIMITS.logBytes);
+      live.end = end;
+      this.options.onOutput?.(job, fresh);
     } else if (message.t === 'leave') await this.remove(deviceId);
   }
 
@@ -642,9 +666,9 @@ export class ComputerHome {
   private offerUpdate(connection: Connection): void {
     const { device } = connection;
     const program = this.options.program?.();
-    if (connection.offered || !program || !device.descriptor.program || device.descriptor.program === program.sha256 || !device.descriptor.features?.includes('update/1') || device.descriptor.declined?.includes(program.sha256)) return;
-    if (this.handedOver || this.running(device.id).length || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
-    connection.offered = true;
+    if (Date.now() - (connection.offeredAt || 0) < OFFER_AGAIN_MS || !program || !device.descriptor.program || device.descriptor.program === program.sha256 || !device.descriptor.features?.includes('update/1') || device.descriptor.declined?.includes(program.sha256)) return;
+    if (this.handedOver || this.running(device.id).length || [...this.pending].some((item) => item.deviceId === device.id) || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
+    connection.offeredAt = Date.now();
     const grant = { v: 1, deviceId: device.id, connectionId: connection.id, sha256: program.sha256, size: program.data.length };
     this.send(connection, { t: 'update', grant, sig: sign(this.options.keys.privateKey, 'update', grant) });
     this.options.audit?.('computer_update_sent', { computer: device.name, id: device.id, program: program.sha256 });
@@ -652,7 +676,7 @@ export class ComputerHome {
 
   private async sendUpdate(connection: Connection, hash: unknown): Promise<void> {
     const program = this.options.program?.();
-    if (connection.offered && program && program.sha256 === hash) await connection.requests.sendExpected(program.sha256, program.data);
+    if (connection.offeredAt && program && program.sha256 === hash) await connection.requests.sendExpected(program.sha256, program.data);
   }
 
   private async sendFiles(connection: Connection, job: Job, live: Live): Promise<void> {
@@ -675,6 +699,8 @@ export class ComputerHome {
       if (running.get(job.id) === job.digest && !job.clearedAt) {
         this.clearGrace(job.id);
         job.state = job.stopRequested ? 'stopping' : 'running';
+        // A restarted Home has none. What the job printed last follows right after this.
+        if (!this.live.has(job.id)) this.live.set(job.id, { data: new Map(), output: '', end: 0 });
         this.changed(job.id);
         void this.save();
         if (job.stopRequested) this.send(connection, { t: 'cancel', jobId: job.id });
@@ -809,11 +835,11 @@ export class ComputerHome {
   private changed(id: string): void { for (const wake of [...(this.waiters.get(id) || [])]) wake(); }
   private clearGrace(id: string): void { clearTimeout(this.graceTimers.get(id)); this.graceTimers.delete(id); }
 
-  /** The executor stops itself when its lease runs out. Until it reports back, how the job ended is not known. */
+  /** The job goes on there for a while, then that computer stops it. Until it reports back, how it ended is not known. */
   private lost(job: Job): void {
     job.state = 'disconnected';
     this.clearGrace(job.id);
-    const timer = setTimeout(() => { if (job.state === 'disconnected') this.settle(job, { state: 'unknown' }); }, this.options.graceMs ?? LEASE_MS + 10_000);
+    const timer = setTimeout(() => { if (job.state === 'disconnected') this.settle(job, { state: 'unknown' }); }, this.options.graceMs ?? Math.max(LEASE_MS, job.awayMs || 0) + 10_000);
     timer.unref();
     this.graceTimers.set(job.id, timer);
   }
@@ -834,6 +860,7 @@ export class ComputerHome {
     if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was run, and it was not run on this computer instead.`);
     const blocked = this.blocker(device.id);
     if (blocked) {
+      if (blocked.state === 'disconnected') throw new ComputerError('outcome_pending', `${device.name} lost contact while job ${blocked.id.slice(0, 8)} was running. ${blocked.awayMs ? `The job goes on there for up to ${duration(blocked.awayMs)} without contact, and` : 'It'} reports by itself when the connection is back. Nothing else was run, there or here.`);
       throw new ComputerError('outcome_pending', `Job ${blocked.id.slice(0, 8)} on ${device.name} has no confirmed ending, so nothing else will run there yet. If it does not report back by itself, check that computer, then use action "clear" with that job_id.`);
     }
     const connection = this.online(device.id);
@@ -1050,6 +1077,9 @@ export class ComputerHome {
       `To end it sooner, tell Prom to stop using ${device.name}, or stop Prometheus there. Restarting Prometheus also ends it, but a command that is already running may finish.`,
     ];
   }
+  private awayFact(device: Device): string { return `If ${device.name} loses contact, a command that is already running goes on there for up to ${duration(this.awayMs(device) || LEASE_MS)}, then it is stopped.`; }
+  /** An older program there stops with the lease. */
+  private awayMs(device: Device): number | undefined { return device.descriptor.features?.includes('away/1') ? this.options.awayMs ?? AWAY_MS : undefined; }
   private trustFacts(device: Device): string[] {
     const { osVersion, arch, instanceId } = device.descriptor;
     return [`Commands run as the person signed in on ${device.name}, with their access. They are not sandboxed.`, `${osVersion} ${arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`];
@@ -1149,7 +1179,7 @@ export class ComputerHome {
       detail: commands.length ? commands.join('\n') : 'Any command in that project folder',
       facts: [
         `Who: ${workflow.kind === 'schedule' ? 'the schedule' : 'the agent'} "${workflow.label}". ${clip(workflow.about, 300)}`,
-        `Each run stops after ${duration(input.minutes * 60_000)} at most.`,
+        `Each run stops after ${duration(input.minutes * 60_000)} at most. ${this.awayFact(device)}`,
         commands.length ? 'Before a command, the project is copied there. Files it names as results come back to a new folder under computer-jobs. It may not copy or fetch anything else.' : 'It may also copy the project there, and fetch files from it to a new folder under computer-jobs.',
         'It stops counting if its instructions, the computer or the project change.',
         'Commands that publish, push, deploy or send still ask each time. A script it runs could do more than its name says, so approve only work you trust.',
@@ -1167,7 +1197,7 @@ export class ComputerHome {
 
   private async endWorkflow(id: string): Promise<void> {
     this.endPending((item) => item.workflowId === id, 'Cancelled: the approval for this workflow was removed or replaced.');
-    await Promise.all([...this.jobs.values()].filter((job) => job.workflowId === id && !['finished', 'unknown'].includes(job.state)).map((job) => this.cancel(job.id)));
+    await Promise.all([...this.jobs.values()].filter((job) => job.workflowId === id && job.state !== 'finished').map((job) => this.cancel(job.id)));
   }
 
   /** Takes effect at once, also for work still waiting or copying, and stops what it is running. */
@@ -1195,6 +1225,11 @@ export class ComputerHome {
     const minutes = request.maxMinutes ?? 10;
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > most) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${most}.`);
     const light = request.light === true;
+    if (request.interactive) {
+      // What is typed later was never on an approval card, so only the chat the owner is in may do it.
+      if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can start a command that takes input.');
+      if (!device.descriptor.features?.includes('input/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    }
     // A chat has the owner in it, and is stopped when it stays silent for longer than this.
     const waitMs = Math.min((caller.kind === 'chat' ? 30 : 240) * 60_000, Math.max(0, request.waitMs || 0));
     const free = (): Connection | null => { try { return this.ready(device, light); } catch (error) { if (waitMs > 0 && error instanceof ComputerError && error.code === 'busy') return null; throw error; } };
@@ -1222,7 +1257,7 @@ export class ComputerHome {
     const job: Job = {
       id: crypto.randomUUID(), deviceId: device.id, deviceName: device.name, instanceId: device.descriptor.instanceId, chatId: request.chatId, command, purpose: clip(request.purpose, 300), source: label,
       digest: '', inputDigest, ranOn: structuredClone(device.descriptor), fileCount, totalBytes, omitted: snapshot.omitted.slice(0, 500), maxRuntimeMs, state: 'awaiting_approval', createdAt: Date.now(),
-      light: light || undefined, project: project ? { id: project.id, label } : undefined, bring: project && request.bring?.length ? request.bring : undefined, caller: { kind: caller.kind, label: caller.label },
+      light: light || undefined, awayMs: this.awayMs(device), interactive: request.interactive || undefined, project: project ? { id: project.id, label } : undefined, bring: project && request.bring?.length ? request.bring : undefined, caller: { kind: caller.kind, label: caller.label },
     };
     this.jobs.set(job.id, job);
     this.aborts.set(job.id, abort);
@@ -1241,7 +1276,7 @@ export class ComputerHome {
         op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? `Let this chat use ${device.name}?` : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
           ...(caller.kind === 'chat' ? this.chatFacts(device) : []), trust,
-          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
+          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, this.awayFact(device), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
@@ -1284,12 +1319,12 @@ export class ComputerHome {
       permit.check();
       const spec: JobSpec = {
         v: 1, jobId: job.id, deviceId: device.id, instanceId, sessionId: request.chatId, command, purpose: job.purpose, maxRuntimeMs, capabilities: ['files', 'terminal'], source: label,
-        files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, light: light || undefined,
+        files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, light: light || undefined, awayMs: job.awayMs, interactive: job.interactive ? true : undefined,
       };
       Object.assign(job, { state: 'sending', instanceId, digest: jobDigest(spec), progress: undefined });
       if (permit.workflow) this.workflows.used(permit.workflow, job.id, command);
       if (job.bring) this.permits.set(job.id, permit.check);
-      this.live.set(job.id, { spec, data: snapshot.data, output: '' });
+      this.live.set(job.id, { data: snapshot.data, output: '', end: 0 });
       // On disk before it leaves, so a crash here is seen as "may have run".
       try { await this.save(); } catch (error) { return notRun(`The job could not be recorded, so it was not sent: ${error instanceof Error ? error.message : String(error)}`); }
       if (job.stopRequested) return notRun('Cancelled before it was sent.');
@@ -1323,15 +1358,65 @@ export class ComputerHome {
     return job;
   }
 
+  /** Types into a running job of this chat. Resolves once that computer has passed it on, with the place its output had reached before. */
+  async sendInput(input: { caller: Caller; jobId: string; text: string; end?: boolean; signal?: AbortSignal }): Promise<{ job: Job; from: number }> {
+    const { caller, text, end } = input;
+    const job = this.job(input.jobId);
+    if (!job) throw new ComputerError('not_found', 'No such job.');
+    if (caller.kind !== 'chat' || job.chatId !== caller.id) throw new ComputerError('not_yours', 'Only the chat that started that job can type into it.');
+    if (!job.interactive) throw new ComputerError('not_interactive', 'That job was not started to take input. Start it again with interactive true.');
+    const denied = text.trim() ? deniedCommand(text) : '';
+    if (denied) throw new ComputerError('not_allowed', denied);
+    if (!text && !end) throw new ComputerError('no_input', 'Say what to type in "input", or set end_input.');
+    const device = this.devices.get(job.deviceId)!;
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    try {
+      const allowed = this.accessCheck(caller.id, device);
+      const connection = this.connections.get(device.id);
+      const check = (): void => {
+        if (item.abort.signal.aborted) throw item.abort.signal.reason;
+        if (item.ended()) throw new ComputerError('ended', `This chat stopped using ${device.name}.`);
+        allowed();
+        if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}.`);
+        if (job.state !== 'running') throw new ComputerError('not_running', job.state === 'disconnected' ? `${device.name} lost contact. Try again when it is back.` : 'That job is not running any more.');
+      };
+      check();
+      if (!connection) throw new ComputerError('offline', `${device.name} is offline.`);
+      const from = this.live.get(job.id)?.end || 0;
+      await connection.requests.ask('job.input', { jobId: job.id, text, end: end || undefined }, { timeoutMs: 20_000, check });
+      this.options.audit?.('computer_job_input', { id: job.id, chatId: caller.chatId, computer: device.name, characters: text.length, end });
+      return { job, from };
+    } finally { item.done(); }
+  }
+
+  /** Waits until a job has printed something after `from` and is quiet again, or ended, or up to `ms`. */
+  async settledOutput(id: string, from: number, ms: number): Promise<{ text: string; end: number }> {
+    const over = Date.now() + ms;
+    for (let last = from; ;) {
+      const now = this.outputSince(id, from);
+      if ((now.end > from && now.end === last) || Date.now() >= over || !['running', 'stopping'].includes(this.jobs.get(id)?.state || '')) return now;
+      last = now.end;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(400, Math.max(1, over - Date.now()))));
+    }
+  }
+
+  /** Waits until a new job runs and has printed something, ended, or `ms` are over. */
+  async settledStart(id: string, ms: number): Promise<void> {
+    const over = Date.now() + ms;
+    while (Date.now() < over && this.jobs.get(id)?.state === 'sending') await new Promise((resolve) => setTimeout(resolve, 100));
+    await this.settledOutput(id, 0, over - Date.now());
+  }
+
   /** Asks for a stop. The job counts as stopped only when the computer confirms it. */
   async cancel(id: string): Promise<Job> {
     const job = this.job(id);
     if (!job) throw new ComputerError('not_found', 'No such job.');
     if (['awaiting_approval', 'waiting', 'copying'].includes(job.state)) { this.aborts.get(job.id)?.abort(new ComputerError('cancelled', 'Cancelled.')); return this.wait(job.id, 5_000); }
-    if (['finished', 'unknown', 'returning'].includes(job.state)) return job;
+    // One that is only out of sight may still be running. It is told as soon as it is back.
+    if (job.state === 'finished' || job.state === 'returning' || (job.state === 'unknown' && (job.receipt || job.clearedAt))) return job;
     job.stopRequested = true;
     const connection = this.connections.get(job.deviceId);
-    if (connection && job.state !== 'disconnected') {
+    if (connection && job.state !== 'disconnected' && job.state !== 'unknown') {
       job.state = 'stopping';
       this.send(connection, { t: 'cancel', jobId: job.id });
     }

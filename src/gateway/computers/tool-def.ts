@@ -22,6 +22,7 @@ const COMPUTER_OPS_TOOL = {
       + 'Without project each run gets a new empty folder with only the files in folder. '
       + 'Edit project files on this computer, not over there. Leave computer out to use the placement rules. If a computer is off, say so; never run the work somewhere else unless the owner agrees. '
       + 'The first use in a chat shows the owner an approval card and waits; after a yes the chat may go on for up to 8 hours. Schedules and agents ask for each run unless the owner approved that workflow ("allow"). '
+      + 'If the connection drops, a running job goes on there for a while and reports by itself: follow it with status, never start it again. '
       + 'If a job ends as unknown, do not repeat it: tell the owner what may have happened.',
     parameters: {
       type: 'object',
@@ -29,8 +30,8 @@ const COMPUTER_OPS_TOOL = {
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'run', 'status', 'cancel', 'copy', 'bring', 'place', 'end', 'allow', 'disallow', 'set_rule', 'remove_rule', 'settings', 'forget', 'add', 'remove', 'clear'],
-          description: 'list computers, computers waiting to join, projects, rules and approved workflows; run a command; status or cancel of a job; copy a project there without running anything; bring files back; place says where work would run; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; set_rule or remove_rule for where work goes; settings to pause, resume, rename or keep a computer for tests; forget deletes the copy of a project there; add a computer (returns a line to paste there); remove a computer; clear a job whose ending is unknown after the owner checked it.',
+          enum: ['list', 'run', 'input', 'status', 'cancel', 'copy', 'bring', 'place', 'end', 'allow', 'disallow', 'set_rule', 'remove_rule', 'settings', 'forget', 'add', 'remove', 'clear'],
+          description: 'list computers, computers waiting to join, projects, rules and approved workflows; run a command; input types into a job started with interactive true; status or cancel of a job; copy a project there without running anything; bring files back; place says where work would run; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; set_rule or remove_rule for where work goes; settings to pause, resume, rename or keep a computer for tests; forget deletes the copy of a project there; add a computer (returns a line to paste there); remove a computer; clear a job whose ending is unknown after the owner checked it.',
         },
         computer: text('Name or id from list. Leave out for run to use the rules. For add: optional name to give it. For set_rule also "home".'),
         command: text('For run: the exact command, in that computer\'s shell.'),
@@ -39,6 +40,9 @@ const COMPUTER_OPS_TOOL = {
         task: { type: 'string', enum: [...TASKS], description: 'Kind of work. play is running a game or app on screen, media is recording, rendering or encoding, apple needs a Mac.' },
         bring_back: list('For run with project: files or folders to bring back when it ends, for example dist or shots/end.png. They go to computer-jobs/<job>/files.'),
         light: { type: 'boolean', description: `For run: true for a local server or quick check that may run beside others. Heavy work runs one at a time; at most ${LIMITS.jobs} jobs in all.` },
+        interactive: { type: 'boolean', description: 'For run: true for a command that asks questions or takes typed commands, such as a REPL. Answer it with action input. It has no real terminal, so full-screen programs do not work.' },
+        input: text('For input: the text to type. Enter is added.'),
+        end_input: { type: 'boolean', description: 'For input: true closes its input afterwards, which ends many programs.' },
         wait_for_turn_minutes: { type: 'number', description: 'For run: wait this long if the computer is busy. Default 0, max 30 in a chat, 240 for schedules and agents.' },
         paths: list('For bring: files or folders in the project there. For run with folder: only send these.'),
         into_project: { type: 'boolean', description: 'For bring: put the files into the project here. A file changed here since is never replaced; both versions are kept.' },
@@ -49,8 +53,8 @@ const COMPUTER_OPS_TOOL = {
         folder: text('For run without project: folder here whose saved files are sent.'),
         executable: list('For run with folder: files that must be executable, when this computer cannot tell.'),
         max_minutes: { type: 'number', description: `Stop after this long. Default 10, max ${LIMITS.maxMinutes}.` },
-        job_id: text('For status, cancel and clear.'),
-        wait_seconds: { type: 'number', description: 'How long to wait for the job to end before returning. Default 120 for run, 0 for status. Max 900.' },
+        job_id: text('For input, status, cancel and clear.'),
+        wait_seconds: { type: 'number', description: 'How long to wait for the job to end before returning. Default 120 for run, 0 for status, 5 for input. Max 900.' },
         schedule_id: text('For allow: the schedule to approve.'),
         agent_id: text('For allow: the saved agent to approve.'),
         commands: list('For allow: the only commands it may run. Leave out for any command in that project folder.'),

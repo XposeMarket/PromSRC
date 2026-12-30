@@ -166,8 +166,6 @@ export class ProjectStore {
       for (const [name, entry] of adopt) await this.expectNow(project, name, entry.sha256);
 
       const total = writes.reduce((sum, item) => sum + item.size, 0);
-      if (total + SPARE_BYTES > await this.free()) throw new ComputerError('no_space', `That computer does not have enough free space: this needs ${Math.ceil(total / 1024 ** 3)} GB plus 2 GB spare.`);
-
       const local: Transfer['local'] = new Map();
       for (const name of project.base.keys()) {
         const entry = await project.cache.entry(project.files, name);
@@ -189,6 +187,8 @@ export class ProjectStore {
           sending += size;
         }
       }
+      // What arrives is kept until the files made from it are complete, so both take space for a moment.
+      if (total + sending + SPARE_BYTES > await this.free()) throw new ComputerError('no_space', `That computer does not have enough free space: this copy needs ${((total + sending) / 1024 ** 3).toFixed(1)} GB for a moment, plus 2 GB spare.`);
       await fs.promises.mkdir(path.join(project.dir, 'state', 'blocks'), { recursive: true });
       // The connection that asked may be gone by now. Its data will never come.
       alive();

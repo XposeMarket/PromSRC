@@ -21,7 +21,7 @@ export function ago(at, now = Date.now()) {
 }
 
 function computerStatus(computer) {
-  if (computer.blockedBy) return { text: 'Needs a check', tone: 'warn' };
+  if (computer.blockedBy) return computer.blockedBy.outOfReach ? { text: 'Connection lost', tone: 'warn' } : { text: 'Needs a check', tone: 'warn' };
   if (computer.paused) return { text: 'Paused', tone: 'off' };
   if (!computer.online) return { text: 'Offline', tone: 'off' };
   return computer.running.length || computer.screen ? { text: 'Working', tone: 'on' } : { text: 'Ready', tone: 'on' };
@@ -70,11 +70,14 @@ export function renderComputers(state, kit, extra = {}) {
         condition(computer),
         computer.testsOnly ? 'Used for tests only' : '',
         computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
-        computer.blockedBy ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
+        computer.blockedBy && !computer.blockedBy.outOfReach ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
       ],
       children: [...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
         small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
-      }))],
+      })), ...(computer.blockedBy?.outOfReach ? [kit.row({
+        small: true, name: computer.blockedBy.title, lines: [computer.blockedBy.stopping ? 'It is told to stop as soon as the connection is back.' : 'It may still be running there. It reports by itself when the connection is back.'],
+        buttons: computer.blockedBy.stopping ? [] : [kit.button('Stop', 'stop', { id: computer.blockedBy.id }, 'danger')],
+      })] : [])],
       buttons: [
         kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
         kit.button(computer.testsOnly ? 'Use for all work' : 'Tests only', 'tests', { id: computer.id, value: String(!computer.testsOnly) }),

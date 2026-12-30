@@ -12,8 +12,10 @@ import zlib from 'zlib';
 
 export const PROTOCOL = 'prometheus-computer/1';
 export const CONNECT_PATH = '/api/computers/connect';
-/** The executor stops work this long after its last renewal was sent. */
+/** The executor takes nothing new, and lets go of the screen, this long after its last renewal was sent. */
 export const LEASE_MS = 30_000;
+/** A command that is already running goes on this long without contact, then it is stopped there. */
+export const AWAY_MS = 15 * 60_000;
 export const RENEW_MS = 10_000;
 export const HANDSHAKE_MS = 10_000;
 export const JOIN_TTL_MS = 15 * 60_000;
@@ -32,7 +34,7 @@ export const LIMITS = {
 } as const;
 
 /** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
-export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1'] as const;
+export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1', 'away/1', 'input/1'] as const;
 
 export type FileEntry = {
   path: string;
@@ -61,6 +63,10 @@ export type JobSpec = {
   project?: { id: string; revision: string };
   /** Light jobs, such as a local server or a quick check, may run beside others. Absent means heavy. */
   light?: true;
+  /** How long it may go on without contact with Home. Absent means it stops with the lease. */
+  awayMs?: number;
+  /** Text can be typed into it while it runs. */
+  interactive?: true;
 };
 
 /** One short request, such as comparing a project. Signed for one connection and used once, in order. */
@@ -194,6 +200,16 @@ export function normalizeEndpoint(raw: string): string {
   // It goes into a line the owner pastes into a shell, and URL accepts ; & and ( in a host.
   if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(url.origin)) throw new ComputerError('bad_endpoint', 'The Home address has characters a host name cannot have.');
   return url.origin;
+}
+
+/** Long output keeps its start and its end; the middle is what gets dropped. */
+export function rollText(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const head = Math.floor(most / 4);
+  const mark = '\n[... older output left out ...]\n';
+  // The mark of an earlier time stays where it is, so a long log has one and not hundreds.
+  const start = text.slice(head, head + mark.length) === mark ? head + mark.length : head;
+  return `${text.slice(0, head)}${mark}${text.slice(Math.max(start, text.length - Math.floor(most / 2)))}`;
 }
 
 // Binary frames carry file bytes: 32-byte content hash, then a chunk of that content.
