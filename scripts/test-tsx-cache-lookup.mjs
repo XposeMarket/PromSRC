@@ -16,7 +16,7 @@ try {
 for (const [api, name] of [[fs, 'readdirSync'], [fs, 'readdir'], [fs, 'opendir'], [fs, 'opendirSync'], [fs.promises, 'readdir'], [fs.promises, 'opendir']]) {
   const real = api[name];
   api[name] = function (target, ...rest) {
-    if (/^tsx-/.test(require('node:path').basename(String(target)))) fs.appendFileSync(${JSON.stringify(log)}, name + '\\n');
+    fs.appendFileSync(${JSON.stringify(log)}, require('node:path').basename(String(target)) + '\\n');
     return real.call(this, target, ...rest);
   };
 }`);
@@ -27,14 +27,15 @@ for (const [api, name] of [[fs, 'readdirSync'], [fs, 'readdir'], [fs, 'opendir']
   });
   const first = run();
   assert.deepEqual([first.status, first.stdout.trim()], [0, '42'], first.stderr);
-  // tsx also makes a tsx-<user> folder for its own messages, so look for compiled files, not for a name.
-  const folders = fs.readdirSync(dir).filter((name) => name.startsWith('tsx-'));
-  const compiled = folders.flatMap((name) => fs.readdirSync(path.join(dir, name))).filter((name) => /^\d+-[0-9a-f]{40}$/.test(name));
-  assert.ok(compiled.length >= 2, 'the compiled files are cached');
+  // tsx also has a tsx-<user> folder for its own messages, which it may list, so find the cache by its compiled files.
+  const caches = fs.readdirSync(dir).filter((name) => name.startsWith('tsx-')
+    && fs.readdirSync(path.join(dir, name)).filter((file) => /^\d+-[0-9a-f]{40}$/.test(file)).length >= 2);
+  assert.equal(caches.length, 1, 'the compiled files are cached in one folder');
   fs.rmSync(log, { force: true }); // the first writer of the day may clear out old entries
   const second = run();
   assert.deepEqual([second.status, second.stdout.trim()], [0, '42'], second.stderr);
-  assert.ok(!fs.existsSync(log), 'a start with a warm cache must not list the cache folder');
+  const listed = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n') : [];
+  assert.ok(!listed.includes(caches[0]), 'a start with a warm cache must not list the cache folder');
   console.log('tsx finds cached files without listing the cache folder');
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
