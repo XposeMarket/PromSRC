@@ -97,8 +97,8 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
   // A program over there that does not keep to the rules cannot fill memory or keep this one busy.
   {
     const told: any[] = [];
-    let line = 0, looks = 0;
-    const pipes = new Pipes({ send: (message) => told.push(message), sendFrame: () => {}, buffered: () => { looks += 1; return line; } });
+    let line = 0, looks = 0, cuts = 0;
+    const pipes = new Pipes({ send: (message) => told.push(message), sendFrame: () => {}, buffered: () => { looks += 1; return line; }, cut: () => { cuts += 1; } });
     const stuck = (): any => { const socket = new net.Socket(); (socket as any).write = () => false; return socket; };
     const id = pipeId(), tag = Buffer.from(id, 'hex');
     pipes.add(id, stuck()).start();
@@ -121,10 +121,15 @@ const talk = (port: number, send: Buffer | string, half = false): Promise<Buffer
     assert.ok(looks - asked < 40, `${looks - asked} looks at a full line in 0.3 seconds`);
     // Given up here while the other side was still connecting: told so as soon as that side has it. A goodbye gets no answer.
     const late = pipeId();
+    line = 0;
     told.length = 0;
     pipes.control({ t: 'pipe', id: late, got: 0 });
     pipes.control({ t: 'pipe', id: late, gone: true });
     assert.deepEqual(told, [{ t: 'pipe', id: late, gone: true }]);
+    // One that asks on and on without reading the answers loses the whole line, instead of filling memory.
+    line = 65 * 1024 * 1024;
+    pipes.control({ t: 'pipe', id: late, got: 0 });
+    assert.deepEqual([told.length, cuts], [1, 1]);
     pipes.closeAll();
     // Two requests at once share one port, and the limit counts those on their way.
     const desk = new PortDesk(1);

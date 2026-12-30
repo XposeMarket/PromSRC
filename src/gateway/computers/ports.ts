@@ -14,6 +14,8 @@ import { CHUNK_BYTES, ComputerError } from './protocol';
 
 const WINDOW = 1024 * 1024;
 const LINE_FULL = 1024 * 1024;
+/** Far more than every connection together can leave waiting. Whoever lets it come to this does not read. */
+const LINE_DEAD = 64 * 1024 * 1024;
 export const MOST_PIPES = 200;
 const PIECE = 64;
 /** A closed connection whose last data nobody takes for this long is cut. */
@@ -22,7 +24,7 @@ const STALLED_MS = 10 * 60_000;
 type Pipe = { socket: net.Socket; tag: Buffer; started: boolean; sent: number; passedOn: number; got: number; owed: number;
   /** The other side knows it is over. What it sent before that may still be on its way out here. */
   told: boolean; retry?: NodeJS.Timeout };
-type Link = { send: (message: object) => void; sendFrame: (frame: Buffer) => void; buffered: () => number };
+type Link = { send: (message: object) => void; sendFrame: (frame: Buffer) => void; buffered: () => number; cut: () => void };
 
 export const isPort = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 1 && Number(value) <= 65_535;
 export const isPipeId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -106,7 +108,12 @@ export class Pipes {
     if (!isPipeId(message?.id)) return;
     const pipe = this.open.get(message.id);
     // The other side still has one that is over here, for example because it was given up while that side was connecting.
-    if (!pipe) { if (message.gone !== true) this.link.send({ t: 'pipe', id: message.id, gone: true }); return; }
+    if (!pipe) {
+      if (message.gone === true) return;
+      if (this.link.buffered() > LINE_DEAD) this.link.cut();
+      else this.link.send({ t: 'pipe', id: message.id, gone: true });
+      return;
+    }
     if (pipe.told) return;
     if (message.gone === true) this.finish(pipe);
     else if (message.end === true) pipe.socket.end();

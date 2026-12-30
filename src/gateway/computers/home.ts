@@ -561,7 +561,7 @@ export class ComputerHome {
         if (this.over.signal.aborted) { ws.terminate(); return; }
         connection = { ws, id: transcript.connectionId, device, online: false, closing: false, renewedAt: Date.now(), incoming: null,
           requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }),
-          pipes: new Pipes({ send: (message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); }, sendFrame: (frame) => { if (ws.readyState === WebSocket.OPEN) ws.send(frame); }, buffered: () => ws.bufferedAmount }) };
+          pipes: new Pipes({ send: (message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); }, sendFrame: (frame) => { if (ws.readyState === WebSocket.OPEN) ws.send(frame); }, buffered: () => ws.bufferedAmount, cut: () => ws.terminate() }) };
         this.connections.set(id, connection);
         step = 'ready';
         reply({ t: 'ready', epoch: device.epoch, homeName: this.options.name, features: HOME_FEATURES });

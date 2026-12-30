@@ -108,7 +108,7 @@ export class Executor {
   private readonly parts = new TextParts();
   /** Connections from Home to a port of this computer. They end with the line that carries them. */
   private readonly pipes = new Pipes({
-    send: (message) => { this.send(message); }, sendFrame: (frame) => { if (this.ready && this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame); }, buffered: () => this.ws?.bufferedAmount || 0,
+    send: (message) => { this.send(message); }, sendFrame: (frame) => { if (this.ready && this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame); }, buffered: () => this.ws?.bufferedAmount || 0, cut: () => this.ws?.terminate(),
   });
   /** One result at a time on the wire. */
   private sending: Promise<void> = Promise.resolve();
