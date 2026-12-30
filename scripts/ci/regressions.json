@@ -91,6 +91,7 @@
     { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
+    { "name": "Verify the saved Windows PATH is read without blocking the gateway", "run": "npx tsx src/gateway/process/command-path-refresh.regression.ts", "seconds": 3 },
     { "name": "Verify a command that asks for bash on Windows finds Git Bash", "run": "npx tsx src/gateway/process/windows-bash.regression.ts", "seconds": 2 },
     { "name": "Verify polled timer, watch and supervision stores are re-read only when their file changes", "run": "node --import tsx src/gateway/polled-rows.regression.ts", "seconds": 1 },
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },

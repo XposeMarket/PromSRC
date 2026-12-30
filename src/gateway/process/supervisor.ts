@@ -18,6 +18,7 @@ import { ProcessOutputBatcher } from './output-batcher';
 import { CompletionObservers } from './completion-observers';
 import { withNpmShimsOnPath } from './npm-shims';
 import { findWindowsBash } from './windows-bash';
+import { lastKnownWindowsCommandPath, refreshWindowsCommandPath } from './windows-command-path';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import { abandonWarmPowerShell, claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
 import type {
@@ -98,38 +99,13 @@ function resolveShell(input: ProcessShell | undefined, command: string): Exclude
   return 'bash';
 }
 
-/**
- * Environment for agent commands. On Windows the gateway's PATH is frozen at
- * boot, so a tool installed afterwards (winget install ripgrep) stayed "not
- * recognized" until a full app restart. Re-read the persisted Machine + User
- * PATH (cached briefly) and append any entries the process PATH is missing.
- */
-let cachedCommandPath: { at: number; value: string } | null = null;
-function readPersistedWindowsPath(): string {
-  const now = Date.now();
-  if (cachedCommandPath && now - cachedCommandPath.at < 60_000) return cachedCommandPath.value;
-  let value = '';
-  try {
-    const query = (hive: string) => {
-      try {
-        const out = execSync(`reg query "${hive}" /v Path`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, windowsHide: true });
-        const match = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i);
-        return match ? match[1].trim().replace(/%([^%]+)%/g, (_m, key) => process.env[key] || `%${key}%`) : '';
-      } catch { return ''; }
-    };
-    value = [query('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'), query('HKCU\\Environment')]
-      .filter(Boolean).join(';');
-  } catch { value = ''; }
-  cachedCommandPath = { at: now, value };
-  return value;
-}
-
+/** Environment for agent commands: the gateway's own, plus saved Windows PATH entries it is missing. */
 export function resolveCommandEnv(): NodeJS.ProcessEnv {
   if (process.platform !== 'win32') return process.env;
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') || 'Path';
   const current = String(process.env[pathKey] || '');
   const seen = new Set(current.split(';').map((entry) => entry.trim().toLowerCase()).filter(Boolean));
-  const extra = readPersistedWindowsPath().split(';')
+  const extra = lastKnownWindowsCommandPath().split(';')
     .map((entry) => entry.trim())
     .filter((entry) => entry && !seen.has(entry.toLowerCase()) && (seen.add(entry.toLowerCase()), true));
   const merged = [current, ...extra].filter(Boolean).join(';');
@@ -522,6 +498,8 @@ export class ProcessSupervisor {
     const runId = `run_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const timing = new CommandTiming(runId);
     const startedAt = nowIso();
+    const pathRefresh = process.platform === 'win32' ? refreshWindowsCommandPath() : null;
+    if (pathRefresh) await pathRefresh;
     // Shell/terminal commands can invoke git status or other reads indirectly
     // (including npm scripts); disabling optional index refresh is harmless for
     // writes and prevents killed child reads from leaving index.lock behind.
@@ -1241,8 +1219,9 @@ export function getProcessSupervisor(): ProcessSupervisor {
     supervisor = new ProcessSupervisor(new ProcessRunStore(root));
     // Have a warm powershell.exe ready before the first shell-path command.
     if (process.platform === 'win32') {
-      setImmediate(() => {
+      setImmediate(async () => {
         try {
+          await refreshWindowsCommandPath();
           prewarmPowerShell(
             process.env.PROMETHEUS_POWERSHELL_PATH || 'powershell.exe',
             resolveCommandEnv(),
