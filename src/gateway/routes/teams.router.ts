@@ -1102,6 +1102,7 @@ router.post('/api/teams/:id/chat', async (req, res) => {
         {
           sourceSessionId: req.params.id,
           source: 'team_chat',
+          visionAttachments: attachmentContext.visionAttachments,
         },
       );
       if (recovery.handled) {
