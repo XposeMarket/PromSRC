@@ -210,6 +210,7 @@ import { router as voiceRouter } from './routes/voice.router';
 import { router as voiceProvidersRouter } from './routes/voice-providers.router';
 import { getCodexRealtimeBridge, shutdownCodexRealtimeBridge } from './realtime/codex-app-server-bridge';
 import { addCanvasFile, getCanvasContextBlock } from './routes/canvas-state';
+import { deferredMcpStartup } from './mcp-startup';
 import { getMCPManager } from './mcp-manager';
 import {
   buildTools, executeTool, _dispatchToAgent, initChatHelpers, buildPersonalityContext,
@@ -1231,7 +1232,7 @@ setShutdownHooks({
   stopTelegram: () => { telegramChannel.stop(); telegramPersonaBots.stop().catch(() => {}); },
   stopCron: () => cronScheduler.stop(),
   stopAutoSettle: () => stopAutoSettleScheduler(),
-  stopTimers: () => mainChatTimerRunner.stop(),
+  stopTimers: () => { mcpStartup.pause(); mainChatTimerRunner.stop(); },
   stopInternalWatches: () => internalWatchRunner.stop(),
   stopHeartbeat: () => { heartbeatRunner.stop(); stopHeapPressureSampler(); },
   stopBrain: () => brainRunner.stop('gateway_restart'),
@@ -1302,6 +1303,7 @@ setShutdownHooks({
   // replacement gateway owns polling, scheduling, and supervision from here.
   stopSchedulersForHandoff: () => {
     draining = true;
+    mcpStartup.pause();
     try { telegramChannel.stop(); } catch {}
     try { telegramPersonaBots.stop().catch(() => {}); } catch {}
     try { cronScheduler.stop(); } catch {}
@@ -1322,6 +1324,7 @@ setShutdownHooks({
   // ends. WebSocket clients are terminated so they reconnect to the replacement.
   hasListeningGateway: () => server.listening || !!secureBundle?.server.listening,
   closeListenersForHandoff: async () => {
+    mcpStartup.pause();
     // Release-only and honest: close each listener on its own so one timeout
     // cannot hide the other closing. Services stay up until the handoff commits
     // (finishListenerHandoff). Existing SSE responses are untouched.
@@ -1379,6 +1382,7 @@ setShutdownHooks({
     try {
       await reopen(server, PORT, HOST);
       if (secureBundle && httpsGateway) await reopen(secureBundle.server, httpsGateway.port, HTTPS_HOST);
+      if (!shuttingDown) mcpStartup.resume();
     } finally {
       setGatewayListenerReopenInProgress(false);
     }
@@ -1738,17 +1742,23 @@ async function startGatewayListeners(): Promise<void> {
     const persistedAccountRefresh = refreshPersistedSession();
     startupMark('persisted account refresh scheduled');
     persistedAccountRefresh.catch(() => {});
-    // Warm after readiness. Hot restarts get a head start on the composer;
-    // ordinary boots retain their idle delay and single background worker.
+    // Start after readiness, ahead of automatic MCP connections. Preserve explicit idle delays.
     const vaultWarmupDelayMs = isHotRestartBoot
       ? Math.max(0, Number(process.env.PROMETHEUS_HOT_VAULT_WARMUP_DELAY_MS || 250))
-      : Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS || 15_000));
-    const vaultWarmupTimer = setTimeout(() => {
-      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync(isHotRestartBoot ? vaultWarmupWorkers() : 1).then((vaultWarmup) => {
+      : process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS
+        ? Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS))
+        : 500;
+    if (!skipInPreview('mcp-servers')) mcpStartup.listen();
+    const vaultWarmupTimer = setTimeout(async () => {
+      try {
+        const workers = isHotRestartBoot || !process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS ? vaultWarmupWorkers() : 1;
+        const vaultWarmup = await getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync(workers);
         console.log(`[Vault] Prewarmed ${vaultWarmup.warmed}/${vaultWarmup.entries} derived key(s) asynchronously after readiness.`);
-      }).catch((err: any) => {
+      } catch (err: any) {
         console.warn('[Vault] Async derived-key warmup failed:', err?.message || err);
-      });
+      } finally {
+        mcpStartup.warmed();
+      }
     }, vaultWarmupDelayMs);
     if (typeof (vaultWarmupTimer as any).unref === 'function') (vaultWarmupTimer as any).unref();
     // Give the listener a real scheduling window before BOOT/hooks begin. The
@@ -1844,6 +1854,9 @@ async function startGatewayListeners(): Promise<void> {
 void startGatewayListeners();
 startupMark('gateway listener startup scheduled after readiness warmup');
 
+const mcpStartup = deferredMcpStartup(async () => {
+  if (!shuttingDown && !draining) await getMCPManager().startEnabledServers({ startup: true });
+});
 let shuttingDown = false;
 // Warm handoff drain: deferred post-listen starters must not fire in a
 // process that has already given its listeners to a replacement.
@@ -1852,6 +1865,7 @@ let electronParentWatchdog: NodeJS.Timeout | null = null;
 async function gracefulShutdown(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  mcpStartup.pause();
   const shutdownT0 = Date.now();
   const shutdownMarks: Array<{ label: string; atMs: number }> = [];
   const shutdownMark = (label: string) => { shutdownMarks.push({ label, atMs: Date.now() - shutdownT0 }); };
