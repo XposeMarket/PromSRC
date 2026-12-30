@@ -137,6 +137,24 @@ async function files(): Promise<void> {
   await refused(place.perform({ folder: there, do: 'patchset', args: { edits: [{ filename: 'n1', op: 'create_file', content: '1' }, { filename: 'n2', op: 'create_file', content: '2' }] } }, 3, () => { looked += 1; if (looked === 2) place.halt(3); }), 'ended');
   place.reset();
   assert.deepEqual([looked, fs.existsSync(path.join(there, 'n1')), fs.existsSync(path.join(there, 'n2'))], [2, false, false]);
+  // At every single moment it can be withdrawn, what was there is back.
+  for (const [action, args, moments] of [['patchset', { edits: [{ filename: 'block', op: 'write_file', content: 'new' }, { filename: 'one', op: 'write_file', content: 'new' }] }, 4], ['copy', { source: 'marked.txt', destination: 'one', overwrite: true }, 2], ['move', { source: 'marked.txt', destination: 'one', overwrite: true }, 2]] as const) {
+    for (let moment = 1; moment <= moments; moment += 1) {
+      const before = ['block', 'one', 'marked.txt'].map(read);
+      let at = 0;
+      await refused(place.perform({ folder: there, do: action, args }, 3, () => { at += 1; if (at === moment) place.halt(3); }), 'ended');
+      place.reset();
+      assert.deepEqual(['block', 'one', 'marked.txt'].map(read), before, `${action} at moment ${moment}`);
+    }
+  }
+  // Someone saves the file under its old name while it is being moved: that version stays.
+  const link = fs.promises.link;
+  fs.writeFileSync(path.join(there, 'src-file'), 'mine');
+  (fs.promises as any).link = async (from: string, to: string) => { await link(from, to); if (path.basename(to) === 'dest-file') fs.writeFileSync(path.join(there, 'src-file'), 'parallel'); };
+  await act('move', { source: 'src-file', destination: 'dest-file' });
+  (fs.promises as any).link = link;
+  assert.deepEqual([read('src-file'), read('dest-file')], ['parallel', 'mine']);
+  fs.rmSync(path.join(there, 'src-file')); fs.rmSync(path.join(there, 'dest-file'));
   // Withdrawn before it is done: nothing changes. What is asked for later does.
   place.halt(5);
   await refused(place.perform({ folder: there, do: 'write', args: { path: 'late', content: 'x' }, chat: 'a' }, 5), 'ended');
@@ -190,6 +208,9 @@ async function files(): Promise<void> {
   fs.writeFileSync(path.join(there, 'marked.txt'), '\ufeffabc\r\n');
   await act('apply_patch', { patch: 'diff --git a/marked.txt b/moved.txt\nsimilarity index 100%\nrename from marked.txt\nrename to moved.txt\n' });
   assert.equal(read('moved.txt'), '\ufeffabc\r\n');
+  fs.writeFileSync(path.join(there, 'x'), '\ufeffabc\r\n'); fs.writeFileSync(path.join(there, 'y'), 'xyz\n');
+  await act('apply_patch', { patch: 'diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/y b/x\nsimilarity index 100%\nrename from y\nrename to x\n' });
+  assert.deepEqual([read('x'), read('y')], ['xyz\n', '\ufeffabc\r\n']);
   fs.writeFileSync(path.join(there, '.patch'), 'mine'); fs.writeFileSync(path.join(there, 'h'), 'old\n');
   await act('apply_patch', { patch: '--- h\n+++ h\n@@ -1 +1 @@\n-old\n+++ .patch\n--- moved.txt\n+++ moved.txt\n@@ -1 +1 @@\n-abc\n+abcd\n' });
   assert.deepEqual([read('h'), read('.patch'), read('moved.txt')], ['++ .patch\n', 'mine', '\ufeffabcd\r\n']);

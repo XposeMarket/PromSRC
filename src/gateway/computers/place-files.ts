@@ -425,6 +425,7 @@ export class PlaceFiles {
           done.push({ change, aside, placed: false });
           if (taken.sha256 !== change.old) throw other(change);
         } else done.push({ change, aside, placed: false });
+        check();
         if (change.bytes) {
           if (!await installNew(side(change, i, 'new'), change.full)) throw other(change);
           done[done.length - 1].placed = true;
@@ -503,7 +504,7 @@ export class PlaceFiles {
       await fs.promises.writeFile(path.join(base, 'patch'), patch.endsWith('\n') ? patch : `${patch}\n`);
       const { ok, text } = await run(dir, ['-c', 'core.autocrlf=false', 'apply', `-p${strip}`, '--whitespace=nowarn', path.join(base, 'patch')], { GIT_CEILING_DIRECTORIES: base, GIT_DIR: path.join(base, 'none') });
       if (!ok) throw new ComputerError('no_match', `The patch does not fit, so nothing was changed: ${text.trim().slice(0, 600)}`);
-      const sourceOf = (plan: Plan): File | null => plan.was || found.find((item) => item.shown === origin.get(plan.shown))?.was || null;
+      const sourceOf = (plan: Plan): File | null => found.find((item) => item.shown === origin.get(plan.shown))?.was || plan.was;
       for (const plan of found) {
         const now = await fs.promises.readFile(path.join(dir, plan.shown), 'utf8').catch((error) => { if (isMissing(error)) return null; throw error; });
         plan.now = now === null ? null : { ...(sourceOf(plan) || plain('')), text: now };
@@ -532,7 +533,13 @@ export class PlaceFiles {
     try {
       const other = new ComputerError('changed', `${to.shown} was changed by someone else just now, so it was left alone.`);
       if (there && taken?.sha256 !== old) throw other;
-      if (move && stat.isFile()) { if (!await installNew(from.full, to.full)) throw other; }
+      check();
+      if (move && stat.isFile()) {
+        // Out of its old name in one step, so what someone saves under that name after this is not touched.
+        const moving = await takeAside(from.full, path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.new`));
+        if (!moving) throw new ComputerError('changed', `${from.shown} was moved or deleted by someone else just now.`);
+        if (!await installNew(moving.kept, to.full)) { await installNew(moving.kept, from.full); throw other; }
+      }
       else if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
       else await fs.promises.cp(from.full, to.full, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
     } catch (error) { if (aside) await installNew(aside, to.full); throw error; }

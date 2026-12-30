@@ -110,7 +110,7 @@ export function wireProjectFolderField(root, request) {
       if (mine === checkSeq && field.isConnected && !elsewhere()) render(access);
     } catch { if (mine === checkSeq) show(''); }
   }
-  input?.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => void checkAccess(), 450); });
+  input?.addEventListener('input', () => { checkSeq++; show(''); clearTimeout(timer); timer = setTimeout(() => void checkAccess(), 450); });
   input?.addEventListener('change', () => { clearTimeout(timer); void checkAccess(); });
   notice?.addEventListener('click', async (event) => {
     const btn = event.target.closest('[data-folder-access]');
