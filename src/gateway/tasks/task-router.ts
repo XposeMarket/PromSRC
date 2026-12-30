@@ -116,12 +116,13 @@ function buildPreviousFailureResumeMessage(task: TaskRecord, action: 'resume' | 
   };
 }
 
-function findRecoveryTaskForReplySession(sessionId: string, statuses?: TaskStatus[]): TaskRecord | null {
-  const blocked = findTaskCandidatesForReplySession(sessionId, { status: statuses || RECOVERY_BLOCKED_STATUSES })
+function findRecoveryTaskForReplySession(sessionId: string, message: string): TaskRecord | null {
+  const blocked = findTaskCandidatesForReplySession(sessionId, { status: RECOVERY_BLOCKED_STATUSES })
     .filter((task) => isRecoveryBlockedTask(task))
     .filter((task) => matchesTaskReplySession(task, sessionId))
     .sort((a, b) => b.lastProgressAt - a.lastProgressAt);
-  return blocked[0] || null;
+  const named = parseTaskIdFromText(message)?.toLowerCase();
+  return blocked.find((task) => task.id.toLowerCase() === named) || blocked[0] || null;
 }
 
 export function findBlockedRecoveryTaskForSubagentChat(agentId: string): TaskRecord | null {
@@ -1510,11 +1511,12 @@ export async function mirrorTeamManagerProposalResponse(teamId: string, managerM
  * The recovery conversation has no tools, so it must not take over the chat that
  * only started the task. There, a message is for the task when it is a command,
  * names the task, or the task asked a question. The task's own chats keep all of theirs.
+ * Which messages get here at all is decided before, by shouldCheckBlockedTaskFollowup.
  */
 export function isReplyToRecoveryTask(task: TaskRecord, sessionId: string, message: string): boolean {
+  if (sessionId !== task.originatingSessionId || sessionId === task.sessionId) return true;
   const named = parseTaskIdFromText(message);
   if (named) return named.toLowerCase() === task.id.toLowerCase();
-  if (sessionId !== task.originatingSessionId || sessionId === task.sessionId) return true;
   return task.status === 'awaiting_user_input' || classifyTaskControlCommand(message) !== null;
 }
 
@@ -1523,7 +1525,7 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   const message = String(rawMessage || '').trim();
   if (!message) return null;
 
-  const recoveryTask = findRecoveryTaskForReplySession(sessionId);
+  const recoveryTask = findRecoveryTaskForReplySession(sessionId, message);
   if (recoveryTask && isReplyToRecoveryTask(recoveryTask, sessionId, message)) {
     const recovery = await handleTaskRecoveryMessage(recoveryTask.id, message, { sourceSessionId: sessionId, source: 'chat' });
     if (recovery.handled) return recovery.reply;

@@ -37,6 +37,7 @@ import {
 } from './task-store';
 import {
   buildTaskCompletionProtocol,
+  endedWithTaskCompleteNote,
   hasTaskCompleteNoteSince,
   isStandaloneNamedAgentTask,
   shouldAppendWriteNoteCompletionStep,
@@ -1992,7 +1993,7 @@ export class BackgroundTaskRunner {
     let lastProgressSignature = '';
     let currentRoundToolEventCount = 0;
     let consecutiveNoProgressRounds = 0;
-    /** The step in which the agent logged its whole assignment as done, before the plan got to its last step. */
+    /** The step in which the agent, as the last thing it did, logged its whole assignment as done before the plan got to its last step. */
     let loggedDoneInStep = -1;
     const abortSignal = { aborted: false };
     taskAbortSignals.set(taskId, abortSignal);  // Store so requestPause can access it
@@ -2770,7 +2771,7 @@ export class BackgroundTaskRunner {
       const stepAfterRound = reloadedTask.plan[reloadedTask.currentStepIndex];
       const isWriteNoteCompletionStep = stepAfterRound?.notes === WRITE_NOTE_COMPLETION_MARKER;
       const isActualFinalStep = reloadedTask.currentStepIndex === reloadedTask.plan.length - 1;
-      if (hasTaskCompleteNoteSince(reloadedTask.journal, roundStartedAt)) loggedDoneInStep = reloadedTask.currentStepIndex;
+      if (currentRoundToolEventCount > 0) loggedDoneInStep = endedWithTaskCompleteNote(reloadedTask.journal, roundStartedAt) ? reloadedTask.currentStepIndex : -1;
       if (isWriteNoteCompletionStep || isActualFinalStep) {
         const hasTaskCompleteWriteNote = hasTaskCompleteNoteSince(reloadedTask.journal, roundStartedAt);
 
@@ -2817,7 +2818,7 @@ export class BackgroundTaskRunner {
         && /\b(?:do not use (?:any )?tools?|no tools?|without (?:using )?tools?|return exactly|reply exactly|respond exactly)\b/i.test(canonicalAssignment);
       // A quick agent often does everything in one go, logs it as done, and then only
       // repeats its answer. Both signs together mean finished, not stuck.
-      const saidDoneTwice = loggedDoneInStep === reloadedTask.currentStepIndex && isStandaloneNamedAgentTask(reloadedTask);
+      const saidDoneTwice = loggedDoneInStep === reloadedTask.currentStepIndex && isStandaloneNamedAgentTask(reloadedTask) && !lastResultSummary.endsWith('?');
       const hasSubstantiveTextResult = lastResultSummary.length >= 2
         && !isAbortishNoProgressText(lastResultSummary)
         && !looksLikeClarificationQuestion(lastResultSummary);

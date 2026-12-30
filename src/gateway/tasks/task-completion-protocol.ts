@@ -47,6 +47,13 @@ export function buildTaskCompletionProtocol(task: Pick<CompletionTask, 'plan'>):
   ];
 }
 
+/** The note was the last thing it did: nothing was tried after it that could have gone wrong. */
+export function endedWithTaskCompleteNote(journal: TaskJournalEntry[] | undefined, since: number): boolean {
+  const recent = (journal || []).filter((entry) => entry.t >= since);
+  const last = recent.map((entry) => entry.type === 'tool_call' || entry.type === 'write_note').lastIndexOf(true);
+  return last >= 0 && hasTaskCompleteNoteSince([recent[last]], since);
+}
+
 export function hasTaskCompleteNoteSince(
   journal: TaskJournalEntry[] | undefined,
   since: number,
