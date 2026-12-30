@@ -967,8 +967,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run'){setInterval(()=>{},1000);return}\n"), original]);
     offer();
     await until('it to be tried', () => fs.readFileSync(installed).equals(program));
-    await until('the one before, again', () => now() === sha256(newer));
-    assert.equal(bench.home.list()[0].descriptor.declined?.length, 2);
+    // Its old connection can still be listed for a moment, so the version alone does not say it came back.
+    await until('the one before, again', () => now() === sha256(newer) && bench.home.list()[0].descriptor.declined?.length === 2);
     // One that ends by itself, saying it cannot go on, is on probation as well.
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run')process.exit(3);\n"), original]);
     offer();
@@ -1019,12 +1019,18 @@ const nobody: Workforce = { jobs: () => [], agents: () => [], task: () => null, 
 
 (async () => {
   const only = process.argv[2];
-  for (const [name, test] of tests) {
-    if (only && !name.includes(only)) continue;
+  const chosen = tests.filter(([name]) => !only || name.includes(only));
+  const run = async ([name, test]: (typeof tests)[number]): Promise<void> => {
     const at = Date.now();
     await test();
     console.log(`ok - ${name} (${Date.now() - at} ms)`);
-  }
+  };
+  // Replacing an fs function changes it for every case, so a case that does that runs alone.
+  const alone = chosen.filter(([, test]) => /\bpromises\.\w+ ?= ?[^=]/.test(String(test)));
+  for (const one of alone) await run(one);
+  // The others have their own Home, folders and ports, and mostly wait. The longest is near the end, so start there.
+  const left = chosen.filter((one) => !alone.includes(one));
+  await Promise.all([1, 2, 3].map(async () => { for (let next = left.pop(); next; next = left.pop()) await run(next); }));
   // A computer that was just removed may still be deleting its own files.
   await until('the test folders to be free', () => { try { fs.rmSync(root, { recursive: true, force: true }); return true; } catch { return false; } });
   process.exit(0);
