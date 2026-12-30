@@ -9,7 +9,6 @@ import type { ToolResult } from '../tool-builder';
 import { callerFor } from './caller';
 import type { Page } from './control-browser';
 import type { Look } from './control-input';
-import { readTask } from './placement';
 import { ComputerError } from './protocol';
 import { getComputerHome } from './runtime';
 import { computersEnabled } from './tool-def';
@@ -62,9 +61,7 @@ async function execute(ctx: CapabilityExecutionContext): Promise<{ text: string;
   const home = await getComputerHome();
   const caller = callerFor(ctx.sessionId);
   const signal = (ctx.deps as any)?.abortSignal?.signal as AbortSignal | undefined;
-  const task = readTask(args.task);
-  const { device, why } = home.place({ computer: args.computer, task });
-  if (!device) throw new ComputerError('runs_here', `${why} For this computer use the desktop and browser tools, or name another computer.`);
+  const device = home.find(args.computer);
   if (action === 'done') {
     const had = home.releaseControl(caller, device.id, signal);
     return { text: had ? `Let go of ${device.name}. The browser window opened for you was closed, and others can use the screen now.` : `You were not using the screen of ${device.name}.` };
@@ -90,7 +87,7 @@ async function execute(ctx: CapabilityExecutionContext): Promise<{ text: string;
   };
   const surface = browser ? 'browser' : 'screen';
   const result = await home.control({
-    caller, computer: device.id, surface, params, task, purpose: String(args.purpose || ''), signal,
+    caller, computer: device.id, surface, params, purpose: String(args.purpose || ''), signal,
     deliver: async (answer: Look | Page | null, check) => (answer?.image ? { look: answer, shown: await show(answer, ctx.workspacePath, device.name, surface, check) } : null),
   });
   if (!result) return { text: `${device.name}: done.` };

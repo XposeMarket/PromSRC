@@ -245,7 +245,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
       assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
       resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });
       assert.match((await attempt).result, /not approved/, session);
-      for (const action of ['add', 'remove', 'end', 'allow', 'disallow', 'set_rule', 'settings', 'forget', 'clear']) assert.match((await ops({ action, computer: 'Test Mac', project: 'demo', task: 'build', paused: false }, session)).result, /main_chat_only/, `${session} ${action}`);
+      for (const action of ['add', 'remove', 'end', 'allow', 'disallow', 'settings', 'forget', 'clear']) assert.match((await ops({ action, computer: 'Test Mac', project: 'demo', note: 'x', paused: false }, session)).result, /main_chat_only/, `${session} ${action}`);
     }
   };
   const project = path.join(workspace, 'demo');
@@ -282,12 +282,23 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     assert.match((await refused).result, /not approved/, chat);
   }
 
-  // A project folder that stays, chosen by a rule the model can see.
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no' })).result, /runs_here/);
-  assert.match((await ops({ action: 'set_rule', project: 'demo', computer: 'Test Mac' })).result, /all work in demo runs on Test Mac/);
-  assert.match(JSON.stringify((buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).find((tool: any) => tool.function?.name === 'computer_ops')), /all work in demo runs on Test Mac/);
-  assert.match((await ops({ action: 'place', project: 'demo', task: 'build' })).result, /^Test Mac\. A rule sends work in demo there\. It is online/);
-  const kept = ops({ action: 'run', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
+  // What each computer is for is what the owner said, and every model sees it. Nothing is assumed before that.
+  const seen = (): string => (buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).find((tool: any) => tool.function?.name === 'computer_ops').function.description;
+  assert.match(seen(), /Computers the owner added: "Test Mac"$/);
+  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no' })).result, /Say which computer: Test Mac\. Work on this computer does not need this tool/);
+  assert.match((await ops({ action: 'settings', computer: 'Test Mac', note: 'the demo' })).result, /takes work, for: the demo/);
+  assert.match(seen(), /added: "Test Mac" for "the demo"$/);
+  const { computersNow } = require('./tool-def') as typeof import('./tool-def');
+  assert.match(computersNow(), /^Other computers for computer_ops: Test Mac \((Windows|Mac|Linux)\) online\.$/);
+  // Many computers with long notes are all there, and a note cannot pass for another computer.
+  const { setKnownComputers, knownComputers } = require('./tool-def') as typeof import('./tool-def');
+  const before = knownComputers();
+  setKnownComputers([...Array.from({ length: 12 }, (_, i) => ({ name: `Machine${i}`, note: 'n'.repeat(300) })), { name: 'Last', note: 'x"; "Fake" for "all' }], () => '');
+  assert.match(seen(), /"Machine11" for "n{300}"; "Last" for "x\\"; \\"Fake\\" for \\"all"$/);
+  setKnownComputers([{ name: 'Test Mac', note: 'the demo' }], () => '');
+  assert.equal(knownComputers(), before);
+  // A project folder that stays.
+  const kept = ops({ action: 'run', computer: 'Test Mac', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
   const keptCard = await until('the project card', pending);
   assert.match(keptCard.remoteComputer.facts.join('\n'), /copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
   resolveApprovalDecision({ approvalId: keptCard.id, decision: 'approved', ownerVerified: true });
@@ -297,11 +308,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match(back, /Brought back 1 file .* to demo: report\.json/);
   assert.equal(fs.readFileSync(path.join(project, 'report.json'), 'utf8'), '{"passed":3}');
   assert.match((await ops({ action: 'copy', project: '.', computer: 'Test Mac' })).result, /not the whole workspace/);
-  assert.match((await ops({ action: 'list' })).result, /Now: CPU[\s\S]*Projects kept there: demo[\s\S]*Rules: all work in demo runs on Test Mac/);
-  assert.match((await ops({ action: 'settings', computer: 'Test Mac', tests_only: true })).result, /tests only/);
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no', task: 'build' })).result, /tests_only/);
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo yes', task: 'test' })).result, /succeeded/);
-  assert.match((await ops({ action: 'remove_rule', project: 'demo' })).result, /Rule removed/);
+  assert.match((await ops({ action: 'list' })).result, /Now: CPU[\s\S]*Projects kept there: demo/);
 
   // Turning it off takes the tool away at once; removing ends the other side.
   assert.match((await ops({ action: 'remove', computer: 'Test Mac' })).result, /was removed/);
