@@ -690,7 +690,33 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([twice.state, twice.receipt!.state, twice.receipt!.stopConfirmed], ['unknown', 'interrupted', false], 'a file in the workspace changed how it ended');
     assert.deepEqual([twice.receipt!.changes.map((file) => file.path), twice.receipt!.notReturned, twice.seenOnly], [['c.txt'], [], true]);
     assert.equal(fs.readFileSync(path.join(folderOf, 'files', 'mine.txt'), 'utf8'), 'mine');
-    twice.clearedAt = Date.now();
+    // Whole this time, but one file here was changed and the log is gone: the change stays and is named, the log is put back.
+    const again = async (receipt: any, blobs: Buffer[]): Promise<void> => {
+      Object.assign(twice, { receipt: undefined, resultDir: undefined, state: 'running' });
+      await home.complete({ ws: { readyState: 3 }, incoming: { receipt, blobs: { done: new Map(blobs.map((bytes) => [sha256(bytes), bytes])) } }, device: bench.home.list()[0] });
+    };
+    const logged = Buffer.from('printed\n');
+    const whole = { ...signed, state: 'succeeded' as const, stopConfirmed: true, notReturned: [], log: { sha256: sha256(logged), size: logged.length, truncated: false }, changes: saved.receipt.changes };
+    fs.writeFileSync(path.join(folderOf, 'files', 'c.txt'), 'edited');
+    fs.rmSync(path.join(folderOf, 'output.log'), { force: true });
+    await again(whole, [logged, Buffer.from('three')]);
+    assert.deepEqual([twice.receipt!.changes, twice.receipt!.notReturned.map((file) => file.path)], [[], ['c.txt']]);
+    assert.deepEqual([fs.readFileSync(path.join(folderOf, 'files', 'c.txt'), 'utf8'), fs.readFileSync(path.join(folderOf, 'output.log'), 'utf8')], ['edited', 'printed\n']);
+    // A folder whose record cannot be read is moved aside, never deleted.
+    fs.writeFileSync(path.join(folderOf, 'receipt.json'), '{ cut');
+    await again(whole, [logged, Buffer.from('three')]);
+    assert.equal(fs.readFileSync(path.join(folderOf, 'files', 'c.txt'), 'utf8'), 'three');
+    const aside = fs.readdirSync(path.dirname(folderOf)).find((name) => name.startsWith(`${twice.id}-earlier-`))!;
+    assert.equal(fs.readFileSync(path.join(path.dirname(folderOf), aside, 'files', 'mine.txt'), 'utf8'), 'mine');
+
+    // Its result arrives while a stop is being written down: finished stays finished.
+    Object.assign(twice, { receipt: undefined, resultDir: undefined, state: 'running', stopRequested: undefined });
+    home.inherited.add(twice.id);
+    const leave = home.leaveStop;
+    home.leaveStop = async () => { await again(whole, [logged, Buffer.from('three')]); };
+    await bench.home.cancel(twice.id);
+    home.leaveStop = leave;
+    assert.deepEqual([twice.state, twice.receipt?.state], ['finished', 'succeeded'], 'a late stop took the ending back');
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded', 'that computer stayed blocked');
     await bench.stop();
   }],

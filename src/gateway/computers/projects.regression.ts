@@ -290,6 +290,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal(store.promised(null), 5);
     project.transfer.at -= 11 * 60_000;
     assert.deepEqual([store.promised(null), store.receiving], [0, false], 'a copy nobody goes on with keeps its space');
+    await assert.rejects(store.commit({ id: 'second-0123456789', transfer }), code('stale'), 'it took its space back without asking');
+    assert.equal(store.promised(null), 0);
 
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });

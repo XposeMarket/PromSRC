@@ -95,6 +95,7 @@ const code = (expected: string) => (error: any): boolean => { assert.equal(error
   await after.load();
   current = after;
   // What the new one knows is what the old one says, and a stop asked for there reaches the job through the new one.
+  assert.notEqual(before.job(gone.id)?.movedOn, 'running', 'it took its own last record for what the new one knows');
   await until('the old one to follow', () => before.job(gone.id)?.movedOn === 'out of reach');
   assert.equal((await before.cancel(gone.id)).stopRequested, true);
   await until('the new one to know of the stop', () => after.job(gone.id)?.stopRequested);
@@ -114,7 +115,11 @@ const code = (expected: string) => (error: any): boolean => { assert.equal(error
   assert.equal((await asked as any).code, 'restarting', 'a card stayed open');
   for (const item of before.recentJobs()) assert.ok([job.id, kept.id, halted.id].includes(item.id) || item.state === 'finished', `a job was left ${item.state}`);
 
+  // Also when the owner gives up on its ending in the same moment.
+  answer = () => true;
+  await until('the new one to lose sight of it', () => after.job(halted.id)?.state === 'unknown');
   assert.equal((await after.cancel(halted.id)).stopRequested, true);
+  assert.equal(await after.clear(halted.id, 'chat'), true);
   assert.equal((await before.wait(halted.id, 60_000)).receipt?.state, 'cancelled', 'the new one could not stop it');
   assert.equal(before.job(kept.id)?.state, 'running', 'it stopped the wrong one');
   // A stop left for a job that began here means nothing.

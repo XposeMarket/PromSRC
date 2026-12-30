@@ -22,7 +22,7 @@ import { SKIP_DIRS, pathProblem, walk } from './snapshot';
 const TRASH_DAYS = 14;
 const SPARE_BYTES = 2 * 1024 ** 3;
 const LISTED = 500;
-/** A copy that heard nothing for this long is not under way any more. It can still go on. */
+/** A copy that heard nothing for this long is over. It can be started again, and what arrived is kept. */
 const QUIET_MS = 10 * 60_000;
 
 type Info = { v: 1; id: string; name: string; createdAt: number; usedAt: number };
@@ -227,6 +227,8 @@ export class ProjectStore {
       const transfer = project.transfer;
       const want = transfer?.need.get(tag);
       if (!transfer || !want) continue;
+      // Its space may be promised to another copy by now, so it has to ask again. What arrived is kept.
+      if (!this.moving(project)) { this.release(project); return false; }
       transfer.at = Date.now();
       const chunk = Buffer.from(frame.subarray(32));
       want.got += chunk.length;
@@ -270,6 +272,7 @@ export class ProjectStore {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
       alive();
+      if (project.transfer && !this.moving(project)) this.release(project);
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
       transfer.at = Date.now();

@@ -134,6 +134,8 @@ const clip = (value: unknown, max: number): string => String(value ?? '').replac
 const SHOWN_FILES = 500;
 /** An update that was not taken is offered again after this long. */
 const OFFER_AGAIN_MS = 10 * 60_000;
+/** A stop left for the other Home, which looks every second. */
+const STOP_SEEN_MS = 15_000;
 const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
 export const megabytes = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
@@ -211,6 +213,8 @@ export class ComputerHome {
   private readonly typing = new Map<string, () => void>();
   /** Jobs that began under an earlier Home. That one may still hold their computer, or a turn that wants them stopped. */
   private inherited = new Set<string>();
+  /** Written into the records, so the Home that ends can tell what the new one says from what it wrote itself. */
+  private readonly writer = crypto.randomUUID();
   private stopWatch: NodeJS.Timeout | null = null;
   /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
   private readonly permits = new Map<string, () => void>();
@@ -246,7 +250,7 @@ export class ComputerHome {
       else if ([...ON_DEVICE, 'disconnected'].includes(job.state)) this.lost(job);
     }
     this.inherited = new Set([...this.jobs.values()].filter((job) => this.maybeRunning(job)).map((job) => job.id));
-    if (this.inherited.size) this.watchStops(); else await fs.promises.rm(this.stopsDir, { recursive: true, force: true });
+    if (this.inherited.size) { this.watchStops(); await this.save(); } else await fs.promises.rm(this.stopsDir, { recursive: true, force: true });
   }
 
   get lifetime(): AbortSignal { return this.over.signal; }
@@ -271,7 +275,7 @@ export class ComputerHome {
       this.jobs.delete(job.id);
       void fs.promises.rm(path.join(this.options.resultsDir, job.id), { recursive: true, force: true }).catch(() => { /* left on disk */ });
     }
-    const body = JSON.parse(JSON.stringify({ v: 1, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), rules: this.rules, projects: this.projects }));
+    const body = JSON.parse(JSON.stringify({ v: 1, writer: this.writer, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), rules: this.rules, projects: this.projects }));
     const next = this.saving.catch(() => { /* reported to its own caller */ }).then(() => writeJson(this.options.stateFile, body));
     this.saving = next;
     next.catch(() => { /* callers that depend on it await it */ });
@@ -756,8 +760,8 @@ export class ComputerHome {
         const saved = await fs.promises.readFile(path.join(dir, 'receipt.json'), 'utf8').then((text) => JSON.parse(text)).catch(() => null);
         if (saved?.jobDigest === job.digest && saved.receipt?.jobId === job.id) receipt = await this.addKept(job, receipt, saved, dir, blobs);
         else {
-          // Rebuilt from scratch if an earlier attempt was cut off.
-          await fs.promises.rm(dir, { recursive: true, force: true });
+          // An attempt that was cut off, or a folder someone changed. It is moved aside, because it may hold someone's work.
+          if ((await fs.promises.readdir(dir).catch(() => [])).length) await fs.promises.rename(dir, `${dir}-earlier-${Date.now()}`);
           await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
           if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
           else if (this.liveOutput(job.id)) { await fs.promises.writeFile(path.join(dir, 'output.log'), this.liveOutput(job.id)); job.seenOnly = true; }
@@ -795,12 +799,23 @@ export class ComputerHome {
       if (pathProblem(file?.path) === '' && !changes.some((item) => item.path === file.path) && await holds(`files/${file.path}`, file)) changes.push(file);
     }
     const files = path.join(dir, 'files');
-    for (const file of receipt.changes) if (!await fs.promises.lstat(path.join(files, ...file.path.split('/'))).catch(() => null)) await writeFiles(files, [file], blobs.done).catch(() => { /* its place is taken; it stays named */ });
+    const missing: Receipt['notReturned'] = [];
+    for (const file of receipt.changes) {
+      if (await holds(`files/${file.path}`, file)) continue;
+      const taken = await fs.promises.lstat(path.join(files, ...file.path.split('/'))).catch(() => null);
+      const failed = taken ? 'a different file is already in its place here' : await writeFiles(files, [file], blobs.done).then(() => '', () => 'could not be saved here');
+      if (!failed) continue;
+      changes.splice(changes.indexOf(file), 1);
+      missing.push({ path: file.path, reason: failed });
+    }
     const log = receipt.log || (await holds('output.log', saved.receipt.log) ? saved.receipt.log : null);
-    if (receipt.log && !saved.receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+    if (receipt.log && !await holds('output.log', receipt.log)) {
+      await fs.promises.rename(path.join(dir, 'output.log'), path.join(dir, `output-earlier-${Date.now()}.log`)).catch(() => { /* there was none */ });
+      await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+    }
     job.seenOnly = !log && saved.seenOnly === true ? true : undefined;
     const here = new Set([...changes.map((file) => file.path), ...(log ? ['output.log'] : [])]);
-    return { ...receipt, log, changes, notReturned: receipt.notReturned.filter((item) => !here.has(item.path)) };
+    return { ...receipt, log, changes, notReturned: [...receipt.notReturned.filter((item) => !here.has(item.path)), ...missing] };
   }
 
   /** After a handover the other computer keeps its result, and gives it to the new Home, which owns the records. */
@@ -882,7 +897,8 @@ export class ComputerHome {
     job.state = 'disconnected';
     job.movedOn = 'handed over';
     for (; !this.closed; await new Promise((resolve) => setTimeout(resolve, 1_000).unref())) {
-      const now = await fs.promises.readFile(this.options.stateFile, 'utf8').then((text) => (JSON.parse(text).jobs as Job[]).find((item) => item.id === job.id), () => undefined);
+      const records = await fs.promises.readFile(this.options.stateFile, 'utf8').then((text) => JSON.parse(text) as { writer?: string; jobs: Job[] }, () => null);
+      const now = records?.writer === this.writer ? undefined : records?.jobs.find((item) => item.id === job.id);
       if (!now) continue;
       if (now.state === 'finished' || now.receipt || now.clearedAt) {
         Object.assign(job, now, { movedOn: undefined });
@@ -907,14 +923,19 @@ export class ComputerHome {
     if (this.stopWatch) return;
     const over = (): boolean => (this.handedOver ? ![...this.jobs.values()].some((job) => ON_DEVICE.includes(job.state)) : ![...this.inherited].some((id) => { const job = this.jobs.get(id); return job && this.maybeRunning(job); }));
     const look = async (): Promise<void> => {
+      let left = false;
       for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
         if (this.closed) return;
         const job = this.jobs.get(name);
         if (this.handedOver) { if (job && ON_DEVICE.includes(job.state) && !job.stopRequested) await this.cancel(name); continue; }
-        // Only for jobs from before. It stays until the job is over, because the earlier Home may hold its computer.
-        if (job && this.inherited.has(name) && this.maybeRunning(job)) { if (!job.stopRequested) await this.cancel(name); } else await fs.promises.rm(path.join(this.stopsDir, name), { force: true });
+        // Only for jobs from before. It stays until the job is over, because the earlier Home may hold its computer,
+        // and long enough for that one to see it, also when the owner stopped waiting for its ending.
+        const file = path.join(this.stopsDir, name);
+        if (job && this.inherited.has(name) && this.maybeRunning(job)) { if (!job.stopRequested) await this.cancel(name); }
+        else if (!this.inherited.has(name) || Date.now() - (await fs.promises.stat(file).catch(() => ({ mtimeMs: 0 }))).mtimeMs > STOP_SEEN_MS) await fs.promises.rm(file, { force: true });
+        else left = true;
       }
-      if (over() && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
+      if (over() && !left && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
     };
     this.stopWatch = setInterval(() => void look().catch((error) => console.warn('[computers] could not read a stop request:', error?.message || error)), 1_000);
     this.stopWatch.unref();
@@ -1510,13 +1531,13 @@ export class ComputerHome {
     // One that is only out of sight may still be running. It is told as soon as it is back.
     if (job.state === 'finished' || job.state === 'returning' || (job.state === 'unknown' && (job.receipt || job.clearedAt))) return job;
     job.stopRequested = true;
-    // Around a restart the other Home may be the one that can reach that computer, or that keeps the records.
-    if (this.handedOver || this.inherited.has(job.id)) await this.leaveStop(job.id);
     const connection = this.connections.get(job.deviceId);
     if (connection && job.state !== 'disconnected' && job.state !== 'unknown') {
       job.state = 'stopping';
       this.send(connection, { t: 'cancel', jobId: job.id });
     }
+    // Around a restart the other Home may be the one that can reach that computer, or that keeps the records.
+    if (this.handedOver || this.inherited.has(job.id)) await this.leaveStop(job.id);
     await this.save().catch((error) => { if (!this.handedOver) throw error; });
     return job;
   }
