@@ -7,11 +7,18 @@
 import { Router, type Request, type Response } from 'express';
 import { getConfig } from '../../config/config';
 import { ownerSurfaceState } from '../routes/secure-access.router';
-import { HOME, cleanRule } from './placement';
 import { ComputerError } from './protocol';
 import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval, turnOffComputers } from './runtime';
 import { joinHome, leaveHome, prepareSelf, selfState, startSelf } from './self';
 import { computersEnabled } from './tool-def';
+
+/** For the phone's list of chats: the computers of this Home, and the chats that used the asked ones. */
+export async function chatsByComputer(asked: unknown): Promise<{ computers: Array<{ id: string; name: string; host: string; online: boolean }>; only?: Set<string> }> {
+  const ids = String(asked || '').split(',').map((id) => id.trim()).filter(Boolean).slice(0, 50);
+  if (!computersEnabled()) return { computers: [], ...(ids.length ? { only: new Set<string>() } : {}) };
+  const home = await getComputerHome();
+  return { computers: home.list().map(({ id, name, online, descriptor }) => ({ id, name, host: descriptor.host || '', online })), ...(ids.length ? { only: home.chatsOn(ids) } : {}) };
+}
 
 const text = (value: unknown, most = 200): string => (typeof value === 'string' ? value.trim().slice(0, most) : '');
 
@@ -58,13 +65,13 @@ router.get('/api/computers', route(async (req) => {
   let endpoint = '';
   try { endpoint = homeEndpoint(); } catch { /* shown as "no address yet" */ }
   const base = { enabled, endpoint, owner: ownerSurface(req).surface, self: await selfState(), problem };
-  if (!enabled) return { ...base, computers: [], rules: [], workflows: [], jobs: [], invites: [] };
+  if (!enabled) return { ...base, computers: [], workflows: [], jobs: [], invites: [] };
   const home = await getComputerHome();
   const ports = home.openPorts();
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
-    computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
-      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, testsOnly: testsOnly === true, lastSeenAt, health,
+    computers: home.list().map(({ id, name, online, paused, note, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
+      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, note: note || '', lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
@@ -72,7 +79,6 @@ router.get('/api/computers', route(async (req) => {
       ports: ports.filter((item) => item.deviceId === id).map(({ id: port, port: there, local }) => ({ id: port, port: there, url: `http://127.0.0.1:${local}` })),
       running: running.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, progress: job.progress || '', startedAt: job.approvedAt || job.createdAt })),
     })),
-    rules: home.listRules().map((rule) => ({ ...rule, computer: home.deviceName(rule.deviceId) })),
     workflows: home.workflows.list().map(({ grant, uses, lastUsedAt, recent }) => ({ id: grant.id, kind: grant.kind, who: grant.callerLabel, computer: grant.deviceName, project: grant.projectLabel, commands: grant.commands, maxMinutes: grant.maxMinutes, approvedAt: grant.approvedAt, uses, lastUsedAt: lastUsedAt || 0, recent: recent.slice(0, 5) })),
     jobs: home.recentJobs(12).map((job) => ({ id: job.id, computer: job.deviceName, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, result: job.receipt?.state || (job.notRun ? 'not run' : ''), reason: job.notRun || job.receipt?.detail || '', at: job.createdAt })),
   };
@@ -111,13 +117,6 @@ router.post('/api/computers/link', route(async (req) => {
   return { joinId: join.id, endpoint: join.endpoint, homeKey: home.homeKey };
 }));
 
-router.post('/api/computers/rules', route(async (req) => {
-  const home = await getComputerHome();
-  const target = text(req.body?.computer);
-  const rule = cleanRule(req.body, !target || target === HOME ? HOME : home.find(target).id);
-  if (req.body?.remove === true) await home.removeRule(rule); else await home.setRule(rule);
-  return {};
-}));
 router.post('/api/computers/workflows/:id/remove', route(async (req) => { await (await getComputerHome()).revokeWorkflow(String(req.params.id)); return {}; }));
 router.post('/api/computers/ports/:id/close', route(async (req) => { (await getComputerHome()).closePort(String(req.params.id)); return {}; }));
 router.post('/api/computers/jobs/:id/stop', route(async (req) => { await (await getComputerHome()).cancel(String(req.params.id)); return {}; }));
@@ -147,7 +146,7 @@ router.post('/api/computers/:id', route(async (req, res) => {
   const home = await getComputerHome();
   const device = home.find(String(req.params.id));
   const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
-  const change = { paused: flag(req.body?.paused), testsOnly: flag(req.body?.testsOnly), name: typeof req.body?.name === 'string' ? req.body.name : undefined };
+  const change = { paused: flag(req.body?.paused), note: typeof req.body?.note === 'string' ? req.body.note : undefined, name: typeof req.body?.name === 'string' ? req.body.name : undefined };
   // The owner's yes counts for exactly what the card says.
   const lifting = home.lifts(device, change);
   const apply = async (): Promise<void> => { await home.setDevice(device.id, change, { owner: true, lifting }); };

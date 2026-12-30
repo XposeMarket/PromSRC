@@ -17,7 +17,6 @@ import { asScheduledRun, currentScheduledRun, scheduleDigest, scheduledRunGotIns
 import { agentDigest, callerFor, subject, type Workforce } from './caller';
 import { Executor } from './executor';
 import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
-import { cleanRule, pickRule, type Rule } from './placement';
 import { BLOCK_BYTES, HashCache, indexProject, readIndex, writeIndex, type Index } from './project-index';
 import { copyToComputer, planCopy, prepareRequest, tooManyDeletes } from './project-sync';
 import { TextParts, blobFrames, blockTag, generateKeys, packText, sha256, sign, unpackText } from './protocol';
@@ -967,7 +966,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run'){setInterval(()=>{},1000);return}\n"), original]);
     offer();
     await until('it to be tried', () => fs.readFileSync(installed).equals(program));
-    // Its old connection can still be listed for a moment, so the version alone does not say it came back.
+    // Until it connects again, the list still shows how it was before the try.
     await until('the one before, again', () => now() === sha256(newer) && bench.home.list()[0].descriptor.declined?.length === 2);
     // One that ends by itself, saying it cannot go on, is on probation as well.
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run')process.exit(3);\n"), original]);
@@ -986,20 +985,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
   }],
 
-  ['rules choose the place and never a substitute', async () => {
-    const rules: Rule[] = [{ project: 'games', deviceId: 'g5' }, { task: 'media', deviceId: 'g5' }, { project: 'games/live-server', deviceId: 'home' }, { task: 'apple', deviceId: 'mac' }];
-    const pick = (project: string | undefined, task: any): string | undefined => pickRule(rules, { project, task })?.deviceId;
-    assert.deepEqual([pick('games/a', 'build'), pick('Games\\a', 'play'), pick('games/live-server', 'other'), pick('games/a', 'apple'), pick('site', 'media'), pick('site', 'test'), pick('gamesome', 'build')], ['g5', 'g5', 'home', 'mac', 'g5', undefined, undefined]);
-    for (const bad of [{}, { project: '../x' }, { project: 'C:/x' }, { task: 'nope' }]) assert.throws(() => cleanRule(bad, 'g5'));
-
-    const bench = await new Bench().start();
+  ['the owner says what a computer is for, and none is a substitute for another', async () => {
+    const told: any[] = [];
+    const bench = new Bench();
+    bench.options.onComputers = (computers) => told.push(computers);
+    await bench.start();
+    assert.deepEqual(bench.home.list(), [], 'a new Home knows a computer nobody added');
     await bench.add();
-    const { id } = bench.home.list()[0];
-    await bench.home.setRule({ project: 'games', deviceId: id });
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build' }).device?.name, 'PC');
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build', computer: 'home' }).device, null);
+    assert.deepEqual(told.at(-1), [{ name: 'PC', note: undefined }], 'it came with something the owner did not say');
+    await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /Say which computer: PC\./);
+    await bench.home.setDevice('PC', { note: '  long renders,\nand games ' }, { chatId: 'chat' });
+    assert.deepEqual(told.at(-1), [{ name: 'PC', note: 'long renders, and games' }]);
     await bench.restartHome();
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build' }).device?.name, 'PC', 'a computer that is off was replaced by another place');
+    assert.equal(bench.home.list()[0].note, 'long renders, and games', 'a restart lost it');
+    await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /PC \(for: long renders, and games\)/);
+    await bench.home.setDevice('PC', { note: '' }, { owner: true });
+    assert.equal(bench.home.list()[0].note, undefined);
     await until('PC back', () => bench.online());
     await bench.home.setDevice('PC', { paused: true }, { chatId: 'chat' });
     await assert.rejects(bench.run('echo no'), code('paused'));
@@ -1010,7 +1011,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => true;
     assert.equal((await bench.run('echo yes')).receipt?.state, 'succeeded');
     await bench.home.remove('PC');
-    assert.deepEqual(bench.home.listRules(), []);
+    assert.deepEqual(told.at(-1), []);
     await bench.stop();
   }],
 ];
