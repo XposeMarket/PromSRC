@@ -22,7 +22,8 @@ module.exports = {
     'generated/**',
     'node_modules/**',
     'release*/**',
-    'src/**/*-legacy.ts',
+    // ESLint skips dotfiles unless told not to.
+    '!src/**/.*',
   ],
   // Rules that find bugs, not style. `npm run lint` (scripts/check-lint.mjs) enforces them in CI.
   rules: {

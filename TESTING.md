@@ -59,7 +59,8 @@ Between them the shards run:
    (`npm run test:docs-evidence`).
 9. **Lint** (`npm run lint`): the bug-finding ESLint rules in `.eslintrc.cjs`, such as a
    promise nobody handles. Problems older than the gate are counted per file in
-   `scripts/lint.baseline.json`; one more fails. After fixing one, run
+   `scripts/lint.baseline.json`; one more fails, and so does raising a rule's total
+   there. Comments cannot switch a rule off. After fixing one, run
    `node scripts/check-lint.mjs --shrink-baseline`. To check only the files you
    changed, run `node scripts/check-lint.mjs src/a.ts src/b.ts`.
 

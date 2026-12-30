@@ -59,6 +59,40 @@ try {
   run = check();
   assert.equal(run.code, 1);
   assert.match(run.text, /parse-error/, 'a file ESLint cannot read fails');
+  fs.rmSync(path.join(root, 'src/b.ts'));
+
+  // Neither a file's name nor a comment in it switches the gate off.
+  const problems = [];
+  const expect = (ok, what) => { if (!ok) problems.push(what); };
+  const hidden = {
+    'src/foo-legacy.ts': 'Promise.reject(1);\n',
+    'src/.dot.ts': 'Promise.reject(1);\n',
+    'src/off.ts': '/* eslint-disable */\nPromise.reject(1);\n',
+    'src/warn.ts': '/* eslint @typescript-eslint/no-floating-promises: "warn" */\nPromise.reject(1);\n',
+  };
+  for (const [file, text] of Object.entries(hidden)) put(file, text);
+  for (const args of [[], Object.keys(hidden)]) {
+    run = check(...args);
+    for (const file of Object.keys(hidden)) expect(run.code === 1 && run.text.includes(`${file}:`), `${file} passes ${args.length ? 'when named' : 'in the full run'}`);
+  }
+  for (const file of Object.keys(hidden)) fs.rmSync(path.join(root, file));
+
+  // A pull request cannot raise the committed baseline. Renaming an entry is fine.
+  const git = (...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); };
+  const env = { ...process.env, GITHUB_BASE_REF: '' };
+  const compare = () => spawnSync(process.execPath, [path.join(repo, 'scripts/check-lint.mjs'), '--root', root, '--baseline-only'], { encoding: 'utf8', windowsHide: true, env }).status;
+  git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'before the gate'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const entry = (file, count) => ({ file, rule: FLOATING, count });
+  baseline([entry('src/a.ts', 2)]);
+  expect(compare() === 0, 'the first baseline is refused');
+  git('add', 'scripts'); git('commit', '-qm', 'baseline'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  for (const [entries, code, what] of [
+    [[entry('src/a.ts', 3)], 1, 'a raised count passes'],
+    [[entry('src/a.ts', 2), entry('src/c.ts', 1)], 1, 'an added entry passes'],
+    [[entry('src/a.ts', 1)], 0, 'a lowered count is refused'],
+    [[entry('src/renamed.ts', 2)], 0, 'a renamed entry is refused'],
+  ]) { baseline(entries); expect(compare() === code, what); }
+  assert.deepEqual(problems, []);
   console.log('lint gate: ok');
 } finally {
   fs.rmSync(path.join(root, 'node_modules'), { force: true });

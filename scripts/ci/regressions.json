@@ -272,7 +272,8 @@
       "seconds": 3
     },
     { "name": "Verify no new lint problems in the backend", "run": "npm run -s lint", "seconds": 60 },
-    { "name": "Verify the lint gate blocks new problems and only shrinks its baseline", "run": "node scripts/test-lint-gate.mjs", "seconds": 20 },
+    { "name": "Verify the lint baseline did not grow", "run": "node scripts/check-lint.mjs --baseline-only", "seconds": 2 },
+    { "name": "Verify the lint gate blocks new problems and only shrinks its baseline", "run": "node scripts/test-lint-gate.mjs", "seconds": 25 },
     {
       "name": "Verify gateway heap flags, heap-pressure sampler and the stateful-import guard",
       "run": "npm run -s test:gateway-guardrails",

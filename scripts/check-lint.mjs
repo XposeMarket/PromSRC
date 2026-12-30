@@ -7,9 +7,12 @@
 //   node scripts/check-lint.mjs                  all of src (CI, about a minute)
 //   node scripts/check-lint.mjs src/a.ts ...     only these files, for a quick local check
 //   node scripts/check-lint.mjs --shrink-baseline  lower the baseline after fixing problems
+//   node scripts/check-lint.mjs --baseline-only  fail if the baseline allows more than the base branch's
 //   node scripts/check-lint.mjs --root <dir>     another checkout (tests)
 //
-// --shrink-baseline never raises a count. When a listed file is renamed, edit its entry by hand.
+// --shrink-baseline never raises a count. When a listed file is renamed, edit its entry by hand:
+// --baseline-only compares the total per rule. Comments in source cannot switch a rule off.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +25,29 @@ const shrink = args.includes('--shrink-baseline');
 const files = args.filter((arg) => !arg.startsWith('--')).map((file) => path.relative(root, path.resolve(root, file)).split(path.sep).join('/'));
 const baselinePath = path.join(root, 'scripts', 'lint.baseline.json');
 
+if (args.includes('--baseline-only')) process.exit(compareWithBase());
+
+function compareWithBase() {
+  const git = (...params) => execFileSync('git', params, { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  let base;
+  if (process.env.GITHUB_BASE_REF) {
+    // A pull request's checkout is one merge commit; its first parent is the base branch.
+    git('fetch', '-q', '--depth=2', 'origin', git('rev-parse', 'HEAD'));
+    base = git('rev-parse', 'HEAD^1');
+  } else {
+    try { base = git('merge-base', 'origin/main', 'HEAD'); } catch { console.log('check-lint: no base branch here, baseline not compared'); return 0; }
+  }
+  if (!git('ls-tree', '--name-only', base, 'scripts/lint.baseline.json')) { console.log('check-lint: the base branch has no baseline yet'); return 0; }
+  const totals = (text) => JSON.parse(text).problems.reduce((sum, entry) => sum.set(entry.rule, (sum.get(entry.rule) || 0) + entry.count), new Map());
+  const before = totals(git('show', `${base}:scripts/lint.baseline.json`));
+  const raised = [...totals(fs.readFileSync(baselinePath, 'utf8'))].filter(([rule, total]) => total > (before.get(rule) || 0));
+  for (const [rule, total] of raised) console.error(`scripts/lint.baseline.json allows ${total} ${rule}, the base branch ${before.get(rule) || 0}. Fix the new problem instead.`);
+  if (!raised.length) console.log('check-lint: the baseline did not grow');
+  return raised.length ? 1 : 0;
+}
+
 async function lint() {
-  const eslint = new ESLint({ cwd: root, extensions: ['.ts'] });
+  const eslint = new ESLint({ cwd: root, extensions: ['.ts'], allowInlineConfig: false });
   const targets = [];
   for (const file of files) {
     if (/^src\/.*\.ts$/.test(file) && fs.existsSync(path.join(root, file)) && !(await eslint.isPathIgnored(file))) targets.push(file);
