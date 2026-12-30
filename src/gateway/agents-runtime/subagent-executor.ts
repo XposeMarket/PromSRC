@@ -444,7 +444,7 @@ async function executeToolUntraced(name: string, args: any, workspacePath: strin
   let result: ToolResult;
   try {
     // A project that lives on another computer: its files and commands are over there.
-    const { executeInPlace } = await import('../computers/place');
+    const { executeInPlace } = require('../computers/place') as typeof import('../computers/place');
     result = await executeInPlace(name, args, workspacePath, deps, sessionId) ?? await executeToolRaw(name, args, workspacePath, deps, sessionId);
   } catch (err: any) {
     for (const item of prepared) finalizeDevEditMutation(item, err);

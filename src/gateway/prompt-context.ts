@@ -1813,7 +1813,7 @@ export async function capturePersonalityContextSnapshot(
   try {
     const { buildProjectContextBlock, findProjectBySessionId } = await import('./projects/project-store.js');
     if (findProjectBySessionId(sessionId)) {
-      projectContextBlock = [buildProjectContextBlock(sessionId), await (await import('./computers/place')).placeContext(sessionId)].filter(Boolean).join('\n\n');
+      projectContextBlock = [buildProjectContextBlock(sessionId), await (require('./computers/place') as typeof import('./computers/place')).placeContext(sessionId)].filter(Boolean).join('\n\n');
     }
   } catch {}
   const memoryAtomContext = allowAtomicMemory
@@ -1950,7 +1950,7 @@ export async function buildPersonalityContext(
     try {
       const { buildProjectContextBlock, findProjectBySessionId } = await import('./projects/project-store.js');
       if (!findProjectBySessionId(sessionId)) return '';
-      return [buildProjectContextBlock(sessionId), await (await import('./computers/place')).placeContext(sessionId)].filter(Boolean).join('\n\n');
+      return [buildProjectContextBlock(sessionId), await (require('./computers/place') as typeof import('./computers/place')).placeContext(sessionId)].filter(Boolean).join('\n\n');
     } catch {
       return '';
     }

@@ -91,7 +91,7 @@ const FOLDER_PATH_ERROR = 'workspacePath must be a folder path (text).';
 const isPlace = (value: any): value is { computer: string; folder: string } => typeof value?.computer === 'string' && typeof value?.folder === 'string';
 const isFolderPathInput = (value: unknown) => value === undefined || value === null || typeof value === 'string' || isPlace(value);
 /** A folder here, or one on another computer, which is looked up there. */
-const folderFrom = async (value: unknown) => (isPlace(value) ? (await import('../computers/place.js')).checkedPlace(value.computer, value.folder) : resolveAllowedProjectDirectory(value as string));
+const folderFrom = async (value: unknown) => (isPlace(value) ? (require('../computers/place') as typeof import('../computers/place')).checkedPlace(value.computer, value.folder) : resolveAllowedProjectDirectory(value as string));
 
 router.get('/api/projects', (_req: Request, res: Response) => {
   try { res.json(listSidebarProjects(hydrateProjectSessions)); }

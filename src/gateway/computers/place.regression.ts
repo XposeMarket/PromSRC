@@ -462,7 +462,7 @@ async function chats(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(turns.length, before, 'part of a refused set was started');
   const { projectAt } = await import('./place');
-  assert.equal(projectAt({ computer: id, folder: '/home/p/MyRepo' }), null);
+  assert.equal(projectAt({ computer: id, folder: '/srv/p/MyRepo' }), null);
   const elsewhere = path.join(root, 'other computer', 'second');
   fs.mkdirSync(elsewhere);
   const second = await threads({ action: 'create_project', title: 'Second', computer: 'Studio', workspace: elsewhere });

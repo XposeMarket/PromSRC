@@ -30,6 +30,7 @@ import {
   type Project,
 } from '../projects/project-store';
 import { chatsLivingOn, mayHandOver, placeOf, projectIn, putInProject } from '../computers/place';
+import { getComputerHome } from '../computers/runtime';
 import { computerName } from '../computers/tool-def';
 import { unsettleSessionSafely } from '../session-settlement';
 import { wakeThreadOrigin } from '../session-wake';
@@ -920,7 +921,6 @@ function requireExistingSessionId(args: any): string {
 
 /** The chats that live on a computer, by its name or id. */
 async function chatsOnNamed(computer: unknown): Promise<Set<string>> {
-  const { getComputerHome } = await import('../computers/runtime');
   return chatsLivingOn([(await getComputerHome()).find(String(computer)).id]);
 }
 

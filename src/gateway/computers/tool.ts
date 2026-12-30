@@ -102,7 +102,7 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   if (codes) asking.push(`${plural(codes, 'join code')} not used yet: no computer has connected with ${codes === 1 ? 'it' : 'them'}.`);
   if (!computers.length) return asking.length ? ['No other computer has joined yet.', ...asking].join('\n') : 'No other computer has joined yet. Use action "add" to get the line to paste there.';
   const caller = callerFor(sessionId);
-  const { projectsLivingOn } = await import('./place');
+  const { projectsLivingOn } = require('./place') as typeof import('./place');
   const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : caller.own && home.mayChat(caller, id) ? ', your chats may work there' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
   const lines = await Promise.all(computers.map(async (device) => {
     const projects = await home.projectsOn(device.id).catch(() => null);
