@@ -1442,7 +1442,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           }
           // With a port, return once it answers, so the next call in the same block can use it.
           const port = Number(args.port) || 0;
-          const portTaken = port > 0 && await portAccepts(port);
+          const waitsForPort = Number.isInteger(port) && port > 0 && port < 65536;
+          const stopped = () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted);
+          const portTaken = waitsForPort && await portAccepts(port);
           const run = await getProcessSupervisor().spawn({
             command: normalizedCmd,
             cwd: commandCwd.cwd,
@@ -1456,6 +1458,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             toolCallId: deps.toolCallId,
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
+            cancellation: deps.abortSignal,
           });
           let wakeNote = '';
           if (wakeOnExit) {
@@ -1464,9 +1467,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           }
           let portNote = '';
           if (portTaken) portNote = `\nWARNING: port ${port} was already in use before this started, so a page there may belong to another process.`;
-          else if (port > 0) {
-            const outcome = await waitForPort(port, () => getProcessSupervisor().get(run.runId)?.state === 'exited');
+          else if (port && !waitsForPort) portNote = `\nPort ${port} is not a valid port (1-65535), so start did not wait for it.`;
+          else if (waitsForPort) {
+            const outcome = await waitForPort(port, () => stopped() || getProcessSupervisor().get(run.runId)?.state === 'exited');
             portNote = outcome === 'listening' ? `\nListening on port ${port}.`
+              : stopped() ? `\nStopped waiting for port ${port}. The process may still be running.`
               : outcome === 'ended' ? `\nWARNING: the process exited before port ${port} opened. Read its log.`
                 : `\nPort ${port} is not open yet after 10s. The process is still running.`;
           }
