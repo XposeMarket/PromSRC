@@ -2,7 +2,7 @@
 import { sendsChat } from '../../../features/chat/composer-keys.js';
 import { api } from '../../../api.js';
 import { dispatchDesktopChatLifecycle } from '../../../features/chat/lifecycle.js';
-import { escHtml } from '../../../utils.js';
+import { escHtml, showToast } from '../../../utils.js';
 import { formatModelWithReasoning } from '../../../model-display.js';
 import { backgroundAgentRecordToMessage, resolveBackgroundAgentIdentity } from '../../../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory } from '../../../features/chat/core/desktop-background-agent-work.js';
@@ -211,19 +211,23 @@ function closeSideChatSplit() {
   dispatchDesktopChatLifecycle('side-chat-state', { open: false, sessionId });
 }
 
+/** With `from`, the chat this one comes from, it must arrive: that also decides where it works. */
 export async function syncSessionHistoryToServerById(sessionId, history = [], options = {}) {
   const sid = String(sessionId || '').trim();
   if (!sid) return;
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         history: historyForServer(history),
         resetCompaction: options.resetCompaction === true,
+        from: options.from,
       }),
     });
+    if (options.from && !response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Prometheus did not save it.');
   } catch (err) {
+    if (options.from) throw err;
     console.warn('[ChatPage] failed to sync side chat history:', err);
   }
 }
@@ -250,7 +254,14 @@ export async function createSideChat(options = {}) {
     canvasProjectLink: normalizeCanvasProjectLink(parent.canvasProjectLink),
     sideChat: true,
     parentSessionId,
+    computerName: parent.computerName || '',
   };
+  try {
+    await syncSessionHistoryToServerById(id, side.history, { resetCompaction: true, from: parentSessionId });
+  } catch (error) {
+    showToast('Could not start a side chat', error?.message || String(error), 'error');
+    return null;
+  }
   window.chatSessions.unshift(side);
   window.sideChatLinks = [
     {
@@ -267,9 +278,6 @@ export async function createSideChat(options = {}) {
   ];
   saveChatSessions();
   saveSideChatLinks();
-  await syncSessionHistoryToServerById(id, side.history, { resetCompaction: true });
-  // It works on the same computer as the chat it belongs to.
-  if (parent.computerName || parent.projectId) await api(`/api/sessions/${encodeURIComponent(id)}/computer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ like: parentSessionId }) });
   showSideChatSplit(id);
   if (initialText) {
     setTimeout(() => sendSideChatMessage(initialText), 0);

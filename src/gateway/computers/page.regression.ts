@@ -112,7 +112,8 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(waiting()?.id, request.id);
   assert.equal((await call('paired_device', '/api/computers/self/allow', { requestId: request.id })).success, true);
-  const [added] = await until('it to be added', async () => { const now = await page(); return !now.pairings.length && now.computers[0]?.online && now.computers; });
+  const [added] = await until('it to be added', async () => { const now = await page(); return now.pairings.every((item: any) => item.state === 'done') && now.computers[0]?.online && now.computers; });
+  assert.deepEqual((await page()).pairings.map((item: any) => item.state), ['done'], 'a phone that waits cannot tell this from one that was stopped');
   assert.deepEqual([added.name, added.chats, added.holdsChats, pending()], [os.hostname(), true, true, undefined], 'the owner has to say yes a third time');
   const again2 = await fetch(`${there}/api/pairing/join/${request.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pairing-Device-Fingerprint': request.deviceFingerprint }, body: '{"joinId":"x"}' });
   assert.equal(again2.status, 409, 'one yes joined twice');
@@ -121,10 +122,15 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   // It is this Home itself, so its own chats go on as usual. For another Home they start there.
   const { newChatsStartAt } = await import('./self');
   assert.equal(await newChatsStartAt(), '');
+  const switchOn = (enabled: boolean): void => cm.updateConfig({ ...(cm.getConfig() as any), computers: { ...(cm.getConfig() as any).computers, enabled } } as any);
+  switchOn(false);
+  assert.equal(await newChatsStartAt(), '', 'Home itself takes no chats while other computers are off');
+  switchOn(true);
   const identityFile = path.join(other, 'identity.json');
   const identityText = fs.readFileSync(identityFile, 'utf8');
   fs.writeFileSync(identityFile, JSON.stringify({ ...JSON.parse(identityText), homeKey: 'someone-else', endpoint: 'https://dell.example' }));
   assert.match(await newChatsStartAt(), /new chats start there: dell\.example\..*Stop working for it/);
+  assert.deepEqual([await newChatsStartAt(Date.now() - 60_000), Boolean(await newChatsStartAt(Date.now() + 60_000))], ['', true], 'only chats from before it joined go on');
   fs.writeFileSync(identityFile, identityText);
   assert.equal((await call('none', '/api/computers/self/leave', {})).self.joined, false);
   await until('Home to see it leave', async () => !(await page()).computers.length);
@@ -132,9 +138,9 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   // Turned down there, cancelled here, or turned off: nothing goes on.
   await claim();
   store.denyPendingRequest(waiting().id);
-  const [turnedDown] = await until('the no', async () => { const { pairings } = await page(); return pairings[0]?.state === 'failed' && pairings; });
+  const turnedDown = await until('the no', async () => (await page()).pairings.find((item: any) => item.state === 'failed'));
   assert.match(turnedDown.error, /did not allow it/);
-  await call('none', `/api/computers/pair/${turnedDown.id}/cancel`, {});
+  for (const item of (await page()).pairings) await call('none', `/api/computers/pair/${item.id}/cancel`, {});
   const { pairing } = await claim();
   assert.equal(pairing.state, 'waiting');
   // Asked twice, there is one to allow. Cancelled here, there is none.

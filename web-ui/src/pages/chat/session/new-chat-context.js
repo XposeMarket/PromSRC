@@ -16,6 +16,7 @@ export const desktopNewChatContext = {
   // Another computer the chat will work on. A project says itself where it lives.
   computerId: '',
   computerName: '',
+  starting: false,
 };
 const THIS_COMPUTER = /Mac/.test(globalThis.navigator?.platform || '') ? 'This Mac' : 'This PC';
 let otherComputers = [];
@@ -403,6 +404,7 @@ export async function beginDesktopProjectChatSession() {
   if (!sessionId) throw new Error('It did not return a chat session.');
 
   if (!projectId) {
+    if (result.session?.computer !== computerId) throw new Error('Restart Prometheus first. It is still running an older version.');
     window.chatSessions.unshift({ ...createEmptyChatSession(sessionId), computerName: result.session.computerName || desktopNewChatContext.computerName });
     window.activeChatSessionId = sessionId;
     setAgentSessionId(sessionId);

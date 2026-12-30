@@ -4247,6 +4247,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   async function ensureMobileSideParentSession() {
     if (requestedSession !== MOBILE_CHAT_SESSION_ID) return requestedSession;
     const sid = createMobileChatSessionId();
+    // Meant for another computer: it starts there, or not at all.
+    if (window.__pmMobileNewChatComputer) await createMobileChatSession(sid, { title: 'Mobile chat' });
     const currentThread = [];
     __pmChat.threads[sid] = currentThread;
     __pmChat.attachments[sid] = getPendingAttachments().slice();
@@ -4293,16 +4295,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       updatedAt: Date.now(),
       closed: false,
     };
+    await createMobileChatSession(sideId, { title });
+    await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true, from: parentSessionId });
     __pmChat.threads[sideId] = sideThread;
     const links = _loadMobileSideChatLinks().filter((item) => item.id !== sideId);
     _saveMobileSideChatLinks([link, ...links]);
-    try {
-      await createMobileChatSession(sideId, { title });
-      await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true });
-      await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sideId)}/computer`, { method: 'POST', body: JSON.stringify({ like: parentSessionId }) });
-    } catch (err) {
-      console.warn('[mobile side chat] failed to persist side session:', err);
-    }
     invalidateMobileDrawerSessions('mobile');
     return { link, thread: sideThread };
   }
@@ -5657,7 +5654,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',
@@ -5684,7 +5681,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',

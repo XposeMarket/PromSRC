@@ -224,11 +224,16 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       : normalizeSelectedSkillIds(selectedComposerSkillIds));
     const forcedSessionId = String(options.sessionIdOverride || options.composerSessionId || '').trim();
     if (!forcedSessionId && !queuedTurn && (desktopNewChatContext.projectId || desktopNewChatContext.computerId) && isDesktopNewChatDraft()) {
+      // Pressed again while the chat is still being made.
+      if (desktopNewChatContext.starting) return;
+      desktopNewChatContext.starting = true;
       try {
         await beginDesktopProjectChatSession();
       } catch (error) {
         showToast(desktopNewChatContext.projectId ? 'Could not open project' : 'Could not start a chat there', error?.message || String(error), 'error');
         return;
+      } finally {
+        desktopNewChatContext.starting = false;
       }
     }
     if (!forcedSessionId) ensureActiveChatSessionExists();

@@ -481,7 +481,7 @@ async function chats(): Promise<void> {
 
   // ---- a chat there without a project ----
   const lone = await call('desktop', '/api/sessions', { id: 'prom_lone', computer: 'Studio' });
-  assert.deepEqual([lone.status, lone.session.id, lone.session.computerName], [200, 'prom_lone', 'Studio']);
+  assert.deepEqual([lone.status, lone.session.id, lone.session.computer, lone.session.computerName], [200, 'prom_lone', id, 'Studio']);
   assert.equal((await call('desktop', '/api/sessions', { id: 'prom_nowhere', computer: 'Nowhere' })).status, 409);
   assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other', computer: 'Studio' })).code, 'chat_exists', 'a chat from here was moved there');
   const session2 = require('../session') as typeof import('../session');
@@ -501,11 +501,21 @@ async function chats(): Promise<void> {
   // It survives being read from disk again, and a side chat works in the same place.
   session2.flushSession('prom_lone');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cm.getConfigDir(), 'sessions', 'prom_lone.json'), 'utf8')).computer, { id, folder: own });
-  chat('side_1');
-  assert.equal((await call('desktop', '/api/sessions/side_1/computer', { like: 'prom_lone' })).computerName, 'Studio');
+  // The list of chats is read again after a restart, before any of them is opened.
+  const cold = "const s = require(process.argv[1]); console.log(JSON.stringify(s.sessionsWithComputer().map((item) => [item.id, item.computer.id])))";
+  const after = require('node:child_process').execFileSync(process.execPath, ['--import', 'tsx', '-e', cold, path.join(__dirname, '..', 'session.ts')], { encoding: 'utf8', cwd: process.cwd() });
+  assert.deepEqual(JSON.parse(after.trim().split('\n').pop()!), [['prom_lone', id]], 'a restart forgets where a chat works');
+  const copied = [{ role: 'user', content: 'What did you do?', timestamp: 1 }];
+  assert.equal((await call('desktop', '/api/sessions/side_1/history', { history: copied, from: 'prom_lone' })).success, true);
   assert.match((await tool('side_1', 'workspace_read', { action: 'read', path: 'list.md' })).result, /milk/);
-  chat('side_2');
-  assert.equal((await call('desktop', '/api/sessions/side_2/computer', { like: 'chat_other' })).computerName, '');
+  assert.equal((await call('desktop', '/api/sessions/side_2/history', { history: copied, from: 'chat_other' })).success, true);
+  assert.equal(session2.getSessionComputer('side_2'), undefined);
+  // An agent that works only here is not run here for a chat that works there, also when the message does not name it.
+  const { refusedTurn } = await import('./place');
+  assert.deepEqual([(await refusedTurn('prom_lone', 'codex'))?.code, await refusedTurn('prom_lone', 'prometheus')], ['agent_not_there', null]);
+  session2.setSessionExternalAgent('side_1', { agentId: 'codex', cwd: workspace } as any);
+  assert.deepEqual([session2.getSessionExternalAgent('side_1')?.agentId, (await refusedTurn('side_1'))?.code], ['codex', 'agent_not_there']);
+  session2.setSessionExternalAgent('side_1', null);
   // Another chat can start one there, and only where it may work itself.
   const alone = (await threads({ action: 'create', title: 'Clean up', prompt: 'Look at Downloads', launch_mode: 'ping', computer: 'Studio' })).session;
   assert.deepEqual([alone.project, alone.computer, alone.folder, alone.workspace], [undefined, 'Studio', own, undefined]);
@@ -527,7 +537,8 @@ async function chats(): Promise<void> {
   // The Prometheus of a computer that works for another one starts no chats, and keeps the ones it has.
   fs.mkdirSync(path.join(root, 'self'), { recursive: true });
   fs.writeFileSync(path.join(root, 'self', 'identity.json'), JSON.stringify({ enrolled: true, homeKey: 'someone-else', endpoint: 'https://dell.example' }));
-  for (const [route, body] of [['/api/sessions', { id: 'prom_new' }], [`/api/projects/${local}/sessions`, {}]] as const) assert.equal((await call('desktop', route, body)).code, 'works_for_home', route);
+  for (const [route, body] of [['/api/sessions', { id: 'prom_new' }], [`/api/projects/${local}/sessions`, {}], ['/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' }]] as const) assert.equal((await call('desktop', route, body)).code, 'works_for_home', route);
+  assert.deepEqual([session2.sessionExists('prom_fork'), await refusedTurn('chat_other')], [false, null], 'a chat from before does not go on');
   assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other' })).status, 200);
   fs.rmSync(path.join(root, 'self', 'identity.json'));
   assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
@@ -539,6 +550,8 @@ async function chats(): Promise<void> {
   assert.deepEqual([away.error, /offline/.test(away.result), fs.existsSync(path.join(workspace, 'away.txt'))], [true, true, false]);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'run', command: 'echo hi' })).result, /offline/);
   assert.match(await placeContext('chat_game'), /OFFLINE/);
+  const tooLate = await call('desktop', '/api/sessions', { id: 'prom_late', computer: 'Studio' });
+  assert.deepEqual([tooLate.status, tooLate.code, session2.sessionExists('prom_late')], [409, 'offline', false]);
   const saved = await call('desktop', `/api/projects/${made.id}`, { instructions: 'Keep it fast.', workspacePath: { computer: id, folder: there } }, 'PATCH');
   assert.deepEqual([saved.status, saved.instructions, saved.place.folder], [200, 'Keep it fast.', there], 'a project could not be saved while its computer was off');
   executor = await start();

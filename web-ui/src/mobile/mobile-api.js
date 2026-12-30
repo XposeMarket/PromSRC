@@ -1907,6 +1907,8 @@ export async function createMobileChatSession(sessionId, { title = 'New Chat' } 
     method: 'POST',
     body: JSON.stringify({ id: sid, channel: 'mobile', title, computer }),
   });
+  // An older Prometheus does not know this and makes an ordinary chat.
+  if (computer && made?.session?.computer !== computer) throw new Error('Update Prometheus on the main computer first.');
   window.__pmMobileNewChatComputer = '';
   return made;
 }
@@ -2281,6 +2283,8 @@ export async function updateMobileChatSessionHistory(sessionId, history = [], op
       body: JSON.stringify({
         history: Array.isArray(history) ? history : [],
         resetCompaction: options.resetCompaction === true,
+        // The chat this one comes from. It works on the same computer.
+        from: options.from,
         origin: {
           channel: 'mobile',
           surface: 'mobile_app',

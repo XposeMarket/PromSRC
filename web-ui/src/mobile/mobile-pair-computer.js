@@ -57,7 +57,8 @@ export async function addScannedComputer({ code, address, name, stage, navigate,
     if (data) {
       const now = (data.pairings || []).find((item) => item.id === id);
       if (now?.state === 'failed') { void api(`/api/computers/pair/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }).catch(() => {}); return failed(now.error); }
-      if (!now) {
+      if (!now) return failed(`It was stopped before it was ready. If ${other} is not in Gateway Connections, show a new code there and try again.`);
+      if (now.state === 'done') {
         keep(code, '');
         if (here) rememberComputers(here.gatewayId, data.computers);
         const next = await stage({ title: `${other} is added`, sub: 'Choose it when you start a chat or a project.', buttons: [['chat', 'Start a chat'], ['done', 'Done']] });

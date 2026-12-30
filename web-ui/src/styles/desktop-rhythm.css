@@ -117,10 +117,6 @@
   body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-chevron {
     margin-left: -2px !important;
   }
-  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-computer-trigger::before {
-    content: "·";
-    color: var(--muted);
-  }
 
   /* ── Chat shell corner ───────────────────────────────────────────────────
      The shell's 14px top-left corner (themes.css) reveals whatever paints behind

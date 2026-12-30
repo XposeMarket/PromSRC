@@ -9,7 +9,9 @@ import { ComputerError, normalizeEndpoint } from './protocol';
 
 const ASK_MS = 1_500;
 const WAIT_MS = 10 * 60_000;
-export type Pairing = { id: string; name: string; state: 'waiting' | 'joining' | 'failed'; error: string };
+/** One that worked stays this long, so a phone that waits for it can tell it from one that was stopped. */
+const TOLD_MS = 10 * 60_000;
+export type Pairing = { id: string; name: string; state: 'waiting' | 'joining' | 'done' | 'failed'; error: string };
 type Running = Pairing & { stop: AbortController };
 const running = new Map<string, Running>();
 
@@ -58,7 +60,7 @@ async function ask(origin: string, route: string, secret: string, body: object |
 /** Claims the code at once, so a wrong one is told right away. The rest goes on until its owner answers there. */
 export async function startPairing(home: ComputerHome, endpoint: string, wanted: { code: string; origin: string; name: string }): Promise<Pairing> {
   if (wanted.origin === endpoint) throw new ComputerError('same_computer', 'That is the code of this computer. Use the one the other computer shows.');
-  if (running.size >= 5) throw new ComputerError('too_many', 'Several computers are being added already. Finish or cancel one first.');
+  if ([...running.values()].filter((item) => item.state !== 'done').length >= 5) throw new ComputerError('too_many', 'Several computers are being added already. Finish or cancel one first.');
   const stop = new AbortController();
   // Only who claimed the code hears how it went.
   const secret = crypto.randomBytes(24).toString('base64url');
@@ -68,7 +70,7 @@ export async function startPairing(home: ComputerHome, endpoint: string, wanted:
   if (claimed.computer !== true || !claimed.requestId) throw new ComputerError('old_program', 'Update Prometheus on that computer first. If it now asks to pair a phone, choose Deny.');
   const item: Running = { id: crypto.randomUUID(), name: String(claimed.gateway?.name || wanted.name || 'That computer').slice(0, 60), state: 'waiting', error: '', stop };
   running.set(item.id, item);
-  void finish(home, endpoint, wanted.origin, String(claimed.requestId), secret, item).then(() => { running.delete(item.id); }).catch((error) => {
+  void finish(home, endpoint, wanted.origin, String(claimed.requestId), secret, item).then(() => { item.state = 'done'; setTimeout(() => running.delete(item.id), TOLD_MS).unref(); }).catch((error) => {
     if (stop.signal.aborted) {
       running.delete(item.id);
       // So nobody there allows something that has ended.

@@ -1250,6 +1250,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     voiceRoom: input?.voiceRoom && typeof input.voiceRoom === 'object' ? input.voiceRoom as VoiceRoomMetadata : null,
     externalImport: normalizeOptionalIndexField(() => normalizeExternalImportSummary(input?.externalImport), undefined),
     externalAgent: normalizeExternalAgentSummary(input?.externalAgent),
+    computer: normalizeSessionComputer(input?.computer),
   };
 }
 

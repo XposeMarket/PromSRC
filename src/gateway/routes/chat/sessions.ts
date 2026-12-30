@@ -30,7 +30,7 @@ import { buildNeedsYouItems } from '../../needs-you';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent, sessionExists, setSessionComputer } from '../../session';
 import { isSafeStorageId } from '../../storage/storage-paths';
-import { chatPlace, workLike } from '../../computers/place';
+import { chatPlace, refusedChat, workLike } from '../../computers/place';
 import { ComputerError } from '../../computers/protocol';
 import { newChatsStartAt } from '../../computers/self';
 import { computerName } from '../../computers/tool-def';
@@ -419,7 +419,7 @@ router.post('/api/sessions', async (req, res) => {
     });
     if (place) setSessionComputer(id, { id: place.computer, folder: place.folder });
     flushSession(id);
-    res.json({ success: true, session: { id: session.id, ...(place ? { computerName: computerName(place.computer) } : {}), channel: session.channel, title: getSessionDisplayTitle(session), createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, pinnedAt: session.pinnedAt || null, settledAt: session.settledAt || null, settled: !!session.settledAt } });
+    res.json({ success: true, session: { id: session.id, ...(place ? { computer: place.computer, computerName: computerName(place.computer) } : {}), channel: session.channel, title: getSessionDisplayTitle(session), createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, pinnedAt: session.pinnedAt || null, settledAt: session.settledAt || null, settled: !!session.settledAt } });
   } catch (err: any) {
     if (err instanceof ComputerError) { res.status(409).json({ success: false, code: err.code, error: err.message }); return; }
     console.error('[/api/sessions POST] Error:', err);
@@ -531,13 +531,6 @@ router.delete('/api/thread-supervisions/:id', requireSafeSessionParam, (req, res
     console.error('[/api/thread-supervisions/:id DELETE] Error:', e);
     res.status(500).json({ success: false, error: e.message || 'Failed to cancel managed-thread supervision' });
   }
-});
-
-/** For a side chat: it works where the chat it belongs to works. */
-router.post('/api/sessions/:id/computer', requireSafeSessionParam, (req, res) => {
-  const like = String(req.body?.like || '').trim();
-  if (!sessionExists(req.params.id) || !isSafeStorageId(like) || !sessionExists(like)) { res.status(404).json({ success: false, error: 'Session not found.' }); return; }
-  res.json({ success: true, computerName: workLike(req.params.id, like) });
 });
 
 router.post('/api/sessions/:id/settle', requireSafeSessionParam, (req, res) => {
@@ -664,7 +657,7 @@ router.post('/api/sessions/:id/mobile-unread', requireSafeSessionParam, (req, re
   }
 });
 
-router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => {
+router.post('/api/sessions/:id/history', requireSafeSessionParam, async (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
     if (!id) {
@@ -680,6 +673,11 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       res.status(400).json({ success: false, error: 'Expected a history array.' });
       return;
     }
+    const elsewhere = sessionExists(id) ? '' : await refusedChat(id);
+    if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
+    // A side chat or a copy says which chat it comes from, and works where that one does from its first message on.
+    const from = String(req.body.from || '').trim();
+    if (isSafeStorageId(from) && sessionExists(from)) workLike(id, from);
     const rawHistory = withoutVerifiedLegacyDeliveryCopies(req.body.history, getSession(id).history);
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({

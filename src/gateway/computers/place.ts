@@ -17,8 +17,8 @@ import { ComputerError } from './protocol';
 import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
 import { clipMiddle, ending, plain } from './tool';
-import { computerName, computersEnabled } from './tool-def';
-import { getHistory, getSessionComputer, sessionExists, sessionsWithComputer, setSessionComputer } from '../session';
+import { computersEnabled } from './tool-def';
+import { getSession, getSessionComputer, getSessionExternalAgent, sessionExists, sessionsWithComputer, setSessionComputer } from '../session';
 import { newChatsStartAt } from './self';
 
 type Wanted = { tool: 'file'; action: string } | { tool: 'run'; action: string } | { tool: 'none' };
@@ -72,10 +72,13 @@ export function placeOf(sessionId: string | undefined): ProjectPlace | null {
   } catch { return null; }
 }
 
-/** Where a chat without a project works on that computer. It may be off now. */
+/** Where a new chat without a project works on that computer. One that is off starts none. */
 export async function chatPlace(computer: string): Promise<ProjectPlace> {
   if (!computersEnabled()) throw new ComputerError('disabled', 'Using other computers is turned off in Settings > Computers.');
-  const device = (await getComputerHome()).find(computer);
+  const home = await getComputerHome();
+  const device = home.find(computer);
+  if (device.paused) throw new ComputerError('paused', `${device.name} is paused. Resume it in Settings > Computers, or choose another computer.`);
+  if (!home.list().some((item) => item.id === device.id && item.online)) throw new ComputerError('offline', `${device.name} is offline. Turn it on, or choose another computer.`);
   if (!device.descriptor.chats) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is online and not busy. Try again in a few minutes.`);
   return { computer: device.id, folder: device.descriptor.chats };
 }
@@ -227,21 +230,26 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
-/** Why a message cannot start a turn here, or null: this computer works for another Prometheus, or that agent cannot work where the chat does. */
-export async function refusedTurn(sessionId: string, agent?: string): Promise<{ code: string; error: string } | null> {
-  const isNew = !(sessionExists(sessionId) && getHistory(sessionId).length);
-  const elsewhere = isNew && callerFor(sessionId).kind === 'chat' ? await newChatsStartAt() : '';
+/** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */
+export async function refusedChat(sessionId: string): Promise<string> {
+  const caller = callerFor(sessionId);
+  if (caller.kind !== 'chat' || !caller.own) return '';
+  return newChatsStartAt(sessionExists(sessionId) ? getSession(sessionId).createdAt : undefined);
+}
+
+/** Why a message cannot start a turn, or null: a chat that belongs to another Prometheus, or an agent that cannot work where the chat does. */
+export async function refusedTurn(sessionId: string, asked?: string): Promise<{ code: string; error: string } | null> {
+  const elsewhere = await refusedChat(sessionId);
   if (elsewhere) return { code: 'works_for_home', error: elsewhere };
-  if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents work only on the main computer. Choose Prometheus for a chat on another one.' };
+  const agent = getSessionExternalAgent(sessionId)?.agentId || asked;
+  if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents, such as Codex, work only on the main computer. Start a chat with Prometheus for work on this one, or take this chat out of the project.' };
   return null;
 }
 
 /** A side chat or a copy of a chat works where that one works. */
-export function workLike(sessionId: string, source: string): string {
+export function workLike(sessionId: string, source: string): void {
   const place = placeOf(source);
   if (place && !findProjectBySessionId(sessionId) && !getSessionComputer(sessionId)) setSessionComputer(sessionId, { id: place.computer, folder: place.folder });
-  const now = placeOf(sessionId);
-  return now ? computerName(now.computer) : '';
 }
 
 /** The project in that folder, made when there is none yet. */

@@ -93,7 +93,7 @@ export function renderComputers(state, kit, extra = {}) {
       ].filter(Boolean),
     });
   });
-  const pairing = (data.pairings || []).map((item) => kit.row({
+  const pairing = (data.pairings || []).filter((item) => item.state !== 'done').map((item) => kit.row({
     name: `Adding ${item.name}`, status: item.state === 'failed' ? { text: 'Did not work', tone: 'warn' } : { text: 'Waiting', tone: 'off' },
     lines: [item.state === 'failed' ? item.error : item.state === 'joining' ? 'It said yes and is getting ready.' : `Press Allow on ${item.name}, in Settings > Devices.`],
     buttons: [kit.button(item.state === 'failed' ? 'Dismiss' : 'Cancel', 'pair-cancel', { id: item.id })],
