@@ -17,6 +17,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat/turn-timing';
+import { computersNow } from '../../../computers/tool-def';
 import { shouldRecordWorkerBatchTiming } from '../../../chat/worker-batch-timing';
 import { goalReminderForTool } from '../../../chat/goal-reminder';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from '../../../chat/model-response-recovery';
@@ -2775,11 +2776,12 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       : selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText, smallContext });
     const baseSystemPrompt = buildBaseSystemPrompt(smallContext, presentation.stable);
     const modelSystemBlock = (isBootStartupTurn || isBrainThoughtRuntime) ? '' : currentModelSystemBlock;
+    const nowLine = [`Current date: ${dateStr}, ${timeStr}.`, computersNow()].filter(Boolean).join('\n');
     if (mode === 'switch_model') {
       return markSystemPromptBuilt(assembleCacheAwareSystemPrompt({
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: switchModelPersonalityCtx || '',
-        volatileParts: [`Current date: ${dateStr}, ${timeStr}.`, presentation.volatile, resourceContextBlock],
+        volatileParts: [nowLine, presentation.volatile, resourceContextBlock],
       }), false);
     }
     if (isBrainThoughtRuntime) {
@@ -2806,7 +2808,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: personalityCtx,
         volatileBeforePersonality: [
-          `Current date: ${dateStr}, ${timeStr}.`,
+          nowLine,
           workingContextBlock,
           recentToolLog,
           codingContextPacketDecision.block,
@@ -2829,7 +2831,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       stableParts: [baseSystemPrompt, modelSystemBlock],
       personalityContext: personalityCtx,
       volatileBeforePersonality: [
-        `Current date: ${dateStr}, ${timeStr}.`,
+        nowLine,
         workingContextBlock,
         recentToolLog,
         codingContextPacketDecision.block,

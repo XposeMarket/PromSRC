@@ -16958,6 +16958,8 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 .pm-computer .pm-gateway-card-actions button { justify-content: center; text-align: center; }
 .pm-computer .pm-computer { margin-top: 12px; box-shadow: none; }
 .pm-computer.is-small h2 { font-size: 13px; }
+.pm-computer-note { margin-top: 12px; }
+.pm-computer-note p { margin: 6px 0 0; color: var(--pm-muted); font-size: 12px; }
 .pm-session-gateway { display: block; margin-top: 2px; color: var(--pm-orange); font-size: var(--t-fs-2xs); font-weight: 800; }
 
 .pm-chat-target-chip {

@@ -1,6 +1,5 @@
 /** Definition and switch only, so the tool builder does not load the feature while it is off. */
 import { getConfig } from '../../config/config';
-import { TASKS } from './placement';
 import { LIMITS } from './protocol';
 
 /** Read on every use, so turning the feature off takes effect at once. */
@@ -17,10 +16,10 @@ const COMPUTER_OPS_TOOL = {
     name: 'computer_ops',
     description:
       'Use another computer the owner has joined: run commands there, keep a project folder in step with it, and get files back. '
-      + 'Start with "list" to see which are online, their system, shell, free memory and which work belongs on which. Write commands for that computer\'s shell, not this one\'s. '
+      + 'Start with "list" to see which are online, their system, shell, free memory and what the owner wants each for. Write commands for that computer\'s shell, not this one\'s. '
       + 'For a real project use "run" with project: its folder is kept there between runs, only changed files are sent each time, and installed packages stay. Files a run makes stay there until you name them in bring_back or use "bring". '
       + 'Without project each run gets a new empty folder with only the files in folder. '
-      + 'Edit project files on this computer, not over there. Leave computer out to use the placement rules. If a computer is off, say so; never run the work somewhere else unless the owner agrees. '
+      + 'Edit project files on this computer, not over there. Work belongs on this computer unless the owner, a project\'s instructions or what a computer is for says otherwise; always name the computer. If it is off, say so; never run the work somewhere else unless the owner agrees. '
       + 'The first use in a chat shows the owner an approval card and waits; after a yes the chat may go on for up to 8 hours. Schedules and agents ask for each run unless the owner approved that workflow ("allow"). '
       + 'If the connection drops, a running job goes on there for a while and reports by itself: follow it with status, never start it again. '
       + 'If a job ends as unknown, do not repeat it: tell the owner what may have happened.',
@@ -30,14 +29,13 @@ const COMPUTER_OPS_TOOL = {
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'run', 'input', 'status', 'cancel', 'open_port', 'close_port', 'copy', 'bring', 'place', 'end', 'allow', 'disallow', 'set_rule', 'remove_rule', 'settings', 'forget', 'add', 'remove', 'clear'],
-          description: 'list computers, computers waiting to join, projects, rules and approved workflows; run a command; input types into a job started with interactive true; status or cancel of a job; open_port makes a server that runs there answer on this computer too, close_port ends that; copy a project there without running anything; bring files back; place says where work would run; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; set_rule or remove_rule for where work goes; settings to pause, resume, rename or keep a computer for tests; forget deletes the copy of a project there; add a computer (returns a line to paste there); remove a computer; clear a job whose ending is unknown after the owner checked it.',
+          enum: ['list', 'run', 'input', 'status', 'cancel', 'open_port', 'close_port', 'copy', 'bring', 'end', 'allow', 'disallow', 'settings', 'forget', 'add', 'remove', 'clear'],
+          description: 'list computers, computers waiting to join, projects and approved workflows; run a command; input types into a job started with interactive true; status or cancel of a job; open_port makes a server that runs there answer on this computer too, close_port ends that; copy a project there without running anything; bring files back; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; settings to pause, resume or rename a computer, or note what the owner wants it for; forget deletes the copy of a project there; add a computer (returns a line to paste there); remove a computer; clear a job whose ending is unknown after the owner checked it.',
         },
-        computer: text('Name or id from list. Leave out for run to use the rules. For add: optional name to give it. For set_rule also "home".'),
+        computer: text('Name or id from list. Needed for all work there. For add: optional name to give it.'),
         command: text('For run: the exact command, in that computer\'s shell.'),
         purpose: text('For run: one short sentence for the owner saying what this does and why.'),
         project: text('Workspace folder of the project, for example games/my-game. The command starts in that folder there.'),
-        task: { type: 'string', enum: [...TASKS], description: 'Kind of work. play is running a game or app on screen, media is recording, rendering or encoding, apple needs a Mac.' },
         bring_back: list('For run with project: files or folders to bring back when it ends, for example dist or shots/end.png. They go to computer-jobs/<job>/files.'),
         light: { type: 'boolean', description: `For run: true for a local server or quick check that may run beside others. Heavy work runs one at a time; at most ${LIMITS.jobs} jobs in all.` },
         interactive: { type: 'boolean', description: 'For run: true for a command that asks questions or takes typed commands, such as a REPL. Answer it with action input. It has no real terminal, so full-screen programs do not work.' },
@@ -61,7 +59,7 @@ const COMPUTER_OPS_TOOL = {
         commands: list('For allow: the only commands it may run. Leave out for any command in that project folder.'),
         workflow_id: text('For disallow.'),
         paused: { type: 'boolean', description: 'For settings: true stops all work there until it is set to false.' },
-        tests_only: { type: 'boolean', description: 'For settings: true accepts only task test or apple there.' },
+        note: text('For settings: what the owner wants this computer for, in their own words. Only what they said. An empty text clears it.'),
         name: text('For settings: a new name.'),
       },
     },
@@ -86,7 +84,6 @@ const COMPUTER_SCREEN_TOOL = {
         action: { type: 'string', enum: ['see', 'click', 'type', 'key', 'scroll', 'drag', 'focus', 'open', 'browser_open', 'browser_see', 'browser_click', 'browser_type', 'browser_key', 'browser_scroll', 'browser_run', 'browser_close', 'done'] },
         computer: text('Name or id from computer_ops list.'),
         purpose: text('One short sentence for the owner saying what this is for. Needed the first time.'),
-        task: { type: 'string', enum: [...TASKS], description: 'Needed for a computer kept for tests: test or apple.' },
         x: { type: 'number', description: 'Across, in the last picture.' }, y: { type: 'number', description: 'Down, in the last picture.' },
         to_x: { type: 'number', description: 'For drag.' }, to_y: { type: 'number', description: 'For drag.' },
         ref: { type: 'number', description: 'For browser_click and browser_type: the number of the item in the last answer.' },
@@ -107,11 +104,21 @@ const COMPUTER_SCREEN_TOOL = {
 };
 export const computerScreenTool = (): typeof COMPUTER_SCREEN_TOOL => COMPUTER_SCREEN_TOOL;
 
-/** Where work goes, kept current by the running feature. Part of the description so every model sees it without asking. */
-let placement = '';
-export function setPlacementText(value: string): void { placement = value; }
-export const computerPlacement = (): string => placement;
+/**
+ * The computers the owner added and what each is for, kept current by the running
+ * feature. Part of the description, so every model, schedule and agent sees them
+ * without asking. Who is online changes too often for that and goes with the time.
+ */
+let known = '';
+let online = (): string => '';
+export function setKnownComputers(computers: Array<{ name: string; note?: string }>, now: () => string): void {
+  known = computers.map(({ name, note }) => (note ? `${name}, for: "${note}"` : name)).join('; ').slice(0, 2_000);
+  online = now;
+}
+export const knownComputers = (): string => known;
+/** One line for each turn. Empty while no other computer was added or the feature is off. */
+export function computersNow(): string { return known && computersEnabled() ? online() : ''; }
 export function computerOpsTool(): typeof COMPUTER_OPS_TOOL {
-  if (!placement) return COMPUTER_OPS_TOOL;
-  return { ...COMPUTER_OPS_TOOL, function: { ...COMPUTER_OPS_TOOL.function, description: `${COMPUTER_OPS_TOOL.function.description} Rules set by the owner: ${placement}` } };
+  if (!known) return COMPUTER_OPS_TOOL;
+  return { ...COMPUTER_OPS_TOOL, function: { ...COMPUTER_OPS_TOOL.function, description: `${COMPUTER_OPS_TOOL.function.description} Computers the owner added: ${known}` } };
 }
