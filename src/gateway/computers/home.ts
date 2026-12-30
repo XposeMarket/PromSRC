@@ -18,6 +18,7 @@ import {
 import { AGENT_CONTROL_MS, ControlDesk, type ControlSurface } from './control-home';
 import { mono } from './executor';
 import { writeJson } from './json-file';
+import { Pipes, PortDesk, isPort, pipeId, type OpenPort } from './ports';
 import { HOME, pickRule, sameRule, type Rule, type Task } from './placement';
 import { HashCache, indexDigest, indexProject, pinRoot, sameRoot, type Left, type Root } from './project-index';
 import { SeenOutput } from './output';
@@ -72,7 +73,7 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
   deviceKey?: string;
   /** The name on the owner's approval card, while that card is open. */
   asking?: string };
-type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
+type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; pipes: Pipes; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { data: Map<string, Buffer>; seen: SeenOutput };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
 /** `since` is the same object while one yes follows another without a gap. After a gap it is a new one, and nothing from before counts under it. */
@@ -219,6 +220,7 @@ export class ComputerHome {
   /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
   private readonly permits = new Map<string, () => void>();
   private readonly desk = new ControlDesk((deviceId, session) => this.closeSession(deviceId, session));
+  private readonly ports = new PortDesk();
   /** One copy at a time per project and computer. */
   private readonly turns = new Map<string, Promise<unknown>>();
   workflows: Workflows;
@@ -405,7 +407,7 @@ export class ComputerHome {
     if (change.testsOnly !== undefined) device.testsOnly = change.testsOnly || undefined;
     if (change.paused !== undefined) device.paused = change.paused || undefined;
     // Before the first wait, so nothing slips in between.
-    if (change.paused || change.testsOnly) this.endControl(device.id);
+    if (change.paused || change.testsOnly) { this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
     await this.save();
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
@@ -437,6 +439,7 @@ export class ComputerHome {
   /** The time is up, whoever notices it first. What this chat runs there ends with it. */
   private expire(chatId: string, deviceId: string): void {
     this.forgetAccess(chatId, deviceId);
+    this.ports.close((item) => item.chatId === chatId && item.deviceId === deviceId);
     void this.stopFor(chatId, deviceId, ['waiting', 'copying']).catch(() => { /* the job keeps its own time limit */ });
   }
 
@@ -467,6 +470,7 @@ export class ComputerHome {
     const device = this.find(wanted, true);
     const commands = this.accessLeft(chatId, device.id) > 0;
     this.forgetAccess(chatId, device.id);
+    this.ports.close((item) => item.chatId === chatId && item.deviceId === device.id);
     const had = this.endControl(device.id, chatId) || commands;
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
@@ -550,11 +554,14 @@ export class ComputerHome {
         device.epoch += 1;
         device.lastSeenAt = Date.now();
         device.descriptor = { ...descriptor, name: device.name };
+        // A program that started again is not the one that was approved. What was open for it closes now.
+        for (const key of [...this.access.keys()]) { const [chatId, deviceId] = JSON.parse(key); if (deviceId === id) this.accessLeft(chatId, deviceId); }
         await this.save();
         if (device.removedAt) { reply({ t: 'revoked' }); ws.close(4001, 'removed'); return; }
         if (this.over.signal.aborted) { ws.terminate(); return; }
         connection = { ws, id: transcript.connectionId, device, online: false, closing: false, renewedAt: Date.now(), incoming: null,
-          requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }) };
+          requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }),
+          pipes: new Pipes({ send: (message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); }, sendFrame: (frame) => { if (ws.readyState === WebSocket.OPEN) ws.send(frame); }, buffered: () => ws.bufferedAmount }) };
         this.connections.set(id, connection);
         step = 'ready';
         reply({ t: 'ready', epoch: device.epoch, homeName: this.options.name, features: HOME_FEATURES });
@@ -613,6 +620,7 @@ export class ComputerHome {
     this.endPending((item) => item.deviceId === device.id, `Cancelled: ${device.name} was removed.`);
     for (const job of there) { job.stopRequested = true; if (this.inherited.has(job.id)) await this.leaveStop(job.id); }
     this.endControl(device.id);
+    this.ports.close((item) => item.deviceId === device.id);
     this.workflows.remove((grant) => grant.deviceId === device.id);
     this.rules = this.rules.filter((rule) => rule.deviceId !== device.id);
     await this.save();
@@ -639,6 +647,7 @@ export class ComputerHome {
   private async receive(connection: Connection, raw: Buffer, binary: boolean): Promise<void> {
     if (this.connections.get(connection.device.id) !== connection) return;
     if (binary) {
+      if (connection.pipes.receive(raw)) return;
       // No waiting before this point: parts must be taken in the order they arrive.
       if (connection.incoming?.blobs.wants(raw)) {
         connection.incoming.blobs.push(raw);
@@ -657,7 +666,8 @@ export class ComputerHome {
       this.send(connection, { t: 'lease', seq: message.seq, epoch: message.epoch });
       connection.renewedAt = Date.now();
       connection.online = true;
-    } else if (message.t === 'status') this.reconcile(connection, message);
+    } else if (message.t === 'pipe') connection.pipes.control(message);
+    else if (message.t === 'status') this.reconcile(connection, message);
     else if (message.t === 'op_result' || message.t === 'op_part') await connection.requests.answer(message);
     else if (message.t === 'health') { this.health.set(deviceId, cleanHealth(message.health)); this.offerUpdate(connection); }
     else if (message.t === 'update_ready') await this.sendUpdate(connection, message.sha256);
@@ -745,6 +755,8 @@ export class ComputerHome {
       receipt.changes = [];
     }
     const expected = new Map([...(receipt.log ? [receipt.log] : []), ...receipt.changes].map((item) => [item.sha256, item]));
+    // File data and connections to ports share the line, so one name can never mean both.
+    if ([...expected.keys()].some((hash) => connection.pipes.has(hash))) throw new ComputerError('protocol', 'bad receipt');
     connection.incoming = { receipt, blobs: new BlobReceiver([...expected.values()]) };
     if (connection.incoming.blobs.complete) await this.complete(connection);
   }
@@ -874,6 +886,7 @@ export class ComputerHome {
     // Closes every open card, and nothing new gets one.
     this.over.abort(new ComputerError('restarting', HANDED_OVER));
     this.endPending((item) => !item.bringing, HANDED_OVER);
+    this.ports.close(() => true);
     for (const id of this.devices.keys()) this.desk.end(id);
     const unsent = (): Job[] => [...this.jobs.values()].filter((job) => ['awaiting_approval', 'waiting', 'copying'].includes(job.state));
     for (let i = 0; i < 40 && unsent().length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -963,6 +976,7 @@ export class ComputerHome {
     if (this.connections.get(connection.device.id) !== connection) return;
     this.connections.delete(connection.device.id);
     connection.requests.close();
+    connection.pipes.closeAll();
     // The other side closed its session with the line. The next use starts a new one.
     this.desk.letGo(connection.device.id);
     for (const job of this.jobs.values()) {
@@ -1283,6 +1297,71 @@ export class ComputerHome {
     return (Array.isArray(projects) ? projects.slice(0, 200) : []).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
   }
 
+  // ---- a port of that computer, opened here --------------------------------
+
+  /** Under the chat's yes for commands there, which already reach everything on that computer's localhost. */
+  async openPort(input: { caller: Caller; computer: string; port: number; task?: Task; purpose?: string; signal?: AbortSignal }): Promise<{ open: OpenPort; listening: boolean }> {
+    const { caller, port } = input;
+    if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can open a port of another computer here.');
+    if (!isPort(port)) throw new ComputerError('bad_port', 'Give the port number the server there listens on, for example 5173.');
+    const device = this.find(input.computer);
+    const usable = (): void => {
+      if (device.removedAt) throw new ComputerError('removed', `${device.name} was removed.`);
+      if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was opened.`);
+      if (device.testsOnly && input.task !== 'test' && input.task !== 'apple') throw new ComputerError('tests_only', `${device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
+    };
+    const reach = (): Connection => {
+      usable();
+      const connection = this.online(device.id);
+      if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was opened.`);
+      return connection;
+    };
+    reach();
+    if (!device.descriptor.features?.includes('ports/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    let permit: Permit | null;
+    let listening: boolean;
+    try {
+      permit = await this.authorize(caller, device, {
+        op: 'port', minutes: 0, title: `Let this chat use ${device.name}?`, summary: clip(input.purpose, 300) || `Open a page or server that runs on ${device.name}.`, detail: `Port ${port} of ${device.name}, opened on this computer only`,
+        facts: [...this.chatFacts(device), ...this.trustFacts(device)],
+      }, item);
+      if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was opened.');
+      ({ listening } = await reach().requests.ask('port.open', { port }, { timeoutMs: 20_000, check: permit.check }));
+      permit.check();
+    } finally { item.done(); }
+    // Stopping the turn that opened it does not close it. The end of the chat's yes does.
+    const allowed = this.accessCheck(caller.id, device);
+    const check = (): void => { this.stillMine(); allowed(); if (item.ended()) throw new ComputerError('ended', `This chat stopped using ${device.name}.`); usable(); };
+    const open = await this.ports.open({
+      deviceId: device.id, chatId: caller.chatId, port, check,
+      connect: async (socket) => {
+        const connection = reach();
+        const stream = pipeId();
+        const pipe = connection.pipes.add(stream, socket);
+        try { await connection.requests.ask('port.open', { port, stream }, { timeoutMs: 20_000, check }); } catch (error) { connection.pipes.drop(stream, true); throw error; }
+        pipe.start();
+      },
+    });
+    this.options.audit?.('computer_port_opened', { computer: device.name, id: device.id, chatId: caller.chatId, port, local: open.local });
+    return { open, listening: listening === true };
+  }
+
+  openPorts(): OpenPort[] { return this.ports.list(); }
+
+  /** By the id from the list, or by the port there or here. A chat closes its own; the owner's page any. */
+  closePort(wanted: string, chatId?: string, computer?: string): OpenPort {
+    const text = String(wanted || '').trim();
+    const deviceId = computer ? this.find(computer, true).id : undefined;
+    const mine = this.ports.list().filter((item) => (chatId === undefined || item.chatId === chatId) && (deviceId === undefined || item.deviceId === deviceId));
+    const found = mine.filter((item) => item.id === text || String(item.port) === text || String(item.local) === text);
+    const one = found.find((item) => item.id === text) || (found.length === 1 ? found[0] : null);
+    if (!one) throw new ComputerError(found.length ? 'ambiguous' : 'not_found', found.length ? 'That port is open for more than one computer. Name the computer too.' : 'No such port is open.');
+    this.ports.close((item) => item.id === one.id);
+    this.options.audit?.('computer_port_closed', { computer: this.deviceName(one.deviceId), id: one.deviceId, port: one.port });
+    return one;
+  }
+
   // ---- approved workflows --------------------------------------------------
 
   /** Asks the owner to let one schedule or agent work in one project on one computer until it is removed. */
@@ -1574,6 +1653,7 @@ export class ComputerHome {
     const joined = new Set([...this.connections.values()].map((connection) => connection.ws));
     for (const ws of this.sockets) if (!joined.has(ws)) ws.terminate();
     this.endPending(() => true, reason);
+    this.ports.close(() => true);
     for (const access of this.access.values()) clearTimeout(access.timer);
     this.access.clear();
     // One that cannot be reached now is told when it comes back, and stops by itself when its lease runs out.
@@ -1589,7 +1669,8 @@ export class ComputerHome {
     if (this.stopWatch) clearInterval(this.stopWatch);
     this.over.abort(new ComputerError('ended', 'Cancelled: Prometheus is stopping.'));
     this.endPending(() => true, 'Cancelled: Prometheus is stopping.');
-    for (const connection of this.connections.values()) connection.requests.close();
+    this.ports.close(() => true);
+    for (const connection of this.connections.values()) { connection.requests.close(); connection.pipes.closeAll(); }
     for (const ws of this.sockets) ws.terminate();
     for (const timer of this.graceTimers.values()) clearTimeout(timer);
     for (const access of this.access.values()) clearTimeout(access.timer);

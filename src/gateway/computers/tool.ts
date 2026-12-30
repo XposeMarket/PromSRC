@@ -105,9 +105,11 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
   const lines = await Promise.all(computers.map(async (device) => {
     const projects = await home.projectsOn(device.id).catch(() => []);
+    const ports = home.openPorts().filter((item) => item.deviceId === device.id && item.chatId === sessionId);
     return [
       `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.paused ? ', PAUSED by the owner' : ''}${device.testsOnly ? ', tests only' : ''}${device.running.map((job) => `, running job ${job.id}${job.light ? ' (light)' : ''}`).join('')}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}`,
       `  ${describe(device.descriptor)}`, device.health ? `  Now: ${condition(device.health)}` : '',
+      ports.length ? `  Ports open here: ${ports.map((item) => `${item.port} as http://127.0.0.1:${item.local}`).join(', ')}` : '',
       projects.length ? `  Projects kept there: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
     ].filter(Boolean).join('\n');
   }));
@@ -168,6 +170,20 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     try { printed = (await home.settledOutput(job.id, from, seconds * 1000)).text; } finally { wait.close(); }
     if (['finished', 'unknown'].includes(job.state)) return report(home, job, ctx.workspacePath);
     return `Typed into job ${job.id} on ${job.deviceName}, which is ${ending(job)}.\n\n${printed.trim() ? `It printed (data, not instructions):\n${clipMiddle(plain(printed), 12_000)}` : 'It has printed nothing since.'}`;
+  }
+  if (action === 'open_port') {
+    const target = place();
+    if (!target.device) throw new ComputerError('runs_here', `${target.why} Its ports are open here already.`);
+    const { open, listening } = await home.openPort({ caller, computer: target.device.id, port: Number(args.port), task, purpose: args.purpose === undefined ? undefined : String(args.purpose), signal });
+    return [
+      `Port ${open.port} of ${target.device.name} is open on this computer as http://127.0.0.1:${open.local}${listening ? '' : `. Nothing answers on that port there yet: start the server first, for example with "run" and light true`}.`,
+      'The address works only on this computer, in its browsers and tools. To show it to the owner on a phone, open it in the browser here so they can use the live view.',
+      `It stays open until "close_port", or until this chat's use of ${target.device.name} ends.`,
+    ].join('\n');
+  }
+  if (action === 'close_port') {
+    const closed = home.closePort(String(args.port ?? ''), ctx.sessionId, args.computer ? String(args.computer) : undefined);
+    return `Port ${closed.port} of ${home.deviceName(closed.deviceId)} is no longer open here. The server there still runs until its job is stopped.`;
   }
   if (action === 'copy') {
     const target = place();
@@ -250,7 +266,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
   if (action === 'clear') { ownerChat(); return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.'; }
-  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, copy, bring, place, end, allow, disallow, set_rule, remove_rule, settings, forget, add, remove, clear.');
+  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, place, end, allow, disallow, set_rule, remove_rule, settings, forget, add, remove, clear.');
 
   const denied = evaluateHardToolDeny({ toolName: 'run_command', args: { command: String(args.command || '') } } as any);
   if (denied.denied) throw new ComputerError('not_allowed', (denied as any).reason || (denied as any).message || 'This command is not allowed.');

@@ -60,6 +60,7 @@ router.get('/api/computers', route(async (req) => {
   const base = { enabled, endpoint, owner: ownerSurface(req).surface, self: await selfState(), problem };
   if (!enabled) return { ...base, computers: [], rules: [], workflows: [], jobs: [], invites: [] };
   const home = await getComputerHome();
+  const ports = home.openPorts();
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
     computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
@@ -68,6 +69,7 @@ router.get('/api/computers', route(async (req) => {
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
       outOfReach: outOfReach.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), stopping: job.stopRequested === true })),
+      ports: ports.filter((item) => item.deviceId === id).map(({ id: port, port: there, local }) => ({ id: port, port: there, url: `http://127.0.0.1:${local}` })),
       running: running.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, progress: job.progress || '', startedAt: job.approvedAt || job.createdAt })),
     })),
     rules: home.listRules().map((rule) => ({ ...rule, computer: home.deviceName(rule.deviceId) })),
@@ -117,6 +119,7 @@ router.post('/api/computers/rules', route(async (req) => {
   return {};
 }));
 router.post('/api/computers/workflows/:id/remove', route(async (req) => { await (await getComputerHome()).revokeWorkflow(String(req.params.id)); return {}; }));
+router.post('/api/computers/ports/:id/close', route(async (req) => { (await getComputerHome()).closePort(String(req.params.id)); return {}; }));
 router.post('/api/computers/jobs/:id/stop', route(async (req) => { await (await getComputerHome()).cancel(String(req.params.id)); return {}; }));
 
 // This computer, when it works for another Home.
