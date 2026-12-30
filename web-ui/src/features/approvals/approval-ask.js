@@ -9,7 +9,7 @@ const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const sentence = (value) => { const text = clean(value).replace(/[.\s]+$/, ''); return text ? `${text}.` : ''; };
 const clip = (value, max) => { const text = clean(value).replace(/\s+/g, ' '); return text.length > max ? `${text.slice(0, max - 1)}…` : text; };
 const host = (value) => { try { return new URL(clean(value)).host; } catch { return clip(value, 60); } };
-/** "C:\Users\me\Documents" reads as "Documents"; the full path is under More. */
+/** Without the home folder in front; the full path is under More. */
 const shortPath = (value) => clean(value).replace(/^(?:[a-z]:\\Users\\[^\\]+\\|\/(?:home|Users)\/[^/]+\/)(?=.)/i, '');
 const joined = (items) => (items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 const time = (value) => (Number(value) > 0 ? new Date(Number(value)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '');
