@@ -62,6 +62,11 @@ const code = (expected: string) => (error: any): boolean => { assert.equal(error
   const oldGo = path.join(root, 'old-go');
   const kept = await before.submit({ chatId: 'chat', computer: 'Old', command: `node -e "setInterval(()=>{if(require('fs').existsSync('${oldGo.replace(/\\/g, '/')}'))process.exit(0)},50)"` });
   await until('it to run on the old one', () => before.job(kept.id)?.state === 'running');
+  const gone = await before.submit({ chatId: 'chat', computer: 'Idle', command: 'node -e "setInterval(()=>{},1000)"', light: true });
+  await until('it to run', () => before.job(gone.id)?.state === 'running');
+  // That line stays with the old one, so a stop from the new one must find its way there.
+  const halted = await before.submit({ chatId: 'chat', computer: 'Old', command: 'node -e "setInterval(()=>{},1000)"', light: true });
+  await until('it to run too', () => before.job(halted.id)?.state === 'running');
   // One more waits for its turn there, and one is stuck in a copy that never gets an answer.
   const queued = before.submit({ chatId: 'chat', computer: 'Busy', command: 'echo queued', waitMs: 60_000 } as any).catch((error) => error);
   await until('it to queue', () => before.recentJobs().some((item) => item.state === 'waiting'));
@@ -77,22 +82,51 @@ const code = (expected: string) => (error: any): boolean => { assert.equal(error
   await until('its card', () => cards.at(-1)?.chatId === 'other');
 
   const held = [...active];
+  // One was out of reach before the restart began.
+  const idle = executors[1] as any, connect = idle.connect.bind(idle);
+  let away = true;
+  idle.connect = (join: string) => { if (away) setTimeout(() => idle.connect(join), 100); else connect(join); };
+  idle.ws.terminate();
+  await until('it to be out of reach', () => ['disconnected', 'unknown'].includes(before.job(gone.id)!.state));
+
   await before.handOver();
   const saved = fs.readFileSync(options.stateFile, 'utf8');
   const after = new ComputerHome(options);
   await after.load();
   current = after;
+  // What the new one knows is what the old one says, and a stop asked for there reaches the job through the new one.
+  await until('the old one to follow', () => before.job(gone.id)?.movedOn === 'out of reach');
+  assert.equal((await before.cancel(gone.id)).stopRequested, true);
+  await until('the new one to know of the stop', () => after.job(gone.id)?.stopRequested);
+  assert.equal(after.job(gone.id)?.receipt, undefined);
+  away = false;
+  assert.equal((await until('its ending', () => { const item = before.job(gone.id); return item?.receipt ? item : null; })).receipt?.state, 'cancelled');
   await until('the idle computer to come over', () => online(after, 'Idle'));
   assert.equal(online(before, 'Idle'), false);
   // The new one has the running job too, so it can show and stop it.
   await until('the busy one with its job', () => online(after, 'Busy') && after.job(job.id)?.state === 'running');
   await until('what it prints', () => /building/.test(after.liveOutput(job.id)));
-  assert.deepEqual([online(before, 'Busy'), before.job(job.id)?.movedOn], [false, true]);
+  assert.equal(online(before, 'Busy'), false);
+  await until('the old one to know', () => before.job(job.id)?.movedOn === 'running');
   assert.deepEqual([online(before, 'Old'), online(after, 'Old')], [true, false], 'a job that cannot go on without contact lost it');
   await until('the one that was being copied to', () => online(after, 'Copying'));
   for (const work of [late, queued, stuck]) assert.ok(!(await work as any).receipt, 'something new was started');
   assert.equal((await asked as any).code, 'restarting', 'a card stayed open');
-  for (const item of before.recentJobs()) assert.ok([job.id, kept.id].includes(item.id) || item.state === 'finished', `a job was left ${item.state}`);
+  for (const item of before.recentJobs()) assert.ok([job.id, kept.id, halted.id].includes(item.id) || item.state === 'finished', `a job was left ${item.state}`);
+
+  assert.equal((await after.cancel(halted.id)).stopRequested, true);
+  assert.equal((await before.wait(halted.id, 60_000)).receipt?.state, 'cancelled', 'the new one could not stop it');
+  assert.equal(before.job(kept.id)?.state, 'running', 'it stopped the wrong one');
+  // A stop left for a job that began here means nothing.
+  answer = () => true;
+  const own = await after.submit({ chatId: 'chat', computer: 'Idle', command: 'node -e "setInterval(()=>{},1000)"' });
+  await until('it to run here', () => after.job(own.id)?.state === 'running');
+  fs.mkdirSync(path.join(root, 'state', 'stops'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'state', 'stops', own.id), '');
+  await until('it to be thrown away', () => !fs.existsSync(path.join(root, 'state', 'stops', own.id)));
+  assert.equal(after.job(own.id)?.stopRequested, undefined, 'a file stopped a job that never moved');
+  await after.cancel(own.id);
+  await after.wait(own.id, 60_000);
 
   // The old one starts nothing, changes nothing, and says why.
   answer = () => true;
@@ -149,7 +183,7 @@ const code = (expected: string) => (error: any): boolean => { assert.equal(error
   current = third;
   await until('both to come over', () => online(third, 'Busy') && online(third, 'Idle') && third.job(long.id)?.state === 'running');
   assert.equal((await after.cancel(long.id)).stopRequested, true);
-  assert.equal((await after.wait(long.id, 60_000)).receipt?.state, 'cancelled');
+  assert.equal((await until('its ending in the old one', () => { const item = after.job(long.id); return item?.receipt ? item : null; })).receipt?.state, 'cancelled');
   assert.equal((await until('its ending', () => { const item = third.job(long.id); return item?.receipt ? item : null; })).receipt?.state, 'cancelled');
 
   await Promise.all(executors.map((executor) => executor.close()));

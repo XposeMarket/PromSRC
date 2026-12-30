@@ -36,8 +36,12 @@ type Transfer = Omit<Changes, 'adopt'> & { id: string; adopt: Index;
   /** When data last came in for it. */
   at: number };
 type Project = { id: string; dir: string; files: string; info: Info; base: Index; cache: HashCache; transfer: Transfer | null;
-  /** Room promised to the files a copy will make, until they are in place. */
-  claimed: number };
+  /** Room the files of its current copy will take. Counts while that copy is under way. */
+  claimed: number;
+  /** Received, and not on the disk yet. */
+  writing: number;
+  /** Its files are being put together now. */
+  placing: boolean };
 export type Stamp = Map<string, string>;
 export type ProjectChanges = { changed: Array<{ path: string; size: number; kind: 'added' | 'modified' }>; deleted: string[]; more: number };
 
@@ -76,7 +80,7 @@ export class ProjectStore {
     const files = await fs.promises.realpath(path.join(dir, 'files'));
     await this.genuine(dir, files);
     const base = readIndex((await readJson<unknown[]>(path.join(dir, 'state', 'base.json'))) || []);
-    const project: Project = { id, dir, files, info, base, cache: new HashCache(path.join(dir, 'state', 'hashes.json')), transfer: null, claimed: 0 };
+    const project: Project = { id, dir, files, info, base, cache: new HashCache(path.join(dir, 'state', 'hashes.json')), transfer: null, claimed: 0, writing: 0, placing: false };
     const unfinished = await readJson<Journal>(this.journal(project));
     if (unfinished) await this.apply(project, unfinished);
     this.open.set(id, project);
@@ -150,8 +154,11 @@ export class ProjectStore {
 
   /** What copies of other projects still need: data on its way, and files made from it. */
   private promised(except: Project): number {
-    return [...this.open.values()].filter((project) => project !== except).reduce((sum, project) => sum + project.claimed + [...project.transfer?.need.values() || []].reduce((more, item) => more + item.size, 0), 0);
+    return [...this.open.values()].filter((project) => project !== except).reduce((sum, project) => sum + project.writing
+      + (project.placing || this.moving(project) ? project.claimed + [...project.transfer?.need.values() || []].reduce((more, item) => more + item.size, 0) : 0), 0);
   }
+
+  private moving(project: Project): boolean { return project.transfer !== null && Date.now() - project.transfer.at < QUIET_MS; }
 
   private async expectNow(project: Project, name: string, expect: string | null): Promise<void> {
     await safeTarget(project.files, name);
@@ -231,17 +238,18 @@ export class ProjectStore {
       transfer.need.delete(tag);
       if (sha256(data) !== hash) { this.release(project); throw new ComputerError('hash_mismatch', 'File data arrived altered.'); }
       const file = this.block(project, hash);
+      project.writing += data.length;
       transfer.queue = transfer.queue.then(async () => {
         await fs.promises.writeFile(`${file}.part`, data);
         await replaceFile(`${file}.part`, file);
-      });
+      }).finally(() => { project.writing -= data.length; });
       transfer.queue.catch(() => { /* reported by commit */ });
       return true;
     }
     return false;
   }
 
-  get receiving(): boolean { return [...this.open.values()].some((project) => project.transfer && Date.now() - project.transfer.at < QUIET_MS); }
+  get receiving(): boolean { return [...this.open.values()].some((project) => project.placing || this.moving(project)); }
 
   private release(project: Project): void { project.transfer = null; project.claimed = 0; }
 
@@ -264,11 +272,13 @@ export class ProjectStore {
       alive();
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
+      transfer.at = Date.now();
       await transfer.queue;
       if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
       if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');
       project.transfer = null;
-      try { return await this.putInPlace(project, transfer, alive); } finally { if (!project.transfer) project.claimed = 0; }
+      project.placing = true;
+      try { return await this.putInPlace(project, transfer, alive); } finally { project.placing = false; if (!project.transfer) project.claimed = 0; }
     });
   }
 

@@ -275,6 +275,21 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     } }, { id: 'second-0123456789', name: 'second', root: second, index: (await indexProject(second, new HashCache(path.join(second, '..', 'hashes-second.json')))).index }), stop);
     // Given up on by Home: nothing is under way there any more, and its space is free again.
     await until('it to let go', () => !executor.projects.receiving && executor.projects.promised(null) === 0);
+    // Counted until it is really on the disk, and no longer once a copy went quiet.
+    const store = executor.projects as any;
+    const plan = async (): Promise<any> => store.prepare({ id: 'second-0123456789', writes: [{ path: 'q.bin', size: 5, sha256: sha256('quiet'), exec: false }], deletes: [], forget: [] });
+    const { transfer } = await plan();
+    assert.equal(store.promised(null), 10);
+    const project = store.open.get('second-0123456789');
+    let write!: () => void;
+    project.transfer.queue = new Promise<void>((resolve) => { write = resolve; });
+    for (const frame of blobFrames(Buffer.from('quiet'), blockTag(transfer, sha256('quiet')))) store.receive(frame);
+    assert.equal(store.promised(null), 10, 'data that waits for the disk was forgotten');
+    write();
+    await until('it to be written', () => project.writing === 0);
+    assert.equal(store.promised(null), 5);
+    project.transfer.at -= 11 * 60_000;
+    assert.deepEqual([store.promised(null), store.receiving], [0, false], 'a copy nobody goes on with keeps its space');
 
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });

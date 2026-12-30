@@ -33,7 +33,10 @@ function ending(job: Job): string {
   if (job.state === 'running') return 'running';
   if (job.state === 'returning') return 'done; bringing files back';
   if (job.state === 'stopping') return 'stop requested; not confirmed yet';
-  if (job.movedOn) return `running there. Prometheus restarted, and the new one looks after it${job.stopRequested ? '. It is asked to stop it' : ''}`;
+  if (job.movedOn && job.state === 'disconnected' && job.movedOn !== 'out of reach') {
+    const now = job.movedOn === 'running' ? 'running there, and the restarted Prometheus looks after it' : job.movedOn === 'stopping' ? 'stop requested; not confirmed yet' : 'handed to the restarted Prometheus, which has not reported on it yet';
+    return `${now}${job.stopRequested && job.movedOn !== 'stopping' ? '. A stop is requested, not confirmed yet' : ''}`;
+  }
   if (job.state === 'disconnected') return `connection lost. ${job.awayMs ? `It goes on there for up to ${minutes(job.awayMs)} without contact and is then stopped` : `${job.deviceName} stops it by itself within 30 seconds`}. It reports by itself when the connection is back${job.stopRequested ? ', and is told to stop then' : ''}`;
   if (job.notRun) return `did not run. ${job.notRun}`;
   const receipt = job.receipt;
@@ -93,7 +96,7 @@ async function waitFor(home: ComputerHome, sessionId: string, id: string, second
 
 async function overview(home: ComputerHome, sessionId: string): Promise<string> {
   const computers = home.list();
-  if (home.handedOver) return `${HANDED_OVER}${computers.flatMap((device) => [...device.running, ...device.outOfReach].map((job) => `\n${device.name} is still running job ${job.id}. Use action "status" to follow it.`)).join('')}`;
+  if (home.handedOver) return `${HANDED_OVER}${computers.flatMap((device) => [...device.running, ...device.outOfReach].map((job) => `\nJob ${job.id} on ${device.name}: ${ending(job)}. Use action "status" to follow it.`)).join('')}`;
   const chat = callerFor(sessionId).kind === 'chat';
   const asking = chat ? home.waitingJoins().map((join) => `"${join.name}" asks to join and waits for the owner, for at most ${minutes(join.expiresAt - Date.now())} more. Only the owner can approve it, after comparing the check code on both screens.`) : [];
   const codes = chat ? home.openJoins().length : 0;

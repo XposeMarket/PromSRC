@@ -674,6 +674,23 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await send(entry);
     const seen = await bench.home.wait(kept.id, SLOW);
     assert.deepEqual([seen.receipt?.changes.map((file) => file.path), seen.receipt?.notReturned.map((file) => file.path)], [['b.txt'], ['a.txt']]);
+    executor.sendReceipt = send;
+
+    // The same result again, as a restarted Home gets it. The folder stays and only what it really holds is added; how it ended is what was signed.
+    const home = bench.home as any;
+    const twice = await bench.home.wait((await bench.run(`${node} -e "require('fs').writeFileSync('c.txt','three')"`)).id, SLOW);
+    const folderOf = twice.resultDir!;
+    fs.writeFileSync(path.join(folderOf, 'files', 'mine.txt'), 'mine');
+    const saved = JSON.parse(fs.readFileSync(path.join(folderOf, 'receipt.json'), 'utf8'));
+    fs.writeFileSync(path.join(folderOf, 'receipt.json'), JSON.stringify({ ...saved, seenOnly: true, receipt: { ...saved.receipt, stopConfirmed: true, state: 'succeeded', changes: [...saved.receipt.changes, { ...saved.receipt.changes[0], path: 'invented.txt' }] } }));
+    const signed = { ...twice.receipt!, state: 'interrupted' as const, stopConfirmed: false, log: null, changes: [], notReturned: [{ path: 'c.txt', reason: 'could not be read there' }] };
+    Object.assign(twice, { receipt: undefined, resultDir: undefined, state: 'running' });
+    home.live.set(twice.id, { data: new Map(), seen: new SeenOutput(1_000) });
+    await home.complete({ ws: { readyState: 3 }, incoming: { receipt: signed, blobs: { done: new Map() } }, device: bench.home.list()[0] });
+    assert.deepEqual([twice.state, twice.receipt!.state, twice.receipt!.stopConfirmed], ['unknown', 'interrupted', false], 'a file in the workspace changed how it ended');
+    assert.deepEqual([twice.receipt!.changes.map((file) => file.path), twice.receipt!.notReturned, twice.seenOnly], [['c.txt'], [], true]);
+    assert.equal(fs.readFileSync(path.join(folderOf, 'files', 'mine.txt'), 'utf8'), 'mine');
+    twice.clearedAt = Date.now();
     assert.equal((await bench.home.wait((await bench.run('echo ok')).id, SLOW)).receipt!.state, 'succeeded', 'that computer stayed blocked');
     await bench.stop();
   }],
