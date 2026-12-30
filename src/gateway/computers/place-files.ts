@@ -274,7 +274,8 @@ export class PlaceFiles {
 
   /** Reading only, and only the project's own part of a larger repository. Everything else is a command, which the chat runs and sees like any other. */
   private async git(root: string, action: string, args: any): Promise<string> {
-    const dir = args.cwd ? (await this.at(root, args.cwd)).full : root;
+    const { full: dir, shown: folder } = await this.at(root, args.cwd || '.');
+    if (hides(folder)) throw new ComputerError('secret', `${folder} may hold secrets, so its content is not sent to a chat.`);
     const only = args.path ? slash(path.relative(dir, (await this.at(root, args.path)).full)) || '.' : '.';
     const at = ['--', `:(literal)${only}`];
     const ask = async (given: string[]): Promise<string> => {
@@ -413,8 +414,9 @@ export class PlaceFiles {
         await fs.promises.mkdir(path.dirname(change.full), { recursive: true });
         await fs.promises.writeFile(side(change, i, 'new'), change.bytes, { mode: change.mode & 0o777 });
       }
-      check();
       for (const [i, change] of real.entries()) {
+        // Withdrawn halfway means none of it.
+        check();
         let aside = '';
         if (change.old !== null) {
           const taken = await takeAside(change.full, side(change, i, 'old'));
@@ -464,17 +466,30 @@ export class PlaceFiles {
   /** Git applies it to copies in an empty folder. What comes out is put in place like any other set of changes, so a patch reaches exactly the files it names. */
   private async patch(root: string, given: string, only: boolean, check: () => void): Promise<string> {
     const patch = given.replace(/\r\n/g, '\n');
-    const heads = [...patch.matchAll(/^(--- |\+\+\+ |rename from |rename to |copy from |copy to )([^\n]*)$/gm)].map(([, kind, rest]) => ({ kind: kind.trim(), name: rest.replace(/\t.*$/, '').trim() }));
+    // Lines inside a change can look like any of these, so the numbers in "@@" say where each change ends, as they do for Git.
+    const heads: Array<{ kind: string; name: string }> = [];
+    let [less, more] = [0, 0];
+    for (const line of patch.split('\n')) {
+      if (less > 0 || more > 0) { if (!line.startsWith('\\')) { if (!line.startsWith('+')) less -= 1; if (!line.startsWith('-')) more -= 1; } continue; }
+      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (hunk) { [less, more] = [Number(hunk[1] ?? 1), Number(hunk[2] ?? 1)]; continue; }
+      const head = /^(--- |\+\+\+ |rename from |rename to |copy from |copy to )(.*)$/.exec(line);
+      if (head) heads.push({ kind: head[1].trim(), name: head[2].replace(/\t.*$/, '').trim() });
+    }
     if (!heads.some(({ kind }) => kind === '+++' || kind.startsWith('rename') || kind.startsWith('copy'))) throw bad('patch must be a unified diff with --- and +++ lines.');
     if (/^GIT binary patch$/m.test(patch) || heads.some(({ name }) => name.startsWith('"'))) throw bad('A patch with binary files or quoted names does not work here. Use other changes, or a command.');
     // "a/" and "b/" in front mean nothing when all have them. Rename and copy lines never have them.
     const sided = heads.filter(({ kind, name }) => (kind === '---' || kind === '+++') && name !== '/dev/null');
     const strip = sided.every(({ kind, name }) => name.startsWith(kind === '---' ? 'a/' : 'b/')) ? 1 : 0;
     if (!strip && heads.some(({ kind }) => /^(rename|copy)/.test(kind))) throw bad('A patch that renames or copies needs a/ and b/ in front of its names.');
-    const names = new Set(heads.filter(({ name }) => name !== '/dev/null').map(({ kind, name }) => (strip && sided.some((item) => item.kind === kind) ? name.slice(2) : name)));
+    const names = new Set(heads.filter(({ name }) => name !== '/dev/null').map(({ kind, name }) => (strip && (kind === '---' || kind === '+++') ? name.slice(2) : name)));
+    // What a new name came from, which also says how its lines end.
+    const origin = new Map(heads.flatMap(({ kind, name }, i) => (kind.endsWith(' to') && heads[i - 1]?.kind.endsWith(' from') ? [[name, heads[i - 1].name] as const] : [])));
     const plans = new Map<string, Plan>();
-    const dir = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'prometheus-patch-')));
+    const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'prometheus-patch-')));
+    const dir = path.join(base, 'files');
     try {
+      await fs.promises.mkdir(dir);
       const found: Plan[] = [];
       for (const name of names) {
         const plan = await this.open(root, plans, name);
@@ -485,16 +500,17 @@ export class PlaceFiles {
         await fs.promises.mkdir(path.dirname(path.join(dir, plan.shown)), { recursive: true });
         await fs.promises.writeFile(path.join(dir, plan.shown), plan.was.text);
       }
-      await fs.promises.writeFile(path.join(dir, '.patch'), patch.endsWith('\n') ? patch : `${patch}\n`);
-      const { ok, text } = await run(dir, ['-c', 'core.autocrlf=false', 'apply', `-p${strip}`, '--whitespace=nowarn', '--recount', '.patch'], { GIT_CEILING_DIRECTORIES: path.dirname(dir), GIT_DIR: path.join(dir, 'none') });
+      await fs.promises.writeFile(path.join(base, 'patch'), patch.endsWith('\n') ? patch : `${patch}\n`);
+      const { ok, text } = await run(dir, ['-c', 'core.autocrlf=false', 'apply', `-p${strip}`, '--whitespace=nowarn', path.join(base, 'patch')], { GIT_CEILING_DIRECTORIES: base, GIT_DIR: path.join(base, 'none') });
       if (!ok) throw new ComputerError('no_match', `The patch does not fit, so nothing was changed: ${text.trim().slice(0, 600)}`);
+      const sourceOf = (plan: Plan): File | null => plan.was || found.find((item) => item.shown === origin.get(plan.shown))?.was || null;
       for (const plan of found) {
         const now = await fs.promises.readFile(path.join(dir, plan.shown), 'utf8').catch((error) => { if (isMissing(error)) return null; throw error; });
-        plan.now = now === null ? null : { ...(plan.was || plain('')), text: now };
+        plan.now = now === null ? null : { ...(sourceOf(plan) || plain('')), text: now };
       }
-      if (!only) await this.commit(found.map(({ shown, full, was, now }) => ({ shown, full, old: was ? sha256(was.bytes) : null, bytes: now ? encode(now) : null, mode: was?.mode ?? 0o666 })), check);
+      if (!only) await this.commit(found.map((plan) => ({ shown: plan.shown, full: plan.full, old: plan.was ? sha256(plan.was.bytes) : null, bytes: plan.now ? encode(plan.now) : null, mode: sourceOf(plan)?.mode ?? 0o666 })), check);
       return `${only ? 'The patch fits. Nothing was changed. It touches' : 'Applied the patch to'} ${found.map((plan) => plan.shown).join(', ')}.`;
-    } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
+    } finally { await fs.promises.rm(base, { recursive: true, force: true }); }
   }
 
   private async transfer(root: string, move: boolean, source: unknown, destination: unknown, overwrite: boolean, only: boolean, check: () => void): Promise<string> {
@@ -503,17 +519,21 @@ export class PlaceFiles {
     if (from.shown === '.' || to.shown === '.' || inside(from.full, to.full)) throw bad('The source and the destination must be different places in the project.');
     const stat = await fs.promises.stat(from.full).catch((error) => { throw this.missing(error, from.shown); });
     // Under another name it would no longer be known as one that may hold secrets.
-    if (stat.isFile() && (hides(from.shown) || hides(to.shown))) throw new ComputerError('secret', `${hides(from.shown) ? from.shown : to.shown} may hold secrets. The owner moves or copies it there.`);
+    if (hides(from.shown) || hides(to.shown)) throw new ComputerError('secret', `${hides(from.shown) ? from.shown : to.shown} may hold secrets. The owner moves or copies it there.`);
     const there = await fs.promises.stat(to.full).catch(() => null);
     if (there && (!overwrite || !there.isFile() || !stat.isFile())) throw new ComputerError('exists', `${to.shown} already exists.`);
     if (only) return `Nothing was changed. This would ${move ? 'move' : 'copy'} ${from.shown} to ${to.shown}${there ? ' and replace what is there' : ''}.`;
+    const old = there ? (await hashFile(to.full)).sha256 : '';
     if (there) await this.keepOld(to.full);
     await fs.promises.mkdir(path.dirname(to.full), { recursive: true });
     check();
-    const aside = there ? path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.old`) : '';
-    if (aside) await this.settle(() => fs.promises.rename(to.full, aside));
+    const taken = there ? await takeAside(to.full, path.join(path.dirname(to.full), `.${crypto.randomBytes(6).toString('hex')}.old`)) : null;
+    const aside = taken?.kept || '';
     try {
-      if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
+      const other = new ComputerError('changed', `${to.shown} was changed by someone else just now, so it was left alone.`);
+      if (there && taken?.sha256 !== old) throw other;
+      if (move && stat.isFile()) { if (!await installNew(from.full, to.full)) throw other; }
+      else if (move) await this.settle(() => fs.promises.rename(from.full, to.full));
       else await fs.promises.cp(from.full, to.full, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
     } catch (error) { if (aside) await installNew(aside, to.full); throw error; }
     if (aside) await fs.promises.rm(aside, { force: true }).catch(() => { /* a copy of it is kept */ });

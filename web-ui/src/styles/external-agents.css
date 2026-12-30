@@ -323,7 +323,8 @@ textarea.pm-project-folder-input { resize: vertical; min-height: 96px; line-heig
 .pm-project-folder-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-project-folder-row > small { color: var(--ea-muted); font-size: 11px; }
 .pm-msheet .pm-project-folder-row, .pm-new-project-popover .pm-project-folder-row { min-height: 44px; font-size: 15px; }
-.project-computer-tag { margin-left: 5px; padding: 1px 6px; border: 1px solid var(--ea-line, currentColor); border-radius: 999px; font-size: 10px; font-weight: 500; opacity: .75; white-space: nowrap; }
+/* The project's own name comes first when there is little room. */
+.project-computer-tag { flex: 0 1000 auto; min-width: 0; margin-left: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; opacity: .65; }
 .pm-move-new-project { display: grid; gap: 6px; }
 .pm-move-new-project-error { color: var(--danger, #e5534b); font-size: 12px; }
 .pm-move-new-project-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }

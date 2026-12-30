@@ -1375,8 +1375,12 @@ export class ComputerHome {
 
   /** What a chat should know about its folder, when it may work there already. Never asks the owner and never waits long. */
   async lookQuietly(caller: Caller, computer: string, folder: string): Promise<PlaceLook | null> {
-    if (this.handedOver || !this.mayChat(caller, computer)) return null;
-    return this.placeOn(computer).connection.requests.ask('place.look', { folder }, { timeoutMs: 5_000 });
+    const device = this.devices.get(computer);
+    const check = this.handedOver || !device || device.removedAt ? null : this.yes(caller, device);
+    if (!check) return null;
+    const look = await this.placeOn(computer).connection.requests.ask('place.look', { folder }, { timeoutMs: 5_000, check });
+    check();
+    return look;
   }
 
   /** For the owner's own pages: checks a folder, or shows the folders in one. */

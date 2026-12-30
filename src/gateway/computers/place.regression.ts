@@ -119,6 +119,24 @@ async function files(): Promise<void> {
   (place as any).keepOld = keepOld;
   assert.deepEqual([read('busy'), read('block')], ['someone else', 'b'], 'a version someone else saved was lost, or half a set stayed');
   assert.deepEqual(fs.readdirSync(there).filter((name) => /^\.[0-9a-f]{12}/.test(name)), [], 'something was left behind');
+  // The same for a copy over a file someone else saves, and for a folder that may hold secrets.
+  (place as any).keepOld = async (full: string) => { await keepOld(full); fs.writeFileSync(full, 'someone else again'); };
+  await refused(act('copy', { source: 'block', destination: 'busy', overwrite: true }), 'changed');
+  (place as any).keepOld = keepOld;
+  assert.equal(read('busy'), 'someone else again');
+  await act('copy', { source: 'block', destination: 'busy', overwrite: true });
+  await act('move', { source: 'busy', destination: 'one', overwrite: true });
+  assert.deepEqual([read('one'), fs.existsSync(path.join(there, 'busy'))], ['b', false]);
+  fs.writeFileSync(path.join(there, 'busy'), '');
+  fs.mkdirSync(path.join(there, 'credentials')); fs.writeFileSync(path.join(there, 'credentials', 'x'), 'k');
+  await refused(act('copy', { source: 'credentials', destination: 'open' }), 'secret');
+  await refused(act('diff', { cwd: 'credentials' }), 'secret');
+  fs.rmSync(path.join(there, 'credentials'), { recursive: true });
+  // Withdrawn halfway through a set: none of it stays.
+  let looked = 0;
+  await refused(place.perform({ folder: there, do: 'patchset', args: { edits: [{ filename: 'n1', op: 'create_file', content: '1' }, { filename: 'n2', op: 'create_file', content: '2' }] } }, 3, () => { looked += 1; if (looked === 2) place.halt(3); }), 'ended');
+  place.reset();
+  assert.deepEqual([looked, fs.existsSync(path.join(there, 'n1')), fs.existsSync(path.join(there, 'n2'))], [2, false, false]);
   // Withdrawn before it is done: nothing changes. What is asked for later does.
   place.halt(5);
   await refused(place.perform({ folder: there, do: 'write', args: { path: 'late', content: 'x' }, chat: 'a' }, 5), 'ended');
@@ -168,6 +186,13 @@ async function files(): Promise<void> {
   assert.deepEqual([read('f.txt'), fs.existsSync(path.join(there, 'c'))], ['one\n', false]);
   await act('apply_patch', { patch: 'diff --git a/f.txt b/g.txt\nsimilarity index 100%\nrename from f.txt\nrename to g.txt\n' });
   assert.deepEqual([fs.existsSync(path.join(there, 'f.txt')), read('g.txt')], [false, 'one\n']);
+  // A rename keeps how the file is written, and a changed line that looks like a header is only a line.
+  fs.writeFileSync(path.join(there, 'marked.txt'), '\ufeffabc\r\n');
+  await act('apply_patch', { patch: 'diff --git a/marked.txt b/moved.txt\nsimilarity index 100%\nrename from marked.txt\nrename to moved.txt\n' });
+  assert.equal(read('moved.txt'), '\ufeffabc\r\n');
+  fs.writeFileSync(path.join(there, '.patch'), 'mine'); fs.writeFileSync(path.join(there, 'h'), 'old\n');
+  await act('apply_patch', { patch: '--- h\n+++ h\n@@ -1 +1 @@\n-old\n+++ .patch\n--- moved.txt\n+++ moved.txt\n@@ -1 +1 @@\n-abc\n+abcd\n' });
+  assert.deepEqual([read('h'), read('.patch'), read('moved.txt')], ['++ .patch\n', 'mine', '\ufeffabcd\r\n']);
   assert.match(await act('preview_patch', { patch: '--- a/g.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n' }), /Nothing was changed/);
   assert.equal(read('g.txt'), 'one\n');
   // Git shows the project's own part of a larger repository, never a file that may hold secrets, and the folder that was asked for.
@@ -354,6 +379,10 @@ async function chats(): Promise<void> {
   await assert.rejects(threads({ action: 'create', title: 'x', prompt: 'x', launch_mode: 'forget', project_id: local, session_id: session.id }), /already exists outside Here/);
   const before = turns.length;
   await assert.rejects(threads({ action: 'create_many', project_id: made.id, threads: [{ title: 'a', prompt: 'a', launch_mode: 'forget' }, { title: 'b', prompt: 'b', launch_mode: 'nonsense' }] }), /launch_mode/);
+  for (const id of ['chat_other', 'chat_elsewhere', 'prom_twice']) {
+    if (id === 'chat_elsewhere') chat(id);
+    await assert.rejects(threads({ action: 'create_many', project_id: made.id, launch_mode: 'forget', threads: [{ title: 'a', prompt: 'a', ...(id === 'prom_twice' ? { session_id: id } : {}) }, { title: 'b', prompt: 'b', session_id: id }] }));
+  }
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(turns.length, before, 'part of a refused set was started');
   const { projectAt } = await import('./place');
@@ -420,6 +449,19 @@ async function chats(): Promise<void> {
     await until('it to be on', () => home.list()[0].chats);
   }
   (executor as any).places.perform = real;
+  const look = (executor as any).places.look.bind((executor as any).places);
+  (executor as any).places.look = async (folder: string) => { started = true; const found = await look(folder); await new Promise<void>((resolve) => { release = resolve; }); return found; };
+  started = false;
+  const context = placeContext('chat_game');
+  await until('the look to be under way', () => started);
+  await call('none', `/api/computers/${id}`, { chats: false });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  release();
+  assert.doesNotMatch(await context, /Use tabs here/, 'read after it was turned off');
+  (executor as any).places.look = look;
+  await call('desktop', `/api/computers/${id}`, { chats: true });
+  await answer();
+  await until('it to be on', () => home.list()[0].chats);
   // Paused means nothing at all, also with that yes.
   await call('none', `/api/computers/${id}`, { paused: true });
   assert.match((await tool('chat_game', 'workspace_read', { action: 'exists', path: 'AGENTS.md' })).result, /paused/);

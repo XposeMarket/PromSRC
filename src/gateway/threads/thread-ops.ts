@@ -691,8 +691,7 @@ function createManagedThread(
   const follow = launchMode === 'supervise';
   const requestedId = String(input?.session_id || input?.sessionId || '').trim();
   const targetSessionId = requestedId || `prom_${crypto.randomUUID()}`;
-  if (targetSessionId === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
-  if (project && requestedId && sessionExists(requestedId) && findProjectBySessionId(requestedId)?.id !== project.id) throw new Error(`Chat ${requestedId} already exists outside ${project.name}. Leave session_id out to start a new one.`);
+  checkNewThreadId(ownerSessionId, requestedId, project);
   const requestedRoute = resolveManagedThreadModelRoute(input, defaults);
   const routeState = requestedRoute ? validateChatModelRoute(requestedRoute) : null;
   if (routeState && routeState.availability !== 'ready') {
@@ -899,6 +898,11 @@ async function projectForNewChat(ownerSessionId: string, input: any, defaults: a
   return projectIn(value('computer'), value('workspace'), ownerSessionId);
 }
 
+function checkNewThreadId(ownerSessionId: string, id: string, project?: Project): void {
+  if (id && id === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
+  if (project && id && sessionExists(id) && findProjectBySessionId(id)?.id !== project.id) throw new Error(`Chat ${id} already exists outside ${project.name}. Leave session_id out to start a new one.`);
+}
+
 /** Everything about a new chat that can be wrong, before any of several is started. */
 function checkNewThread(input: any, defaults: any): void {
   normalizeManagedThreadLaunchMode(input, defaults);
@@ -1069,6 +1073,11 @@ export async function executePrometheusThreadOps(
     const homes: Array<Project | undefined> = [];
     for (const input of inputs) checkNewThread(input, defaults);
     for (const input of inputs) homes.push(await projectForNewChat(actorSessionId, input, args));
+    const ids = inputs.map((input: any) => String(input?.session_id || input?.sessionId || '').trim());
+    ids.forEach((id: string, i: number) => {
+      checkNewThreadId(ownerSessionId, id, homes[i]);
+      if (id && ids.indexOf(id) !== i) throw new Error(`Two of the new threads have the session_id ${id}.`);
+    });
     const created = inputs.map((input: any, i: number) => createManagedThread(ownerSessionId, input, defaults, deps, homes[i]));
     return { created, count: created.length };
   }

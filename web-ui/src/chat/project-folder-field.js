@@ -119,18 +119,19 @@ export function wireProjectFolderField(root, request) {
     event.stopPropagation();
     const revoke = btn.getAttribute('data-folder-access') === 'revoke';
     btn.disabled = true;
+    const mine = ++checkSeq;
     try {
       const value = String(input?.value || '').trim();
       const result = revoke
         ? await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`, { method: 'DELETE' })
         : await accessRequest('/api/projects/folder-access', { method: 'POST', body: JSON.stringify({ path: value }) });
       if (result?.error) throw new Error(result.error);
-      render(result);
+      if (mine === checkSeq) render(result);
     } catch (error) {
-      show(`<span class="is-warn">${esc(error?.message || 'Could not change folder access.')}</span>`);
+      if (mine === checkSeq) show(`<span class="is-warn">${esc(error?.message || 'Could not change folder access.')}</span>`);
     }
   });
-  void import('./project-place-field.js').then((place) => place.wireProjectPlace(field, accessRequest, () => show(''))).catch(() => { /* a folder here still works */ });
+  void import('./project-place-field.js').then((place) => place.wireProjectPlace(field, accessRequest, () => { checkSeq++; show(''); })).catch(() => { /* a folder here still works */ });
   if (input?.value) void checkAccess();
   void suggestedProjectFolders(request).then((paths) => {
     if (!field.isConnected) return;
