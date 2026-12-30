@@ -21,7 +21,7 @@ export function ago(at, now = Date.now()) {
 }
 
 function computerStatus(computer) {
-  if (computer.blockedBy) return { text: 'Needs a check', tone: 'warn' };
+  if (computer.blockedBy) return computer.outOfReach?.length ? { text: 'Connection lost', tone: 'warn' } : { text: 'Needs a check', tone: 'warn' };
   if (computer.paused) return { text: 'Paused', tone: 'off' };
   if (!computer.online) return { text: 'Offline', tone: 'off' };
   return computer.running.length || computer.screen ? { text: 'Working', tone: 'on' } : { text: 'Ready', tone: 'on' };
@@ -70,10 +70,13 @@ export function renderComputers(state, kit, extra = {}) {
         condition(computer),
         computer.testsOnly ? 'Used for tests only' : '',
         computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
-        computer.blockedBy ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
+        computer.blockedBy && !computer.outOfReach?.length ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
       ],
       children: [...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
         small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
+      })), ...(computer.outOfReach || []).map((job) => kit.row({
+        small: true, name: job.title, lines: [job.stopping ? 'It is told to stop as soon as the connection is back.' : 'It may still be running there. It reports by itself when the connection is back.'],
+        buttons: job.stopping ? [] : [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
       }))],
       buttons: [
         kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
@@ -105,7 +108,7 @@ export function renderComputers(state, kit, extra = {}) {
       lines: [[job.computer, job.project, job.by, ago(job.at)].filter(Boolean).join(' · '), job.result === 'not run' ? job.reason : ''],
     })).join('')));
   }
-  parts.push(kit.section('', kit.row({ name: 'Stop using other computers', lines: ['Ends all work there now. Added computers stay in the list for when you turn this on again.'], buttons: [kit.button('Turn off', 'disable', {}, 'danger')] })));
+  parts.push(kit.section('', kit.row({ name: 'Stop using other computers', lines: ['Ends all work there. A computer that is out of reach stops by itself within 15 minutes. Added computers stay in the list for when you turn this on again.'], buttons: [kit.button('Turn off', 'disable', {}, 'danger')] })));
   return parts.join('');
 }
 
@@ -153,7 +156,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   const actions = {
     refresh,
     enable: () => post('/api/computers/enabled', { enabled: true }),
-    disable: () => confirm('Stop using other computers? Work running there ends now.') && post('/api/computers/enabled', { enabled: false }),
+    disable: () => confirm('Stop using other computers? Work running there is stopped. On a computer that is out of reach that can take up to 15 minutes.') && post('/api/computers/enabled', { enabled: false }),
     // A line that still works is shown again. Each one is a new open code, and only a few may be open.
     invite: async () => {
       if (!usable(open)) {
@@ -165,7 +168,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     'close-invite': () => { state.invite = null; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
     tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
-    remove: ({ id, name }) => confirm(`Remove ${name}? Work running there ends now. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
+    remove: ({ id, name }) => confirm(`Remove ${name}? Work running there is stopped. If it is out of reach that can take up to 15 minutes. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
     stop: ({ id }) => post(`/api/computers/jobs/${encodeURIComponent(id)}/stop`),
     'stop-screen': ({ id }) => post(`/api/computers/${encodeURIComponent(id)}/screen/stop`),
     'remove-rule': ({ project, task }) => post('/api/computers/rules', { project: project || undefined, task: task || undefined, remove: true }),

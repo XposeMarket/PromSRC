@@ -62,11 +62,12 @@ router.get('/api/computers', route(async (req) => {
   const home = await getComputerHome();
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
-    computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running, screen }) => ({
+    computers: home.list().map(({ id, name, online, paused, testsOnly, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
       id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, testsOnly: testsOnly === true, lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
+      outOfReach: outOfReach.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), stopping: job.stopRequested === true })),
       running: running.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, progress: job.progress || '', startedAt: job.approvedAt || job.createdAt })),
     })),
     rules: home.listRules().map((rule) => ({ ...rule, computer: home.deviceName(rule.deviceId) })),
