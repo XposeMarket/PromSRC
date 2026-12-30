@@ -64,14 +64,12 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     trace.setTraceDirectory(dir);
     const startedAt = Date.now();
     const result = trace.runInTrace({ sessionId: card.chatId }, async () => {
-      const approved = await requestOwnerApproval(card, new AbortController().signal);
-      trace.recordSpan({ kind: 'turn', name: 'test', startedAt, durationMs: Date.now() - startedAt, status: 'ok' });
-      return approved;
+      try { return await requestOwnerApproval(card, new AbortController().signal); } finally { trace.recordSpan({ kind: 'turn', name: 'test', startedAt, durationMs: Date.now() - startedAt, status: 'ok' }); }
     });
     const id = pending().id;
     await pause(20);
     getApprovalQueue().resolve(id, false, 'policy:timeout');
-    assert.equal(await result, false);
+    await assert.rejects(result, (error: any) => error.code === 'not_answered' && /Nobody answered/.test(error.message), 'a card that ran out looked like a no');
     const file = path.join(dir, 'summaries', 'turns.jsonl');
     const line = await until('the approval summary', () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim());
     const summary = JSON.parse(String(line));

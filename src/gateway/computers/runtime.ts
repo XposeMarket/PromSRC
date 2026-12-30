@@ -57,7 +57,7 @@ function audit(event: string, details: Record<string, unknown>): void {
   try { appendAuditEntry({ sessionId: details.chatId, actionType: 'tool_call', toolName: 'computer_ops', toolArgs: { event, ...details }, resultSummary: event } as any); } catch { /* best effort */ }
 }
 
-/** Shows the card and resolves true only for an approval that carried owner proof. */
+/** Shows the card and resolves true only for an approval that carried owner proof. Rejects when nobody answered in time, which is not a no. */
 export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal, onAsked?: (approvalId: string) => void): Promise<boolean> {
   if (signal.aborted) return false;
   const queue = getApprovalQueue();
@@ -77,7 +77,9 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
     onAsked?.(record.id);
     const answer = await answered;
     finishWait();
-    broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
+    const now = queue.get(record.id) || record;
+    broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(now) });
+    if (!answer && now.resolvedBy === 'policy:timeout') throw new ComputerError('not_answered', `Nobody answered the approval card within ${APPROVAL_TTL_MS / 60_000} minutes, so nothing was done. That is not a no: ask again when the owner is there.`);
     return answer;
   } finally {
     finishWait();
