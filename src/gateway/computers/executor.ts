@@ -19,6 +19,7 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
+import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
 import { detectGpu, detectTools, jobEnv, jobShell, osVersion, startOf, stopTree, type Root } from './processes';
@@ -105,6 +106,10 @@ export class Executor {
   private updating = false;
   private unwritten = 0;
   private readonly parts = new TextParts();
+  /** Connections from Home to a port of this computer. They end with the line that carries them. */
+  private readonly pipes = new Pipes({
+    send: (message) => { this.send(message); }, sendFrame: (frame) => { if (this.ready && this.ws?.readyState === WebSocket.OPEN) this.ws.send(frame); }, buffered: () => this.ws?.bufferedAmount || 0, cut: () => this.ws?.terminate(),
+  });
   /** One result at a time on the wire. */
   private sending: Promise<void> = Promise.resolve();
   private readonly timers = new Set<NodeJS.Timeout>();
@@ -131,7 +136,7 @@ export class Executor {
   get connected(): boolean { return this.ready; }
   /** Something here would be cut off by stopping now: a job, a request from Home, or files on their way in or out. */
   get busy(): boolean { return this.occupied || (this.ws?.bufferedAmount || 0) > 0; }
-  private get occupied(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving || this.results > 0 || this.control.active; }
+  private get occupied(): boolean { return this.jobs.size > 0 || this.working > 0 || this.projects.receiving || this.results > 0 || this.control.active || this.pipes.size > 0; }
 
   async start(join?: { endpoint: string; homeKey: string; joinId: string; name?: string; keys?: KeyPair }): Promise<void> {
     const saved = await readJson<Identity>(this.file('identity.json'));
@@ -219,6 +224,7 @@ export class Executor {
       this.update = null;
       this.parts.clear();
       this.projects.abandon();
+      this.pipes.closeAll();
       // Home gives out a new session after a break, so nothing from before can be picked up by someone else.
       this.control.end();
       if (this.ended) return;
@@ -287,6 +293,7 @@ export class Executor {
     if (this.ready && mono() - this.heard > this.leaseMs) this.ws?.terminate();
     if (!this.leaseExpired()) return;
     this.control.end();
+    this.pipes.closeAll();
     for (const job of this.jobs.values()) {
       // Only a command that has started may go on. Nothing begins without contact.
       if (!job.child || this.away() > Math.max(this.leaseMs, Math.min(job.spec.awayMs || 0, AWAY_MS))) this.stopJob(job, job.child ? 'interrupted' : 'refused', job.child ? 'Home was out of reach for too long, so this computer stopped the job.' : 'Home was out of reach before the command could start.');
@@ -305,6 +312,7 @@ export class Executor {
       this.renewals.delete(message.seq);
     } else if (message.t === 'job') void this.admit(message.spec, message.grant, message.sig).catch((error) => this.refuse(message?.spec?.jobId, error));
     else if (message.t === 'cancel') { const job = this.jobs.get(String(message.jobId)); if (job) this.stopJob(job, 'cancelled', 'Stopped from Home.'); }
+    else if (message.t === 'pipe') this.pipes.control(message);
     else if (message.t === 'op_part') this.parts.add(message);
     else if (message.t === 'op') void this.op(message);
     else if (message.t === 'update') this.startUpdate(message);
@@ -363,6 +371,7 @@ export class Executor {
   }
 
   private receiveBlob(frame: Buffer): void {
+    if (this.pipes.receive(frame)) return;
     if (this.update?.wants(frame)) { this.update.push(frame); if (this.update.complete) void this.finishUpdate(); return; }
     for (const job of this.jobs.values()) {
       if (job.phase !== 'receiving' || !job.blobs.wants(frame)) continue;
@@ -599,10 +608,25 @@ export class Executor {
         return {};
       }
       case 'job.input': alive(); return this.input(params);
+      case 'port.open': return this.openPort(params, alive);
       default:
         if (kind.startsWith('control.')) return this.control.perform(kind, params, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
         throw new ComputerError('unsupported', 'This computer does not know that request. Update the program there.');
     }
+  }
+
+  /** One connection to what listens on this computer's own localhost. Without `stream` it only says whether something does. */
+  private async openPort(params: any, alive: () => void): Promise<object> {
+    if (!isPort(params.port) || (params.stream !== undefined && !isPipeId(params.stream))) throw new ComputerError('bad_request', 'That is not a port.');
+    const socket = await connectLocal(params.port);
+    if (params.stream === undefined) { socket?.destroy(); return { listening: Boolean(socket) }; }
+    if (!socket) throw new ComputerError('no_server', `Nothing answers on port ${params.port} there.`);
+    try {
+      alive();
+      if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.');
+      this.pipes.add(params.stream, socket).start();
+    } catch (error) { socket.destroy(); throw error; }
+    return {};
   }
 
   /** Only ever on the connection that asked. */
@@ -722,6 +746,7 @@ export class Executor {
   async close(detail = 'Prometheus was stopped on that computer.'): Promise<void> {
     if (this.ended) return;
     const control = this.control.shutDown();
+    this.pipes.closeAll();
     const running = [...this.jobs.values()];
     for (const job of running) this.stopJob(job, 'cancelled', detail);
     await Promise.race([Promise.all(running.map((job) => job.done)), new Promise((resolve) => setTimeout(resolve, 15_000))]);

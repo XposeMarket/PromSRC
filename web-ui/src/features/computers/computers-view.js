@@ -74,6 +74,8 @@ export function renderComputers(state, kit, extra = {}) {
       ],
       children: [...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
         small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
+      })), ...(computer.ports || []).map((item) => kit.row({
+        small: true, name: `Port ${item.port} is open on this Prometheus computer`, lines: [item.url], buttons: [kit.button('Close', 'close-port', { id: item.id })],
       })), ...(computer.outOfReach || []).map((job) => kit.row({
         small: true, name: job.title, lines: [job.stopping ? 'It is told to stop as soon as the connection is back.' : 'It may still be running there. It reports by itself when the connection is back.'],
         buttons: job.stopping ? [] : [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
@@ -170,6 +172,7 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     tests: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { testsOnly: value === 'true' }),
     remove: ({ id, name }) => confirm(`Remove ${name}? Work running there is stopped. If it is out of reach that can take up to 15 minutes. Its copies of your projects stay on it.`) && post(`/api/computers/${encodeURIComponent(id)}/remove`),
     stop: ({ id }) => post(`/api/computers/jobs/${encodeURIComponent(id)}/stop`),
+    'close-port': ({ id }) => post(`/api/computers/ports/${encodeURIComponent(id)}/close`),
     'stop-screen': ({ id }) => post(`/api/computers/${encodeURIComponent(id)}/screen/stop`),
     'remove-rule': ({ project, task }) => post('/api/computers/rules', { project: project || undefined, task: task || undefined, remove: true }),
     'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),

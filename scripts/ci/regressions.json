@@ -51,6 +51,7 @@
     { "name": "Jobs on another computer: owner-only approval, off means absent, the pasted join command and computer_ops", "run": "npx tsx src/gateway/computers/gateway.regression.ts", "seconds": 20 },
     { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "fixtures": ["web-ui/src/mobile/chat/composer/placement.js"], "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
     { "name": "Other computers during a restart: handed over once, nothing lost, repeated or blocked", "run": "npx tsx src/gateway/computers/handover.regression.ts", "seconds": 60 },
+    { "name": "A port of another computer opened here: whole transfers, slow readers, lost connections and who may", "run": "npx tsx src/gateway/computers/ports.regression.ts", "seconds": 15 },
     { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "fixtures": ["web-ui/src/pages/chat/browser/control.js"], "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },
