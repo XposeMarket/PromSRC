@@ -28,6 +28,7 @@ import {
 } from '../messages/history-view.js';
 import { sendChat } from '../composer/send.js';
 import { startDesktopNewChat } from './new-chat-context.js';
+import { restoreDesktopComposerAfterFailedSend } from './session-switch.js';
 import { backgroundAgentEventsToLiveTraceEntries } from '../background-agents/lanes.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
@@ -234,7 +235,10 @@ export async function syncSessionHistoryToServerById(sessionId, history = [], op
 }
 
 export async function createSideChat(options = {}) {
-  if (!(await startDesktopNewChat())) return null;
+  // What was typed goes back to the chat it was typed in, also when another one is open by then.
+  const typedIn = window.activeChatSessionId;
+  const giveBack = (sessionId) => { if (options.typed) restoreDesktopComposerAfterFailedSend(sessionId, options.typed); return null; };
+  if (!(await startDesktopNewChat())) return giveBack(typedIn);
   ensureActiveChatSessionExists();
   const parentSessionId = String(window.activeChatSessionId || '').trim();
   const parent = getChatSessionById(parentSessionId);
@@ -265,7 +269,7 @@ export async function createSideChat(options = {}) {
     });
   } catch (error) {
     showToast('Could not start a side chat', error?.message || String(error), 'error');
-    return null;
+    return giveBack(parentSessionId);
   }
   window.chatSessions.unshift(side);
   window.sideChatLinks = [
@@ -290,13 +294,13 @@ export async function createSideChat(options = {}) {
   return side;
 }
 
-export async function openOrCreateSideChat(initialText = '') {
+export async function openOrCreateSideChat(initialText = '', typed = '') {
   const existing = getSideChatLinksForParent()[0];
   if (existing && !initialText) {
     showSideChatSplit(existing.id);
     return getChatSessionById(existing.id);
   }
-  return createSideChat({ initialText });
+  return createSideChat({ initialText, typed });
 }
 
 function sideChatFromMessage(originalIndex, ev) {

@@ -9,7 +9,7 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
   const errors = [], posts = [], started = [], copies = [];
-  let refuse = false;
+  let refuse = false, hold = null;
   page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url()), p = url.pathname;
@@ -25,6 +25,7 @@ try {
     }
     if (p.endsWith('/history') && route.request().method() === 'POST' && route.request().postDataJSON()?.from) {
       copies.push(route.request().postDataJSON());
+      if (hold) await hold;
       return refuse ? route.fulfill({ status: 409, json: { success: false, error: 'Not now.' } }) : route.fulfill({ json: { success: true } });
     }
     if (p.startsWith('/api/')) return route.fulfill({ json: p === '/api/account/status' ? { authenticated: true, accountRequired: false } : p === '/api/onboarding/status' ? { nextStep: 'done', modelConnected: true } : {} });
@@ -109,6 +110,19 @@ try {
   await side('/side keep me');
   await page.waitForFunction(() => document.getElementById('chat-input').value === '/side keep me');
   assert.deepEqual([posts.length, await page.evaluate(() => window.sideChatLinks.length)], [4, links]);
+  // Refused after someone went on to another chat: that one keeps its own draft, and the words wait where they were typed.
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  const refused = copies.length;
+  await input.press('Enter');
+  for (let i = 0; i < 40 && copies.length === refused; i += 1) await page.waitForTimeout(100);
+  const typedIn = await page.evaluate(() => window.activeChatSessionId);
+  await page.evaluate(() => { window.newChatSession(); });
+  await input.fill('another draft');
+  release();
+  await page.waitForFunction(async (id) => { const { composerDraftKey, readComposerDraft } = await import('/src/features/chat/composer-drafts.js'); return readComposerDraft(composerDraftKey('desktop', id)) === '/side keep me'; }, typedIn);
+  assert.deepEqual([await input.inputValue(), posts.length], ['another draft', 4]);
+  hold = null;
   refuse = false;
   await input.fill('');
 

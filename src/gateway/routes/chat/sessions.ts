@@ -677,7 +677,7 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, async (req, re
     if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
     // A side chat or a copy says which chat it comes from, and works where that one does from its first message on.
     const from = String(req.body.from || '').trim();
-    if (from && !(isSafeStorageId(from) && sessionExists(from))) { res.status(409).json({ success: false, code: 'source_gone', error: 'The chat this comes from is no longer in Prometheus. Reload it, or start a new chat.' }); return; }
+    if (from && !(isSafeStorageId(from) && (findProjectBySessionId(from) || getLoadedSession(from) || sessionExists(from)))) { res.status(409).json({ success: false, code: 'source_gone', error: 'The chat this comes from is no longer in Prometheus. Reload it, or start a new chat.' }); return; }
     if (from) workLike(id, from);
     const rawHistory = withoutVerifiedLegacyDeliveryCopies(req.body.history, getSession(id).history);
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {

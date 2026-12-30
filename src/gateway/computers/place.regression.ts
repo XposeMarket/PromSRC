@@ -510,6 +510,13 @@ async function chats(): Promise<void> {
   assert.match((await tool('side_1', 'workspace_read', { action: 'read', path: 'list.md' })).result, /milk/);
   assert.equal((await call('desktop', '/api/sessions/side_2/history', { history: copied, from: 'chat_other' })).success, true);
   assert.equal(session2.getSessionComputer('side_2'), undefined);
+  // Right after a project makes a chat, only the project knows it.
+  const parent = await call('desktop', `/api/projects/${made.id}/sessions`, { title: 'New Chat' });
+  const parentId = parent.sessionId || parent.session?.id || parent.id;
+  assert.equal(session2.sessionExists(parentId), false, 'this no longer checks what it says');
+  const child = await call('desktop', '/api/sessions/side_4/history', { history: copied, from: parentId });
+  assert.equal(child.success, true, JSON.stringify([child, parentId]));
+  assert.equal(session2.getSessionComputer('side_4')?.folder, there);
   const orphan = await call('desktop', '/api/sessions/side_3/history', { history: copied, from: 'prom_deleted' });
   assert.deepEqual([orphan.status, orphan.code, session2.sessionExists('side_3')], [409, 'source_gone', false], 'a copy of a chat that is gone was made here');
   // An agent that works only here is not run here for a chat that works there, also when the message does not name it.
