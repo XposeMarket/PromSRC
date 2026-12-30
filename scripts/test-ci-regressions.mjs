@@ -195,6 +195,23 @@ assert.deepEqual(parseShard('2/4'), { index: 2, count: 4 });
 for (const bad of ['0/4', '5/4', '2', 'a/b']) assert.throws(() => parseShard(bad));
 ok('shard plan covers every regression once, is deterministic and keeps setups together');
 
+// A panel edit must not build the backend merely because a server test
+// imports its own session module. A mixed edit must still run both suites.
+const panelDir = 'web-ui/src/pages/chat/browser/';
+const panelTest = ['scripts/test-browser-panel', 'routing.mjs'].join('-');
+const serverSession = 'src/gateway/' + 'session' + '.ts';
+const serverTests = select(serverSession);
+assert.ok(serverTests.length && !serverTests.includes(panelTest));
+for (const name of ['session', 'control']) {
+  const file = panelDir + name + '.js';
+  const selected = select(file);
+  assert.ok(selected.includes(panelTest));
+  assert.ok(!selected.includes('scripts/test-main-chat-restart-retrigger.mjs'));
+  const mixed = planRelated(manifest, [file, serverSession]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+  assert.ok(mixed.includes(panelTest) && serverTests.every(test => mixed.includes(test)));
+}
+ok('browser panel and server session tests stay independent');
+
 // 4. Runner semantics on fixture manifests (real child processes, quiet output).
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ci-runner-'));
 const sink = { write() { return true; } };
