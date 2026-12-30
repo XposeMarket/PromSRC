@@ -100,7 +100,7 @@ async function main() {
       const seen = new Promise<void>(resolve => { seenRunning = resolve; });
       (resumed as any).startSweep();
       await seen;
-      await resumed.finish('resumed', false);
+      await resumed.finish('resumed', 'completed');
       assert.equal(await resumed.waitForWrites('resumed-chat'), true, 'a held sweep must not block the finished chat');
       releaseOwn();
       await swept();
