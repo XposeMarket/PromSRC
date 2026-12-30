@@ -208,11 +208,20 @@ export class PlannedChatRunStore {
       this.nextOwnerSweep = now + 60_000;
       // The record is saved. Never hold its chain for the sweep: that reads every
       // record, and a chat resuming after a restart waits for this chain.
-      this.sweep ??= this.pruneAsync().catch(error => { console.warn('[planned-chat] Could not prune runs:', error); }).finally(() => { this.sweep = undefined; });
+      this.startSweep();
     }
   }
   private nextOwnerSweep = 0;
   private sweep: Promise<void> | undefined;
+  private sweepAgain = false;
+  /** One sweep at a time. A run that ends during one may have been read as running, so it gets another. */
+  private startSweep() {
+    if (this.sweep) { this.sweepAgain = true; return; }
+    this.sweep = this.pruneAsync().catch(error => { console.warn('[planned-chat] Could not prune runs:', error); }).finally(() => {
+      this.sweep = undefined;
+      if (this.sweepAgain) { this.sweepAgain = false; this.startSweep(); }
+    });
+  }
   private async pruneAsync() {
     let names: string[];
     try { names = (await fsp.readdir(this.directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)); } catch { return; }

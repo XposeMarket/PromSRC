@@ -74,7 +74,16 @@ async function main() {
     const readFile = io.readFile;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
-    io.readFile = async (...args: any[]) => { if (path.basename(String(args[0])) !== fileOf('resumed')) await held; return readFile(...args); };
+    let releaseOwn = () => {};
+    const heldOwn = new Promise<void>(resolve => { releaseOwn = resolve; });
+    let seenRunning: (() => void) | undefined;
+    io.readFile = async (...args: any[]) => {
+      const own = path.basename(String(args[0])) === fileOf('resumed');
+      if (!own) await held;
+      const text = await readFile(...args);
+      if (own && seenRunning) { seenRunning(); seenRunning = undefined; await heldOwn; }
+      return text;
+    };
     try {
       const resumed = new PlannedChatRunStore(full);
       void resumed.progress('resumed', 'resumed-chat', progress, '');
@@ -82,11 +91,23 @@ async function main() {
       assert.equal(resumed.get('resumed')?.status, 'running');
       release();
       const names = () => fs.readdirSync(full).filter(name => name.endsWith('.json'));
-      for (let i = 0; i < 200 && names().length > 501; i++) await new Promise(resolve => setTimeout(resolve, 25));
+      const swept = async () => { while ((resumed as any).sweep) await (resumed as any).sweep; };
+      await swept();
       assert.equal(names().length, 501, 'the sweep still keeps 500 finished plans next to the running one');
       assert.equal(resumed.get('old-0'), undefined, 'the oldest finished plan is the one removed');
       assert.ok(resumed.get('resumed'), 'the running plan is never pruned');
-    } finally { release(); io.readFile = readFile; }
+      // A plan that ends after the sweep read it as running is counted by the next sweep.
+      const seen = new Promise<void>(resolve => { seenRunning = resolve; });
+      (resumed as any).startSweep();
+      await seen;
+      await resumed.finish('resumed', false);
+      assert.equal(await resumed.waitForWrites('resumed-chat'), true, 'a held sweep must not block the finished chat');
+      releaseOwn();
+      await swept();
+      assert.equal(names().length, 500, 'the plan that ended during the sweep counts toward the limit');
+      assert.equal(resumed.get('old-1'), undefined);
+      assert.ok(resumed.get('resumed'), 'the newest finished plan stays');
+    } finally { release(); releaseOwn(); io.readFile = readFile; }
     console.log('PASS a full plan history is pruned without blocking the resumed chat');
     console.log('PASS per-runtime multi-owner persistence, read-only polls, newest waiting scope');
     console.log('PASS planned chat validation, four runs, replacement, waiting, persistence, terminal outcomes, recovery linkage');
