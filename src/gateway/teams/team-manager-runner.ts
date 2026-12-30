@@ -37,21 +37,28 @@ import { claimAgentForTeamWorkspace } from './team-workspace';
 // Backward-compat no-op (server-v2.ts calls this)
 export function setTeamRunAgentFn(_fn: any): void { /* no-op */ }
 
+type ManagerAttachments = CoordinatorConversationOptions['attachments'];
+
 type ActiveManagerRun = {
   startedAt: number;
   kind: 'conversation' | 'review';
   queuedCount: number;
+  /** Pictures from the queued messages. The inbox keeps only text, so the follow-up run gets them from here. */
+  queuedAttachments: NonNullable<ManagerAttachments>;
   promise: Promise<any>;
   released: Promise<void>;
 };
 
 const activeManagerRuns = new Map<string, ActiveManagerRun>();
 
-function queueForActiveManager(teamId: string, from: string, message: string): boolean {
+function queueForActiveManager(teamId: string, from: string, message: string, attachments: ManagerAttachments): boolean {
   const text = String(message || '').trim();
   if (!text) return false;
   const active = activeManagerRuns.get(teamId);
-  if (active) active.queuedCount += 1;
+  if (active) {
+    active.queuedCount += 1;
+    active.queuedAttachments.push(...(attachments || []));
+  }
   return queueManagerMessage(
     teamId,
     from,
@@ -69,8 +76,9 @@ export async function runWithManagerSingleFlight<T>(
   kind: ActiveManagerRun['kind'],
   queuedMessage: string,
   run: () => Promise<T>,
-  onQueuedMessages?: () => Promise<void>,
+  onQueuedMessages?: (attachments: ManagerAttachments) => Promise<void>,
   exclusive?: { waiting(): void; acquired(): void },
+  attachments?: ManagerAttachments,
 ): Promise<{ queued: true } | { queued: false; value: T }> {
   let active = activeManagerRuns.get(teamId);
   if (exclusive && active) {
@@ -79,7 +87,7 @@ export async function runWithManagerSingleFlight<T>(
   }
   exclusive?.acquired();
   if (active) {
-    queueForActiveManager(teamId, kind === 'review' ? 'system' : 'team_owner', queuedMessage);
+    queueForActiveManager(teamId, kind === 'review' ? 'system' : 'team_owner', queuedMessage, attachments);
     return { queued: true };
   }
 
@@ -90,6 +98,7 @@ export async function runWithManagerSingleFlight<T>(
     startedAt: Date.now(),
     kind,
     queuedCount: 0,
+    queuedAttachments: [],
     promise, released,
   });
   try {
@@ -97,7 +106,7 @@ export async function runWithManagerSingleFlight<T>(
     const activeRun = activeManagerRuns.get(teamId);
     while (activeRun && activeRun.promise === promise && activeRun.queuedCount > 0 && onQueuedMessages) {
       activeRun.queuedCount = 0;
-      await onQueuedMessages();
+      await onQueuedMessages(activeRun.queuedAttachments.splice(0));
     }
     return { queued: false, value };
   } finally {
@@ -491,13 +500,15 @@ export async function handleManagerConversation(
     'conversation',
     userMessage,
     () => runCoordinatorConversation(teamId, userMessage, broadcastFn, autoContinue, options),
-    () => runCoordinatorConversation(
+    (attachments) => runCoordinatorConversation(
       teamId,
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      options,
+      { ...options, attachments },
     ),
+    undefined,
+    options.attachments,
   );
 }
 
@@ -516,14 +527,15 @@ export async function handleManagerConversationDetailed(
     'conversation',
     userMessage,
     () => runCoordinatorConversationDetailed(teamId, userMessage, broadcastFn, autoContinue, options),
-    () => runCoordinatorConversationDetailed(
+    (attachments) => runCoordinatorConversationDetailed(
       teamId,
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      options,
+      { ...options, attachments },
     ).then(() => undefined),
     exclusive,
+    options.attachments,
   );
   if (singleFlight.queued) {
     return {
