@@ -673,7 +673,9 @@ export async function runInteractiveTurn(
 
   console.log(`\n[v2] USER: ${message.slice(0, 100)}`);
   let followupHandled: string | null = null;
-  if (!isSyntheticInternalWatch && !isSupervisionLoop && shouldCheckBlockedTaskFollowup(message)) {
+  // Only what a person writes can answer a stuck task. A Goal or timer turn that mentions one still has its own work to do.
+  const isAutomaticTurn = isGoalContinuationTurn || isTimerTurn || isSyntheticSubagentCompletionTurn || isSyntheticThreadSupervisionReview || isSyntheticInternalWatch || isSyntheticRestartRecovery || isSupervisionLoop;
+  if (!isAutomaticTurn && shouldCheckBlockedTaskFollowup(message)) {
     sendSSE('ui_preflight', { message: 'Checking paused task follow-up...' });
     const blockedFollowupLookupStartedAt = Date.now();
     turnTiming.mark('blocked_recovery_followup_lookup_start');

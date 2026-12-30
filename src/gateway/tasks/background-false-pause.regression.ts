@@ -195,6 +195,9 @@ async function main(): Promise<void> {
   assert.equal(guards.shouldCheckBlockedTaskFollowup(pastedPlan), false, 'a pasted plan in main chat must not trigger blocked-task control');
   assert.equal(guards.shouldCheckBlockedTaskFollowup('Will it restart on its own?'), false);
   assert.equal(guards.shouldCheckBlockedTaskFollowup('stop the task'), true);
+  assert.equal(guards.shouldCheckBlockedTaskFollowup('The answer is the blue one'), true);
+  const goalText = `[Continuing toward active main-chat goal]\n${'Own the objective end to end. '.repeat(20)}Do not ask for clarification.`;
+  assert.equal(guards.shouldCheckBlockedTaskFollowup(goalText), false, 'a long instruction that happens to say "clarification" is not an answer');
 
   // ---- 2b. the real recovery handler leaves the task alone unless commanded ----
   const taskApi = await import('./task-store');
@@ -221,6 +224,15 @@ async function main(): Promise<void> {
     assert.equal(live?.status, 'needs_assistance', `task state unchanged after: ${message.slice(0, 40)}`);
     assert.notEqual(live?.pauseReason, 'user_pause');
   }
+  // The chat that started the task keeps its own messages.
+  const startedHere = taskApi.loadTask(task.id)!;
+  for (const message of ['ok', 'continue', 'Look at job 7f3a1c22-0b6e-4cfc-a8ac-2692b9c8db51 please', goalText]) {
+    assert.equal(await router.tryHandleBlockedTaskFollowup(owner, message), null, `stays with the chat: ${message.slice(0, 40)}`);
+  }
+  assert.equal(router.isReplyToRecoveryTask(startedHere, owner, `what happened to ${task.id}`), true, 'naming the task reaches it');
+  assert.equal(router.isReplyToRecoveryTask(startedHere, owner, 'stop the task'), true);
+  assert.equal(router.isReplyToRecoveryTask(startedHere, startedHere.sessionId, 'ok'), true, "the task's own chat keeps all of its messages");
+  assert.equal(router.isReplyToRecoveryTask({ ...startedHere, status: 'awaiting_user_input' }, owner, 'the blue one'), true, 'an answer to its question reaches it');
   const held = await router.handleTaskRecoveryMessage(task.id, 'Okay, wait for my approval before doing anything.', { sourceSessionId: owner, source: 'task_panel' });
   assert.equal(held.action, 'conversation', 'an acknowledgement followed by an explicit hold must not resume');
   assert.equal(taskApi.loadTask(task.id)?.status, 'needs_assistance');
@@ -229,6 +241,35 @@ async function main(): Promise<void> {
   const afterStop = taskApi.loadTask(task.id);
   assert.equal(afterStop?.status, 'paused');
   assert.equal(afterStop?.pauseReason, 'user_pause', 'a real stop command still pauses the task');
+
+  // ---- 3. an agent that did everything in one go and logged it as done is finished, not stuck ----
+  const runAgent = async (label: string, extra: Record<string, unknown>, note: string) => {
+    const agentTask = taskApi.createTask({
+      title: label, prompt: 'Run the check.', sessionId: `agent_${label.replace(/\W/g, '_')}`, channel: 'web', subagentProfile: 'reader_only',
+      plan: ['Run it', 'Validate', 'Return it'].map((description, index) => ({ index, description, status: 'pending' })), ...extra,
+    } as any);
+    let rounds = 0;
+    const runner = new BackgroundTaskRunner(agentTask.id, (async (_message: string, _session: string, sendSSE: (event: string, data: any) => void) => {
+      rounds += 1;
+      if (rounds === 1) {
+        sendSSE('tool_call', { action: 'write_note', args: {} });
+        taskApi.appendJournal(agentTask.id, { type: 'write_note', content: note });
+        sendSSE('tool_result', { action: 'write_note', result: 'saved' });
+      }
+      return { type: 'text', text: 'The check printed 42 on that computer.' } as any;
+    }) as any, () => {}, null);
+    (runner as any)._preparePauseRecoveryMessage = async () => '';
+    (runner as any)._deliverToChannel = async () => {};
+    await runner.start();
+    return { task: taskApi.loadTask(agentTask.id)!, rounds };
+  };
+  const quick = await runAgent('quick agent', {}, '[task_complete] ran it: 42');
+  assert.equal(quick.task.status, 'complete', 'the note and the repeated answer together finish it');
+  assert.equal(quick.rounds, 2, 'without asking it again and again');
+  const unfinished = await runAgent('blocked agent', {}, '[blocked] waiting for a file');
+  assert.equal(unfinished.task.status, 'needs_assistance', 'any other note does not finish the task');
+  const member = await runAgent('child agent', { parentTaskId: task.id }, '[task_complete] ran it: 42');
+  assert.equal(member.task.status, 'needs_assistance', 'a child task still reports to its parent the usual way');
 }
 
 main()

@@ -1506,13 +1506,25 @@ export async function mirrorTeamManagerProposalResponse(teamId: string, managerM
   return { handled: recovery.handled, taskId: task.id, resumed: recovery.resumed };
 }
 
+/**
+ * The recovery conversation has no tools, so it must not take over the chat that
+ * only started the task. There, a message is for the task when it is a command,
+ * names the task, or the task asked a question. The task's own chats keep all of theirs.
+ */
+export function isReplyToRecoveryTask(task: TaskRecord, sessionId: string, message: string): boolean {
+  const named = parseTaskIdFromText(message);
+  if (named) return named.toLowerCase() === task.id.toLowerCase();
+  if (sessionId !== task.originatingSessionId || sessionId === task.sessionId) return true;
+  return task.status === 'awaiting_user_input' || classifyTaskControlCommand(message) !== null;
+}
+
 export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage: string): Promise<string | null> {
   if (String(sessionId || '').startsWith('task_')) return null;
   const message = String(rawMessage || '').trim();
   if (!message) return null;
 
   const recoveryTask = findRecoveryTaskForReplySession(sessionId);
-  if (recoveryTask) {
+  if (recoveryTask && isReplyToRecoveryTask(recoveryTask, sessionId, message)) {
     const recovery = await handleTaskRecoveryMessage(recoveryTask.id, message, { sourceSessionId: sessionId, source: 'chat' });
     if (recovery.handled) return recovery.reply;
   }

@@ -24,6 +24,11 @@ export function shouldAppendWriteNoteCompletionStep(task: CompletionTask): boole
     && !hasWriteNoteCompletionStep(task);
 }
 
+/** A named agent working for a chat or schedule, not a team member or a child of another task. */
+export function isStandaloneNamedAgentTask(task: Pick<CompletionTask, 'subagentProfile' | 'teamSubagent' | 'parentTaskId'>): boolean {
+  return !!task.subagentProfile && !task.teamSubagent && !task.parentTaskId;
+}
+
 export function buildTaskCompletionProtocol(task: Pick<CompletionTask, 'plan'>): string[] {
   const finalStep = task.plan[task.plan.length - 1];
   if (finalStep?.notes === WRITE_NOTE_COMPLETION_MARKER) {
