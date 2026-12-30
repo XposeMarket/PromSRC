@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +64,30 @@ async function main() {
     } finally { Date.now = now; }
     await newOwner.resume('older', 'recovered', 'shared');
     assert.equal(oldOwner.get('older')?.status, 'running', 'recovery never rewrites prior owner');
+    // A chat resuming after a restart waits for its own record, not for the sweep of a full history.
+    const full = path.join(dir, 'full');
+    fs.mkdirSync(full);
+    const old = { sourceKind: 'planned_chat', sessionId: 'other', ownerPid: 1, status: 'completed', runtimeProgress: progress };
+    const fileOf = (id: string) => `${createHash('sha256').update(id).digest('hex')}.json`;
+    for (let i = 0; i < 501; i++) fs.writeFileSync(path.join(full, fileOf(`old-${i}`)), JSON.stringify({ ...old, runtimeId: `old-${i}`, updatedAt: i + 1 }));
+    const io = require('node:fs/promises');
+    const readFile = io.readFile;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    io.readFile = async (...args: any[]) => { if (path.basename(String(args[0])) !== fileOf('resumed')) await held; return readFile(...args); };
+    try {
+      const resumed = new PlannedChatRunStore(full);
+      void resumed.progress('resumed', 'resumed-chat', progress, '');
+      assert.equal(await resumed.waitForWrites('resumed-chat'), true, 'pruning old plans must not block the resumed chat');
+      assert.equal(resumed.get('resumed')?.status, 'running');
+      release();
+      const names = () => fs.readdirSync(full).filter(name => name.endsWith('.json'));
+      for (let i = 0; i < 200 && names().length > 501; i++) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(names().length, 501, 'the sweep still keeps 500 finished plans next to the running one');
+      assert.equal(resumed.get('old-0'), undefined, 'the oldest finished plan is the one removed');
+      assert.ok(resumed.get('resumed'), 'the running plan is never pruned');
+    } finally { release(); io.readFile = readFile; }
+    console.log('PASS a full plan history is pruned without blocking the resumed chat');
     console.log('PASS per-runtime multi-owner persistence, read-only polls, newest waiting scope');
     console.log('PASS planned chat validation, four runs, replacement, waiting, persistence, terminal outcomes, recovery linkage');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
