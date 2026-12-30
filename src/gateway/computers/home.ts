@@ -1278,12 +1278,12 @@ export class ComputerHome {
     }, (connection, project, check) => connection.requests.ask('project.forget', { id: project.id }, { timeoutMs: 10 * 60_000, check }));
   }
 
-  /** What is kept there. Names and counts only, so it needs no approval. */
+  /** What is kept there. Names and counts only, so it needs no approval. A computer that just fell asleep still counts as online, so this does not wait long. */
   async projectsOn(wanted: string): Promise<Array<{ id: string; label: string; usedAt: number; files: number }>> {
     const device = this.find(wanted);
     const connection = this.online(device.id);
     if (!connection || !device.descriptor.features?.includes('projects/1')) return [];
-    const { projects } = await connection.requests.ask('project.list', {});
+    const { projects } = await connection.requests.ask('project.list', {}, { timeoutMs: 4_000 });
     return (Array.isArray(projects) ? projects.slice(0, 200) : []).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
   }
 

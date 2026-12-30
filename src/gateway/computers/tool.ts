@@ -103,13 +103,13 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   if (!computers.length) return asking.length ? ['No other computer has joined yet.', ...asking].join('\n') : 'No other computer has joined yet. Use action "add" to get the line to paste there.';
   const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
   const lines = await Promise.all(computers.map(async (device) => {
-    const projects = await home.projectsOn(device.id).catch(() => []);
+    const projects = await home.projectsOn(device.id).catch(() => null);
     const ports = home.openPorts().filter((item) => item.deviceId === device.id && item.chatId === sessionId);
     return [
       `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.paused ? ', PAUSED by the owner' : ''}${device.running.map((job) => `, running job ${job.id}${job.light ? ' (light)' : ''}`).join('')}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}`,
       device.note ? `  For: ${device.note}` : '', `  ${describe(device.descriptor)}`, device.health ? `  Now: ${condition(device.health)}` : '',
       ports.length ? `  Ports open here: ${ports.map((item) => `${item.port} as http://127.0.0.1:${item.local}`).join(', ')}` : '',
-      projects.length ? `  Projects kept there: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
+      !projects ? '  It did not answer just now, so it may have gone to sleep.' : projects.length ? `  Projects kept there: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
     ].filter(Boolean).join('\n');
   }));
   const workflows = home.workflows.list().map(({ grant, uses, lastUsedAt }) => `  ${grant.id.slice(0, 8)}: ${grant.kind} "${grant.callerLabel}" on ${grant.deviceName} in ${grant.projectLabel}, ${grant.commands.length ? plural(grant.commands.length, 'command') : 'any command'}, up to ${grant.maxMinutes} min, used ${plural(uses, 'time')}${lastUsedAt ? `, last ${new Date(lastUsedAt).toISOString()}` : ''}`);

@@ -599,6 +599,15 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.home.forgetProject({ caller: chat(), computer: 'PC', project });
     assert.equal(bench.cards.length, cards + 3);
     assert.deepEqual([fs.readdirSync(path.join(pc, 'projects')), read(dir, 'src.txt')], [[], 'two ']);
+
+    // It fell asleep: the connection still looks open, but nothing answers.
+    const { ws } = (bench.home as any).online(bench.home.list()[0].id);
+    const { send } = ws;
+    ws.send = () => { /* never arrives */ };
+    const asked = Date.now();
+    await assert.rejects(bench.home.projectsOn('PC'), code('no_answer'));
+    assert.ok(Date.now() - asked < 10_000, 'listing the computers waited for one that sleeps');
+    ws.send = send;
     await bench.stop();
   }],
 
