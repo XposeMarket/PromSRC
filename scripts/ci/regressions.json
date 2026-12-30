@@ -1089,6 +1089,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify tsx finds cached files without listing its cache folder",
+      "run": "node scripts/test-tsx-cache-lookup.mjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify a regression is only skipped when it passed on main with identical inputs",
       "related": [".github/workflows/pr-regression.yml", ".github/workflows/storage-layout-contract.yml"],
       "fixtures": ["scripts/prepare-public-build.js"], "run": "node scripts/test-ci-passes.mjs",
