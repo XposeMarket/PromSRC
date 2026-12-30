@@ -389,7 +389,7 @@
     "start": "tsx src/cli/index.ts",
     "gateway": "tsx src/cli/index.ts gateway start",
     "gateway:primary": "tsx src/cli/index.ts gateway start --primary-instance",
-    "lint": "eslint src --ext .ts",
+    "lint": "node scripts/check-lint.mjs",
     "start:compiled": "node dist/cli/index.js",
     "maintenance:memory-index": "npm run build:backend && node scripts/maintain-memory-index.mjs",
     "benchmark:audit-materializer": "node scripts/benchmark-audit-materializer.mjs",
@@ -506,6 +506,6 @@
     "esbuild": "^0.27.3",
     "eslint": "^8.57.0",
     "rcedit": "^4.0.1",
-    "tsx": "^4.7.0"
+    "tsx": "^4.23.18"
   }
 }

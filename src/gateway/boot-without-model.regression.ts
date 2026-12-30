@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boot-no-model-'));
 process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
 process.env.PROMETHEUS_APP_ROOT = root;
 async function main(): Promise<void> {
   const goals: typeof import('./main-chat-goals') = require('./main-chat-goals');
