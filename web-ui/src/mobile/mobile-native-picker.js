@@ -7,7 +7,7 @@ export function projectPickerOptions(projects = [], selectedId = '') {
     { value: '__pm_new_project__', label: 'New project…' },
     ...projects.map((project) => ({
       value: String(project.id),
-      label: String(project.name || 'Untitled project'),
+      label: `${project.name || 'Untitled project'}${project.place ? ` · ${project.place.name}` : ''}`,
       selected: String(project.id) === selectedId,
     })),
   ];

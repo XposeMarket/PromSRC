@@ -29,9 +29,11 @@ import {
   resolveAllowedProjectDirectory,
   type Project,
 } from '../projects/project-store';
-import { chatsLivingOn, mayHandOver, placeOf, projectIn, putInProject } from '../computers/place';
+import { chatPlace, chatsLivingOn, checkedPlace, mayHandOver, placeOf, projectIn, putInProject } from '../computers/place';
 import { getComputerHome } from '../computers/runtime';
 import { computerName } from '../computers/tool-def';
+import { setSessionComputer } from '../session';
+import type { ProjectPlace } from '../projects/project-store';
 import { unsettleSessionSafely } from '../session-settlement';
 import { wakeThreadOrigin } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
@@ -279,7 +281,8 @@ function sessionSummaryWithRuntime(session: any): Record<string, any> {
 /** The project of a chat, and the folder it works in when that is on another computer. */
 function livesIn(sessionId: string): Record<string, any> {
   const project = findProjectBySessionId(sessionId);
-  return project ? { project: project.name, ...(project.place ? { computer: computerName(project.place.computer), folder: project.place.folder } : {}) } : {};
+  const place = placeOf(sessionId);
+  return { ...(project ? { project: project.name } : {}), ...(place ? { computer: computerName(place.computer), folder: place.folder } : {}) };
 }
 
 // list/find are inventory calls. Full summaries embedded each session's live
@@ -682,7 +685,7 @@ function createManagedThread(
   input: any,
   defaults: any,
   deps: PrometheusThreadOpsDeps,
-  project?: Project,
+  { project, place }: Belongs = {},
 ): Record<string, any> {
   const title = String(input?.title || defaults?.title || 'New Prometheus thread').replace(/\s+/g, ' ').trim().slice(0, 80);
   const prompt = String(input?.prompt || input?.instruction || defaults?.prompt || '').trim();
@@ -692,7 +695,7 @@ function createManagedThread(
   const follow = launchMode === 'supervise';
   const requestedId = String(input?.session_id || input?.sessionId || '').trim();
   const targetSessionId = requestedId || `prom_${crypto.randomUUID()}`;
-  checkNewThreadId(ownerSessionId, requestedId, project);
+  checkNewThreadId(ownerSessionId, requestedId, { project, place });
   const requestedRoute = resolveManagedThreadModelRoute(input, defaults);
   const routeState = requestedRoute ? validateChatModelRoute(requestedRoute) : null;
   if (routeState && routeState.availability !== 'ready') {
@@ -711,11 +714,12 @@ function createManagedThread(
         ...(routeState!.effective.accountId ? { accountId: routeState!.effective.accountId } : {}),
       })
     : undefined;
-  const workspace = String((project?.place ? '' : input?.workspace || defaults?.workspace) || getWorkspace(ownerSessionId)).trim();
+  const workspace = String((place ? '' : input?.workspace || defaults?.workspace) || getWorkspace(ownerSessionId)).trim();
   if (workspace) setWorkspace(targetSessionId, workspace);
   flushSession(targetSessionId);
   // Before its first turn, which already works in the project's folder.
   if (project) putInProject(project, targetSessionId);
+  else if (place) setSessionComputer(targetSessionId, { id: place.computer, folder: place.folder });
 
   const supervision = follow && (objective || prompt)
     ? createThreadSupervision({
@@ -736,7 +740,7 @@ function createManagedThread(
     runDetached(deps, ownerSessionId, targetSessionId, turnPrompt, {
       supervisionId: supervision?.id,
       // Work handed to another computer reports back to the chat that handed it over.
-      notifyOrigin: launchMode === 'ping' && Boolean(project?.place) && (input?.notify_origin ?? defaults?.notify_origin) !== false,
+      notifyOrigin: launchMode === 'ping' && Boolean(place) && (input?.notify_origin ?? defaults?.notify_origin) !== false,
       notifyOnComplete: launchMode === 'ping',
       notifyOnFailure: launchMode === 'ping',
     });
@@ -745,7 +749,7 @@ function createManagedThread(
   return {
     id: session.id,
     title,
-    ...(project?.place ? {} : { workspace }),
+    ...(place ? {} : { workspace }),
     ...livesIn(targetSessionId),
     started: !!turnPrompt,
     mode: launchMode,
@@ -879,11 +883,16 @@ function formatProjectCandidates(projects: Project[]): string {
   return projects.map((project) => `"${project.name}" (id ${project.id})`).join(', ');
 }
 
+/** The project of a new chat, and where it works when that is another computer. */
+type Belongs = { project?: Project; place?: ProjectPlace };
+const inThat = (project: Project): Belongs => ({ project, place: project.place });
+
 /**
  * Where a new chat belongs: the named project, or the one in that folder on that
- * computer, which is made when there is none yet. Nothing when neither is given.
+ * computer, which is made when there is none yet. A computer without a folder is a
+ * chat there without a project. Nothing when none is given.
  */
-async function projectForNewChat(ownerSessionId: string, input: any, defaults: any): Promise<Project | undefined> {
+async function homeForNewChat(ownerSessionId: string, input: any, defaults: any): Promise<Belongs> {
   const value = (key: string): string => String(input?.[key] ?? defaults?.[key] ?? '').trim();
   if (value('project_id') || value('project_name')) {
     const project = resolveProjectLocator(value('project_id') ? { project_id: value('project_id') } : { project_name: value('project_name') });
@@ -891,17 +900,19 @@ async function projectForNewChat(ownerSessionId: string, input: any, defaults: a
     if (wanted && ![project.place?.computer, project.place && computerName(project.place.computer)].some((name) => name?.toLowerCase() === wanted)) {
       throw new Error(`The project ${project.name} does not live on ${value('computer')}. Give the project, or computer with workspace, not both.`);
     }
-    await mayHandOver(ownerSessionId, project);
-    return project;
+    await mayHandOver(ownerSessionId, project.place);
+    return inThat(project);
   }
-  if (!value('computer')) return undefined;
-  if (!value('workspace')) throw new Error('Give workspace too: the full path of the folder on that computer, for example from list_projects or computer_ops.');
-  return projectIn(value('computer'), value('workspace'), ownerSessionId);
+  if (!value('computer')) return {};
+  if (value('workspace')) return inThat(await projectIn(value('computer'), value('workspace'), ownerSessionId));
+  const there = await chatPlace(value('computer'));
+  return { place: await checkedPlace(there.computer, there.folder, ownerSessionId) };
 }
 
-function checkNewThreadId(ownerSessionId: string, id: string, project?: Project): void {
+function checkNewThreadId(ownerSessionId: string, id: string, { project, place }: Belongs): void {
   if (id && id === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
   if (project && id && sessionExists(id) && findProjectBySessionId(id)?.id !== project.id) throw new Error(`Chat ${id} already exists outside ${project.name}. Leave session_id out to start a new one.`);
+  if (!project && place && id && sessionExists(id)) throw new Error(`Chat ${id} already exists. Leave session_id out to start a new one there.`);
 }
 
 /** Everything about a new chat that can be wrong, before any of several is started. */
@@ -1055,7 +1066,7 @@ export async function executePrometheusThreadOps(
           ? 'supervise'
           : undefined;
     const createArgs = launchMode ? { ...args, launch_mode: launchMode } : args;
-    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps, await projectForNewChat(actorSessionId, createArgs, undefined)) };
+    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps, await homeForNewChat(actorSessionId, createArgs, undefined)) };
   }
 
   if (action === 'create_many' || action === 'start_many' || ['create_many_and_ping', 'create_many_and_forget', 'create_many_and_supervise'].includes(action)) {
@@ -1070,9 +1081,9 @@ export async function executePrometheusThreadOps(
           : undefined;
     const defaults = launchMode ? { ...args, launch_mode: launchMode } : args;
     // All of them first, so none has started when one cannot.
-    const homes: Array<Project | undefined> = [];
+    const homes: Belongs[] = [];
     for (const input of inputs) checkNewThread(input, defaults);
-    for (const input of inputs) homes.push(await projectForNewChat(actorSessionId, input, args));
+    for (const input of inputs) homes.push(await homeForNewChat(actorSessionId, input, args));
     const ids = inputs.map((input: any) => String(input?.session_id || input?.sessionId || '').trim());
     ids.forEach((id: string, i: number) => {
       checkNewThreadId(ownerSessionId, id, homes[i]);
@@ -1238,7 +1249,7 @@ export async function executePrometheusThreadOps(
     }
   }
 
-  if (['send', 'chat', 'steer', 'follow'].includes(action)) await mayHandOver(actorSessionId, findProjectBySessionId(targetSessionId), deps.abortSignal?.signal);
+  if (['send', 'chat', 'steer', 'follow'].includes(action)) await mayHandOver(actorSessionId, placeOf(targetSessionId), deps.abortSignal?.signal);
 
   if (action === 'read' || action === 'status') {
     return {

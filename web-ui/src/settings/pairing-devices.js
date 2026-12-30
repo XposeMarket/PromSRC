@@ -5,6 +5,7 @@
  * the panel loader and the remote-access (Tailscale Funnel) controls.
  */
 import { api } from '../api.js';
+import { sendApproval } from '../features/approvals/owner-approval.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
 
@@ -156,7 +157,18 @@ export async function refreshPairingPending() {
       return;
     }
     const includesDesktop = typeof window.prometheusPairingAdmin?.request === 'function';
-    list.innerHTML = reqs.map(req => `
+    list.innerHTML = reqs.map(req => req.home ? `
+      <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
+        <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
+          <div class="sk-name">${escHtml(req.home.name)} wants to use this computer</div>
+          <div class="sk-desc">${escHtml(req.home.address)}</div>
+          <div class="sk-desc">Its owner's chats can then work here. New chats start there, not in this Prometheus. Your chats here stay.</div>
+        </div></div>
+        <div class="sk-ctl">
+          <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
+          <button type="button" class="sk-btn primary" data-pairing-action="allow-home" data-id="${escHtml(req.id)}">Allow</button>
+        </div>
+      </div>` : `
       <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
         <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
           <div class="sk-name">${escHtml(req.deviceName || 'Phone')}</div>
@@ -176,7 +188,11 @@ export async function refreshPairingPending() {
         const act = btn.getAttribute('data-pairing-action');
         btn.disabled = true; btn.style.opacity = '0.6';
         try {
-          if (act === 'approve') {
+          if (act === 'allow-home') {
+            const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
+            if (answer?.approvalId) await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`);
+            showToast?.('Allowed', 'This computer is being added there.', 'success');
+          } else if (act === 'approve') {
             const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
             if (!ok?.success) throw new Error(ok?.error || 'Approve failed');
             if (includesDesktop && ok.desktopLive !== true) {

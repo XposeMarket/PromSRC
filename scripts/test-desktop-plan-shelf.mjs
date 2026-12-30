@@ -107,12 +107,7 @@ try {
     }
   };
   const area = page.locator("#chat-view > .chat-input-area");
-  const toolbar = (enabled) =>
-    page.evaluate(async (enabled) => {
-      const { mountMinimalAgentComposer } =
-        await import("/src/chat/external-agent-composer.js");
-      mountMinimalAgentComposer(enabled);
-    }, enabled);
+  await page.waitForSelector('#chat-view > .chat-input-area.ea-minimal-composer');
   const access = area.locator('prom-chat-access #trigger');
   // Measure both elements in the same frame while the composer is animating.
   const boxes = async (a, b) => page.evaluate(elements => elements.map(el => {
@@ -126,7 +121,6 @@ try {
     assert.ok(gap >= -1 && gap <= 12, `shield gap: ${gap}px`);
     assert.ok(Math.abs(right.y + right.height / 2 - left.y - left.height / 2) <= 2, 'shield must be on the attachment row');
   };
-  await toolbar(true);
   await beside('.agent-toggle .chat-attach-btn');
   const detached = async () => {
     const [shell, plan] = await boxes(area, slot);
@@ -194,7 +188,6 @@ try {
     if ((await planButton.getAttribute('aria-expanded')) !== String(expanded)) await planButton.click();
     assert.equal(await planButton.getAttribute('aria-expanded'), String(expanded));
   };
-  await toolbar(false);
   await ensurePlan(false);
   const transcript = page.locator('#chat-messages');
   await transcript.evaluate(el => {
@@ -225,13 +218,10 @@ try {
     assert.equal((await scrollState()).top, readingTop);
   }
   await page.locator('#plan-scroll-fixture').evaluate(el => el.remove());
-  await checkReasoning('reasoning-grid', 'grid');
   await ensurePlan(true);
-  await toolbar(true);
   await ensurePlan(false);
   await checkReasoning('reasoning-over-plan', 'flex');
   await ensurePlan(true);
-  await toolbar(false);
   await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
     host.innerHTML = '<div class="chat-question-card chat-question-card-pending">Choose a layout</div>';
@@ -295,8 +285,7 @@ try {
   await slot.locator('button').click();
   await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(960, 650));
   await check();
-  await toolbar(false);
-  await beside('.chat-attach-btn');
+  await beside('.agent-toggle .chat-attach-btn');
   await detached();
   await check();
   await page.evaluate(() => {
@@ -334,7 +323,6 @@ try {
       .evaluate((e) => e.offsetHeight),
     0,
   );
-  await toolbar(true);
   await beside('.agent-toggle .chat-attach-btn');
   await area.getByRole('button', { name: 'Permissions: Lite', exact: true }).waitFor();
   await access.click();

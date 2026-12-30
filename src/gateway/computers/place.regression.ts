@@ -17,7 +17,10 @@ const workspace = path.join(root, 'workspace');
 const there = path.join(root, 'other computer', 'my game');
 fs.mkdirSync(path.join(there, 'src'), { recursive: true });
 fs.mkdirSync(workspace, { recursive: true });
-Object.assign(process.env, { PROMETHEUS_DATA_DIR: root, PROMETHEUS_WORKSPACE_DIR: workspace });
+/** The person signed in on the other computer. */
+const person = path.join(root, 'other computer', 'person');
+fs.mkdirSync(person);
+Object.assign(process.env, { PROMETHEUS_DATA_DIR: root, PROMETHEUS_WORKSPACE_DIR: workspace, HOME: person, USERPROFILE: person, PROMETHEUS_COMPUTER_DIR: path.join(root, 'self') });
 
 async function until<T>(what: string, check: () => T | Promise<T>, ms = 30_000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ;) {
@@ -31,7 +34,7 @@ const read = (name: string): string => fs.readFileSync(path.join(there, name), '
 
 /** The files part alone, without a connection. */
 async function files(): Promise<void> {
-  const { PlaceFiles, foldersIn, openFolder } = await import('./place-files');
+  const { PlaceFiles, chatsFolder, foldersIn, openFolder } = await import('./place-files');
   const own = path.join(root, 'program');
   fs.mkdirSync(own);
   const place = new PlaceFiles(own);
@@ -48,7 +51,8 @@ async function files(): Promise<void> {
   await refused(openFolder(path.join(there, 'nothing'), own), 'no_folder');
   if (process.platform === 'win32') await refused(openFolder(path.join(process.env.SystemRoot!, 'System32'), own), 'bad_folder');
   const seen = await foldersIn(path.join(root, 'other computer')) as any;
-  assert.deepEqual([seen.folders.map((item: any) => [item.name, item.git]), seen.parent], [[['my game', false]], root]);
+  assert.deepEqual([seen.folders.map((item: any) => [item.name, item.git]), seen.parent], [[['my game', false], ['person', false]], root]);
+  assert.equal(await openFolder(chatsFolder(), own), path.join(person, 'prometheus-chats'), 'the folder for chats without a project was not made');
 
   // ---- reading ----
   const crlf = 'one\r\ntwo\r\nthree\r\n';
@@ -293,17 +297,22 @@ async function chats(): Promise<void> {
   const { attachComputers, computersRouter, getComputerHome, stopComputers } = await import('./runtime');
   const { createComputersPageRouter, chatsByComputer } = await import('./routes');
   const projectsRouter = (await import('../routes/projects.router')).router;
+  const sessionRoutes = (await import('express')).default.Router();
+  const { registerSessionsRoutes, registerSessionsDetailRoutes } = await import('../routes/chat/sessions');
+  const noDeps: any = { requireSafeSessionParam: (_req: any, _res: any, next: any) => next(), editRerunAbortResetSessions: new Set(), startMainChatGoalRunner: () => {}, broadcastMainChatGoalState: () => {}, storageAwareStatus: () => 500 };
+  registerSessionsRoutes(sessionRoutes, noDeps);
+  registerSessionsDetailRoutes(sessionRoutes, noDeps);
   const { Executor } = await import('./executor');
   const { executeTool } = await import('../agents-runtime/subagent-executor');
   const { executePrometheusThreadOps } = await import('../threads/thread-ops');
   const { placeContext } = await import('./place');
-  const { attachSessionToProject } = await import('../projects/project-store');
+  const { attachSessionToProject } = require('../projects/project-store') as typeof import('../projects/project-store');
   const { addMessage, flushSession, touchSession } = require('../session') as typeof import('../session');
   const setSessionChannel = (id: string): void => { touchSession(id, { channel: 'telegram' } as any); flushSession(id); };
   const express = (await import('express')).default;
   const cm = getConfig();
   const app = express();
-  app.use(express.json(), computersRouter, createComputersPageRouter((req: any) => ({ surface: req.headers['x-test-surface'] || 'none' })), projectsRouter);
+  app.use(express.json(), computersRouter, createComputersPageRouter((req: any) => ({ surface: req.headers['x-test-surface'] || 'none' })), projectsRouter, sessionRoutes);
   const server = http.createServer(app);
   const sockets = attachComputers(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -340,7 +349,7 @@ async function chats(): Promise<void> {
   // ---- the owner chooses a folder there; nobody else looks around ----
   assert.equal((await call('none', `/api/computers/${id}/folders`)).code, 'owner_only');
   const listed = await call('desktop', `/api/computers/${id}/folders?path=${encodeURIComponent(path.dirname(there))}`);
-  assert.deepEqual(listed.folders.map((item: any) => [item.name, item.git]), [['my game', true]]);
+  assert.deepEqual(listed.folders.map((item: any) => [item.name, item.git]), [['my game', true], ['person', false]]);
   const made = await call('desktop', '/api/projects', { name: 'My game', workspacePath: { computer: 'Studio', folder: there } });
   assert.deepEqual([made.status, made.place, made.workspacePath], [201, { computer: id, folder: there, name: 'Studio' }, undefined]);
   assert.equal((await call('desktop', '/api/projects', { name: 'No', workspacePath: { computer: 'Studio', folder: path.join(there, 'gone') } })).status, 400);
@@ -470,6 +479,79 @@ async function chats(): Promise<void> {
   assert.deepEqual([...(await chatsByComputer(id)).only!].sort(), ['chat_game', session.id, 'telegram_5'].sort(), 'the phone lists other chats for this computer');
   assert.match((await tool('chat_other', 'computer_ops', { action: 'list' })).result, /your chats may work there[\s\S]*Project "My game" lives there/);
 
+  // ---- a chat there without a project ----
+  const lone = await call('desktop', '/api/sessions', { id: 'prom_lone', computer: 'Studio' });
+  assert.deepEqual([lone.status, lone.session.id, lone.session.computer, lone.session.computerName], [200, 'prom_lone', id, 'Studio']);
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_nowhere', computer: 'Nowhere' })).status, 409);
+  assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other', computer: 'Studio' })).code, 'chat_exists', 'a chat from here was moved there');
+  const session2 = require('../session') as typeof import('../session');
+  assert.deepEqual([session2.sessionExists('prom_nowhere'), session2.getSessionComputer('chat_other')], [false, undefined], 'it was made here instead');
+  chat('prom_lone');
+  const own = path.join(person, 'prometheus-chats');
+  assert.match(await placeContext('prom_lone'), /^## Where this chat works\nOn Studio [\s\S]*"my Downloads" and the like mean Studio/);
+  const made2 = await tool('prom_lone', 'workspace_edit', { action: 'write', path: 'list.md', content: 'milk\n' });
+  assert.deepEqual([made2.error, fs.readFileSync(path.join(own, 'list.md'), 'utf8'), fs.existsSync(path.join(workspace, 'list.md'))], [false, 'milk\n', false], made2.result);
+  assert.ok((await tool('prom_lone', 'workspace_run', { action: 'run', command: 'node -p "process.cwd()"' })).result.includes(own));
+  assert.ok((await tool('prom_lone', 'workspace_run', { action: 'run', command: 'node -p "process.cwd()"', cwd: there })).result.includes(there), 'a command could not reach the rest of that computer');
+  assert.equal((await tool('prom_lone', 'workspace_read', { action: 'read', path: path.join(there, 'AGENTS.md') })).error, true);
+  const names = (await call('desktop', '/api/sessions?limit=50&scope=all&includeAutomated=1')).sessions;
+  assert.deepEqual(['prom_lone', 'chat_other', 'chat_game'].map((name) => names.find((item: any) => item.id === name)?.computerName), ['Studio', undefined, undefined], 'the list does not say where a chat works');
+  assert.ok((await chatsByComputer(id)).only!.has('prom_lone'), 'the phone does not list it for its computer');
+  assert.ok(!(await chatsByComputer('pc_unknown')).only!.has('prom_lone'));
+  // It survives being read from disk again, and a side chat works in the same place.
+  session2.flushSession('prom_lone');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cm.getConfigDir(), 'sessions', 'prom_lone.json'), 'utf8')).computer, { id, folder: own });
+  // The list of chats is read again after a restart, before any of them is opened.
+  const cold = "const s = require(process.argv[1]); console.log(JSON.stringify(s.sessionsWithComputer().map((item) => [item.id, item.computer.id])))";
+  const after = require('node:child_process').execFileSync(process.execPath, ['--import', 'tsx', '-e', cold, path.join(__dirname, '..', 'session.ts')], { encoding: 'utf8', cwd: process.cwd() });
+  assert.deepEqual(JSON.parse(after.trim().split('\n').pop()!), [['prom_lone', id]], 'a restart forgets where a chat works');
+  const copied = [{ role: 'user', content: 'What did you do?', timestamp: 1 }];
+  assert.equal((await call('desktop', '/api/sessions/side_1/history', { history: copied, from: 'prom_lone' })).success, true);
+  assert.match((await tool('side_1', 'workspace_read', { action: 'read', path: 'list.md' })).result, /milk/);
+  assert.equal((await call('desktop', '/api/sessions/side_2/history', { history: copied, from: 'chat_other' })).success, true);
+  assert.equal(session2.getSessionComputer('side_2'), undefined);
+  // Right after a project makes a chat, only the project knows it.
+  const parent = await call('desktop', `/api/projects/${made.id}/sessions`, { title: 'New Chat' });
+  const parentId = parent.sessionId || parent.session?.id || parent.id;
+  assert.equal(session2.sessionExists(parentId), false, 'this no longer checks what it says');
+  const child = await call('desktop', '/api/sessions/side_4/history', { history: copied, from: parentId });
+  assert.equal(child.success, true, JSON.stringify([child, parentId]));
+  assert.equal(session2.getSessionComputer('side_4')?.folder, there);
+  const orphan = await call('desktop', '/api/sessions/side_3/history', { history: copied, from: 'prom_deleted' });
+  assert.deepEqual([orphan.status, orphan.code, session2.sessionExists('side_3')], [409, 'source_gone', false], 'a copy of a chat that is gone was made here');
+  // An agent that works only here is not run here for a chat that works there, also when the message does not name it.
+  const { refusedTurn } = await import('./place');
+  assert.deepEqual([(await refusedTurn('prom_lone', 'codex'))?.code, await refusedTurn('prom_lone', 'prometheus')], ['agent_not_there', null]);
+  session2.setSessionExternalAgent('side_1', { agentId: 'codex', cwd: workspace } as any);
+  assert.deepEqual([session2.getSessionExternalAgent('side_1')?.agentId, (await refusedTurn('side_1'))?.code], ['codex', 'agent_not_there']);
+  session2.setSessionExternalAgent('side_1', null);
+  // Another chat can start one there, and only where it may work itself.
+  const alone = (await threads({ action: 'create', title: 'Clean up', prompt: 'Look at Downloads', launch_mode: 'ping', computer: 'Studio' })).session;
+  assert.deepEqual([alone.project, alone.computer, alone.folder, alone.workspace], [undefined, 'Studio', own, undefined]);
+  const refusedThere = assert.rejects(outside({ action: 'send', session_id: 'prom_lone', message: 'hi' }), /not approved/);
+  await answer(false);
+  await refusedThere;
+  // A project it is moved into decides from then on, in both directions.
+  attachSessionToProject(local, 'prom_lone');
+  assert.equal(await placeContext('prom_lone'), '');
+  attachSessionToProject(made.id, 'prom_lone');
+  assert.match((await tool('prom_lone', 'workspace_read', { action: 'read', path: 'notes/plan.md' })).result, /jump higher/);
+  assert.equal((await call('desktop', `/api/projects/${made.id}/sessions/prom_lone`, undefined, 'DELETE')).success, true);
+  assert.match((await tool('prom_lone', 'workspace_read', { action: 'read', path: 'list.md' })).result, /milk/);
+  // A program that has no such folder yet says so instead of starting it somewhere else.
+  const { chats: folderThere } = home.list()[0].descriptor;
+  home.find(id).descriptor.chats = undefined;
+  assert.match((await call('desktop', '/api/sessions', { id: 'prom_old', computer: id })).error, /older version/);
+  home.find(id).descriptor.chats = folderThere;
+  // The Prometheus of a computer that works for another one starts no chats, and keeps the ones it has.
+  fs.mkdirSync(path.join(root, 'self'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'identity.json'), JSON.stringify({ enrolled: true, homeKey: 'someone-else', endpoint: 'https://dell.example' }));
+  for (const [route, body] of [['/api/sessions', { id: 'prom_new' }], [`/api/projects/${local}/sessions`, {}], ['/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' }]] as const) assert.equal((await call('desktop', route, body)).code, 'works_for_home', route);
+  assert.deepEqual([session2.sessionExists('prom_fork'), await refusedTurn('chat_other')], [false, null], 'a chat from before does not go on');
+  assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other' })).status, 200);
+  fs.rmSync(path.join(root, 'self', 'identity.json'));
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
+
   // ---- a restart there keeps the yes; it is never done here instead ----
   await executor.close();
   await until('it to be offline', () => !home.list()[0].online);
@@ -477,6 +559,8 @@ async function chats(): Promise<void> {
   assert.deepEqual([away.error, /offline/.test(away.result), fs.existsSync(path.join(workspace, 'away.txt'))], [true, true, false]);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'run', command: 'echo hi' })).result, /offline/);
   assert.match(await placeContext('chat_game'), /OFFLINE/);
+  const tooLate = await call('desktop', '/api/sessions', { id: 'prom_late', computer: 'Studio' });
+  assert.deepEqual([tooLate.status, tooLate.code, session2.sessionExists('prom_late')], [409, 'offline', false]);
   const saved = await call('desktop', `/api/projects/${made.id}`, { instructions: 'Keep it fast.', workspacePath: { computer: id, folder: there } }, 'PATCH');
   assert.deepEqual([saved.status, saved.instructions, saved.place.folder], [200, 'Keep it fast.', there], 'a project could not be saved while its computer was off');
   executor = await start();
@@ -546,6 +630,8 @@ async function chats(): Promise<void> {
   cm.updateConfig({ ...(cm.getConfig() as any), computers: { enabled: false, endpoint } } as any);
   const off = await tool('chat_game', 'workspace_edit', { action: 'write', path: 'off.txt', content: 'x' });
   assert.deepEqual([off.error, fs.existsSync(path.join(workspace, 'off.txt'))], [true, false], 'it was done here instead');
+  assert.equal((await tool('prom_lone', 'workspace_edit', { action: 'write', path: 'off.txt', content: 'x' })).error, true);
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_off', computer: id })).code, 'disabled');
   assert.equal((await call('desktop', `/api/projects/${made.id}`, { workspacePath: '' }, 'PATCH')).place, undefined);
   assert.equal((await onThisOne(tool('chat_game', 'workspace_edit', { action: 'write', path: 'off.txt', content: 'x' }))).error, false);
   assert.ok(fs.existsSync(path.join(workspace, 'off.txt')));

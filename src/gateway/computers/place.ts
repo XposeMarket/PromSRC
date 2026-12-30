@@ -1,7 +1,7 @@
 /**
- * A project that lives on another computer. Its chats use the same workspace
- * tools as any other chat; here those tools are carried out in the project's
- * real folder over there. A project without a computer never gets here.
+ * Chats that work on another computer: those of a project that lives there, and
+ * those the owner started there without one. They use the same workspace tools as
+ * any other chat; here those tools are carried out in the real folder over there.
  */
 import fs from 'fs';
 import path from 'path';
@@ -18,6 +18,8 @@ import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
 import { clipMiddle, ending, plain } from './tool';
 import { computersEnabled } from './tool-def';
+import { getSession, getSessionComputer, getSessionExternalAgent, sessionExists, sessionsWithComputer, setSessionComputer } from '../session';
+import { newChatsStartAt } from './self';
 
 type Wanted = { tool: 'file'; action: string } | { tool: 'run'; action: string } | { tool: 'none' };
 const file = (action: string): Wanted => ({ tool: 'file', action });
@@ -59,9 +61,26 @@ function named(args: any): string[] {
     .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()));
 }
 
-/** Where the project of this chat lives, when that is another computer. */
+/** Where this chat works, when that is another computer. A project it is in decides; without one, where it was started. */
 export function placeOf(sessionId: string | undefined): ProjectPlace | null {
-  try { return (sessionId && findProjectBySessionId(sessionId)?.place) || null; } catch { return null; }
+  if (!sessionId) return null;
+  try {
+    const project = findProjectBySessionId(sessionId);
+    if (project) return project.place || null;
+    const computer = getSessionComputer(sessionId);
+    return computer ? { computer: computer.id, folder: computer.folder } : null;
+  } catch { return null; }
+}
+
+/** Where a new chat without a project works on that computer. One that is off starts none. */
+export async function chatPlace(computer: string): Promise<ProjectPlace> {
+  if (!computersEnabled()) throw new ComputerError('disabled', 'Using other computers is turned off in Settings > Computers.');
+  const home = await getComputerHome();
+  const device = home.find(computer);
+  if (device.paused) throw new ComputerError('paused', `${device.name} is paused. Resume it in Settings > Computers, or choose another computer.`);
+  if (!home.list().some((item) => item.id === device.id && item.online)) throw new ComputerError('offline', `${device.name} is offline. Turn it on, or choose another computer.`);
+  if (!device.descriptor.chats) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is online and not busy. Try again in a few minutes.`);
+  return { computer: device.id, folder: device.descriptor.chats };
 }
 
 /** Null when this call is not for the other computer. Otherwise it is carried out there, or fails: it never falls back to this computer. */
@@ -211,6 +230,28 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
+/** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */
+export async function refusedChat(sessionId: string): Promise<string> {
+  const caller = callerFor(sessionId);
+  if (caller.kind !== 'chat' || !caller.own) return '';
+  return newChatsStartAt(sessionExists(sessionId) ? getSession(sessionId).createdAt : undefined);
+}
+
+/** Why a message cannot start a turn, or null: a chat that belongs to another Prometheus, or an agent that cannot work where the chat does. */
+export async function refusedTurn(sessionId: string, asked?: string): Promise<{ code: string; error: string } | null> {
+  const elsewhere = await refusedChat(sessionId);
+  if (elsewhere) return { code: 'works_for_home', error: elsewhere };
+  const agent = getSessionExternalAgent(sessionId)?.agentId || asked;
+  if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents, such as Codex, work only on the main computer. Start a chat with Prometheus for work on this one, or take this chat out of the project.' };
+  return null;
+}
+
+/** A side chat or a copy of a chat works where that one works. */
+export function workLike(sessionId: string, source: string): void {
+  const place = placeOf(source);
+  if (place && !findProjectBySessionId(sessionId) && !getSessionComputer(sessionId)) setSessionComputer(sessionId, { id: place.computer, folder: place.folder });
+}
+
 /** The project in that folder, made when there is none yet. */
 export async function projectIn(computer: string, folder: string, sessionId: string, title = ''): Promise<Project> {
   const place = await checkedPlace(computer, folder, sessionId);
@@ -222,11 +263,11 @@ export async function projectIn(computer: string, folder: string, sessionId: str
  * must be allowed there itself, or the owner is asked now, in that chat. So a messenger
  * chat or a schedule cannot borrow what the owner's own chats may do.
  */
-export async function mayHandOver(actor: string, target: Project | null | undefined, signal?: AbortSignal): Promise<void> {
-  if (!target?.place) return;
+export async function mayHandOver(actor: string, place: ProjectPlace | null | undefined, signal?: AbortSignal): Promise<void> {
+  if (!place) return;
   const home = computersEnabled() ? await getComputerHome() : null;
-  if (home?.mayChat(callerFor(actor), target.place.computer)) return;
-  await checkedPlace(target.place.computer, target.place.folder, actor, signal);
+  if (home?.mayChat(callerFor(actor), place.computer)) return;
+  await checkedPlace(place.computer, place.folder, actor, signal);
 }
 
 export function putInProject(project: Project, sessionId: string): void {
@@ -234,7 +275,10 @@ export function putInProject(project: Project, sessionId: string): void {
 }
 
 export const projectsLivingOn = (ids: string[]): Project[] => listProjects().filter((project) => project.place && ids.includes(project.place.computer));
-export const chatsLivingOn = (ids: string[]): Set<string> => new Set(projectsLivingOn(ids).flatMap((project) => project.sessions.map((session) => session.id)));
+export const chatsLivingOn = (ids: string[]): Set<string> => new Set([
+  ...projectsLivingOn(ids).flatMap((project) => project.sessions.map((session) => session.id)),
+  ...sessionsWithComputer().map((summary) => summary.id).filter((id) => { const place = placeOf(id); return Boolean(place && ids.includes(place.computer)); }),
+]);
 
 const looks = new Map<string, string>();
 /** For the start of each turn of a chat that lives there. Short waits only: a computer that sleeps must not hold up a chat. */
@@ -242,10 +286,12 @@ export async function placeContext(sessionId: string): Promise<string> {
   const place = placeOf(sessionId);
   if (!place) return '';
   const main = getConfig().getWorkspacePath();
-  if (!computersEnabled()) return `## Where this project lives\nIn ${place.folder} on another computer. Using other computers is turned off in Settings > Computers, so nothing can be read or done there now. Say so; do not do the work on this computer instead.`;
+  const project = findProjectBySessionId(sessionId);
+  const title = project ? 'Where this project lives' : 'Where this chat works';
+  if (!computersEnabled()) return `## ${title}\nIn ${place.folder} on another computer. Using other computers is turned off in Settings > Computers, so nothing can be read or done there now. Say so; do not do the work on this computer instead.`;
   const home = await getComputerHome();
   const device = home.list().find((item) => item.id === place.computer);
-  if (!device) return `## Where this project lives\nIn ${place.folder} on a computer that was removed. Tell the user to add it again or to give the project another folder. Do not do the work on this computer instead.`;
+  if (!device) return `## ${title}\nIn ${place.folder} on a computer that was removed. Tell the user to add it again${project ? ' or to give the project another folder' : ''}. Do not do the work on this computer instead.`;
   const key = `${place.computer}:${place.folder}`;
   const caller = callerFor(sessionId);
   // What was read there before is only for a chat that may read there now.
@@ -257,8 +303,9 @@ export async function placeContext(sessionId: string): Promise<string> {
     return text;
   }).catch((error) => [`It could not be read just now: ${error instanceof Error ? error.message : String(error)}`, known()].filter(Boolean).join('\n\n'));
   return [
-    `## Where this project lives\nOn ${device.name} (${device.descriptor.osVersion}, shell ${path.posix.basename(device.descriptor.shell)}), in ${place.folder}. ${device.name} is ${device.paused ? 'paused by the owner' : device.online ? 'online' : 'OFFLINE'} now.`,
+    `## ${title}\nOn ${device.name} (${device.descriptor.osVersion}, shell ${path.posix.basename(device.descriptor.shell)}), in ${place.folder}. ${device.name} is ${device.paused ? 'paused by the owner' : device.online ? 'online' : 'OFFLINE'} now.`,
     `workspace_read, workspace_edit, workspace_run and workspace_git status, diff and log work THERE, directly in that folder. Give paths relative to it, and write commands for that computer's shell. For other git work use workspace_run. Nothing of it is kept on this computer.`,
+    project ? '' : `The user started this chat on ${device.name}, without a project, so "this computer", "my Downloads" and the like mean ${device.name}. That folder is only for what such chats make. File tools stay inside it; look at anything else there, such as the user's own folders, with workspace_run and full paths or cwd. For lasting work in one folder, suggest a project there (prometheus_thread_ops create_project with computer and workspace, then move_to_project).`,
     `Full paths inside ${main} still mean this main computer, for attachments and your notes. workspace_edit action "copy" takes one file from one computer to the other when one of the two paths is such a full path; copy a picture here to show it to the user.`,
     `The browser and desktop tools show this main computer. For a page or the screen there use computer_screen, or computer_ops open_port with computer "${device.name}". Background agents and schedules work on this computer, so do work in that folder yourself.`,
     `When ${device.name} is offline, say so and stop. Never do its work here instead.`,

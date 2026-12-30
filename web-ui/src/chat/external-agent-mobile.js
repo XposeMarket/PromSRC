@@ -26,7 +26,8 @@ function rowHtml() {
 
 function renderRow() {
   if (!ui.row || !ui.row.isConnected) return;
-  const show = selectableAgents().length > 0;
+  // Other agents run on the main computer only.
+  const show = selectableAgents().length > 0 && !window.__pmMobileNewChatComputer;
   ui.row.hidden = !show;
   if (show) ui.row.innerHTML = rowHtml();
   const choice = getAgentChoice();

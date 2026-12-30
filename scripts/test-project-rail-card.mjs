@@ -92,7 +92,7 @@ assert.match(read('web-ui/src/mobile/mobile-shell.js'), /window\.__pmOpenProject
 assert.match(read('web-ui/src/styles/mobile-sources-panel.css'), /@import '\.\/project-rail-card\.css';/);
 
 // An opened chat tells mobile which project it belongs to (membership lives on the project).
-assert.match(read('src/gateway/routes/chat/sessions.ts'), /findProjectBySessionId\(session\.id\);\s*return project \? \{ projectId: project\.id, projectName: project\.name \} : \{\};/);
+assert.match(read('src/gateway/routes/chat/sessions.ts'), /findProjectBySessionId\(session\.id\);\s*if \(project\) return \{ projectId: project\.id, projectName: project\.name \};/);
 
 // Gateway hands out the real CONTEXT.md path.
 assert.match(read('src/gateway/routes/projects.router.ts'), /path: getProjectContextFilePath\(req\.params\.id\), content/);

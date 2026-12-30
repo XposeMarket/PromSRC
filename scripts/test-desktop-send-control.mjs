@@ -8,7 +8,8 @@ const root = path.resolve('web-ui'), origin = 'https://desktop-send.test';
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
-  const errors = [], posts = [];
+  const errors = [], posts = [], started = [], copies = [];
+  let refuse = false, hold = null;
   page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url()), p = url.pathname;
@@ -16,6 +17,16 @@ try {
     if (p === '/api/chat' && route.request().method() === 'POST') {
       posts.push(route.request().postDataJSON());
       return route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'final', text: `Reply ${posts.length}` })}\n\n` });
+    }
+    if (p === '/api/sessions' && route.request().method() === 'POST' && route.request().postDataJSON()?.computer) {
+      started.push(route.request().postDataJSON().computer);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return route.fulfill({ json: { success: true, session: { id: `prom_there_${started.length}`, computer: 'pc_studio', computerName: 'Studio' } } });
+    }
+    if (p.endsWith('/history') && route.request().method() === 'POST' && route.request().postDataJSON()?.from) {
+      copies.push(route.request().postDataJSON());
+      if (hold) await hold;
+      return refuse ? route.fulfill({ status: 409, json: { success: false, error: 'Not now.' } }) : route.fulfill({ json: { success: true } });
     }
     if (p.startsWith('/api/')) return route.fulfill({ json: p === '/api/account/status' ? { authenticated: true, accountRequired: false } : p === '/api/onboarding/status' ? { nextStep: 'done', modelConnected: true } : {} });
     const file = path.resolve(root, '.' + (p === '/' ? '/index.html' : p));
@@ -37,8 +48,8 @@ try {
   };
   await waitReply(1);
   assert.equal(await page.evaluate(() => document.getElementById('send-btn') === window.originalSend), true);
-  // Exercise the alternate desktop layout too; the original bound node must survive.
-  await page.evaluate(async () => { (await import('/src/chat/external-agent-composer.js')).mountMinimalAgentComposer(true); });
+  // The layout is mounted by itself; the original bound node must survive.
+  await page.waitForSelector('#chat-view > .chat-input-area.ea-minimal-composer > .agent-toggle > #send-btn');
   await page.locator('#send-btn').evaluate(el => el.remove());
   await input.fill('Second click message');
   const send = page.locator('#send-btn');
@@ -53,12 +64,12 @@ try {
   // not move the real Send/Stop into it, and closing the pane must not take it.
   await page.evaluate(async () => {
     const mod = await import('/src/chat/external-agent-composer.js');
-    mod.mountMinimalAgentComposer(false);
+    document.querySelector('#chat-view > .chat-input-area').classList.remove('ea-minimal-composer');
     const pane = document.createElement('section');
     pane.className = 'side-chat-pane';
     pane.innerHTML = '<div class="chat-input-area unified-desktop-chat-composer" data-canonical-secondary-composer="1"><div class="chat-input-row"><button class="send-btn" type="button">x</button></div><div class="agent-toggle"></div></div>';
     document.getElementById('chat-messages').prepend(pane);
-    mod.mountMinimalAgentComposer(true);
+    mod.mountMinimalAgentComposer();
     window.__splitPane = pane;
   });
   assert.equal(await page.evaluate(() => document.querySelector('#chat-view > .chat-input-area').contains(window.originalSend)), true, 'Send stays in the main composer while a split pane is open');
@@ -67,6 +78,53 @@ try {
   await page.waitForFunction(() => document.querySelector('#chat-view > .chat-input-area').contains(window.originalSend));
   await page.evaluate(() => window.__splitPane.remove());
   assert.equal(await page.evaluate(() => document.getElementById('send-btn') === window.originalSend && window.originalSend.isConnected), true, 'closing the pane leaves Send/Stop in place');
+
+  // A new chat on another computer, sent twice while that chat is being made: one chat and one message.
+  await page.evaluate(() => { window.newChatSession(); });
+  await page.waitForSelector('#chat-welcome .pm-glance');
+  await page.evaluate(async () => { const { desktopNewChatContext } = await import('/src/pages/chat/session/new-chat-context.js'); Object.assign(desktopNewChatContext, { computerId: 'pc_studio', computerName: 'Studio' }); });
+  await input.fill('Only once');
+  await input.press('Enter');
+  await input.press('Enter');
+  await waitReply(3);
+  await page.waitForTimeout(600);
+  assert.deepEqual([started, posts.slice(2).map((post) => [post.sessionId, post.message])], [['pc_studio'], [['prom_there_1', 'Only once']]]);
+
+  // A side chat as the first thing in such a chat: its parent is made there first, and it says where it comes from.
+  const side = async (text) => {
+    await page.evaluate(() => { window.newChatSession(); });
+    await page.waitForSelector('#chat-welcome .pm-glance');
+    await page.evaluate(async () => { const { desktopNewChatContext } = await import('/src/pages/chat/session/new-chat-context.js'); Object.assign(desktopNewChatContext, { computerId: 'pc_studio', computerName: 'Studio' }); });
+    await input.fill(text);
+    await input.press('Enter');
+  };
+  await side('/side look there');
+  await page.locator('.toast, [class*=toast]').getByText('Side chat opened').first().waitFor();
+  await page.waitForFunction(() => window.sideChatLinks?.[0]?.parentSessionId === 'prom_there_2');
+  for (let i = 0; i < 40 && posts.length < 4; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([started.length, copies.at(-1)?.from, posts.length, /^side_/.test(posts.at(-1).sessionId)], [2, 'prom_there_2', 4, true]);
+  // Refused: nothing is sent, nothing is called opened, and the words stay.
+  await page.evaluate(() => window.closeSideChatSplit?.());
+  refuse = true;
+  const links = await page.evaluate(() => window.sideChatLinks.length);
+  await side('/side keep me');
+  await page.waitForFunction(() => document.getElementById('chat-input').value === '/side keep me');
+  assert.deepEqual([posts.length, await page.evaluate(() => window.sideChatLinks.length)], [4, links]);
+  // Refused after someone went on to another chat: that one keeps its own draft, and the words wait where they were typed.
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  const refused = copies.length;
+  await input.press('Enter');
+  for (let i = 0; i < 40 && copies.length === refused; i += 1) await page.waitForTimeout(100);
+  const typedIn = await page.evaluate(() => window.activeChatSessionId);
+  await page.evaluate(() => { window.newChatSession(); });
+  await input.fill('another draft');
+  release();
+  await page.waitForFunction(async (id) => { const { composerDraftKey, readComposerDraft } = await import('/src/features/chat/composer-drafts.js'); return readComposerDraft(composerDraftKey('desktop', id)) === '/side keep me'; }, typedIn);
+  assert.deepEqual([await input.inputValue(), posts.length], ['another draft', 4]);
+  hold = null;
+  refuse = false;
+  await input.fill('');
 
   // Closing a split on an empty chat: the landing must leave the split grid.
   await page.evaluate(() => { window.newChatSession(); });

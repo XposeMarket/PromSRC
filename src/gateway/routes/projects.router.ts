@@ -58,6 +58,7 @@ import { getSession, sessionExists, getSessionSummaryById } from '../session.js'
 import { hydrateProjectSessions as hydrateProjectSessionsFromIndex } from '../projects/project-session-hydration.js';
 import { withPendingChatModel } from '../chat/chat-model-route.js';
 import { ComputerError } from '../computers/protocol.js';
+import { newChatsStartAt } from '../computers/self.js';
 import { computerName } from '../computers/tool-def.js';
 import { isStorageBoundaryError } from '../storage/storage-paths.js';
 
@@ -196,8 +197,10 @@ router.delete('/api/projects/:id', (req: Request, res: Response) => {
   } catch (err: any) { sendProjectError(res, err, 'Failed to delete project'); }
 });
 
-router.post('/api/projects/:id/sessions', (req: Request, res: Response) => {
+router.post('/api/projects/:id/sessions', async (req: Request, res: Response) => {
   try {
+    const elsewhere = await newChatsStartAt();
+    if (elsewhere) return res.status(409).json({ code: 'works_for_home', error: elsewhere });
     if (!getProject(req.params.id)) return res.status(404).json({ error: 'Project not found' });
     const sessionId = crypto.randomUUID();
     const isOnboarding = req.body?.isOnboarding === true;

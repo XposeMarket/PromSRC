@@ -3,7 +3,7 @@
 // gives it to this Home, and hands Home's answer back.
 import { api } from '../api.js';
 import { buttonHtml, escapeText as esc, mountComputers } from '../features/computers/computers-view.js';
-import { gatewayDisplayName, gatewayFetchJson, isCurrentGateway, loadGatewayCatalog } from './mobile-gateway-catalog.js';
+import { gatewayDisplayName, gatewayFetchJson, isCurrentGateway, loadGatewayCatalog, rememberComputers } from './mobile-gateway-catalog.js';
 
 const row = ({ name, status, lines = [], buttons = [], children = [], small = false }) => `
   <article class="pm-gateway-card pm-computer${small ? ' is-small' : ''} ${status?.tone === 'on' ? 'is-online' : status?.tone === 'warn' ? 'is-suspect' : status ? 'is-offline' : ''}">
@@ -20,6 +20,10 @@ const kit = {
   button: (label, action, details, kind = '') => buttonHtml(`pm-btn ghost${kind === 'danger' ? ' danger' : ''}`, label, action, details),
   field: ({ id, label, value, hint }) => `<div class="pm-computer-note"><input class="pm-input" data-computers-note="${esc(id)}" value="${esc(value)}" maxlength="300" aria-label="${esc(label)}" placeholder="${esc(label)}"><p>${esc(hint)}</p>
     <div class="pm-gateway-card-actions">${buttonHtml('pm-btn ghost', 'Save', 'save-note', { id })}${buttonHtml('pm-btn ghost', 'Cancel', 'close-note')}</div></div>`,
+  pair: () => `<article class="pm-gateway-card pm-computer is-small"><div class="pm-computer-pair" data-computers-note="add">
+    <input class="pm-input" data-pair-code maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Pairing link or code" placeholder="Pairing link or code">
+    <input class="pm-input" data-pair-address type="url" maxlength="300" autocomplete="off" spellcheck="false" aria-label="Gateway address, for a code" placeholder="Gateway address, only for a code">
+    <div class="pm-gateway-card-actions">${buttonHtml('pm-btn ghost', 'Add', 'pair')}</div></div></article>`,
   note: (text) => `<div class="pm-gateway-empty">${esc(text)}</div>`,
   code: (label, text) => row({ name: label, lines: [text], buttons: [buttonHtml('pm-btn ghost', 'Copy', 'copy', { text })] }),
 };
@@ -45,7 +49,7 @@ export function mountMobileComputers(root) {
     const { deviceKey } = await post('/api/computers/self/prepare', {});
     const invite = await api('/api/computers/link', { method: 'POST', body: JSON.stringify({ deviceKey, name: gatewayDisplayName(entry) }) });
     const { self } = await post('/api/computers/self/join', { ...invite, name: gatewayDisplayName(entry) }, 150000);
-    toast(self?.warning || `${gatewayDisplayName(entry)} now works for this Prometheus.`, Boolean(self?.warning));
+    toast(self?.warning || `${gatewayDisplayName(entry)} is added. Choose it when you start a chat.`, Boolean(self?.warning));
     await scan();
   };
   const restart = async ({ id }) => {
@@ -54,13 +58,20 @@ export function mountMobileComputers(root) {
     await scan();
   };
   const page = mountComputers(root, {
-    kit, request: api, toast,
+    kit, toast,
+    // The new-chat and chat list pickers read what was last known.
+    request: async (path, options) => {
+      const answer = await api(path, options);
+      const here = path === '/api/computers' && !options && loadGatewayCatalog().find(isCurrentGateway);
+      if (here) rememberComputers(here.gatewayId, answer.computers);
+      return answer;
+    },
     extra: ({ data }) => ({
       recent: 5, actions: { link, restart },
       canAdd: data?.enabled ? others.filter((other) => !other.self?.joined || !other.self.running).map((other) => row(other.self?.joined ? {
         name: other.name, lines: [`Set up to work for ${other.self.home.replace(/^https?:\/\//, '')}, but its program is not connected.`], buttons: [kit.button('Start', 'restart', { id: other.id })],
       } : {
-        name: other.name, lines: [other.problem || 'Paired with this phone. It can work for this Prometheus too.'], buttons: other.problem ? [] : [kit.button('Use for work', 'link', { id: other.id })],
+        name: other.name, lines: [other.problem || 'Paired with this phone as a Prometheus of its own. Add it here to use both as one.'], buttons: other.problem ? [] : [kit.button('Add it here', 'link', { id: other.id })],
       })).join('') : '',
     }),
   });

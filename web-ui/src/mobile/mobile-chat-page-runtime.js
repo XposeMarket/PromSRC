@@ -37,6 +37,7 @@ import { createMobileChatCamera } from './mobile-chat-camera.js';
 import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
 import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
+import { setAgentChoice } from '../chat/external-agent-ui.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
 import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, syncHarnessComputer } from '../chat/external-agent-sidebar.js';
 import { attachNativePicker, projectPickerOptions } from './mobile-native-picker.js';
@@ -174,7 +175,7 @@ import { renderMobileContextChip, wireMobileContextWindow } from './mobile-conte
 import { pmToast } from './mobile-feedback.js';
 import {
   MOBILE_GATEWAY_STATUS, bindMobileSessionTarget, getActiveGatewayId, getGateway, getMobileSessionTarget, getPairingPayload,
-  isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
+  chatTargetOf, isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, loadGatewayViews, newChatView, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
   resolveMobileSessionGateway, setActiveGatewayId, setMobileActiveGatewayTarget, setPendingGatewayPair, targetNamespacedId,
 } from './mobile-gateway-catalog.js';
 import { applyMobileDraftModelRouteToSession, mobileDraftModelRoute, attachMobileButtonHaptic, pmHaptic } from './mobile-model-badge.js';
@@ -248,8 +249,17 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   let requestedSession = String(routedTarget?.targetId || routedSession).trim() || MOBILE_CHAT_SESSION_ID;
   const boundTarget = getMobileSessionTarget(requestedSession);
   const currentGateway = loadGatewayCatalog().find((entry) => isCurrentGateway(entry));
+  // What the computer row of a new chat shows. Its chat is kept by the Prometheus that computer works for.
+  let targetView = '';
+  const pickView = (view) => {
+    targetView = view;
+    const { gatewayId, computer } = chatTargetOf(view);
+    window.__pmMobileNewChatComputer = computer;
+    return gatewayId;
+  };
+  const draftGatewayId = pickView(requestedSession === MOBILE_CHAT_SESSION_ID ? newChatView() : '');
   const preferredGatewayId = requestedSession === MOBILE_CHAT_SESSION_ID
-    ? (currentGateway?.gatewayId || rememberedChatContext.gatewayId || getActiveGatewayId())
+    ? (draftGatewayId || rememberedChatContext.gatewayId || getActiveGatewayId())
     : (rememberedChatContext.gatewayId || currentGateway?.gatewayId || getActiveGatewayId());
   if (__pmChat.mobilePageInstanceToken !== mobilePageInstanceToken) return;
   // A scoped drawer link identifies a specific chat, not a suggestion for
@@ -314,6 +324,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // restore their project when they load; projects are picked explicitly.
   let targetProjectId = '';
   let targetProjectLabel = '';
+  let targetComputerName = '';
   let targetWorkspaceLabel = gatewayTarget?.workspaceName || '';
   let nativeTargetPicker = null;
   let nativeProjectPicker = null;
@@ -863,12 +874,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const target = currentChatGateway();
     if (!targetChip) return target;
     const label = targetChip.querySelector('strong') || targetChip.appendChild(document.createElement('strong'));
-    label.textContent = gatewayDisplayName(target) || 'Gateway unavailable';
-    const onlyOne = loadGatewayCatalog().length <= 1;
+    const views = loadGatewayViews();
+    const name = gatewayDisplayName(views.find((view) => view.gatewayId === targetView) || target);
+    label.textContent = name || 'Gateway unavailable';
+    const onlyOne = views.length <= 1;
     targetChip.hidden = onlyOne;
     targetChip.disabled = onlyOne;
-    targetChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'target'));
-    targetChip.setAttribute('aria-label', target ? `Current gateway: ${gatewayDisplayName(target)}` : 'Gateway target unavailable');
+    targetChip.setAttribute('aria-label', name ? `Computer: ${name}` : 'Gateway target unavailable');
     return target;
   }
 
@@ -877,7 +889,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // point the composer at the project instead of the gateway.
     const next = targetProjectLabel
       ? `Work on ${targetProjectLabel}`
-      : (requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${gatewayTarget?.name || 'this computer'}`);
+      : (requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${targetComputerName || gatewayTarget?.name || 'this computer'}`);
     try { window.__pmMobileComposerPlaceholder = next; } catch {}
     const composerInput = document.getElementById('pm-composer-input');
     const slashChip = document.getElementById('pm-chat-command-chip');
@@ -891,7 +903,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const value = projectChip.querySelector('.pm-new-chat-context-value');
     if (value) value.querySelector('strong').textContent = targetProjectLabel || 'Chat';
     else projectChip.innerHTML = `<strong>${escapeHtml(targetProjectLabel || 'Chat')}</strong>`;
-    projectChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'project'));
     projectChip.setAttribute('aria-label', targetProjectLabel ? `Directed chat: ${targetProjectLabel}` : 'Directed chat: Chat');
   }
 
@@ -1109,89 +1120,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     };
   }
 
-  function openChatTargetPopover() {
-    if (requestedSession !== MOBILE_CHAT_SESSION_ID || !targetChip || targetChip.hidden) return;
-    if (targetPopover?.dataset?.popoverType === 'target') {
-      closeTargetPopover();
-      return;
-    }
-    closeTargetPopover();
-    const target = currentChatGateway();
-    const immutable = requestedSession !== MOBILE_CHAT_SESSION_ID;
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover';
-    wrapper.dataset.popoverType = 'target';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-modal', 'true');
-    wrapper.setAttribute('aria-label', 'Gateway target');
-    const entries = loadGatewayCatalog();
-    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(gatewayDisplayName(entry))}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close gateway target');
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeTargetPopover();
-    };
-    document.body.append(scrim);
-    (contextDock || form || document.body).append(wrapper);
-    let popoverGuard = null;
-    popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: targetChip,
-      optionSelector: '[data-chat-target-id]',
-    });
-    contextDock?.classList.add('pm-context-popover-open');
-    form?.classList.add('pm-target-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.addEventListener('keydown', onEscape, true);
-    targetPopover = wrapper;
-    targetChip?.setAttribute('aria-expanded', 'true');
-    scrim.addEventListener('click', () => {
-      popoverGuard?.armShield();
-      closeTargetPopover();
-    });
-    closeTargetPopover = () => {
-      popoverGuard?.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock?.classList.remove('pm-context-popover-open');
-      form?.classList.remove('pm-target-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      targetChip?.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    wrapper.querySelectorAll('[data-chat-target-id]').forEach((button) => button.addEventListener('click', (event) => {
-      if (event?.isTrusted && button.dataset.pmHaptic !== '1') {
-        try { pmHaptic?.(10); } catch {}
-      }
-      if (button.getAttribute('aria-selected') === 'true') {
-        // Treat tapping the current target as an away click. It should dismiss
-        // the picker without reopening the keyboard or changing any state.
-        popoverGuard?.armShield();
-        closeTargetPopover();
-        return;
-      }
-      popoverGuard?.armShield();
-      pendingGatewayId = button.getAttribute('data-chat-target-id') || pendingGatewayId;
-      setActiveGatewayId(pendingGatewayId);
-      setMobileActiveGatewayTarget(pendingGatewayId);
-      rememberChatContext();
-      renderChatTargetChip();
-      renderChatProjectChip();
-      closeTargetPopover();
-    }));
-    // Keep picker rows as real buttons. A native haptic switch overlay consumes
-    // the physical iOS tap and relies on a second synthetic click, which can be
-    // discarded while the selected row is closing its own modal layer.
-  }
-
   const bindContextTrigger = (button, activate) => {
     if (!button || typeof activate !== 'function') return;
     // The haptic proxy activates on touch while keyboard/mouse activation
@@ -1207,29 +1135,25 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     button.addEventListener('click', run);
     try { attachMobileButtonHaptic(button, run); } catch {}
   };
-  // The direction choices use directly tapped native selects on mobile. Keep
-  // the legacy popover functions above as a fallback implementation, but do
-  // not bind them while the native overlays own the trusted user gesture.
+  // The direction choices use directly tapped native selects on mobile.
   nativeTargetPicker = attachNativePicker(targetChip, {
-    label: 'Connected computer',
-    options: () => {
-      const target = currentChatGateway();
-      return loadGatewayCatalog().map((entry) => ({
-        value: entry.gatewayId,
-        label: gatewayDisplayName(entry),
-        selected: entry.gatewayId === target?.gatewayId,
-        disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
-      }));
-    },
+    label: 'Computer',
+    options: () => loadGatewayViews().map((view) => ({
+      value: view.gatewayId,
+      label: gatewayDisplayName(view),
+      selected: view.gatewayId === targetView,
+      disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
+    })),
     onChange: (value) => {
-      const gatewayId = String(value || '').trim();
-      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !gatewayId || gatewayId === currentChatGateway()?.gatewayId) {
+      const view = String(value || '').trim();
+      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !view || view === targetView) {
         nativeTargetPicker?.refresh();
         return;
       }
-      pendingGatewayId = gatewayId;
-      setActiveGatewayId(gatewayId);
-      setMobileActiveGatewayTarget(gatewayId);
+      pendingGatewayId = pickView(view);
+      setAgentChoice('prometheus');
+      setActiveGatewayId(pendingGatewayId);
+      setMobileActiveGatewayTarget(pendingGatewayId);
       // Projects belong to one computer.
       targetProjectId = '';
       targetProjectLabel = '';
@@ -1280,11 +1204,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   renderChatTargetChip();
   renderChatProjectChip();
   const loadNativeProjectPickerOptions = async () => {
-    const gatewayId = pendingGatewayId;
+    const view = targetView;
     try {
       const data = await mobileGatewayFetch('/api/projects');
-      if (mobilePageDisposed || gatewayId !== pendingGatewayId) return;
-      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id);
+      if (mobilePageDisposed || view !== targetView) return;
+      // Another computer has only its own projects.
+      const { computer } = chatTargetOf(view);
+      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (!computer || project.place?.computer === computer));
       nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId);
     } catch {
       // Keep the remembered selection and project creation available offline.
@@ -1300,6 +1226,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     nativeProjectPicker?.refresh();
   });
   const stopGatewayTargetUpdates = onGatewayCatalogChanged(() => {
+    // Its computer was removed or got another id.
+    if (targetView && !loadGatewayViews().some((view) => view.gatewayId === targetView)) pickView(newChatView());
     renderChatTargetChip();
     nativeTargetPicker?.refresh();
   });
@@ -1341,7 +1269,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       <form class="pm-new-project-form">
         <label class="pm-new-project-label" for="pm-new-project-name">Project name</label>
         <input id="pm-new-project-name" class="pm-new-project-input" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-        ${window.__pmProjectFolder?.html('pm') || ''}
+        ${window.__pmProjectFolder?.html('pm', window.__pmMobileNewChatComputer ? { computer: window.__pmMobileNewChatComputer, folder: '', name: targetChip?.textContent } : '') || ''}
         <div class="pm-new-project-error" role="alert" hidden></div>
         <div class="pm-new-project-actions">
           <button type="button" class="pm-new-project-button pm-new-project-cancel" data-project-create-action="cancel">Cancel</button>
@@ -1455,104 +1383,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     setTimeout(() => {
       if (document.contains(nameInput)) nameInput.focus({ preventScroll: true });
     }, 80);
-  }
-
-  async function openChatProjectPopover() {
-    if (requestedSession !== MOBILE_CHAT_SESSION_ID || !projectChip || !contextDock) return;
-    if (targetPopover?.dataset?.popoverType === 'project') {
-      closeTargetPopover();
-      return;
-    }
-    closeTargetPopover();
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover';
-    wrapper.dataset.popoverType = 'project';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-label', 'Directed chat');
-    wrapper.innerHTML = '<div class="pm-new-chat-context-popover-title">Directed chat</div><div class="pm-new-chat-context-loading">Loading projects…</div>';
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close directed chat picker');
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeTargetPopover();
-    };
-    document.body.append(scrim);
-    contextDock.append(wrapper);
-    let popoverGuard = null;
-    popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: projectChip,
-      optionSelector: '[data-project-id], [data-new-project]',
-    });
-    contextDock.classList.add('pm-context-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.addEventListener('keydown', onEscape, true);
-    targetPopover = wrapper;
-    projectChip.setAttribute('aria-expanded', 'true');
-    scrim.addEventListener('click', () => {
-      popoverGuard?.armShield();
-      closeTargetPopover();
-    });
-    closeTargetPopover = () => {
-      popoverGuard?.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock.classList.remove('pm-context-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      targetChip?.setAttribute('aria-expanded', 'false');
-      projectChip?.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    try {
-      const data = await mobileGatewayFetch('/api/projects');
-      if (!document.contains(wrapper) || targetPopover !== wrapper) return;
-      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id);
-      const options = [{ id: '', name: 'Chat' }, ...projects];
-      const newProjectMarkup = '<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option pm-new-project-option" data-new-project="true"><span class="pm-new-chat-context-option-icon" aria-hidden="true">+</span><span class="pm-new-chat-context-option-copy"><strong>New project</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">›</span></button>';
-      wrapper.querySelector('.pm-new-chat-context-loading').outerHTML = `${newProjectMarkup}${options.map((project) => {
-        const selected = String(project.id || '') === targetProjectId;
-        return `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-project-id="${escapeHtml(project.id || '')}" aria-selected="${String(selected)}"><span class="pm-new-chat-context-option-icon" aria-hidden="true">${project.id ? ICONS.folder : ICONS.chat}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(project.name)}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${selected ? ICONS.check : ''}</span></button>`;
-      }).join('')}`;
-      const newProjectButton = wrapper.querySelector('[data-new-project]');
-      const openNewProject = (event) => {
-        if (event?.isTrusted) {
-          try { pmHaptic?.(10); } catch {}
-        }
-        popoverGuard?.armShield();
-        openNewProjectPopover();
-      };
-      newProjectButton?.addEventListener('click', openNewProject);
-      wrapper.querySelectorAll('[data-project-id]').forEach((button) => button.addEventListener('click', (event) => {
-        if (event?.isTrusted && button.dataset.pmHaptic !== '1') {
-          try { pmHaptic?.(10); } catch {}
-        }
-        if (button.getAttribute('aria-selected') === 'true') {
-          // Match an away click when the user taps the already active route.
-          popoverGuard?.armShield();
-          closeTargetPopover();
-          return;
-        }
-        popoverGuard?.armShield();
-        targetProjectId = String(button.dataset.projectId || '').trim();
-        targetProjectLabel = String(button.querySelector('strong')?.textContent || '').trim();
-        if (!targetProjectId) targetProjectLabel = '';
-        rememberChatContext();
-        renderChatProjectChip();
-        closeTargetPopover();
-      }));
-      // Project picker rows intentionally remain direct buttons; see the target
-      // picker above for why these modal options do not use a haptic proxy.
-    } catch {
-      const loading = wrapper.querySelector('.pm-new-chat-context-loading');
-      if (loading) loading.textContent = 'Projects are unavailable right now.';
-    }
   }
 
   _pmRefreshSlashChrome(page, input);
@@ -2373,6 +2203,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         hideReconnectingStatus();
         targetProjectId = String(session?.projectId || session?.project?.id || '').trim();
         targetProjectLabel = String(session?.projectName || session?.project?.name || '').trim();
+        targetComputerName = String(session?.computerName || '');
         targetWorkspaceLabel = String(session?.workspaceName || session?.workspace?.name || gatewayTarget?.workspaceName || '').trim();
         if (requestedSession !== MOBILE_CHAT_SESSION_ID) {
           const sessionGateway = currentChatGateway();
@@ -4416,6 +4247,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   async function ensureMobileSideParentSession() {
     if (requestedSession !== MOBILE_CHAT_SESSION_ID) return requestedSession;
     const sid = createMobileChatSessionId();
+    // Meant for another computer: it starts there, or not at all.
+    const there = Boolean(window.__pmMobileNewChatComputer);
+    if (there) await createMobileChatSession(sid, { title: 'Mobile chat' });
     const currentThread = [];
     __pmChat.threads[sid] = currentThread;
     __pmChat.attachments[sid] = getPendingAttachments().slice();
@@ -4425,7 +4259,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     __pmChat.attachments[requestedSession] = [];
     requestedSession = sid;
     try {
-      await createMobileChatSession(sid, { title: 'Mobile chat' });
+      if (!there) await createMobileChatSession(sid, { title: 'Mobile chat' });
       if (currentThread.length) await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(currentThread), { resetCompaction: true });
     } catch (err) {
       console.warn('[mobile side chat] failed to create parent session:', err);
@@ -4462,15 +4296,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       updatedAt: Date.now(),
       closed: false,
     };
+    await createMobileChatSession(sideId, { title });
+    await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true, from: parentSessionId });
     __pmChat.threads[sideId] = sideThread;
     const links = _loadMobileSideChatLinks().filter((item) => item.id !== sideId);
     _saveMobileSideChatLinks([link, ...links]);
-    try {
-      await createMobileChatSession(sideId, { title });
-      await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true });
-    } catch (err) {
-      console.warn('[mobile side chat] failed to persist side session:', err);
-    }
     invalidateMobileDrawerSessions('mobile');
     return { link, thread: sideThread };
   }
@@ -5825,7 +5655,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',
@@ -5852,7 +5682,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',
@@ -7460,8 +7290,18 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         actualSessionId = String(projectSession?.sessionId || projectSession?.session?.id || '').trim();
         if (!actualSessionId) throw new Error('Project did not return a chat session.');
         projectSessionCreated = true;
+        window.__pmMobileNewChatComputer = '';
       } catch (error) {
         pmToast(`Could not open that project: ${String(error?.message || error)}`, 'error');
+        return;
+      }
+    } else if (isUnsavedDraftSession && window.__pmMobileNewChatComputer) {
+      // Before anything is shown as sent: it works there, or it does not start.
+      try {
+        targetComputerName = (await createMobileChatSession(actualSessionId))?.session?.computerName || '';
+        projectSessionCreated = true;
+      } catch (error) {
+        pmToast(`Could not start a chat there: ${String(error?.body?.error || error?.message || error)}`, 'error');
         return;
       }
     }

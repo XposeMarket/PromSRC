@@ -4016,7 +4016,6 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
     margin: 0 auto !important;
   }
 
-  body:not(.pm-mobile-active) #chat-view .chat-new-context-dock,
   body:not(.pm-mobile-active) #chat-view .chat-new-context-popover {
     border: 0 !important;
     border-color: transparent !important;
@@ -4740,26 +4739,8 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
   --prom-multi-chat-flush-start: 0px;
 }
 
-/* Final empty-chat polish: the selector is a back shelf for the composer,
-   not a second foreground card. Inherit the actual rendered composer surface
-   so skins cannot drift apart after a theme switch. */
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-input-area > .chat-new-context-dock {
-  z-index: 0 !important;
-  border: 0 !important;
-  border-color: transparent !important;
-  background: inherit !important;
-  background-image: none !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
 :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-input-area > :is(.chat-input-row, .agent-toggle, .queued-prompts-panel, .chat-composer-attachment-stack, .chat-skill-trigger-pill) {
   z-index: 2 !important;
-}
-
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view .chat-input-area > .chat-new-context-dock {
-  z-index: 20 !important;
 }
 
 :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-input-area .chat-new-context-popover {
@@ -5053,13 +5034,6 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
     opacity: .92;
   }
 
-  /* The selector dock remains a back shelf even while its menu is open. The
-     menu keeps its own local stacking order without lifting the whole shelf
-     over the composer. */
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view .chat-input-area > .chat-new-context-dock {
-    z-index: 0 !important;
-  }
-
   /* Move only the empty-chat welcome group upward; the composer remains in
      its existing flow position. */
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages > #chat-welcome {
@@ -5084,7 +5058,6 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
    on their interactive rows and controls; this only removes the enclosing
    panel rim, including the project/desktop selector and model panels. */
 body:not(.pm-mobile-active) :where(
-  .chat-new-context-dock,
   .model-switcher-panel,
   .session-hover-preview,
   .session-hover-preview-options,
@@ -5098,21 +5071,8 @@ body:not(.pm-mobile-active) :where(
 }
 
 @media (min-width: 901px) {
-  /* The selector is a back shelf. The foreground composer edge owns the
-     overlap shadow so the shelf cannot visually sit on top of the composer. */
   body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area {
     isolation: isolate;
-  }
-
-  /* Keep only a small tucked edge behind the composer. The earlier 34px
-     overlap made the selector look like it was floating in front of the input. */
-  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area > .chat-new-context-dock {
-    bottom: calc(100% - 12px) !important;
-    padding-bottom: 16px !important;
-  }
-
-  body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view.has-chat-welcome > .chat-input-area > .chat-new-context-dock {
-    z-index: 0 !important;
   }
 
   /* The row wrappers use display: contents, so raise their real grid items

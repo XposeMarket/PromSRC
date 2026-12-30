@@ -1,6 +1,7 @@
 // New-chat landing, project picker and session load notices.
 import { api } from '../../../api.js';
-import { escHtml } from '../../../utils.js';
+import { getAgentChoice, onExternalAgentsChange, setAgentChoice } from '../../../chat/external-agent-ui.js';
+import { escHtml, showToast } from '../../../utils.js';
 import { loadNewChatGlance, glanceTarget } from '../../../chat/new-chat-glance.js';
 import { encodeInlineJsString } from '../shared.js';
 import { getDesktopSessionLoadState, syncActiveChat } from './session-switch.js';
@@ -12,7 +13,18 @@ import { openPrometheusThreadLink } from '../messages/rich-artifacts.js';
 export const desktopNewChatContext = {
   projectId: '',
   projectName: '',
+  // Another computer the chat will work on. A project says itself where it lives.
+  computerId: '',
+  computerName: '',
+  starting: false,
 };
+const THIS_COMPUTER = /Mac/.test(globalThis.navigator?.platform || '') ? 'This Mac' : 'This PC';
+let otherComputers = [];
+// Other agents work only on this computer.
+onExternalAgentsChange(() => {
+  if (!desktopNewChatContext.computerId || getAgentChoice().id === 'prometheus') return;
+  chooseDesktopNewChatComputer();
+});
 let desktopNewChatContextProjectsRequest = null;
 let desktopNewChatContextProjectsCache = [];
 let desktopNewChatContextProjectsCacheReady = false;
@@ -86,21 +98,23 @@ export function isDesktopNewChatDraft() {
 }
 
 function desktopNewChatContextIcon(kind = 'chat') {
+  if (kind === 'computer') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
   if (kind === 'folder') {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg>';
   }
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3v-3.2a2 2 0 0 1-2-2v-8.8a2 2 0 0 1 2-2z"/></svg>';
 }
 
+const DOCK_TRIGGERS = { projects: 'chat-new-context-trigger', computers: 'chat-new-computer-trigger' };
+
 function closeDesktopNewChatContextPopover() {
   const popover = document.getElementById('chat-new-context-popover');
-  const trigger = document.getElementById('chat-new-context-trigger');
   if (popover) {
     popover.hidden = true;
     popover.dataset.mode = '';
     popover.innerHTML = '';
   }
-  trigger?.setAttribute('aria-expanded', 'false');
+  for (const id of Object.values(DOCK_TRIGGERS)) document.getElementById(id)?.setAttribute('aria-expanded', 'false');
   document.body.classList.remove('desktop-new-context-popover-open');
   if (desktopNewChatContextDismissBound) {
     document.removeEventListener('pointerdown', handleDesktopNewChatContextOutside, true);
@@ -150,10 +164,11 @@ export function renderDesktopNewChatContextDock() {
   const icon = dock.querySelector('.chat-new-context-icon');
   if (icon) icon.innerHTML = desktopNewChatContextIcon(selectedProjectId ? 'folder' : 'chat');
   label.textContent = desktopNewChatContext.projectName || 'Chat';
-  trigger.setAttribute('aria-label', desktopNewChatContext.projectName
-    ? `Directed chat: ${desktopNewChatContext.projectName}`
-    : 'Directed chat: Chat');
-  trigger.setAttribute('aria-expanded', String(!document.getElementById('chat-new-context-popover')?.hidden));
+  trigger.setAttribute('aria-label', `Directed chat: ${label.textContent}`);
+  const computer = desktopNewChatContext.computerName || THIS_COMPUTER;
+  const computerLabel = document.getElementById('chat-new-computer-label');
+  if (computerLabel) computerLabel.textContent = computer;
+  document.getElementById(DOCK_TRIGGERS.computers)?.setAttribute('aria-label', `Computer: ${computer}`);
   if (!desktopNewChatContextProjectsCacheReady && !desktopNewChatContextProjectsLoad) {
     void loadDesktopNewChatProjects({ preload: true });
   }
@@ -176,7 +191,7 @@ function renderDesktopNewChatContextProjects(projects = []) {
       const selected = id === String(desktopNewChatContext.projectId || '').trim();
       return `<button type="button" class="chat-new-context-option" data-desktop-project-id="${escHtml(id)}" aria-selected="${String(selected)}">
         <span class="chat-new-context-option-icon" aria-hidden="true">${desktopNewChatContextIcon(id ? 'folder' : 'chat')}</span>
-        <span class="chat-new-context-option-copy"><strong>${escHtml(project.name || 'Chat')}</strong></span>
+        <span class="chat-new-context-option-copy"><strong>${escHtml(project.place?.name ? `${project.name} · ${project.place.name}` : project.name || 'Chat')}</strong></span>
         <span class="chat-new-context-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
       </button>`;
     }).join('')}`;
@@ -190,14 +205,60 @@ function renderDesktopNewChatContextProjects(projects = []) {
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      desktopNewChatContext.projectId = String(button.dataset.desktopProjectId || '').trim();
-      desktopNewChatContext.projectName = desktopNewChatContext.projectId
-        ? String(button.querySelector('strong')?.textContent || '').trim()
-        : '';
+      const project = projects.find((item) => item.id === button.dataset.desktopProjectId);
+      chooseDesktopNewChatProject(project);
       closeDesktopNewChatContextPopover();
       renderDesktopNewChatContextDock();
     });
   });
+}
+
+/** The chat starts in that project, on the computer it lives on. Without one the computer stays. */
+function chooseDesktopNewChatProject(project) {
+  Object.assign(desktopNewChatContext, { projectId: project?.id || '', projectName: project?.name || '' });
+  if (project) Object.assign(desktopNewChatContext, { computerId: project.place?.computer || '', computerName: project.place?.name || '' });
+}
+
+/** The chat works on that computer, or on this one. A project that lives elsewhere is let go. */
+function chooseDesktopNewChatComputer(computer = null) {
+  const id = computer?.id || '';
+  if (id !== desktopNewChatContext.computerId) chooseDesktopNewChatProject();
+  Object.assign(desktopNewChatContext, { computerId: id, computerName: computer?.name || '' });
+  if (id && getAgentChoice().id !== 'prometheus') setAgentChoice('prometheus');
+  renderDesktopNewChatContextDock();
+}
+
+function renderDesktopNewChatComputers(popover, note = '') {
+  popover.classList.remove('ea-folder-mode');
+  const option = (attribute, icon, name, about, selected) => `<button type="button" class="chat-new-context-option" ${attribute} ${selected === undefined ? '' : `aria-selected="${selected}"`}>
+      <span class="chat-new-context-option-icon" aria-hidden="true">${icon}</span>
+      <span class="chat-new-context-option-copy"><strong>${escHtml(name)}</strong>${about ? `<small>${escHtml(about)}</small>` : ''}</span>
+      <span class="chat-new-context-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
+    </button>`;
+  const row = ({ id, name, online = true, paused }) => option(`data-desktop-computer-id="${escHtml(id)}"`, desktopNewChatContextIcon('computer'), name, paused ? 'Paused' : online ? '' : 'Offline', id === desktopNewChatContext.computerId);
+  popover.innerHTML = `<div class="chat-new-context-popover-title">Computer</div>
+    <div>${[{ id: '', name: THIS_COMPUTER }, ...otherComputers].map(row).join('')}
+    ${note ? `<div class="chat-new-context-loading">${escHtml(note)}</div>` : ''}
+    ${option('data-desktop-add-computer="true"', '+', 'Add a computer', '', undefined)}</div>`;
+  popover.querySelectorAll('[data-desktop-computer-id]').forEach((button) => button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeDesktopNewChatContextPopover();
+    chooseDesktopNewChatComputer(otherComputers.find((item) => item.id === button.dataset.desktopComputerId));
+  }));
+  popover.querySelector('[data-desktop-add-computer]')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeDesktopNewChatContextPopover();
+    window.openSettings?.('computers');
+  });
+}
+
+/** What is known shows at once; which ones are on right now follows. */
+async function showDesktopNewChatComputers(popover) {
+  const open = () => !popover.hidden && popover.dataset.mode === 'computers';
+  renderDesktopNewChatComputers(popover);
+  let note = '';
+  try { otherComputers = (await api('/api/computers', { timeoutMs: 8000 }))?.computers || []; } catch { note = 'Your other computers could not be read just now.'; }
+  if (open()) renderDesktopNewChatComputers(popover, note);
 }
 
 async function loadDesktopNewChatProjects({ preload = false } = {}) {
@@ -242,7 +303,7 @@ function renderDesktopNewProjectForm() {
     <form class="chat-new-project-form">
       <label class="chat-new-project-label" for="chat-new-project-name">Project name</label>
       <input id="chat-new-project-name" class="chat-new-project-input" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-      ${window.__pmProjectFolder?.html('chat') || ''}
+      ${window.__pmProjectFolder?.html('chat', desktopNewChatContext.computerId ? { computer: desktopNewChatContext.computerId, folder: '', name: desktopNewChatContext.computerName } : '') || ''}
       <div class="chat-new-project-error" role="alert" hidden></div>
       <div class="chat-new-project-actions">
         <button type="button" class="chat-new-project-button chat-new-project-cancel">Cancel</button>
@@ -284,11 +345,10 @@ function renderDesktopNewProjectForm() {
       const project = created?.project || created;
       const projectId = String(project?.id || '').trim();
       if (!projectId) throw new Error('Prometheus did not return the new project.');
-      desktopNewChatContext.projectId = projectId;
-      desktopNewChatContext.projectName = String(project?.name || name).trim() || name;
+      chooseDesktopNewChatProject({ id: projectId, name: String(project?.name || name).trim() || name, place: project?.place });
       desktopNewChatContextProjectsCache = [
         ...desktopNewChatContextProjectsCache.filter((item) => item.id !== projectId),
-        { id: projectId, name: desktopNewChatContext.projectName },
+        { id: projectId, name: desktopNewChatContext.projectName, ...(project?.place ? { place: project.place } : {}) },
       ];
       desktopNewChatContextProjectsCacheReady = true;
       closeDesktopNewChatContextPopover();
@@ -303,42 +363,71 @@ function renderDesktopNewProjectForm() {
   setTimeout(() => input?.focus({ preventScroll: true }), 0);
 }
 
-function toggleDesktopNewChatContextPopover(event) {
+function toggleDesktopNewChatContextPopover(event, mode = 'projects') {
   event?.preventDefault?.();
   event?.stopPropagation?.();
   if (!isDesktopNewChatDraft()) return;
   const popover = document.getElementById('chat-new-context-popover');
-  const trigger = document.getElementById('chat-new-context-trigger');
+  const trigger = document.getElementById(DOCK_TRIGGERS[mode]);
   if (!popover || !trigger) return;
-  if (!popover.hidden) {
-    closeDesktopNewChatContextPopover();
-    return;
-  }
+  // The project form belongs to the project button.
+  const shown = popover.hidden ? '' : popover.dataset.mode === 'computers' ? 'computers' : 'projects';
+  if (shown) closeDesktopNewChatContextPopover();
+  if (shown === mode) return;
   popover.hidden = false;
+  popover.dataset.mode = mode;
+  popover.setAttribute('aria-label', mode === 'computers' ? 'Choose a computer' : 'Choose chat project');
+  popover.style.setProperty('--pm-context-left', `${Math.max(0, Math.min(trigger.offsetLeft, trigger.parentElement.clientWidth - 240))}px`);
   trigger.setAttribute('aria-expanded', 'true');
   document.body.classList.add('desktop-new-context-popover-open');
   bindDesktopNewChatContextDismiss();
-  void loadDesktopNewChatProjects();
+  if (mode === 'computers') void showDesktopNewChatComputers(popover);
+  else void loadDesktopNewChatProjects();
 }
 
 export function resetDesktopNewChatContext() {
-  desktopNewChatContext.projectId = '';
-  desktopNewChatContext.projectName = '';
+  Object.assign(desktopNewChatContext, { projectId: '', projectName: '', computerId: '', computerName: '' });
   closeDesktopNewChatContextPopover();
 }
 
-export async function beginDesktopProjectChatSession() {
+/** Makes the new chat where the pickers say, before anything is sent in it. False when it could not be, or is being made. */
+export async function startDesktopNewChat() {
+  if (!(desktopNewChatContext.projectId || desktopNewChatContext.computerId) || !isDesktopNewChatDraft()) return true;
+  if (desktopNewChatContext.starting) return false;
+  desktopNewChatContext.starting = true;
+  try {
+    await beginDesktopProjectChatSession();
+    return true;
+  } catch (error) {
+    showToast(desktopNewChatContext.projectId ? 'Could not open project' : 'Could not start a chat there', error?.message || String(error), 'error');
+    return false;
+  } finally {
+    desktopNewChatContext.starting = false;
+  }
+}
+
+async function beginDesktopProjectChatSession() {
   const projectId = String(desktopNewChatContext.projectId || '').trim();
   const projectName = String(desktopNewChatContext.projectName || '').trim();
-  if (!projectId) return null;
-  const result = await api(`/api/projects/${encodeURIComponent(projectId)}/sessions`, {
+  const { computerId } = desktopNewChatContext;
+  if (!projectId && !computerId) return null;
+  const result = await api(projectId ? `/api/projects/${encodeURIComponent(projectId)}/sessions` : '/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: 'New Chat', isOnboarding: false }),
+    body: JSON.stringify(projectId ? { title: 'New Chat', isOnboarding: false } : { computer: computerId, channel: 'web' }),
   });
   const sessionId = String(result?.sessionId || result?.session?.id || '').trim();
-  if (!sessionId) throw new Error('The project did not return a chat session.');
+  if (!sessionId) throw new Error('It did not return a chat session.');
 
+  if (!projectId) {
+    if (result.session?.computer !== computerId) throw new Error('Restart Prometheus first. It is still running an older version.');
+    window.chatSessions.unshift({ ...createEmptyChatSession(sessionId), computerName: result.session.computerName || desktopNewChatContext.computerName });
+    window.activeChatSessionId = sessionId;
+    setAgentSessionId(sessionId);
+    syncActiveChat();
+    resetDesktopNewChatContext();
+    return getChatSessionById(sessionId);
+  }
   if (typeof window.loadProjects === 'function') await window.loadProjects();
   if (typeof window.openProjectSession === 'function') {
     await window.openProjectSession(projectId, sessionId);
