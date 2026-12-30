@@ -29,6 +29,8 @@ import { Workflows, type ActiveIds, type Caller, type Operation, type SavedWorkf
 export type Device = { id: string; key: string; name: string; endpoint: string; descriptor: Descriptor; joinedAt: number; epoch: number; lastSeenAt: number; removedAt?: number;
   /** What the owner wants it for, in their own words. It guides the choice of a computer and gives no permission. */
   note?: string;
+  /** The chats that worked there, and when last. The newest are kept. */
+  chats?: Record<string, number>;
   /** Joined, but the owner does not want work there for now. */
   paused?: boolean;
 };
@@ -72,6 +74,9 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
   deviceKey?: string;
   /** The name on the owner's approval card, while that card is open. */
   asking?: string };
+const MOST_CHATS = 1_000;
+/** The chat people see. Runs of a schedule each have their own id and report in one thread. */
+const threadOf = (chatId: string): string => chatId.replace(/^cron_(?:script_|precheck_)?(.+)_\d+$/, 'auto_$1');
 type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; pipes: Pipes; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
 type Live = { data: Map<string, Buffer>; seen: SeenOutput };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
@@ -145,7 +150,7 @@ function cleanDescriptor(raw: any): Descriptor {
   const tools: Record<string, string> = {};
   for (const name of ['node', 'npm', 'git', 'python', 'python3', 'ffmpeg', 'swift', 'xcodebuild']) if (raw?.tools?.[name]) tools[name] = clip(raw.tools[name], 60).replace(/[^\w.+() -]/g, '');
   return {
-    name: clip(raw?.name, 60) || 'Computer', platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
+    name: clip(raw?.name, 60) || 'Computer', host: clip(raw?.host, 120) || undefined, platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
     arch: clip(raw?.arch, 12), shell: clip(raw?.shell, 80), cpus: Number(raw?.cpus) || 0, memoryGb: Number(raw?.memoryGb) || 0, tools,
     instanceId: /^[a-f0-9-]{36}$/.test(String(raw?.instanceId)) ? raw.instanceId : '',
     gpu: (Array.isArray(raw?.gpu) ? raw.gpu.slice(0, 4) : []).map((name: unknown) => clip(name, 60)).filter(Boolean),
@@ -239,6 +244,8 @@ export class ComputerHome {
     this.workflows = this.makeWorkflows(saved.workflows || []);
     this.projects = saved.projects || {};
     this.devices = new Map(saved.devices.map((device) => [device.id, device]));
+    // Records from before chats were kept with their computer.
+    for (const device of saved.devices) device.chats ||= Object.fromEntries(saved.jobs.filter((job) => job.deviceId === device.id && job.approvedAt).map((job) => [threadOf(job.chatId), job.approvedAt!]));
     this.announce();
     // All of them first: settling one saves the whole list.
     for (const job of saved.jobs) this.jobs.set(job.id, job);
@@ -303,6 +310,14 @@ export class ComputerHome {
     if (exact || wanted.length < 8) return exact || null;
     const matches = [...this.jobs.values()].filter((job) => job.id.startsWith(wanted));
     return matches.length === 1 ? matches[0] : null;
+  }
+  /** Chats that ran something on, saw or opened a port of any of these computers. */
+  chatsOn(ids: string[]): Set<string> { return new Set(ids.flatMap((id) => Object.keys(this.devices.get(id)?.chats || {}))); }
+  /** The caller saves. */
+  private usedBy(device: Device, chatId: string): void {
+    device.chats = { ...device.chats, [chatId]: Date.now() };
+    const all = Object.entries(device.chats);
+    if (all.length > MOST_CHATS) device.chats = Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, MOST_CHATS));
   }
   recentJobs(limit = 30): Job[] { return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit); }
   liveOutput(id: string): string { return this.live.get(id)?.seen.text() || ''; }
@@ -1034,6 +1049,8 @@ export class ComputerHome {
         this.options.progress?.(caller.chatId);
         if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
         this.desk.allow(owner, caller.chatId, device, ms);
+        this.usedBy(device, threadOf(caller.chatId));
+        void this.save().catch(() => { /* written with the next change */ });
         allowed = this.desk.check(owner, device)!;
         this.options.audit?.('computer_screen_allowed', { computer: device.name, id: device.id, chatId: caller.chatId, by: isChat ? undefined : caller.label });
       }
@@ -1315,6 +1332,8 @@ export class ComputerHome {
         pipe.start();
       },
     });
+    this.usedBy(device, caller.chatId);
+    void this.save().catch(() => { /* written with the next change */ });
     this.options.audit?.('computer_port_opened', { computer: device.name, id: device.id, chatId: caller.chatId, port, local: open.local });
     return { open, listening: listening === true };
   }
@@ -1458,6 +1477,7 @@ export class ComputerHome {
       // Known from the first moment, so removing the workflow finds this job while it still waits.
       job.workflowId = permit.workflow?.grant.id;
       job.approvedAt = Date.now();
+      this.usedBy(device, threadOf(job.chatId));
 
       let connection = free();
       const over = connection ? undefined : this.options.waiting?.(job.chatId, waitMs);
