@@ -551,20 +551,26 @@ export function uncoveredJournal(journal, row, events) {
   const replay = events || [];
   const keySet = (list) => new Set(list.map(toolEventKeyOf).filter(Boolean));
   const painted = keySet([...(row?.liveTraceEntries || []), ...(row?.processEntries || [])]);
-  const known = new Set([...painted, ...keySet(replay)]);
+  // A row ending at A and a replay starting at B cannot account for text between them.
+  const segment = new Map();
+  let run = 0;
+  replay.forEach((frame, i) => {
+    if (i && Number(frame.seq) !== Number(replay[i - 1].seq) + 1) run++;
+    const key = toolEventKeyOf(frame);
+    if (key) segment.set(key, run);
+  });
   const keys = journal.map(toolEventKeyOf);
-  // Edges of the journal. What came before its first tool event is covered if the
-  // row shows that event or the replay starts at the start; what came last is
-  // covered if the replay has any frames.
-  let before = painted.has(keys.find(Boolean)) || Number(replay[0]?.seq) === 1;
-  if (!keys.some((key) => known.has(key))) return journal;
+  let previous;
   return journal.filter((entry, i) => {
     if (keys[i]) {
-      before = known.has(keys[i]);
-      return !before;
+      previous = keys[i];
+      return !painted.has(previous) && !segment.has(previous);
     }
     const next = keys.slice(i + 1).find(Boolean);
-    return !(before && (next ? known.has(next) : replay.length > 0));
+    if (!previous && !next) return true;
+    if (next && painted.has(next) && (!previous || painted.has(previous))) return false;
+    const left = previous ? segment.get(previous) : Number(replay[0]?.seq) === 1 ? 0 : undefined;
+    return left === undefined || left !== (next ? segment.get(next) : run);
   });
 }
 

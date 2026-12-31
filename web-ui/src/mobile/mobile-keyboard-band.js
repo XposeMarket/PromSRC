@@ -34,11 +34,13 @@ export function rememberKeyboardInset(width, inset, storage = globalThis.localSt
   try { storage.setItem(KEYBOARD_INSET_KEY, JSON.stringify(insets)); } catch {}
 }
 
+let steadyWidth = 0;
 let steadyInset = 0;
 let steadyTimer = 0;
 /** Remember a height once it has held for 300ms, so animation steps are not saved. 0 cancels. */
 export function rememberSteadyKeyboardInset(width, inset, storage = globalThis.localStorage) {
-  if (inset === steadyInset) return;
+  if (inset === steadyInset && width === steadyWidth) return;
+  steadyWidth = width;
   steadyInset = inset;
   clearTimeout(steadyTimer);
   if (inset) steadyTimer = setTimeout(() => rememberKeyboardInset(width, inset, storage), 300);

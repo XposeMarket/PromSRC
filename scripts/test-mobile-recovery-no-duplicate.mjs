@@ -95,6 +95,11 @@ assert.equal(canReviveRecoveryTurn([user, cachedReply], cachedReply, 'stuck_othe
   assert.deepEqual(uncoveredJournal(journal, {}, [frame('z', 1)]), journal, 'activity from before a restart is kept in full');
   const painted = { liveTraceEntries: [call('a')] };
   assert.deepEqual(uncoveredJournal([call('a'), call('a', 'result'), note('mid')], painted, []), [call('a', 'result'), note('mid')], 'a painted call does not cover its result or what followed');
+  const split = [call('a'), note('mid'), call('b')];
+  assert.deepEqual(uncoveredJournal(split, painted, [frame('b', 40)]), [note('mid')], 'split sources do not cover the gap');
+  assert.deepEqual(uncoveredJournal(split, {}, [frame('a', 38), frame('b', 40)]), [note('mid')], 'missing replay frames preserve narration');
+  assert.deepEqual(uncoveredJournal(split, { liveTraceEntries: split }, []), [], 'one row covers both sides');
+
 
   // The next Goal turn runs, but no row of it has arrived yet.
   const doneSteer = [{ ...steer('a'), workflowStreamId: 's1' }, reply('a', { ...ended, _pmFinalReceived: true })];

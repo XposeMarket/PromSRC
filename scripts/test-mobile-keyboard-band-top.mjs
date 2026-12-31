@@ -32,6 +32,12 @@ assert.match(src, /import \{[^}]*resolveKeyboardBandTop, settleLoop \} from '\.\
   rememberSteadyKeyboardInset(390, 0, storage);
   await wait(350);
   assert.equal(rememberedKeyboardInset(390, 844, storage), 336, 'a step of the closing animation is not saved');
+  rememberSteadyKeyboardInset(390, 220, storage);
+  rememberSteadyKeyboardInset(844, 220, storage);
+  await wait(350);
+  assert.equal(rememberedKeyboardInset(844, 390, storage), 220, 'same height at a new width');
+  assert.equal(rememberedKeyboardInset(390, 844, storage), 336, 'cancel the old width timer');
+
 }
 {
   const { isKeyboardMeasured } = await import('../web-ui/src/mobile/mobile-keyboard-band.js');
