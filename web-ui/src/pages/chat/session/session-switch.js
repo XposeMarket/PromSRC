@@ -840,9 +840,11 @@ export function syncChatTopbarTitle() {
     ? `Project · ${projectName}`
     : DEFAULT_CHAT_TOPBAR_SUBTITLE);
   if (contextTitleEl) contextTitleEl.textContent = sessionTitle;
-  if (contextProjectNameEl) contextProjectNameEl.textContent = projectName;
+  // Without a project, the other computer this chat works on.
+  const computer = !projectName && String(session?.computerName || '');
+  if (contextProjectNameEl) contextProjectNameEl.textContent = projectName || computer || '';
   if (contextProjectEl) {
-    const showProject = isProjectSession && Boolean(projectName);
+    const showProject = Boolean(computer) || (isProjectSession && Boolean(projectName));
     contextProjectEl.hidden = !showProject;
     contextProjectEl.setAttribute('aria-hidden', String(!showProject));
   }

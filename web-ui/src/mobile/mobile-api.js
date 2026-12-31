@@ -1862,6 +1862,7 @@ function _normalizeSessionSummary(s) {
     // the plain chat list while the cached project list is still stale).
     projectId: String(s?.projectId || '').trim() || null,
     projectName: String(s?.projectName || '').trim() || null,
+    computerName: String(s?.computerName || ''),
     settledAt: Number(s?.settledAt || 0) || null,
     settled: s?.settled === true || Number(s?.settledAt || 0) > 0,
     mobileLastReadAt: Number(s?.mobileLastReadAt || 0) || null,
@@ -1900,16 +1901,23 @@ function _normalizeSessionSummary(s) {
 export async function createMobileChatSession(sessionId, { title = 'New Chat' } = {}) {
   const sid = String(sessionId || '').trim();
   if (!sid) throw new Error('Session id required');
-  return mfetch('/api/sessions', {
+  // Set while a new chat is meant for another computer. Refused there means no chat, never one here instead.
+  const computer = window.__pmMobileNewChatComputer || undefined;
+  const made = await mfetch('/api/sessions', {
     method: 'POST',
-    body: JSON.stringify({ id: sid, channel: 'mobile', title }),
+    body: JSON.stringify({ id: sid, channel: 'mobile', title, computer }),
   });
+  // An older Prometheus does not know this and makes an ordinary chat.
+  if (computer && made?.session?.computer !== computer) throw new Error('Update Prometheus on the main computer first.');
+  window.__pmMobileNewChatComputer = '';
+  return made;
 }
 
 export async function createMobileProject(name, workspacePath = '', request = mfetch) {
   const projectName = String(name || '').trim();
   if (!projectName) throw new Error('Project name required');
-  const folder = String(workspacePath || '').trim();
+  // A folder on another computer is { computer, folder }.
+  const folder = workspacePath && typeof workspacePath === 'object' ? workspacePath : String(workspacePath || '').trim();
   return request('/api/projects', {
     method: 'POST',
     body: JSON.stringify({ name: projectName, ...(folder ? { workspacePath: folder } : {}) }),
@@ -2275,6 +2283,8 @@ export async function updateMobileChatSessionHistory(sessionId, history = [], op
       body: JSON.stringify({
         history: Array.isArray(history) ? history : [],
         resetCompaction: options.resetCompaction === true,
+        // The chat this one comes from. It works on the same computer.
+        from: options.from,
         origin: {
           channel: 'mobile',
           surface: 'mobile_app',

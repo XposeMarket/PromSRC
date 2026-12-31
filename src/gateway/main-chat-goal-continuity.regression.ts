@@ -8,6 +8,7 @@ import path from 'path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-goal-continuity-'));
 async function main(): Promise<void> {
 process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
 process.env.PROMETHEUS_APP_ROOT = root;
 
 const session = await import('./session');

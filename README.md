@@ -130,7 +130,7 @@ Platform details, signing, and release QA:
 | `npm run build:backend:fast` | The same modules without type checking, recompiling only changed files. The desktop app and gateway then run `dist/` instead of `src/` through tsx, with about half the memory, until the next source edit |
 | `npm run start:compiled` | Run the compiled CLI from `dist/` |
 | `npm run sync:web-ui` | Rebuild and check the web UI bundle |
-| `npm run lint` | ESLint over `src/` |
+| `npm run lint` | ESLint over `src/`; fails on problems not in `scripts/lint.baseline.json` |
 | `npx tsc --noEmit` | Type-check |
 
 ---

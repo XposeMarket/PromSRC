@@ -18,6 +18,12 @@
     }
   },
   "regressions": [
+    {
+      "name": "Verify browser panel control routing and pointer coordinates",
+      "run": "node scripts/test-browser-panel-routing.mjs",
+      "fixtures": ["src/gateway/session.ts", "src/gateway/computers/control.ts"],
+      "seconds": 1
+    },
     { "name": "Claude CLI credential handoff, terminal framing and cancellation", "run": ["node --import tsx src/auth/anthropic-cli-connect.regression.ts", "npm run test:api-key-paste", "npm run test:onboarding-first-start", "node --import tsx src/providers/anthropic-connection.regression.ts"], "seconds": 5 },
     { "name": "Background agents get their own chat row with an honest state", "run": "node scripts/test-agent-spawn-rows.mjs", "seconds": 1 },
     { "name": "Status scans skip unchanged settled worker histories", "run": "node --require tsx/cjs scripts/test-settled-receipt-scan.cjs", "seconds": 6 },
@@ -27,6 +33,7 @@
     { "name": "Subagent Sources stay scoped to their parent", "run": "node scripts/test-subagent-sources-scope.mjs", "seconds": 1, "related": ["web-ui/src/pages/chat/sources/source-panel.js"] },
     { "name": "Streaming replies grow in place and never fight the reader's scroll", "run": "node scripts/test-stream-answer-stability.mjs", "seconds": 5 },
     { "name": "A reply that lost a stream chunk ends with the saved answer, once", "run": ["node scripts/test-mobile-reconnect-live-row-identity.regression.mjs", "node --import tsx src/gateway/history-reconciliation.regression.ts"], "seconds": 3 },
+    { "name": "A draining gateway stops mirroring the audit folder", "run": "node --import tsx src/gateway/audit/materializer-handoff.regression.ts", "seconds": 1, "related": ["src/gateway/audit/materializer.ts", "src/gateway/server-v2.ts"] },
     { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 4 },
     { "name": "Verify a running task's steps share one task index write while every other change is written at once", "run": "node --import tsx src/gateway/tasks/task-index-progress.regression.ts", "seconds": 1 },
     { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 1 },
@@ -40,22 +47,26 @@
     { "name": "Gmail profile supplies verified account and outgoing From", "run": "npx tsx scripts/test-gmail-profile-from.ts", "seconds": 1 },
     { "name": "Codex ChatGPT-account fallback never lands on a retired model", "run": "npx tsx src/providers/codex-account-fallback.regression.ts", "seconds": 2 },
     { "name": "Vendor-retired models (Sonnet 4.5, Opus 4.8 fast, grok-build-0.1) are remapped and not offered", "run": "npx tsx src/providers/retired-models.regression.ts", "seconds": 2 },
-    { "name": "Jobs on another computer: join, approve, run, stop, lost connection, crash, removal and tampering", "run": "npx tsx src/gateway/computers/computers.regression.ts", "seconds": 40 },
+    { "name": "Jobs on another computer: join, approve, run, stop, lost connection, crash, removal and tampering", "fixtures": ["src/gateway/browser/snapshot.ts"], "run": "npx tsx src/gateway/computers/computers.regression.ts", "seconds": 40 },
     { "name": "Jobs on another computer: owner-only approval, off means absent, the pasted join command and computer_ops", "run": "npx tsx src/gateway/computers/gateway.regression.ts", "seconds": 20 },
-    { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
+    { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "fixtures": ["web-ui/src/mobile/chat/composer/placement.js"], "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
     { "name": "Other computers during a restart: handed over once, nothing lost, repeated or blocked", "run": "npx tsx src/gateway/computers/handover.regression.ts", "seconds": 60 },
-    { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
+    { "name": "A project that lives on another computer: its chats read, change and run there, one yes for all chats, never here instead", "run": "npx tsx src/gateway/computers/place.regression.ts", "seconds": 30 },
+    { "name": "A project moves to another computer and back: files, Git, chats, conflicts, a failure or crash at any step", "run": "npx tsx src/gateway/computers/move.regression.ts", "seconds": 90 },
+    { "name": "A port of another computer opened here: whole transfers, slow readers, lost connections and who may", "run": "npx tsx src/gateway/computers/ports.regression.ts", "seconds": 15 },
+    { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "fixtures": ["web-ui/src/pages/chat/browser/control.js"], "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },
     { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
     { "name": "Inline chat images show pending and failed states and retry", "run": "node scripts/test-inline-image-states.mjs", "seconds": 1 },
     { "name": "Prompt cache hit: Anthropic history anchor, Codex single leading developer item, xAI routing", "run": ["npx tsx src/providers/prompt-cache-hit.regression.ts", "npx tsx src/providers/anthropic-turn-context-cache.regression.ts", "npx tsx src/providers/openai-codex-cache.regression.ts"], "seconds": 4 },
+    { "name": "Adding a computer from the phone tells added, refused and stopped apart", "run": "node scripts/test-mobile-pair-computer.mjs", "seconds": 1 },
     { "name": "Approved phone identity on Live View requests", "run": "node scripts/test-mobile-live-pair-identity.mjs --chromium", "seconds": 3 },
     { "name": "Disclosed Desktop Live View pairing contract", "run": "node scripts/test-task-live-pairing.cjs", "needs": ["backend"], "seconds": 2 },
     { "name": "Paired task Live View ownership and lifetime", "run": ["npx tsx src/gateway/task-live-view.regression.ts", "npx tsx scripts/test-task-live-http.ts", "npx tsx src/gateway/task-live-desktop-capture.regression.ts"], "seconds": 2 },
     { "name": "CLI mission workspace and completion", "run": "node scripts/test-cli-mission.mjs", "seconds": 3 },
     { "name": "Verify background worker file changes stay with the worker and never surface on the parent turn", "run": "node scripts/test-background-file-change-ownership.mjs", "seconds": 1 },
-    { "name": "Verify background worker control, handoff and restart settlement", "run": "node --import tsx src/gateway/tasks/background-worker-lifecycle.regression.ts", "seconds": 4 },
+    { "name": "Verify background worker control, handoff and restart settlement", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "node --import tsx src/gateway/tasks/background-worker-lifecycle.regression.ts", "seconds": 4 },
     { "name": "Verify background agent sheets show each assignment in full (UI status prompt, desktop + mobile)", "run": "node scripts/test-background-full-prompts.mjs", "seconds": 1 },
     { "name": "Verify a mobile chat opens with its gateway history and never doubles a settled reply", "run": "node scripts/test-mobile-chat-open-history.mjs", "seconds": 1 },
     { "name": "Verify mobile drawer pull-to-refresh works on a rebuilt drawer and ignores short, scrolled and horizontal drags", "run": "node scripts/test-mobile-drawer-pull-refresh.mjs", "seconds": 8 },
@@ -63,7 +74,7 @@
     { "name": "Project test script selection", "run": "npx tsx src/gateway/coding/test-commands.regression.ts", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 1 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
-    { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 6 },
+    { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 6 },
     { "name": "Verify skill authoring lifecycle and complete bundle exports", "run": "npm run test:skill-authoring-lifecycle", "seconds": 2 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
     { "name": "Verify direct tool access and measure replay schema costs", "run": "npx tsx src/testing/replay/schema-cost.regression.ts", "seconds": 4 },
@@ -79,10 +90,13 @@
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
     { "name": "Verify plain unified diffs edit the validated workspace paths", "run": "npx tsx src/tools/patch-paths.regression.ts", "seconds": 4 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 3 },
+    { "name": "Verify team chat pictures reach the reply about a stuck task", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/routes/team-recovery-pictures.regression.ts", "seconds": 5 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
-    { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
+    { "name": "Verify a busy team manager gets the pictures of queued messages", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/teams/team-manager-queued-pictures.regression.ts", "seconds": 4 },
+    { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
+    { "name": "Verify the saved Windows PATH is read without blocking the gateway", "run": "npx tsx src/gateway/process/command-path-refresh.regression.ts", "seconds": 3 },
     { "name": "Verify a command that asks for bash on Windows finds Git Bash", "run": "npx tsx src/gateway/process/windows-bash.regression.ts", "seconds": 2 },
     { "name": "Verify polled timer, watch and supervision stores are re-read only when their file changes", "run": "node --import tsx src/gateway/polled-rows.regression.ts", "seconds": 1 },
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },
@@ -111,6 +125,7 @@
     },
     {
       "name": "Verify mobile thread delivery boundaries and durable voice steer channels",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": ["node scripts/test-mobile-thread-order.mjs", "node scripts/test-mobile-steer-channel.cjs"],
       "seconds": 1
     },
@@ -119,7 +134,7 @@
       "run": "node scripts/test-mobile-card-images.mjs",
       "seconds": 1
     },
-    { "name": "Verify mobile Sources popover and shared desktop tabs", "run": "node scripts/test-mobile-sources-popover.mjs", "seconds": 6 },
+    { "name": "Verify mobile Sources popover and shared desktop tabs", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "node scripts/test-mobile-sources-popover.mjs", "seconds": 6 },
     {
       "name": "Verify the File Canvas tree and launcher file search stay bounded and never hold the event loop",
       "run": ["npx tsx src/gateway/workspace-tree.regression.ts", "npx tsx src/gateway/agents-runtime/workspace-listing-limits.regression.ts"],
@@ -145,6 +160,7 @@
     },
     {
       "name": "Verify bg-tasks window, planned-run cache and idle-CPU file caches (capsules, receipts, usage, commentary)",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": [
         "npx tsx src/gateway/tasks/bg-task-list-window.regression.ts",
         "npx tsx src/gateway/tasks/planned-chat-runs.regression.ts",
@@ -200,11 +216,13 @@
     },
     {
       "name": "Verify compaction anchors on provider token counts and runs before Claude's backstop clearing",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npx tsx src/gateway/routes/chat/pipeline/compaction-provider-anchor.regression.ts",
       "seconds": 1
     },
     {
       "name": "Verify scoped Brain intake, PromBench gates, owner decisions, canonical readback and recovery",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": [
         "npx tsx src/gateway/brain-learning/brain.regression.ts",
         "npx tsx src/gateway/brain-learning/bench.regression.ts",
@@ -226,6 +244,7 @@
     },
     {
       "name": "Verify memory contradiction, freshness, deletion and poisoned recall",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": ["npm run test:memory-recall", "node --import tsx src/gateway/memory-index/memory-bounds.regression.ts", "node --import tsx src/gateway/memory-index/snapshot-writer.regression.ts", "npm run test:memory-tool-latency"],
       "seconds": 1
     },
@@ -259,6 +278,9 @@
       "run": "npm run -s check:stateful-imports",
       "seconds": 3
     },
+    { "name": "Verify no new lint problems in the backend", "run": "npm run -s lint", "seconds": 60 },
+    { "name": "Verify the lint baseline did not grow", "run": "node scripts/check-lint.mjs --baseline-only", "seconds": 2 },
+    { "name": "Verify the lint gate blocks new problems and only shrinks its baseline", "run": "node scripts/test-lint-gate.mjs", "seconds": 25 },
     {
       "name": "Verify gateway heap flags, heap-pressure sampler and the stateful-import guard",
       "run": "npm run -s test:gateway-guardrails",
@@ -277,6 +299,7 @@
     },
     {
       "name": "Verify scheduled job replies are delivered verbatim when expected outputs pass",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npm run test:schedule-result-text",
       "seconds": 1
     },
@@ -308,6 +331,7 @@
     },
     {
       "name": "Verify disconnect needs the owner, chained restarts keep the turn, and waiting cards are never aborted",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": [
         "npx tsx scripts/test-legacy-disconnect-owner.ts",
         "npx tsx src/gateway/routes/plugin-setup-access.regression.ts",
@@ -319,6 +343,7 @@
     },
     {
       "name": "Verify stranded timer restart recovery",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": ["npm run test:timer-stranded", "node scripts/test-automation-trigger-display.mjs"],
       "seconds": 1
     },
@@ -334,12 +359,15 @@
     },
     {
       "name": "Verify a Goal closeout gets one independent check that can never trap the Goal",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npm run test:goal-completion-check",
       "seconds": 15
     },
-    { "name": "Verify Goal recovery, and that a Goal moves to the new gateway after a restart", "run": "npx tsx src/gateway/goal-empty-recovery.regression.ts", "seconds": 8 },
+    { "name": "Verify chat regressions leave an inherited workspace alone", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "node scripts/test-regression-workspace-isolation.mjs", "seconds": 10 },
+    { "name": "Verify Goal recovery, and that a Goal moves to the new gateway after a restart", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/goal-empty-recovery.regression.ts", "seconds": 8 },
     {
       "name": "Verify durable main-chat goal user stop",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npm run test:goal-stop-recovery",
       "seconds": 1
     },
@@ -392,6 +420,7 @@
     },
     {
       "name": "Verify durable facts are routed to the right file and profile writes report misplaced or oversized memory",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npx tsx src/gateway/memory/memory-routing.regression.ts",
       "seconds": 5
     },
@@ -451,11 +480,13 @@
     },
     {
       "name": "Verify thread ops compact read",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npx tsx src/gateway/threads/thread-ops-read-compact.regression.ts",
       "seconds": 1
     },
     {
       "name": "Verify provider-facing tool category provisioning",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npm run test:tool-category-provisioning && npm run test:tool-category-activation && npm run test:tool-category-switch-model && npm run test:background-spawn-tool-surface && npm run test:tool-category-retention",
       "seconds": 5
     },
@@ -480,6 +511,7 @@
     },
     {
       "name": "Verify connected agent harnesses",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": [
         "npx tsx src/gateway/external-agents/external-agents.regression.ts",
         "npx tsx src/gateway/external-agents/acp.regression.ts",
@@ -503,6 +535,7 @@
     },
     {
       "name": "Verify projects (instructions, notes, linked folders)",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": [
         "npx tsx src/gateway/projects/project-notes.regression.ts",
         "npx tsx src/gateway/projects/project-folder-access.regression.ts",
@@ -600,11 +633,12 @@
       "seconds": 3
     },
     { "name": "Verify desktop delivery rows mirror the durable gateway row and a new chat drops the previous chat's goal strip and busy composer", "run": "node scripts/test-desktop-delivery-row.mjs", "seconds": 2 },
-    { "name": "Verify delivery_send saves one keyed history row, names it on the live event, and keeps legacy inline-image copies out of model history", "run": "npx tsx src/gateway/delivery-router.regression.ts", "seconds": 4 },
-    { "name": "Verify Telegram renders Markdown, uploads embedded videos and keeps long replies whole", "run": "npx tsx src/gateway/comms/telegram-delivery-format.regression.ts", "seconds": 6 },
+    { "name": "Verify delivery_send saves one keyed history row, names it on the live event, and keeps legacy inline-image copies out of model history", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/delivery-router.regression.ts", "seconds": 4 },
+    { "name": "Verify Telegram renders Markdown, uploads embedded videos and keeps long replies whole", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/comms/telegram-delivery-format.regression.ts", "seconds": 6 },
 
     {
       "name": "Enforce generated UI and gateway performance budgets",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "needs": ["web-ui"],
       "run": "npm run test:perf-budgets",
       "seconds": 2
@@ -626,14 +660,15 @@
     { "name": "Verify process store warm restore matches cold order, privacy and live writes", "run": "npx tsx src/gateway/process/store-bootstrap.regression.ts", "seconds": 2 },
     {
       "name": "Verify sidebar chat metadata stays out of the transcript cache",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": ["npm run test:session-identity-peek", "npm run test:session-index-repair", "node scripts/test-desktop-sidebar-title-rail.mjs"],
       "seconds": 3
     },
-    { "name": "Saving a long chat rewrites only what changed and keeps the gateway answering", "run": ["npx tsx src/gateway/session-snapshot.regression.ts", "npx tsx src/gateway/session-persistence.regression.ts", "npx tsx src/gateway/session-cache.regression.ts"], "seconds": 5 },
-    { "name": "Verify session sidebar reorder reads only moved rows and ignores unknown-only requests", "run": "npx tsx src/gateway/session-sidebar-order.regression.ts", "seconds": 4 },
-    { "name": "Verify pinned and regular chats reorder by latest activity and drag ranks yield to newer messages", "run": ["npx tsx src/gateway/session-sidebar-recency.regression.ts", "node scripts/test-mobile-drawer-channel-navigation.mjs"], "seconds": 1 },
-    { "name": "Verify attached videos reach the model as sampled frames on the turn that carries them", "run": "npx tsx src/gateway/chat/video-attachment.regression.ts", "seconds": 20 },
-    { "name": "Verify one-pass native chat naming", "run": ["npx tsx src/gateway/chat-title-metadata.regression.ts", "npx tsx src/gateway/one-pass-chat-title.regression.ts"], "seconds": 4 },
+    { "name": "Saving a long chat rewrites only what changed and keeps the gateway answering", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": ["npx tsx src/gateway/session-snapshot.regression.ts", "npx tsx src/gateway/session-persistence.regression.ts", "npx tsx src/gateway/session-cache.regression.ts"], "seconds": 5 },
+    { "name": "Verify session sidebar reorder reads only moved rows and ignores unknown-only requests", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/session-sidebar-order.regression.ts", "seconds": 4 },
+    { "name": "Verify pinned and regular chats reorder by latest activity and drag ranks yield to newer messages", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": ["npx tsx src/gateway/session-sidebar-recency.regression.ts", "node scripts/test-mobile-drawer-channel-navigation.mjs"], "seconds": 1 },
+    { "name": "Verify attached videos reach the model as sampled frames on the turn that carries them", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/chat/video-attachment.regression.ts", "seconds": 20 },
+    { "name": "Verify one-pass native chat naming", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": ["npx tsx src/gateway/chat-title-metadata.regression.ts", "npx tsx src/gateway/one-pass-chat-title.regression.ts"], "seconds": 4 },
     {
       "name": "Verify context window contract",
       "needs": ["web-ui"],
@@ -762,6 +797,13 @@
       "run": "node scripts/test-mobile-stale-gateway-route-recovery.mjs",
       "seconds": 1
     },
+    { "name": "Verify mobile composer popover geometry and layering", "run": "node scripts/test-mobile-composer-popovers.mjs", "seconds": 1 },
+    {
+      "name": "Verify mobile request deadlines and shared WebSocket reconnect backoff",
+      "run": "node scripts/test-mobile-connection-budget.mjs",
+      "fixtures": ["web-ui/src/ws.js", "web-ui/src/mobile/mobile-api.js", "src/gateway/routes/settings.router.ts", "src/gateway/routes/restart-response.ts"],
+      "seconds": 1
+    },
     {
       "name": "Verify mobile chat recovery",
       "run": "node scripts/test-mobile-chat-recovery.mjs",
@@ -798,6 +840,7 @@
     },
     {
       "name": "Verify foreground Chat owner restart reconciliation",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npm run test:restart-retrigger:run",
       "seconds": 7,
       "needs": [
@@ -819,8 +862,10 @@
       "run": "npm run test:gateway-restart-churn",
       "seconds": 7
     },
+    { "name": "Verify root deletion is judged per command", "run": "npx tsx src/gateway/tool-deny-root-delete.regression.ts", "seconds": 2 },
     {
       "name": "Verify a chat model and effort switch stays in that chat",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "npx tsx src/gateway/set-current-model-chat-route.regression.ts",
       "seconds": 8
     },
@@ -830,6 +875,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify scripts in launched coding agents never wait for the vault key",
+      "run": "npx tsx src/gateway/external-agents/child-env.regression.ts",
+      "seconds": 9
+    },
+    {
       "name": "Verify side chat file and mixed-text paste behavior",
       "run": "node scripts/test-side-chat-paste.mjs",
       "seconds": 1
@@ -837,7 +887,28 @@
     {
       "name": "Verify mobile and desktop chat regression audit",
       "needs": ["web-ui"],
-      "run": "npm run test:mobile-regression-audit",
+      "run": [
+        "node scripts/test-mobile-css-ownership.mjs",
+        "node scripts/test-mobile-composer-launcher.mjs",
+        "node scripts/test-mobile-voice-runtime-ownership.mjs",
+        "node scripts/test-mobile-question-composer-contract.mjs",
+        "node scripts/test-mobile-chat-renderer-ownership.mjs",
+        "node scripts/test-mobile-chat-runtime-hydration.mjs",
+        "node scripts/test-mobile-chat-runtime-authority.mjs",
+        "node scripts/test-mobile-chat-renderer-authority.mjs",
+        "node scripts/test-mobile-lifecycle-telemetry.mjs",
+        "node scripts/test-mobile-chat-runtime-request-identity.mjs",
+        "npx tsx src/gateway/history-reconciliation.regression.ts",
+        "node scripts/test-mobile-settings-return.mjs",
+        "node scripts/test-chat-progress-visibility.mjs",
+        "node scripts/test-mobile-reasoning-summary-lifecycle.mjs",
+        "node scripts/test-chat-duration-contract.mjs",
+        "node scripts/test-realtime-voice-error-presentation.mjs",
+        "npx tsx src/gateway/realtime/codex-realtime-errors.regression.ts",
+        "node scripts/test-mobile-chat-bubble-layout.mjs",
+        "node scripts/test-mobile-voice-first-turn-transition.mjs",
+        "node scripts/test-mobile-generated-chat-parity.mjs"
+      ],
       "seconds": 8
     },
     {
@@ -1033,6 +1104,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify tsx finds cached files without listing its cache folder",
+      "run": "node scripts/test-tsx-cache-lookup.mjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify a regression is only skipped when it passed on main with identical inputs",
       "related": [".github/workflows/pr-regression.yml", ".github/workflows/storage-layout-contract.yml"],
       "fixtures": ["scripts/prepare-public-build.js"], "run": "node scripts/test-ci-passes.mjs",
@@ -1211,16 +1287,19 @@
     },
     {
       "name": "Verify task-turn bindings survive trimmed/alias/echo sync only from saved server rows, reject reordered steers, require final for terminal runs and keep system steers unbound (#1265)",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": ["npx tsx scripts/test-task-turn-projection.ts", "node scripts/test-task-turn-binding-sync.cjs"],
       "seconds": 1
     },
     {
       "name": "Verify task-turn bindings move only through a proven saved identity: equal answers never trade turns, edited/omitted/conflicting steers never yield a finished turn, private markers survive sync, cold selection fails closed, flush/reload keeps both turns (#1294)",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "node scripts/test-task-turn-identity.cjs",
       "seconds": 1
     },
     {
       "name": "Verify missing-request replies stay distinct and a proven request joins only its own server reply across repeated syncs",
+      "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
       "run": "node scripts/test-task-turn-echo-proof.cjs",
       "seconds": 1
     },

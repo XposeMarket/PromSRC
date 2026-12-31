@@ -195,6 +195,7 @@ export async function _ensureDurableMobileVoiceSession({ title = 'Mobile chat', 
       await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(draftThread), { resetCompaction: true });
     }
   } catch (err) {
+    if (window.__pmMobileNewChatComputer) throw err;
     const msg = String(err?.message || err || '');
     if (!/409|already exists|exists/i.test(msg)) {
       console.warn('[mobile voice] failed to create durable voice session:', err);

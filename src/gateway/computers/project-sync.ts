@@ -125,27 +125,37 @@ export async function copyToComputer(wire: Wire, project: { id: string; name: st
   const ready = await wire.op('project.prepare', prepareRequest(project.id, plan), { timeoutMs: 30 * 60_000, check });
   const need = new Set<string>(Array.isArray(ready.need) ? ready.need : []);
   let sent = 0;
-  for (const [name, entry] of plan.writes) {
-    const wanted = blocksOf(entry).map((hash, at) => ({ hash, at })).filter((item) => need.has(item.hash));
-    if (!wanted.length) continue;
-    const handle = await fs.promises.open(await safeTarget(project.root, name), 'r');
-    try {
-      for (const { hash, at } of wanted) {
-        // The same block can appear more than once in a file. Once is enough.
-        if (!need.has(hash)) continue;
-        check();
-        const data = await readFull(handle, Buffer.allocUnsafe(blockSize(entry, at)), at * BLOCK_BYTES);
-        if (sha256(data) !== hash) throw new ComputerError('changed', `"${name}" changed while it was being sent. Try again; what was already sent is kept.`);
-        await wire.sendBlock(ready.transfer, hash, data, check);
-        need.delete(hash);
-        sent += data.length;
-        options.progress?.(sent, Number(ready.sending) || sent);
-      }
-    } finally { await handle.close(); }
+  const send = async (): Promise<void> => {
+    for (const [name, entry] of plan.writes) {
+      const wanted = blocksOf(entry).map((hash, at) => ({ hash, at })).filter((item) => need.has(item.hash));
+      if (!wanted.length) continue;
+      const handle = await fs.promises.open(await safeTarget(project.root, name), 'r');
+      try {
+        for (const { hash, at } of wanted) {
+          // The same block can appear more than once in a file. Once is enough.
+          if (!need.has(hash)) continue;
+          check();
+          const data = await readFull(handle, Buffer.allocUnsafe(blockSize(entry, at)), at * BLOCK_BYTES);
+          if (sha256(data) !== hash) throw new ComputerError('changed', `"${name}" changed while it was being sent. Try again; what was already sent is kept.`);
+          await wire.sendBlock(ready.transfer, hash, data, check);
+          need.delete(hash);
+          sent += data.length;
+          options.progress?.(sent, Number(ready.sending) || sent);
+        }
+      } finally { await handle.close(); }
+    }
+    if (need.size) throw new ComputerError('bad_manifest', 'The other computer asked for data that is not part of this project.');
+    check();
+  };
+  // Otherwise that computer keeps waiting, and counts as busy. An older one lets go when the line closes.
+  let done: any;
+  try {
+    await send();
+    done = await wire.op('project.commit', { id: project.id, transfer: ready.transfer }, { timeoutMs: 30 * 60_000, check });
+  } catch (error) {
+    void wire.op('project.abandon', { id: project.id, transfer: ready.transfer }, { timeoutMs: 20_000 }).catch(() => { /* see above */ });
+    throw error;
   }
-  if (need.size) throw new ComputerError('bad_manifest', 'The other computer asked for data that is not part of this project.');
-  check();
-  const done = await wire.op('project.commit', { id: project.id, transfer: ready.transfer }, { timeoutMs: 30 * 60_000, check });
   const left = (Array.isArray(done.left) ? done.left.slice(0, 1_000) : []).map(String);
   if (left.length) throw new ComputerError('changed', `${left.length} file${left.length === 1 ? '' : 's'} changed there during the copy and ${left.length === 1 ? 'was' : 'were'} left alone: ${left.slice(0, 10).join(', ')}. The rest was copied. Try again.`);
   sameAsExpected(String(done.revision || ''));

@@ -1973,7 +1973,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
       <div class="priority-chat-topline">
         <div class="priority-chat-title-wrap">
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
-          <span class="priority-chat-title">${escHtml(title)}</span>
+          <span class="priority-chat-title">${escHtml(title)}</span>${chatComputerTag(s)}
         </div>
         <span class="priority-chat-time" title="${attention ? 'When it came back to you' : 'Last activity'}">${timeLabel}</span>
         <div class="priority-chat-actions" aria-label="Chat actions">
@@ -2055,7 +2055,7 @@ function renderChatSessionCard(s, options = {}) {
         <div class="job-item-title-wrap">
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s) || (options.projectNested && (s.chatModelRoute?.effective?.providerId || s.chatModelRoute?.providerId || s.lastModel?.providerId) ? renderPriorityProviderLogo(s) : '')}
-          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
+          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>${chatComputerTag(s)}
           ${attentionInline}
         </div>
       </div>
@@ -2065,6 +2065,8 @@ function renderChatSessionCard(s, options = {}) {
   `;
 }
 window.renderChatSessionCard = renderChatSessionCard;
+/** The other computer a chat works on. A project shows its own. */
+function chatComputerTag(s) { return s.computerName && !s.projectId ? ` <small class="project-computer-tag">${escHtml(s.computerName)}</small>` : ''; }
 
 function isTopLevelWebChatSession(s) {
   if (!s || typeof s !== 'object') return false;
@@ -4515,10 +4517,12 @@ function toggleTheme() {
 // Boot sequence — deferred to wait for ES modules to load
 window.addEventListener('DOMContentLoaded', () => {
   if (document.body.classList.contains('pm-mobile-active') && !window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled) return;
+  let modulesReady = Boolean(window.__PROM_DESKTOP_MODULES_READY);
   Promise.resolve(window.__PROM_DESKTOP_MODULES_READY || true).catch((err) => {
+    modulesReady = false;
     console.warn('[boot] desktop module preload failed:', err);
   }).finally(() => {
-    // Delay to ensure all <script type="module"> have executed and registered window.* exports
+    // Modules have settled. Keep the legacy grace only for missing exports.
     setTimeout(() => {
     const isRenderWorker = window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled === true;
     if (typeof applyTheme === 'function') applyTheme(getInitialTheme());
@@ -4552,7 +4556,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker) window.useAgentMode = true;
     if (typeof canvasInitDrop === 'function') canvasInitDrop();
     if (typeof chatFileUploadInit === 'function') chatFileUploadInit();
-    }, 200);
+    }, modulesReady && typeof window.connectWS === 'function' ? 0 : 200);
   });
 });
 // --- Integrations Tab ---------------------------------------------------------

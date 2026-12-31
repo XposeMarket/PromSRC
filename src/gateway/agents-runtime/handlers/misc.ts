@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
-import { probeListeningSocket } from '../../process/listening-socket';
+import { portAccepts, probeListeningSocket, waitForPort } from '../../process/listening-socket';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -1440,6 +1440,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               ? 300_000
               : parsedNoOutput;
           }
+          // With a port, return once it answers, so the next call in the same block can use it.
+          const port = Number(args.port) || 0;
+          const waitsForPort = Number.isInteger(port) && port > 0 && port < 65536;
+          const stopped = () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted);
+          const portTaken = waitsForPort && await portAccepts(port);
           const run = await getProcessSupervisor().spawn({
             command: normalizedCmd,
             cwd: commandCwd.cwd,
@@ -1453,16 +1458,27 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             toolCallId: deps.toolCallId,
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
+            cancellation: deps.abortSignal,
           });
           let wakeNote = '';
           if (wakeOnExit) {
             try { wakeNote = `\n${armExitWake(run.runId)}`; }
             catch (err: any) { wakeNote = `\nStarted, but the wake was not set: ${err?.message || err}`; }
           }
+          let portNote = '';
+          if (portTaken) portNote = `\nWARNING: port ${port} was already in use before this started, so a page there may belong to another process.`;
+          else if (port && !waitsForPort) portNote = `\nPort ${port} is not a valid port (1-65535), so start did not wait for it.`;
+          else if (waitsForPort) {
+            const outcome = await waitForPort(port, () => stopped() || getProcessSupervisor().get(run.runId)?.state === 'exited');
+            portNote = outcome === 'listening' ? `\nListening on port ${port}.`
+              : stopped() ? `\nStopped waiting for port ${port}. The process may still be running.`
+              : outcome === 'ended' ? `\nWARNING: the process exited before port ${port} opened. Read its log.`
+                : `\nPort ${port} is not open yet after 10s. The process is still running.`;
+          }
           return {
             name,
             args,
-            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${wakeNote}`,
+            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${portNote}${wakeNote}`,
             error: false,
             extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };

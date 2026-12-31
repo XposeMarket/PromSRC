@@ -1,3 +1,4 @@
+import { restartAfterResponse } from './restart-response';
 import { ownerApprovedRequest, requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requirePluginSetup } from './plugin-setup-access';
 import { validCacheBudget } from '../browser/storage-controls';
@@ -2073,7 +2074,7 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     sessionId: previousSessionId,
     message: rebuild ? 'Full rebuild + restart initiated.' : 'Quick restart initiated.',
   });
-  setTimeout(async () => {
+  restartAfterResponse(res, async () => {
     try {
       const restartContext = {
         reason: 'manual' as const,
@@ -2096,7 +2097,7 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     } catch (e) {
       console.error('[lifecycle] restart error:', e);
     }
-  }, 300);
+  });
 });
 
 // ─── Memory API (stub) ───────────────────────────────────────────────────────────

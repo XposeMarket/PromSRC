@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { transform } from 'esbuild';
 import ts from 'typescript';
 
 const KNOWN: Record<string, string[]> = {
@@ -25,12 +26,10 @@ const KNOWN: Record<string, string[]> = {
 };
 
 type Graph = Map<string, Set<string>>;
+type Resolve = (from: string, spec: string) => string | null;
 
-/** Files a module loads as soon as it loads: the top-level requires left after TypeScript compiles it. */
-export function runtimeImports(file: string, source: string, resolve: (from: string, spec: string) => string | null): Set<string> {
-  const { outputText } = ts.transpileModule(source, {
-    fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, removeComments: true },
-  });
+/** Files a compiled module loads as soon as it loads: its top-level requires. */
+function topLevelRequires(file: string, code: string, resolve: Resolve): Set<string> {
   const out = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isFunctionLike(node)) return; // a lazy require does not decide load order
@@ -41,9 +40,19 @@ export function runtimeImports(file: string, source: string, resolve: (from: str
     }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(`${file}.js`, outputText, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
+  visit(ts.createSourceFile(`${file}.js`, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
   return out;
 }
+
+/** What TypeScript leaves after it drops the imports only types use. This decides. */
+const runtimeImports = (file: string, source: string, resolve: Resolve): Set<string> => topLevelRequires(file, ts.transpileModule(source, {
+  fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, removeComments: true },
+}).outputText, resolve);
+
+/** The same or more, much faster: esbuild, told to keep every import that is not written as a type import. */
+const possibleImports = async (file: string, source: string, resolve: Resolve): Promise<Set<string>> => topLevelRequires(file, (await transform(source, {
+  loader: 'ts', format: 'cjs', target: 'es2022', sourcefile: file, tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+})).code, resolve);
 
 /** Strongly connected groups of two or more files. */
 export function findCycles(graph: Graph): string[][] {
@@ -70,6 +79,12 @@ export function findCycles(graph: Graph): string[][] {
   return groups;
 }
 
+/** TypeScript compiles one file at a time and slowly, so only files that could be in a cycle get that far. */
+async function runtimeCycles(sources: Map<string, string>, resolve: Resolve): Promise<string[][]> {
+  const possible: Graph = new Map(await Promise.all([...sources].map(async ([file, source]) => [file, await possibleImports(file, source, resolve)] as const)));
+  return findCycles(new Map(findCycles(possible).flat().map((file) => [file, runtimeImports(file, sources.get(file)!, resolve)])));
+}
+
 const files = new Map<string, string>();
 const walk = (dir: string): void => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -80,7 +95,7 @@ const walk = (dir: string): void => {
   }
 };
 walk(__dirname);
-const resolve = (from: string, spec: string): string | null => {
+const resolve: Resolve = (from, spec) => {
   if (!spec.startsWith('.')) return null;
   const base = path.posix.join(path.posix.dirname(from), spec).replace(/\/$/, '').replace(/\.js$/, '');
   return [`${base}.ts`, `${base}/index.ts`].find((candidate) => files.has(candidate)) || null;
@@ -88,28 +103,32 @@ const resolve = (from: string, spec: string): string | null => {
 
 // a.ts needs b.ts; whether they form a cycle depends on what b.ts keeps of its import of a.ts at run time.
 // FROM_A stands for './a', so the check that every written require path exists does not read these samples.
-const sampleCycles = (back: string): string[][] => {
-  const sample = new Map([['a.ts', "import { b } from './b'; b();"], ['b.ts', `${back.replace('FROM_A', "'./a'")}\nexport const b = () => 1;`]]);
-  return findCycles(new Map([...sample].map(([file, source]) => [file, runtimeImports(file, source, (_from, spec) => `${spec.slice(2)}.ts`)])));
+const sampleCycles = (back: string): Promise<string[][]> => {
+  const sample = new Map([['a.ts', "import { b } from './b'; b(); export const key = Symbol();"], ['b.ts', `${back.replace('FROM_A', "'./a'")}\nexport const b = () => 1;`]]);
+  return runtimeCycles(sample, (_from, spec) => `${spec.slice(2)}.ts`);
 };
-for (const runs of ["import { a } from FROM_A; a();", "import FROM_A;", "export * from FROM_A;", "import a = require(FROM_A); a();", "const a = require(FROM_A);"]) {
-  assert.deepEqual(sampleCycles(runs), [['a.ts', 'b.ts']], `finds the cycle in: ${runs}`);
-}
-for (const erased of ["import type { A } from FROM_A;", "export { type A } from FROM_A;", "import { A } from FROM_A; export type { A };", "import { A } from FROM_A; const o = { A: 1 }; let x: A;", "const lazy = () => require(FROM_A);"]) {
-  assert.deepEqual(sampleCycles(erased), [], `no run-time cycle in: ${erased}`);
-}
-assert.equal(resolve('gateway/server-v2.ts', './creative/onnx/'), files.has('gateway/creative/onnx/index.ts') ? 'gateway/creative/onnx/index.ts' : null);
+async function main(): Promise<void> {
+  for (const runs of ["import { a } from FROM_A; a();", "import FROM_A;", "export * from FROM_A;", "import a = require(FROM_A); a();", "const a = require(FROM_A);", "import { key } from FROM_A; export class B { declare [key]: string; }"]) {
+    assert.deepEqual(await sampleCycles(runs), [['a.ts', 'b.ts']], `finds the cycle in: ${runs}`);
+  }
+  for (const erased of ["import type { A } from FROM_A;", "export { type A } from FROM_A;", "import { A } from FROM_A; export type { A };", "import { A } from FROM_A; const o = { A: 1 }; let x: A;", "const lazy = () => require(FROM_A);", "import a = require(FROM_A);"]) {
+    assert.deepEqual(await sampleCycles(erased), [], `no run-time cycle in: ${erased}`);
+  }
+  assert.equal(resolve('gateway/server-v2.ts', './creative/onnx/'), files.has('gateway/creative/onnx/index.ts') ? 'gateway/creative/onnx/index.ts' : null);
 
-// Compiling is slow, so first keep only files that could be in a cycle: every relative path they mention, types included.
-const mentioned: Graph = new Map([...files].map(([file, source]) => [
-  file, new Set([...source.matchAll(/['"`](\.[^'"`\n]*)['"`]/g)].map((match) => resolve(file, match[1])).filter((target): target is string => !!target && target !== file)),
-]));
-const suspects = new Set(findCycles(mentioned).flat());
-const cycles = findCycles(new Map([...suspects].map((file) => [file, runtimeImports(file, files.get(file)!, resolve)])));
-assert.ok(files.size > 500);
-assert.deepEqual(
-  cycles.sort((a, b) => a[0].localeCompare(b[0])),
-  Object.values(KNOWN).map((group) => [...group].sort()).sort((a, b) => a[0].localeCompare(b[0])),
-  'Move what both sides need into its own file. Remove a group from KNOWN once it is fixed.',
-);
-console.log(`import-cycles: ${files.size} files, ${suspects.size} compiled, ${cycles.length} known groups left`);
+  // Compiling is slow, so first keep only files that could be in a cycle: every relative path they mention, types included.
+  const mentioned: Graph = new Map([...files].map(([file, source]) => [
+    file, new Set([...source.matchAll(/['"`](\.[^'"`\n]*)['"`]/g)].map((match) => resolve(file, match[1])).filter((target): target is string => !!target && target !== file)),
+  ]));
+  const suspects = new Set(findCycles(mentioned).flat());
+  const cycles = await runtimeCycles(new Map([...suspects].map((file) => [file, files.get(file)!])), resolve);
+  assert.ok(files.size > 500);
+  assert.deepEqual(
+    cycles.sort((a, b) => a[0].localeCompare(b[0])),
+    Object.values(KNOWN).map((group) => [...group].sort()).sort((a, b) => a[0].localeCompare(b[0])),
+    'Move what both sides need into its own file. Remove a group from KNOWN once it is fixed.',
+  );
+  console.log(`import-cycles: ${files.size} files, ${suspects.size} compiled, ${cycles.length} known groups left`);
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });
