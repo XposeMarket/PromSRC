@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { CONTINUATION_STALE_IMAGE_SLACK, staleImageCutoff, trimMessagesForModelWorker } from './anthropic-tool-continuation';
-import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, pruneHistoryImages, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
+import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, manifestHistory, pruneHistoryImages, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
 import type { ChatMessage } from './LLMProvider';
 
 // A real 1x1 PNG: the adapter drops image data it cannot decode.
@@ -33,6 +33,10 @@ async function chatFullAndTrimmed(adapter: AnthropicAdapter, body: () => any, me
 /** An adapter prunes a trimmed copy exactly as it would prune the original, whatever
  * the order of text and images and however often one image object is reused. */
 function trimmedHistoryPrunesTheSame() {
+  const shots = Array.from({ length: 10 }, (): ChatMessage => ({ role: 'tool', content: [{ type: 'image_url', image_url: { url: PNG } }] }));
+  assert.equal(manifestHistory('chatgpt', shots), shots, 'ChatGPT Web keeps the full history');
+  assert.deepEqual(manifestHistory('claude-fable-5-2', shots), pruneHistoryImages(shots).messages);
+  assert.equal(count(manifestHistory('claude-fable-5-2', shots), 'data:image/'), DEFAULT_HISTORY_IMAGE_KEEP);
   let state = 7;
   const pick = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
   const texts = ['[SYSTEM: Browser screenshot]', '[MEDIA_DIRECT_OBSERVATION] shots', '[BUG_REPORT] look', 'please compare', 'Do not finalize yet'];

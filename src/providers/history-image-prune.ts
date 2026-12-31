@@ -24,6 +24,12 @@
  * prefix only changes when a new image actually arrives.
  */
 import type { ChatMessage } from './LLMProvider';
+import { isChatGPTWebModel } from './chatgpt-web/chatgpt-web-models';
+
+/** The manifest describes the adapter input, not the worker's IPC placeholders. */
+export function manifestHistory(model: string, messages: ChatMessage[]): ChatMessage[] {
+  return isChatGPTWebModel(model) ? messages : pruneHistoryImages(messages).messages;
+}
 
 export const DEFAULT_HISTORY_IMAGE_KEEP = 2;
 // Wire bytes, not decoded bytes. Direct observations are also normalized to

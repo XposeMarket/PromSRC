@@ -18,7 +18,7 @@ import {
 } from '../providers/factory';
 import { currentTrace } from '../gateway/observability/turn-trace';
 import { trimMessagesForModelWorker } from '../providers/anthropic-tool-continuation';
-import { pruneHistoryImages } from '../providers/history-image-prune';
+import { manifestHistory } from '../providers/history-image-prune';
 import { isChatGPTWebModel } from '../providers/chatgpt-web/chatgpt-web-models';
 import type { LLMProvider } from '../providers/LLMProvider';
 import type { ModelStreamEvent } from '../providers/LLMProvider';
@@ -293,8 +293,7 @@ export class OllamaClient {
       role,
       sessionId: options?.usageContext?.sessionId,
       agentId: options?.usageContext?.agentId,
-      // What the model receives: every adapter leaves these older screenshots out.
-      messages: pruneHistoryImages(messages).messages,
+      messages: manifestHistory(model, messages),
       tools: options?.tools,
       context: options?.usageContext?.promptManifest,
     });
