@@ -14,7 +14,6 @@ import { getConfig } from '../../config/config';
 import { getVault } from '../../security/vault';
 import { appendAuditEntry } from '../audit-log';
 import { takeOwnerVerification } from '../approval-actions';
-import { ownerSurfaceState } from '../routes/secure-access.router';
 import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
 import { HANDED_OVER, ComputerHome, type ApprovalCard } from './home';
@@ -250,14 +249,6 @@ computersRouter.get(['/api/computers/join/:id', '/api/computers/join/:id/windows
     if (!program || !home.hasOpenJoin(req.params.id === undefined ? undefined : id)) { res.status(404).send("echo 'This join code is not valid or has expired. Ask Prometheus for a new one.' >&2; exit 1\n"); return; }
     res.send(req.params.id === undefined ? program.text : joinScript({ endpoint: home.joinEndpoint(id), homeKey: home.homeKey, joinId: id, bundleHash: program.hash, windows: req.path.endsWith('/windows') }));
   } catch { res.status(404).send("echo 'Prometheus is not accepting other computers right now.' >&2; exit 1\n"); }
-});
-/** What the desktop's native approval window shows. It reads the card from here, not from the page. Needs owner proof. */
-computersRouter.get('/api/approvals/:id/owner-view', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  if (!ownerSurfaceState(req).canApprove) { res.status(403).json({ success: false, error: 'OWNER_SURFACE_REQUIRED' }); return; }
-  const record = getApprovalQueue().get(req.params.id);
-  if (record?.status !== 'pending' || !record.remoteComputer) { res.status(404).json({ success: false, error: 'Approval not found' }); return; }
-  res.json(record.remoteComputer);
 });
 export const executorAvailable = (): boolean => executorBundle() !== null;
 

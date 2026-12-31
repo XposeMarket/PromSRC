@@ -51,10 +51,15 @@ async function predecessor(root: string): Promise<void> {
 async function recycledPid(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'process-recycled-'));
   const childProcess = require('node:child_process');
-  const { execFileSync, spawnSync } = childProcess;
+  const { execFile, execFileSync, spawnSync } = childProcess;
   let blocking = 0;
   childProcess.execFileSync = (...args: unknown[]) => { blocking++; return execFileSync(...args); };
   childProcess.spawnSync = (...args: unknown[]) => { blocking++; return spawnSync(...args); };
+  // Hold the OS answer until the "not known yet" checks are done: ps on Linux
+  // can answer before the replacement is ready, PowerShell on Windows cannot.
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  childProcess.execFile = (file: string, args: string[], options: object, done: (...result: unknown[]) => void) => execFile(file, args, options, (...result: unknown[]) => { void released.then(() => done(...result)); });
   const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   try {
     const gone = { id: crypto.randomUUID(), pid: other.pid!, start: Date.now() - 600_000 };
@@ -67,12 +72,13 @@ async function recycledPid(): Promise<void> {
     const replacement = new ProcessSupervisor(new ProcessRunStore(root), { discoveryMs: 50 });
     await replacement.ready();
     assert.equal(replacement.get('run_0000000000000004')?.state, 'running', 'a run was retired on a guess');
+    release();
     const retired = await replacement.wait('run_0000000000000004', { timeoutMs: 30_000 });
     assert.equal(retired?.reason, 'gateway_exit', 'a recycled PID kept an old run alive');
     assert.equal(generationAlive(gone), false);
     assert.equal(blocking, 0);
   } finally {
-    Object.assign(childProcess, { execFileSync, spawnSync });
+    Object.assign(childProcess, { execFile, execFileSync, spawnSync });
     other.kill();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
