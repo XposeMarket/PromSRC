@@ -172,7 +172,7 @@ async function folders(): Promise<void> {
   fs.cpSync(d, base, { recursive: true });
   const seen = (dir: string): unknown[] => [all(dir), history(dir)];
   /** What is too much to copy is in one of the two folders, always. */
-  const heavy = (): boolean => has(d, 'node_modules/m/index.js') || (fs.existsSync(yard) && fs.readdirSync(moves).some((name) => has(moves, `${name}/old/node_modules/m/index.js`)));
+  const heavy = (): boolean => has(d, 'node_modules/m/index.js') || (fs.existsSync(yard) && fs.readdirSync(yard).some((name) => has(yard, `${name}/old/node_modules/m/index.js`)));
   const again = (): void => { for (const dir of [d, yard]) fs.rmSync(dir, { recursive: true, force: true }); fs.cpSync(base, d, { recursive: true }); };
   const [old, wanted] = [seen(base), [{ ...all(c), '.env': all(d)['.env'] }, history(c)]];
   const io = fs.promises as any;
@@ -338,6 +338,25 @@ async function folders(): Promise<void> {
   fs.rmSync(path.join(w2, '.trees'), { recursive: true });
   await go(w2, w1);
   assert.deepEqual([read(w1, 'keep'), read(inner, 'x'), git(side, 'symbolic-ref', 'HEAD')], ['newer there', 'inner work', 'refs/heads/side']);
+  // The same branch for this disk, with another capital.
+  if (git(w1, 'config', '--default', 'false', '--get', 'core.ignorecase') === 'true') {
+    git(side, 'checkout', '-q', '--orphan', 'Fresh'); git(w2, 'checkout', '-q', '-b', 'fresh');
+    await stays('branch_taken');
+    git(side, 'checkout', '-q', '-f', 'side'); git(w2, 'checkout', '-q', 'inner'); git(w2, 'branch', '-qD', 'fresh');
+  }
+  // Told by the name it has now.
+  git(w2, 'checkout', '-q', 'side'); assert.ok((await go(w2, w1)).detached.includes(side));
+  git(w1, 'worktree', 'move', side, `${side} 2`);
+  assert.ok((await survey(theirs, w1))!.kept[0].detached.includes(`${side} 2`));
+  // One in a folder that is left out: that folder stays whole, or the move stops.
+  const [x1, x2] = ['out a', 'out b'].map((name) => path.join(root, name)), within = path.join(x1, 'trees', 'side');
+  small(x1); git(x1, 'worktree', 'add', '-q', '-b', 'topic', within); put(within, 'x', 'staged'); git(within, 'add', 'x'); put(within, 'x', 'working');
+  put(x2, 'x', 'older'); await leaving(x1, x2, ['trees']); put(x2, 'x', 'back'); await leaving(x2, x1, ['trees']);
+  const intact = (): void => assert.deepEqual([read(within, 'x'), git(within, 'show', ':x'), git(within, 'symbolic-ref', 'HEAD')], ['working', 'staged', 'refs/heads/topic']);
+  intact();
+  put(x2, 'trees/README.md', 'beside it'); git(x2, 'add', '-Af'); git(x2, 'commit', '-qm', 'readme');
+  await refused(leaving(x2, x1, ['trees']), 'folder_taken');
+  intact();
   // Removed while the new one was built: Git does not know it any more.
   const [r1, r2, gone] = ['removed a', 'removed b', 'removed side'].map((name) => path.join(root, name));
   small(r1); git(r1, 'worktree', 'add', '-q', '-b', 'topic', gone); await go(r1, r2); put(r2, 'x', 'back');

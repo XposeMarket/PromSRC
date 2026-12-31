@@ -93,8 +93,8 @@ type Check = () => void;
 type Scratch = { dir: string; count: number };
 /** What only the older folder has. */
 type Local = { name: string; to: string };
-/** Another working folder that this move took off its branch, and where Git keeps its position. */
-type Detached = { folder: string; head: string };
+/** Another working folder that this move took off its branch: its repository, and Git's name for it. The folder itself can get another name. */
+type Detached = { repo: string; name: string };
 /** `heavy`: too much to copy, so it moves over when the new folder is in its place. `behind`: has no place there. */
 type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; heavy: Local[]; behind: string[]; detached: Detached[] };
 /** A folder set aside by a move, what is only in there, and other working folders that are on no branch since then. */
@@ -821,6 +821,11 @@ async function undo(root: string, work: string, note: Note): Promise<void> {
 const innerFolders = (state: State): string[] => state.left.filter((item) => item.reason === OTHER_FOLDER && !path.isAbsolute(item.path)).map((item) => item.path);
 /** The branch a working folder is on, also one without a commit yet. Empty when it is on none. */
 const branchOf = async (own: string, name: string): Promise<string> => /^ref: (refs\/heads\/.+)/.exec(await ifThere(fs.promises.readFile(path.join(own, 'worktrees', name, 'HEAD'), 'utf8')) || '')?.[1].trim() || '';
+/** The name a branch has here. "Topic" and "topic" are one branch where they are one file. */
+async function branchNames(dir: string): Promise<(refs: Record<string, string>, ref: string) => string> {
+  const one = (await setting(dir, 'core.ignorecase')) === 'true';
+  return (refs, ref) => (ref in refs ? ref : one && ref ? Object.keys(refs).find((name) => nameKey(name) === nameKey(ref)) || '' : '');
+}
 
 /** Other working folders go on with what comes here. One that cannot stops the move, before anything is replaced. `at` is where the older project is now, `fresh` the finished new one. */
 async function foldersCanStay(at: string, home: string, was: State, wanted: Wanted, fresh = ''): Promise<void> {
@@ -828,6 +833,7 @@ async function foldersCanStay(at: string, home: string, was: State, wanted: Want
   for (const repo of was.repos) {
     const next = wanted.repos.find(sameRepo(repo))!;
     const own = path.join(at, repo.path, '.git');
+    const named = await branchNames(path.join(at, repo.path));
     for (const { name, folder } of await otherFolders(own, path.join(home, repo.path, '.git'))) {
       const inner = placeIn(home, folder);
       if (!await exists(path.join(inner === null ? folder : path.join(at, inner), '.git'))) continue;
@@ -835,10 +841,12 @@ async function foldersCanStay(at: string, home: string, was: State, wanted: Want
       // Ending one of these sets the branch it began on, whatever is on that branch by then.
       for (const [file, what] of UNFINISHED) if (/^(rebase|bisect)$/.test(what) && await exists(path.join(own, 'worktrees', name, file))) throw new ComputerError('unfinished', `${folder}, another working folder of this project's Git repository, is in the middle of a ${what}. Finish or abort it there first, then move the project. Nothing was replaced.`);
       const ref = await branchOf(own, name);
-      if (ref && !repo.refs[ref] && (next.refs[ref] || next.head === `ref: ${ref}`)) throw new ComputerError('branch_taken', `${folder}, another working folder of this project's Git repository, is on a new branch "${ref.slice('refs/heads/'.length)}" without a commit, and the project comes with a branch of that name. Commit there or give that branch another name, then move the project. Nothing was replaced.`);
+      if (ref && !named(repo.refs, ref) && named({ ...next.refs, [next.head.replace(/^ref: /, '')]: '' }, ref)) throw new ComputerError('branch_taken', `${folder}, another working folder of this project's Git repository, is on a new branch "${ref.slice('refs/heads/'.length)}" without a commit, and the project comes with a branch of that name. Commit there or give that branch another name, then move the project. Nothing was replaced.`);
     }
   }
-  if (fresh) for (const name of inners) if (!await isFree(fresh, name)) throw new ComputerError('folder_taken', `The project comes with files in ${name}, where another working folder of its Git repository is on this computer. Move that one with "git worktree move", or rename the folder where the project is now, then move the project. Nothing was replaced.`);
+  // One in something that stays here as a whole goes along with that, or not at all.
+  const whole = (name: string): string => [...was.left.map((item) => item.path), ...was.own].find((item) => nameKey(`${name}/`).startsWith(nameKey(`${item}/`))) || name;
+  if (fresh) for (const name of inners) if (!await isFree(fresh, whole(name))) throw new ComputerError('folder_taken', `The project comes with files in ${whole(name)}, where another working folder of its Git repository is on this computer. Move that one with "git worktree move", or rename the folder where the project is now, then move the project. Nothing was replaced.`);
 }
 
 /** What Git keeps of each is taken as it is now, because work in them did not stop while the new one was built. */
@@ -857,12 +865,14 @@ async function carryFolders(old: string, fresh: string, root: string, was: Repo,
     }
   }
   const detached: Detached[] = [];
-  for (const { name, folder } of await otherFolders(from, path.join(root, was.path, '.git'))) {
+  const named = await branchNames(path.join(fresh, repo.path));
+  for (const { name } of await otherFolders(from, path.join(root, was.path, '.git'))) {
     const ref = await branchOf(to, name);
+    const id = was.refs[named(was.refs, ref)];
     // On a branch that is another one now, all its files would look changed. On one that the project itself is on, both would write it.
-    if (!was.refs[ref] || (repo.refs[ref] === was.refs[ref] && repo.head !== `ref: ${ref}`)) continue;
-    await git(path.join(fresh, repo.path), ['update-ref', '--no-deref', `worktrees/${name}/HEAD`, was.refs[ref]]);
-    detached.push({ folder, head: inside(repo.path, `.git/worktrees/${name}/HEAD`) });
+    if (!id || (repo.refs[named(repo.refs, ref)] === id && !named({ [repo.head.replace(/^ref: /, '')]: '' }, ref))) continue;
+    await git(path.join(fresh, repo.path), ['update-ref', '--no-deref', `worktrees/${name}/HEAD`, id]);
+    detached.push({ repo: repo.path, name });
   }
   return detached;
 }
@@ -969,7 +979,11 @@ async function keptOf(root: string): Promise<Kept[]> {
     const only: string[] = [];
     for (const name of [...note.behind, ...note.heavy.map((item) => item.name)]) if (await onlyIn(path.join(folder, ...name.split('/')), path.join(root, ...name.split('/')))) only.push(name);
     const detached: string[] = [];
-    for (const item of note.detached) if (HEX.test((await ifThere(fs.promises.readFile(path.join(root, ...item.head.split('/')), 'utf8')) || '').trim())) detached.push(item.folder);
+    for (const item of note.detached) {
+      const own = path.join(root, item.repo, '.git');
+      const found = (await otherFolders(own, own)).find((other) => other.name === item.name);
+      if (found && !await branchOf(own, item.name)) detached.push(found.folder);
+    }
     kept.push({ folder, only, detached, at: note.at });
   }
   return kept.sort((a, b) => b.at - a.at).map(({ folder, only, detached }) => ({ folder, only, detached }));
