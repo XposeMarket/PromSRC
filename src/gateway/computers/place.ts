@@ -236,7 +236,11 @@ export async function newPlace(computer: string, name: string): Promise<ProjectP
   const home = await getComputerHome();
   const device = home.find(computer);
   const called = name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-').slice(0, 60).replace(/^[. ]+|[. ]+$/g, '') || 'project';
-  return { computer: device.id, folder: await home.makePlace(device.id, `~/prometheus-projects/${called}`) };
+  const folder = await home.makePlace(device.id, `~/prometheus-projects/${called}`);
+  // Its folder was renamed or removed there, but the project still means this one.
+  const there = projectsLivingOn([device.id]).find((project) => project.place!.folder.toLowerCase() === folder.toLowerCase());
+  if (there) throw new ComputerError('exists', `The project ${there.name} already has the folder ${folder}. Use another name.`);
+  return { computer: device.id, folder };
 }
 
 /** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */

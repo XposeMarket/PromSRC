@@ -363,6 +363,8 @@ async function chats(): Promise<void> {
   assert.equal(museum.status, 201);
   // The same name again, also from two places at once: a folder goes to one project, even while it is empty.
   assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /There is already a folder/);
+  fs.renameSync(empty.folder, `${empty.folder} old`);
+  assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /The project Car Museum already has the folder/);
   const both = await Promise.all(['desktop', 'paired_device'].map((surface) => call(surface, '/api/computers/Studio/new-folder', { name: 'Twice' })));
   assert.deepEqual(both.map((item) => item.code || 'made').sort(), ['exists', 'made']);
   await call('desktop', `/api/projects/${museum.id}`, undefined, 'DELETE');
