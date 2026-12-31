@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 
 const home = 'https://phone.example';
 const HOME_DIR = 'C:\\Users\\me';
-const state = { paused: false, chats: true, note: 'games', others: true, move: null, createFails: false };
+const state = { endpoint: home, old: false, slow: null, paused: false, chats: true, note: 'games', others: true, move: null, createFails: false };
 const sent = [];
 const took = (path) => sent.filter((item) => item.path === path).map((item) => item.body);
 const group = (...names) => ({ count: names.length, names });
@@ -23,13 +23,13 @@ const move = (more) => ({ projectId: 'p2', name: 'Website', computer: 'pc_g5', t
 function gateway(method, url, body) {
   const { pathname: path } = url;
   if (method !== 'GET') sent.push({ path, body });
-  if (path === '/api/computers') return { success: true, enabled: true, endpoint: home, homeName: 'Dell', invites: [], pairings: [], workflows: [], jobs: [], computers: computers() };
+  if (path === '/api/computers') return { success: true, enabled: true, endpoint: state.endpoint, homeName: 'Dell', invites: [], pairings: [], workflows: [], jobs: [], computers: computers() };
   if (path === '/api/computers/pc_g5') { Object.assign(state, body.paused === undefined ? {} : { paused: body.paused }, body.note === undefined ? {} : { note: body.note }); return { success: true }; }
   if (path.endsWith('/folders') && path.startsWith('/api/computers/')) return { success: true, ...folders[url.searchParams.get('path')] };
   if (path.endsWith('/new-folder')) return { success: true, computer: 'pc_g5', folder: `${HOME_DIR}\\prometheus-projects\\${body.name}` };
   if (path === '/api/projects/folder-access') return { allowed: false, grantable: true, path: url.searchParams.get('path') || body?.path };
   if (path === '/api/projects' && method === 'POST') return state.createFails ? { error: 'That folder is taken.' } : { id: 'p9', name: body.name };
-  if (path === '/api/computers/moves/plan') return { success: true, plan: { from: 'C:\\work\\website', folder: 'D:\\website', files: 1200, bytes: 4e6, git: true, chats: 2, readOnlyChats: 0, stays: { secret: group('.env'), made: group('node_modules'), folders: group(), rest: group() } } };
+  if (path === '/api/computers/moves/plan') return { success: true, plan: { from: 'C:\\work\\website', source: { computer: '', folder: 'C:\\work\\website' }, folder: 'D:\\website', files: 1200, bytes: 4e6, git: true, chats: 2, readOnlyChats: 0, stays: { secret: group('.env'), made: group('node_modules'), folders: group(), rest: group() } } };
   if (path === '/api/computers/moves') {
     state.move = body.keep ? move({ state: 'running' }) : move({ state: 'conflict', canChoose: true, differs: 'index.html' });
     return { success: true, move: state.move };
@@ -53,6 +53,8 @@ try {
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/src/styles/mobile.css"><link rel="stylesheet" href="/src/styles/step-sheet.css"><body class="pm-mobile-active"><div id="page" class="pm-page"></div>' });
     const file = `web-ui${url.pathname}`;
     if (url.pathname.startsWith('/src/') && fs.existsSync(file)) return route.fulfill({ path: file, contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript' });
+    if (state.old && url.pathname.startsWith('/api/computers')) return route.fulfill({ status: 404, contentType: 'text/html', body: 'Cannot GET' });
+    if (state.slow && url.pathname.endsWith('/new-folder')) await state.slow;
     return route.fulfill({ json: gateway(request.method(), url, request.postDataJSON?.() || {}) });
   });
   await page.goto(home);
@@ -103,7 +105,20 @@ try {
   await goBack();
   await page.waitForFunction(() => window.went.length);
   assert.deepEqual(await page.evaluate(() => window.went), ['#mobile/chat']);
-  await page.evaluate(() => { document.querySelector('#page')._pmCleanup(); document.querySelector('#page').innerHTML = ''; });
+  await page.evaluate(() => { document.querySelector('#page')._pmCleanup(); });
+  // One that cannot use other computers, or is older: the phone can still be paired with another.
+  for (const cannot of [{ endpoint: '' }, { old: true }]) {
+    Object.assign(state, cannot);
+    await page.evaluate(async () => { window.went = []; const { renderMobileGatewaysPage } = await import('/src/mobile/mobile-gateways-page.js'); await renderMobileGatewaysPage(document.querySelector('#page'), { navigate: (to) => window.went.push(to) }); });
+    if (state.old) await list.getByRole('button', { name: 'Try again' }).waitFor(); else await row('Air').waitFor();
+    await list.getByRole('button', { name: 'Add a computer' }).click();
+    assert.equal(await list.getByRole('button', { name: 'Scan its code' }).count(), 1);
+    await list.getByRole('button', { name: 'Type its code' }).click();
+    assert.deepEqual(await page.evaluate(() => window.went), ['#mobile/pair/add']);
+    await page.evaluate(() => { document.querySelector('#page')._pmCleanup(); });
+    Object.assign(state, { endpoint: home, old: false });
+  }
+  await page.evaluate(() => { document.querySelector('#page').innerHTML = ''; });
 
   // ---- New project ----
   const sheet = page.getByRole('dialog');
@@ -140,8 +155,17 @@ try {
   await pick('Start empty').click();
   assert.equal(await create.isDisabled(), true);
   await sheet.locator('[data-name]').fill('Car Museum');
+  // What is typed while it is made does not change what is made.
+  let answer; state.slow = new Promise((resolve) => { answer = resolve; });
   await sheet.locator('[data-name]').press('Enter');
+  assert.equal(await sheet.locator('[data-name]').evaluate((el) => { el.value = 'Second'; el.dispatchEvent(new Event('input', { bubbles: true })); return el.readOnly; }), true);
+  state.createFails = true; answer(); state.slow = null;
+  await sheet.getByRole('alert').getByText('That folder is taken.').waitFor();
+  state.createFails = false;
+  await sheet.locator('[data-name]').fill('Car Museum');
+  await create.click();
   await sheet.waitFor({ state: 'detached' });
+  assert.equal(took('/api/projects').at(-1).name, 'Car Museum');
   assert.deepEqual([took('/api/computers/pc_g5/new-folder'), took('/api/projects').at(-1).workspacePath], [[{ name: 'Car Museum' }], { computer: 'pc_g5', folder: `${HOME_DIR}\\prometheus-projects\\Car Museum` }]);
 
   // With one computer there is nothing to choose. Opening a folder outside the workspace is said first.
@@ -162,7 +186,17 @@ try {
   await create.click();
   await sheet.waitFor({ state: 'detached' });
   assert.deepEqual(took('/api/projects').at(-1), { name: 'Notes' });
-  state.others = true;
+  // An older Prometheus cannot show its folders. A typed one works.
+  state.old = true;
+  await open({});
+  await pick('Use an existing folder').click();
+  await sheet.getByText('Type the full path of the folder above.').waitFor();
+  await sheet.locator('[data-path]').fill('C:\\work\\shop');
+  await sheet.locator('[data-path]').press('Enter');
+  await sheet.getByRole('button', { name: 'Allow and add' }).click();
+  await sheet.waitFor({ state: 'detached' });
+  assert.deepEqual(took('/api/projects').at(-1), { name: 'shop', workspacePath: 'C:\\work\\shop' });
+  Object.assign(state, { others: true, old: false });
 
   // ---- Move to another computer: what goes and stays first, and a choice when both changed ----
   await page.evaluate(async () => {
@@ -180,7 +214,7 @@ try {
   await sheet.getByText('Which version do you want to go on with?').waitFor();
   await pick('The one on This PC').click();
   await sheet.getByText('Website is on G5').waitFor();
-  assert.deepEqual(took('/api/computers/moves').map((body) => [body.projectId, body.computer, body.keep]), [['p2', 'pc_g5', undefined], ['p2', 'pc_g5', 'from']]);
+  assert.deepEqual(took('/api/computers/moves').map((body) => [body.projectId, body.computer, body.source.folder, body.keep]), [['p2', 'pc_g5', 'C:\\work\\website', undefined], ['p2', 'pc_g5', 'C:\\work\\website', 'from']]);
   await sheet.getByRole('button', { name: 'Done' }).click();
   assert.equal(await page.evaluate(() => window.moved), 1);
 

@@ -47,8 +47,8 @@ async function readOthers() {
   }));
 }
 
-/** `scan` opens the camera for a pairing code. */
-export function mountMobileComputers(root, { scan: scanCode }) {
+/** `scan` opens the camera for a pairing code, `type` the page to type one. */
+export function mountMobileComputers(root, { scan: scanCode, type }) {
   const toast = (text, bad) => window.pmToast?.(text, bad ? 'error' : 'info');
   let others = [];
   const link = async ({ id }) => {
@@ -100,7 +100,8 @@ export function mountMobileComputers(root, { scan: scanCode }) {
     };
     return {
       top, plain: true,
-      actions: { link, restart, rename, probe, forget, repair: scanCode, scan: scanCode },
+      actions: { link, restart, rename, probe, forget, repair: scanCode, scan: scanCode, 'type-code': type },
+      type: button('Type its code', act('type-code')),
       scan: button('Scan its code', act('scan'), 'primary'),
       home: here ? line(here, `${gatewayStatusLabel(here.status)} · keeps your chats`) : undefined,
       after: apart.length ? head(here ? 'Separate Prometheus' : 'Paired with this phone') + list(apart.map((entry) => line(entry, gatewayStatusLabel(entry.status), offer(entry)))) : '',

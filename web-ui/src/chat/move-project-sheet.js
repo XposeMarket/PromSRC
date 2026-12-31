@@ -44,6 +44,8 @@ export function openMoveProjectSheet({ project, request, hereName = 'This comput
   let to = target;
   let folder = '';
   let plan = null;
+  /** Where the project was when what goes was shown. */
+  let source = null;
   let plans = 0;
   let moved = false;
   const nameOf = (id) => (id === MAIN ? hereName : computers.find((item) => item.id === id)?.name || project.place?.name || 'Another computer');
@@ -70,6 +72,8 @@ export function openMoveProjectSheet({ project, request, hereName = 'This comput
     step('<div class="step-wait"><i></i><small>Looking at its files</small></div>');
     try { ({ plan } = await ask('/api/computers/moves/plan', { projectId: project.id, computer: to, folder })); } catch (error) { if (mine === plans && sheet.open) failed(plain(error), true); return; }
     if (mine !== plans || !sheet.open) return;
+    source = plan.source;
+    if ((source.computer || MAIN) !== from) { failed(`${project.name} is on another computer now. Close this and open it again.`, false); return; }
     step(`<div class="step-facts"><h3>Goes along</h3>
         <p>${plural(plan.files, 'file')}, ${size(plan.bytes)}${plan.git ? '<small>With the Git history and unfinished changes</small>' : ''}</p>
         ${plan.chats ? `<p>${plural(plan.chats, 'chat')}${plan.readOnlyChats ? `<small>${plan.readOnlyChats === plan.chats ? 'They are' : `${plan.readOnlyChats} of them are`} from other agents, such as Codex. You can read those there, not continue them.</small>` : ''}</p>` : ''}
@@ -79,7 +83,7 @@ export function openMoveProjectSheet({ project, request, hereName = 'This comput
 
   async function start(keep) {
     waiting({ step: 'Starting' });
-    try { follow((await ask('/api/computers/moves', { projectId: project.id, computer: to, folder, ...(keep ? { keep } : {}) })).move); } catch (error) { if (sheet.open) failed(plain(error), true); }
+    try { follow((await ask('/api/computers/moves', { projectId: project.id, computer: to, folder, source, ...(keep ? { keep } : {}) })).move); } catch (error) { if (sheet.open) failed(plain(error), true); }
   }
   function waiting(move) {
     const line = el.querySelector('[data-move-step]');
@@ -89,6 +93,7 @@ export function openMoveProjectSheet({ project, request, hereName = 'This comput
   function follow(move) {
     if (!sheet.open) return;
     to = move?.computer || to;
+    source ||= move?.source;
     if (move?.state === 'running') {
       waiting(move);
       setTimeout(() => {

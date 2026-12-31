@@ -23,7 +23,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
     window.__pmMobileActiveGatewayExecutionEnabled = false;
   } catch {}
   page.innerHTML = `${header}<main class="pm-body pm-gateways-page"><div id="pm-computers"></div></main>`;
-  const computers = mountMobileComputers(page.querySelector('#pm-computers'), { scan: () => openPairingScanner(navigate) });
+  const computers = mountMobileComputers(page.querySelector('#pm-computers'), { scan: () => openPairingScanner(navigate), type: () => navigate?.('#mobile/pair/add') });
   // From the page of one computer, back goes to all of them first.
   wireHeaderActions(page, { onBack: () => { if (!computers.back()) navigate?.('#mobile/chat'); } });
 

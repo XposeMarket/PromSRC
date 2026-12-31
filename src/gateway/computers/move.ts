@@ -35,6 +35,8 @@ type Side = {
   unpack: (from: string, expect: string | null) => Promise<{ kept: string }>;
 };
 export type MoveInput = { caller: Caller; sessionId: string; computer: string; project: string; folder: string; toFolder: string; exclude?: string[]; onConflict?: OnConflict; signal?: AbortSignal;
+  /** Where the project was when the owner saw what would go. Elsewhere now: nothing is moved. */
+  source?: Spot;
   /** Says what it is doing, for a page that waits. */
   step?: (text: string) => void };
 
@@ -143,6 +145,7 @@ function prepare(home: ComputerHome, input: MoveInput) {
   const from: Spot | null = linked || (folder ? { computer: '', folder } : null);
   if (!from) throw new ComputerError('no_folder', `${project!.name} has no folder linked, so there are no files to move. Say in "folder" which folder holds them, for example games/my-game.`);
   const name = project?.name || lastName(from.folder);
+  if (input.source && !sameSpot(from, input.source)) throw new ComputerError('source_changed', `${name} is in another folder now: ${from.folder}. Nothing was moved. Look again at what would go.`);
   const nameOf = (id: string): string => (id ? home.deviceName(id) : 'this main computer');
   if (from.computer === (target?.id || '')) throw new ComputerError('already_there', `${name} is already on ${nameOf(from.computer)}, in ${from.folder}.`);
   if (!from.computer) {

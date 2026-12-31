@@ -781,11 +781,16 @@ async function chats(): Promise<void> {
 
   // ---- with the button in the app: first what goes and stays, then the move, and a choice when both changed ----
   const { lookBeforeMove, moveFor, startMove } = require('./move-page') as typeof import('./move-page');
-  const press = async (computer: string, keep?: 'from' | 'to') => { const going = startMove(home, project.id, computer, { keep, folder: '' }); assert.equal(startMove(home, project.id, computer, { folder: '' }), going, 'pressed twice, it moved twice'); return until('the move to end', () => { const now = moveFor(project.id)!; return now.state === 'running' ? null : now; }, 90_000); };
+  const source = () => { const { place, workspacePath } = getProject(project.id)!; return place || { computer: '', folder: workspacePath! }; };
+  const press = async (computer: string, keep?: 'from' | 'to', seen = source()) => { const going = startMove(home, project.id, computer, { keep, folder: '', source: seen }); assert.equal(startMove(home, project.id, computer, { folder: '', source: seen }), going, 'pressed twice, it moved twice'); return until('the move to end', () => { const now = moveFor(project.id)!; return now.state === 'running' ? null : now; }, 90_000); };
   const untouched = [all(here), history(here), all(there), history(there)];
   const wayBack = await lookBeforeMove(home, project.id, 'main', '') as any;
   assert.deepEqual([wayBack.from, wayBack.folder, wayBack.git, wayBack.chats, wayBack.files > 5], [there, here, true, 2, true]);
   assert.deepEqual([[all(here), history(here), all(there), history(there)], getProject(project.id)!.place], [untouched, { computer: id, folder: there }], 'looking changed something');
+  // It got another folder since the owner looked: that one was never shown.
+  const another = await press('main', undefined, { computer: id, folder: path.join(person, 'another') });
+  assert.deepEqual([another.state, another.code, getProject(project.id)!.place], ['failed', 'source_changed', { computer: id, folder: there }]);
+  assert.deepEqual(wayBack.source, source());
   const returned = await press('main');
   assert.deepEqual([returned.state, returned.done?.folder, returned.done?.from, getProject(project.id)!.workspacePath], ['done', here, there, here], returned.error);
   put(here, '.env', 'KEY=again'); put(here, 'node_modules/x/index.js', 'x');
@@ -801,9 +806,15 @@ async function chats(): Promise<void> {
   const taken = await press('main', 'from');
   assert.deepEqual([taken.state, read(here, 'src/game.js'), read(taken.done!.kept, 'src/game.js')], ['done', 'page there\n', 'newer page here\n']);
   // It stands under the yes for the owner's chats, and never asks for that itself.
-  await home.setDevice(id, { chats: false }, { owner: true });
+  // Taken away right after the button was pressed, it is not asked for again.
+  { const mkdir = io.mkdir; let off!: () => void; const isOff = new Promise<void>((resolve) => { off = resolve; });
+    io.mkdir = async (dir: string, ...args: any[]) => { if (path.basename(String(dir)) === 'moves') await isOff; return mkdir.call(fs.promises, dir, ...args); };
+    const pressed = press(id);
+    await home.setDevice(id, { chats: false }, { owner: true }).finally(() => { io.mkdir = mkdir; off(); });
+    const stopped = await pressed;
+    assert.deepEqual([stopped.state, stopped.code, getApprovalQueue().listPending().length, home.list()[0].chats, getProject(project.id)!.workspacePath], ['failed', 'chats_off', 0, false, here]); }
   await refused(lookBeforeMove(home, project.id, id, ''), 'chats_off');
-  assert.throws(() => startMove(home, project.id, id, { folder: '' }), /Turn that on in Computers first/);
+  assert.throws(() => startMove(home, project.id, id, { folder: '', source: source() }), /Turn that on in Computers first/);
   assert.equal(getApprovalQueue().listPending().length, 0);
 
   // ---- a schedule or an agent cannot do it ----

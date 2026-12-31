@@ -5,11 +5,12 @@
 import { getProject } from '../projects/project-store';
 import type { ComputerHome } from './home';
 import { chatsOfOthers, detachedIn, moveIt, planMove, staying, type MoveInput } from './move';
+import type { ProjectPlace } from '../projects/project-store';
 import { ComputerError } from './protocol';
 import type { Caller } from './workflows';
 
 /** The owner's own app. It stands under the same yes as the owner's chats, and never asks for another one. */
-const OWNER: Caller = { kind: 'chat', own: true, id: 'owner-page', chatId: 'owner-page', label: 'the Prometheus app' };
+const OWNER: Caller = { kind: 'chat', own: true, id: 'owner-page', chatId: 'owner-page', label: 'the Prometheus app', asks: false };
 /** Enough to recognize them. The page says how many there are. */
 const MOST = 40;
 const few = (names: string[]): { count: number; names: string[] } => ({ count: names.length, names: names.slice(0, MOST) });
@@ -21,6 +22,8 @@ export type PageMove = {
   projectId: string; name: string; computer: string; to: string;
   state: 'running' | 'conflict' | 'failed' | 'done';
   step: string; startedAt: number;
+  /** Where it was when the owner saw what would go. */
+  source: ProjectPlace;
   /** Why not, for people. */
   error?: string; code?: string;
   /** On a conflict: which files, and whether the owner can choose one here. */
@@ -47,17 +50,18 @@ export async function lookBeforeMove(home: ComputerHome, projectId: string, comp
   try {
     const { from, wantedFolder, state } = await planMove(home, input);
     const project = getProject(projectId)!;
-    return { from: from.folder, folder: wantedFolder, files: state.files.length, bytes: state.bytes, git: state.repos.length > 0, chats: project.sessions.length, readOnlyChats: computer === 'main' ? 0 : chatsOfOthers(project), stays: stays(state) };
+    return { from: from.folder, source: { computer: from.computer, folder: from.folder }, folder: wantedFolder, files: state.files.length, bytes: state.bytes, git: state.repos.length > 0, chats: project.sessions.length, readOnlyChats: computer === 'main' ? 0 : chatsOfOthers(project), stays: stays(state) };
   } catch (error) { throw error instanceof ComputerError ? new ComputerError(error.code, plainly(error)) : error; }
 }
 
-export function startMove(home: ComputerHome, projectId: string, computer: string, { keep, folder }: { keep?: 'from' | 'to'; folder: string }): PageMove {
+export function startMove(home: ComputerHome, projectId: string, computer: string, { keep, folder, source }: { keep?: 'from' | 'to'; folder: string; source: ProjectPlace }): PageMove {
   const running = moves.get(projectId);
   if (running?.state === 'running') return running;
-  const input = inputFor(home, projectId, computer, folder);
+  if (!source.folder) throw new ComputerError('bad_request', 'Look first at what would go.');
+  const input = { ...inputFor(home, projectId, computer, folder), source };
   const project = getProject(projectId)!;
-  const elsewhere = Boolean(project.place);
-  const move: PageMove = { projectId, name: project.name, computer, to: computer === 'main' ? home.name : home.deviceName(computer), state: 'running', step: 'Starting', startedAt: Date.now() };
+  const elsewhere = Boolean(source.computer);
+  const move: PageMove = { projectId, name: project.name, computer, to: computer === 'main' ? home.name : home.deviceName(computer), state: 'running', step: 'Starting', startedAt: Date.now(), source };
   moves.set(projectId, move);
   void moveIt(home, { ...input, ...(keep ? { onConflict: (keep === 'from') === !elsewhere ? 'home' : 'computer' } : {}), step: (text) => { move.step = text; } }).then(({ from, to, result }) => {
     move.state = 'done';

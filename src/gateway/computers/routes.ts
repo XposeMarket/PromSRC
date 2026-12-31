@@ -187,9 +187,12 @@ router.post('/api/computers/moves/plan', route(async (req) => {
 router.post('/api/computers/moves', route(async (req) => {
   mustBeOwner(req, 'Only the owner can move a project. Do it in the desktop app or on a phone that may give owner approvals.');
   const keep = req.body?.keep === 'from' || req.body?.keep === 'to' ? req.body.keep : undefined;
-  return { move: startMove(await getComputerHome(), text(req.body?.projectId), text(req.body?.computer), { keep, folder: text(req.body?.folder, 1_000) }) };
+  return { move: startMove(await getComputerHome(), text(req.body?.projectId), text(req.body?.computer), { keep, folder: text(req.body?.folder, 1_000), source: { computer: text(req.body?.source?.computer), folder: text(req.body?.source?.folder, 1_000) } }) };
 }));
-router.get('/api/computers/moves/:projectId', route(async (req) => ({ move: moveFor(String(req.params.projectId)) })));
+router.get('/api/computers/moves/:projectId', route(async (req) => {
+  mustBeOwner(req, 'Only the owner can see how a move goes.');
+  return { move: moveFor(String(req.params.projectId)) };
+}));
 
 /** For choosing the folder of a project, there or on this computer ("this"). Names of folders only, and only for the owner. */
 router.get('/api/computers/:id/folders', route(async (req) => {

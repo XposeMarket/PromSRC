@@ -60,7 +60,10 @@ function addPage(state, extra, top) {
     return `${top('Add a computer', '', true)}${note('Run one line on that computer. It works once, for 15 minutes. Approve only if both screens show the same code.')}
       <div style="margin-top:16px">${line('Windows, in PowerShell', invite.windows)}</div><div style="margin-top:16px">${line('Mac or Linux, in Terminal', invite.posix)}</div>`;
   }
-  return `${top('Add a computer', '', true)}${note('On that computer, open Prometheus and go to Settings > Devices. It shows a code.')}
+  const how = `${top('Add a computer', '', true)}${note('On that computer, open Prometheus and go to Settings > Devices. It shows a code.')}`;
+  // This Prometheus cannot use other computers now. The phone can still be paired with them.
+  if (!state.data?.endpoint) return `${how}<div class="step-actions is-wide">${extra.type}${extra.scan}</div>`;
+  return `${how}
     ${extra.scan ? `<div class="step-actions is-wide">${extra.scan}</div>` : ''}
     <div class="step-fields" data-computers-note="add" style="margin-top:16px">
       <input class="step-input" data-pair-code maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Pairing link or code" placeholder="Pairing link or code">
@@ -98,17 +101,20 @@ function computerPage(computer, state, top) {
   ].join('');
 }
 
-/** `extra` is what only one surface shows: how a page is headed, the row of this computer, more rows and pages, and a button to scan. `plain` has no menu of its own. */
+/** `extra` is what only one surface shows: how a page is headed, the row of this computer, more rows and pages, and buttons to scan or type a code for pairing with the phone. `plain` has no menu of its own. */
 export function renderComputers(state, extra = {}) {
   const { data, error, page } = state;
   const top = extra.top || head;
   const other = extra.page?.(page);
   if (other) return other;
   const home = extra.home || row({ icon: 'computer', title: data?.homeName || extra.name || 'This computer', sub: 'This computer' });
-  if (!data) return top('Computers') + list([home]) + (error ? note(error, true) + `<div class="step-actions">${button('Try again', act('refresh'))}</div>` : note('Loading…')) + (extra.after || '');
+  // A phone can always be paired with another one.
+  const canAdd = data?.endpoint || extra.scan;
+  const add = canAdd ? iconButton('plus', 'Add a computer', act('add')) : '';
+  if (page === ADD && canAdd) return addPage(state, extra, top);
+  if (!data) return top('Computers', add) + list([home]) + (error ? note(error, true) + `<div class="step-actions">${button('Try again', act('refresh'))}</div>` : note('Loading…')) + (extra.after || '');
   const computer = data.computers.find((item) => item.id === page);
   if (computer) return computerPage(computer, state, top);
-  if (page === ADD && data.endpoint) return addPage(state, extra, top);
 
   const pairings = (data.pairings || []).filter((item) => item.state !== 'done').map((item) => row({
     icon: 'computer', title: item.name, tone: item.state === 'failed' ? 'warn' : 'off', sub: item.state === 'failed' ? item.error : item.state === 'joining' ? 'Getting ready' : `Press Allow on it, in Settings > Devices`,
@@ -119,7 +125,7 @@ export function renderComputers(state, extra = {}) {
     end: toggle(!item.paused, `Use ${item.name}`, act('pause', { id: item.id, value: String(!item.paused) })),
   }));
   const busy = data.computers.flatMap((item) => busyRows(item, true));
-  const buttons = [data.endpoint && iconButton('plus', 'Add a computer', act('add')), data.enabled && !extra.plain && `${iconButton('more', 'More', act('menu'))}${state.menu ? `<div class="step-menu" role="menu"><button type="button" role="menuitem" data-computers-action="disable">Turn off other computers</button></div>` : ''}`].filter(Boolean).join('');
+  const buttons = [add, data.enabled && !extra.plain && `${iconButton('more', 'More', act('menu'))}${state.menu ? `<div class="step-menu" role="menu"><button type="button" role="menuitem" data-computers-action="disable">Turn off other computers</button></div>` : ''}`].filter(Boolean).join('');
   return [
     top('Computers', buttons),
     list([home, ...rows, ...pairings, extra.waiting, !data.enabled && row({ title: 'Use other computers', sub: data.endpoint ? 'Start chats and projects on them from here' : 'Turn on "Pair from anywhere" first', end: toggle(false, 'Use other computers', act('enable'), !data.endpoint) })]),

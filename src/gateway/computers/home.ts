@@ -1207,6 +1207,7 @@ export class ComputerHome {
       // No job may outlast the approval it runs under.
       const allowed = general ? this.yes(caller, device, Math.max(1, ask.minutes * 60_000)) : null;
       if (allowed) return { check: () => { standing(); allowed(); } };
+      if (caller.asks === false) throw new ComputerError('chats_off', `Your chats may not work on ${device.name} now. Turn that on in Computers first.`);
     } else {
       const found = this.workflows.match(caller, request);
       if ('workflow' in found) {
