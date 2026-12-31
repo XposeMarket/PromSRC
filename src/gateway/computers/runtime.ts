@@ -41,8 +41,6 @@ function savedHomeKeys(): KeyPair | null {
   const saved = getVault(getConfig().getConfigDir()).get(HOME_KEY, CALLER)?.expose();
   return saved ? JSON.parse(saved) : null;
 }
-/** Whether this is the key of this Prometheus itself. Also while using other computers is turned off. */
-export const isOwnHomeKey = (publicKey: string): boolean => savedHomeKeys()?.publicKey === publicKey;
 function homeKeys(): KeyPair {
   const saved = savedHomeKeys();
   if (saved) return saved;
