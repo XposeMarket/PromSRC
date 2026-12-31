@@ -5,7 +5,6 @@
  * the panel loader and the remote-access (Tailscale Funnel) controls.
  */
 import { api } from '../api.js';
-import { sendApproval } from '../features/approvals/owner-approval.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
 
@@ -190,7 +189,7 @@ export async function refreshPairingPending() {
         try {
           if (act === 'allow-home') {
             const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
-            if (answer?.approvalId) await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`);
+            if (answer?.approvalId) await api(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`, { method: 'POST', body: '{}' });
             showToast?.('Allowed', 'This computer is being added there.', 'success');
           } else if (act === 'approve') {
             const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
