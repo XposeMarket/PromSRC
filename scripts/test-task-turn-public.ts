@@ -23,6 +23,13 @@ const replay = projectTaskTurn({id:'worker',journal:[
 assert(replay[0].call && replay[0].call !== replay[1].call);
 assert.equal(replay[0].call,replay[3].call);assert.equal(replay[1].call,replay[2].call);
 assert.equal(replay[2].kind,'error');assert(!JSON.stringify(replay).includes('NEVER'));
+const parallel = projectTaskTurn({id:'worker',journal:[
+  {type:'tool_call',content:'workspace_read(a)'},{type:'tool_call',content:'workspace_read(b)'},
+  {type:'tool_result',content:'workspace_read: a ok'},{type:'tool_result',content:'workspace_read: b ok'},
+  {type:'tool_call',content:'workspace_run({})'},
+]},[]).rows;
+assert.deepEqual(parallel.map(row=>!!row.call),[true,true,false,false,true]);
+
 
 console.log('PASS bounded public projection, private exclusions, sibling, missing, restart, stale page, journal');
 

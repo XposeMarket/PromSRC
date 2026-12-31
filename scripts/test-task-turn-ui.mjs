@@ -15,6 +15,10 @@ for(const phone of [true,false]) {
  assert(!/Tool completed|turn-event|<details/.test(journal));
  const old=taskTurnRows([{kind:'tool',text:'workspace_read',call:'x'},{kind:'error',text:'Tool failed',call:'y'}],phone,String,'task',false);
  assert.match(old,/data-activity-status="unknown"/);assert.match(old,/Tool failed/);assert(!old.includes('Running'));
+ const parallel=taskTurnRows([{kind:'tool',text:'workspace_read',call:'a'},{kind:'tool',text:'workspace_read',call:'b'},
+   {kind:'result',text:'Tool completed'},{kind:'result',text:'Tool completed'},{kind:'tool',text:'workspace_run',call:'c'}],phone,String);
+ assert.deepEqual(Array.from(parallel.matchAll(/data-activity-status="(\w+)"/g),m=>m[1]),['unknown','unknown','running']);
+
  assert(!turnHost({id:'chat-plan:r',status:'complete',runtimeId:'r'}).includes('textarea'));
  assert(turnHost({id:'chat-plan:r',status:'running',runtimeId:'r'}).includes('textarea'));
  assert(!turnHost({id:'chat-plan:r',status:'running',runtimeId:'wrong'}).includes('textarea'));

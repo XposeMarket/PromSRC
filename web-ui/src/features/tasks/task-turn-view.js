@@ -6,14 +6,18 @@ const drafts = new Map();
 const gateway = () => JSON.stringify([window.__pmMobileActiveGatewayId,window.__pmMobileActiveGatewayOrigin]);
 export function taskTurnRows(rows,phone,markdown,taskId='',live=true) {
   const tools = new Map(), items = [];
+  let uncertainBefore = 0;
   for (const row of rows) {
-    if (row.kind === 'restart') tools.clear();
+    if (row.kind === 'restart') { tools.clear(); uncertainBefore = items.length; }
     if (row.kind === 'result' || row.kind === 'error') {
       const owner = row.call ? tools.get(row.call) : items.at(-1);
       // Older journals omit IDs. Never attach an anonymous result to a keyed call.
       if (owner?.kind === 'tool' && owner.call === row.call && !owner.outcome) {
         owner.outcome = row; tools.delete(row.call); continue;
       }
+      // An anonymous outcome could belong to any preceding open call.
+      // Don't leave those rows spinning or guess which one succeeded.
+      if (!row.call) uncertainBefore = items.length;
       if (row.kind === 'result' && row.text === 'Tool completed') continue;
     }
     const item = {...row};
@@ -30,7 +34,7 @@ export function taskTurnRows(rows,phone,markdown,taskId='',live=true) {
         const activity = {
           action:row.text, callId:`task:${taskId}:${row.id ?? i}`,
           kind:result ? 'result' : 'operation', ok:result?.kind !== 'error',
-          status:live ? 'running' : 'unknown',
+          status:live && i >= uncertainBefore ? 'running' : 'unknown',
           publicResult:/^Tool (completed|failed)$/.test(result?.text) ? '' : result?.text,
         };
         const start = phone ? '<div class="pm-trace-tool-rows pm-trace-tool-body"><div class="pm-live-trace">' : '<div class="live-turn-tool-body"><div class="live-turn-trace">';
