@@ -45,6 +45,8 @@ type Project = { id: string; dir: string; files: string; info: Info; base: Index
 export type Stamp = Map<string, string>;
 export type ProjectChanges = { changed: Array<{ path: string; size: number; kind: 'added' | 'modified' }>; deleted: string[]; more: number };
 
+/** A project that moves, packed. Never one of the owner's copies. */
+export const isParcel = (id: string): boolean => /^moving-[a-f0-9]{16,40}$/.test(id);
 export const isProjectId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,70}$/.test(value);
 const names = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
@@ -126,6 +128,19 @@ export class ProjectStore {
       if (project) found.push({ id, name: project.info.name, usedAt: project.info.usedAt, files: project.base.size, revision: indexDigest(project.base) });
     }
     return found;
+  }
+
+  /** The folder of a package on its way to or from here. `empty` starts a new one. Only for ids made for that. */
+  parcel(id: string, empty = false): Promise<string> {
+    return this.turn(id, async () => {
+      if (!isParcel(id)) throw new ComputerError('bad_project', 'That is not a package of a move.');
+      const project = await this.load(id, empty ? 'A project on its way' : undefined);
+      if (!empty) return project.files;
+      for (const name of await fs.promises.readdir(project.files)) await fs.promises.rm(path.join(project.files, name), { recursive: true, force: true });
+      project.base.clear();
+      await this.saveBase(project);
+      return project.files;
+    });
   }
 
   /** What was last agreed, and what these files are now. */

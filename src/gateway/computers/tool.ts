@@ -12,6 +12,7 @@ import type { BringResult, CopyResult, OnConflict } from './project-sync';
 import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './protocol';
 import { executorAvailable, getComputerHome, homeEndpoint, joinLines } from './runtime';
 import { computersEnabled } from './tool-def';
+import { moveProject } from './move';
 
 const minutes = (ms: number): string => { const total = Math.floor(ms / 60_000); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`; };
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -116,7 +117,7 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
     ].filter(Boolean).join('\n');
   }));
   const workflows = home.workflows.list().map(({ grant, uses, lastUsedAt }) => `  ${grant.id.slice(0, 8)}: ${grant.kind} "${grant.callerLabel}" on ${grant.deviceName} in ${grant.projectLabel}, ${grant.commands.length ? plural(grant.commands.length, 'command') : 'any command'}, up to ${grant.maxMinutes} min, used ${plural(uses, 'time')}${lastUsedAt ? `, last ${new Date(lastUsedAt).toISOString()}` : ''}`);
-  return [...lines, ...asking, ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
+  return [`This main computer: ${home.name}. For move_project it is called "main".`, ...lines, ...asking, ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
 }
 
 const turnSignal = (ctx: CapabilityExecutionContext): AbortSignal | undefined => (ctx.deps as any)?.abortSignal?.signal;
@@ -190,6 +191,11 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
 
+  if (action === 'move_project') {
+    const word = (value: unknown): string => String(value ?? '').trim();
+    return moveProject(home, { caller, sessionId: ctx.sessionId, computer: word(args.computer), project: word(args.project), folder: word(args.folder), toFolder: word(args.to_folder), exclude: strings(args.exclude), onConflict: args.on_conflict as OnConflict, signal });
+  }
+
   // From here on, only the owner's own chat. These change what others may do.
   const ownerChat = (): void => { if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can do this. Report what you need and let the main chat ask.'); };
   if (action === 'end') {
@@ -243,7 +249,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
   if (action === 'clear') { ownerChat(); return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.'; }
-  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, end, allow, disallow, settings, forget, add, remove, clear.');
+  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, move_project, end, allow, disallow, settings, forget, add, remove, clear.');
 
   const denied = evaluateHardToolDeny({ toolName: 'run_command', args: { command: String(args.command || '') } } as any);
   if (denied.denied) throw new ComputerError('not_allowed', (denied as any).reason || (denied as any).message || 'This command is not allowed.');
