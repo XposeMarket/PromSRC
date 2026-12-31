@@ -89,6 +89,20 @@ try {
     assert.deepEqual(blocking, [], 'the poll blocked on the chat folder');
     runtimeApi.finishLiveRuntime(running);
     supervisionApi.updateThreadSupervision(watched.id, { status: 'cancelled' });
+
+    // A chat deleted while the poll waits for the disk stays deleted, and its supervision fails.
+    const doomed = supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_poll', targetSessionId: 'target_poll', objective: 'Watch' });
+    const { lstat } = fs.promises;
+    (fs.promises as any).lstat = async (...args: any[]) => {
+      const stat = await (lstat as any)(...args);
+      if (String(args[0]).endsWith('target_poll.json')) sessionApi.deleteSession('target_poll');
+      return stat;
+    };
+    try { await poller.tick(); } finally { fs.promises.lstat = lstat; }
+    assert.equal(supervisionApi.getThreadSupervision(doomed.id)?.status, 'failed', 'a deleted chat is still supervised');
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(sessionApi.sessionExists('target_poll'), false, 'the poll brought a deleted chat back');
+    assert.equal(reviews, 0);
   }
 
   makeSession('owner_restart', 'Restart owner');

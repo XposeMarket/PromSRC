@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getSession, getSessionDisplayTitle, sessionExists, sessionFileExists, touchSession } from '../session';
+import { getLoadedSession, getSession, getSessionDisplayTitle, sessionExists, sessionFileExists, touchSession } from '../session';
 import { listLiveRuntimes, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint, type LiveRuntimeSnapshot } from '../live-runtime-registry';
 import {
   getThreadSupervision,
@@ -466,7 +466,8 @@ export class ActiveThreadSupervisionController {
       if (staleVoiceReviews.length) updateThreadSupervisionsBatch(staleVoiceReviews);
 
       // This runs every few seconds. On a busy disk the blocking check held the
-      // whole gateway for seconds, so it is only used to confirm a missing chat.
+      // whole gateway for seconds, so it is only used for a chat that is not in
+      // memory: a missing one, or one deleted since this lookup.
       const found = new Set<string>();
       await Promise.all([...new Set(active.map((record) => record.targetSessionId))].map(async (id) => {
         if (await sessionFileExists(id)) found.add(id);
@@ -478,7 +479,8 @@ export class ActiveThreadSupervisionController {
       const observationFailures = new Set<string>();
       for (const current of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
         try {
-          if (!found.has(current.targetSessionId) && !sessionExists(current.targetSessionId)) {
+          const known = found.has(current.targetSessionId) && getLoadedSession(current.targetSessionId);
+          if (!known && !sessionExists(current.targetSessionId)) {
             const reason = 'Managed target thread is no longer available. Select an existing thread or create a new supervision explicitly.';
             observationFailures.add(current.id);
             observationUpdates.push({ id: current.id, patch: {
