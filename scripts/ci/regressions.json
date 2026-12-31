@@ -891,6 +891,7 @@
         "node scripts/test-mobile-css-ownership.mjs",
         "node scripts/test-mobile-composer-launcher.mjs",
         "node scripts/test-mobile-voice-runtime-ownership.mjs",
+        "node scripts/test-voice-text.mjs",
         "node scripts/test-mobile-question-composer-contract.mjs",
         "node scripts/test-mobile-chat-renderer-ownership.mjs",
         "node scripts/test-mobile-chat-runtime-hydration.mjs",

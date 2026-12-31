@@ -44,7 +44,6 @@ import {
   _isMobileHiddenVoiceDraftMessage, _isMobileRestartContextPacketText, _mapServerMessageToMobile, _mobileHistoryForServer,
 } from '../history/server-mapping.js';
 import { _mobileMessageCopyText, mobileMarkdownToPlainText } from '../messages/markdown.js';
-import { withoutFollowups } from '../../../cards/card-utils.js';
 import { _findLatestAssistantTurn, _mergeMobileSessionThreadWithLocal } from '../history/merge.js';
 import { _mobileAssistantWorkStartedAt } from '../messages/work-timer.js';
 import {
@@ -487,6 +486,7 @@ function _detectProvider(...args) { return _mobileVoiceRuntimeInvoke('_detectPro
 function _serverVoiceFallback(...args) { return _mobileVoiceRuntimeInvoke('_serverVoiceFallback', args); }
 function _isRealtimeConnected(...args) { return _mobileVoiceRuntimeInvoke('_isRealtimeConnected', args); }
 function _loadServerVoiceCatalog(...args) { return _mobileVoiceRuntimeInvoke('_loadServerVoiceCatalog', args); }
+export function _cleanVoiceTranscriptText(...args) { return _mobileVoiceRuntimeInvoke('_cleanVoiceTranscriptText', args); }
 export function _cleanVoiceSpeechText(...args) { return _mobileVoiceRuntimeInvoke('_cleanVoiceSpeechText', args); }
 export function _normalizeVoiceEchoText(...args) { return _mobileVoiceRuntimeInvoke('_normalizeVoiceEchoText', args); }
 function _isLikelyMobileVoiceSelfEcho(...args) { return _mobileVoiceRuntimeInvoke('_isLikelyMobileVoiceSelfEcho', args); }
@@ -578,7 +578,6 @@ export const mobileVoicePageContext = Object.freeze(Object.defineProperties({}, 
   "_isMobileRestartContextPacketText": { enumerable: true, get: () => _isMobileRestartContextPacketText },
   "_mobileMessageCopyText": { enumerable: true, get: () => _mobileMessageCopyText },
   "mobileMarkdownToPlainText": { enumerable: true, get: () => mobileMarkdownToPlainText },
-  "withoutFollowups": { enumerable: true, get: () => withoutFollowups },
   "_mobileVoiceSettingsFromAgentProfile": { enumerable: true, get: () => _mobileVoiceSettingsFromAgentProfile },
   "_normalizeVoiceAgentProcessEntry": { enumerable: true, get: () => _normalizeVoiceAgentProcessEntry },
   "_takePendingVoiceAgentProcessEntries": { enumerable: true, get: () => _takePendingVoiceAgentProcessEntries },
