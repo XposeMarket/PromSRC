@@ -37,12 +37,17 @@ export function homeEndpoint(): string {
   return normalizeEndpoint(endpoint);
 }
 
+function savedHomeKeys(): KeyPair | null {
+  const saved = getVault(getConfig().getConfigDir()).get(HOME_KEY, CALLER)?.expose();
+  return saved ? JSON.parse(saved) : null;
+}
+/** Whether this is the key of this Prometheus itself. Also while using other computers is turned off. */
+export const isOwnHomeKey = (publicKey: string): boolean => savedHomeKeys()?.publicKey === publicKey;
 function homeKeys(): KeyPair {
-  const vault = getVault(getConfig().getConfigDir());
-  const saved = vault.get(HOME_KEY, CALLER)?.expose();
-  if (saved) return JSON.parse(saved);
+  const saved = savedHomeKeys();
+  if (saved) return saved;
   const keys = generateKeys();
-  vault.set(HOME_KEY, JSON.stringify(keys), CALLER);
+  getVault(getConfig().getConfigDir()).set(HOME_KEY, JSON.stringify(keys), CALLER);
   return keys;
 }
 

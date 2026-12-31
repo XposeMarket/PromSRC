@@ -11,6 +11,7 @@ import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance'
 import { currentScheduledRun, scheduleDigest, type ScheduledRun } from '../scheduling/scheduled-run';
 import { isLiveRestartOwnerStatus } from '../tasks/restart-owner';
 import { onTaskCreated } from '../tasks/task-start-hooks';
+import { getSessionSummaryById } from '../session';
 import { canonicalJson, sha256 } from './protocol';
 import type { Caller } from './workflows';
 
@@ -18,6 +19,8 @@ type Job = Parameters<typeof scheduleDigest>[0] & { schedule?: string | null };
 type Agent = { id: string; name?: string; [key: string]: unknown };
 export type Workforce = {
   jobs: () => Job[]; agents: () => Agent[]; task: (sessionId: string) => any; run: () => ScheduledRun | null;
+  /** Where a chat came from. A chat that another one started has the same origin. */
+  channel?: (sessionId: string) => string;
   /** An agent's instruction files. */
   instructions: (agent: Agent) => string;
   /** What the agent was when this task was created. Unknown after a restart, and then it asks. */
@@ -28,6 +31,9 @@ export type WorkflowSubject = { kind: 'schedule' | 'agent'; id: string; label: s
   when?: string };
 
 const CHAT = /^(mobile_|prom_|chat_|side_|telegram_|discord_|whatsapp_|cli_|voice_room_)|^(default|main)$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Others may be able to write in these, so each asks for itself. */
+const FROM_OUTSIDE = /^(telegram_|discord_|whatsapp_)/i;
 
 /** Its instructions and settings, without counters that change as it works. */
 export function agentDigest(agent: Agent, instructions: string): string {
@@ -40,6 +46,7 @@ const live: Workforce = {
   agents: () => getAgents() as unknown as Agent[],
   task: resolveTaskForSession,
   run: currentScheduledRun,
+  channel: (sessionId) => String(getSessionSummaryById(sessionId)?.channel || ''),
   instructions: (agent) => {
     const dir = resolveAgentWorkspace(agent as any);
     return ['system_prompt.md', 'AGENTS.md', 'config.json'].map((name) => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return ''; } }).join('\0');
@@ -75,6 +82,7 @@ export function subject(kind: 'schedule' | 'agent', id: string, from: Workforce 
 
 export function callerFor(sessionId: string, from: Workforce = live): Caller {
   const sid = String(sessionId || '');
+  const own = !FROM_OUTSIDE.test(sid) && !FROM_OUTSIDE.test(`${from.channel?.(sid) || ''}_`);
   const base = { chatId: sid, again: () => callerFor(sessionId, from) };
   const found = from.task(sid);
   // A finished task keeps its chat id. Whatever happens in that chat later is not that task.
@@ -101,8 +109,8 @@ export function callerFor(sessionId: string, from: Workforce = live): Caller {
     const now = task ? agentDigest(agent, from.instructions(agent)) : undefined;
     return { ...base, kind: 'agent', id, label: `the agent "${agent.name || id}"`, digest: now && from.began(String(task.id)) === now ? now : undefined };
   }
-  if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat' };
+  if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat', own };
   // A chat that hosts a live task of its own kind (a goal, a plan) is still that chat.
-  if (!run && task && CHAT.test(sid) && !task.parentTaskId && task.taskKind !== 'run_once') return { ...base, kind: 'chat', id: sid, label: 'this chat' };
+  if (!run && task && CHAT.test(sid) && !task.parentTaskId && task.taskKind !== 'run_once') return { ...base, kind: 'chat', id: sid, label: 'this chat', own };
   return { ...base, kind: 'other', id: sid, label: `background work${task?.title ? ` "${String(task.title).slice(0, 80)}"` : ''}` };
 }

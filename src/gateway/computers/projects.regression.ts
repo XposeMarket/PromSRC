@@ -1002,10 +1002,10 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.start();
     assert.deepEqual(bench.home.list(), [], 'a new Home knows a computer nobody added');
     await bench.add();
-    assert.deepEqual(told.at(-1), [{ name: 'PC', note: undefined }], 'it came with something the owner did not say');
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: undefined }], 'it came with something the owner did not say');
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /Say which computer: PC\./);
     await bench.home.setDevice('PC', { note: '  long renders,\nand games ' }, { chatId: 'chat' });
-    assert.deepEqual(told.at(-1), [{ name: 'PC', note: 'long renders, and games' }]);
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: 'long renders, and games' }]);
     await bench.restartHome();
     assert.equal(bench.home.list()[0].note, 'long renders, and games', 'a restart lost it');
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /PC \(for: long renders, and games\)/);

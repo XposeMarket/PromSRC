@@ -9,6 +9,7 @@ import { ProcessRunStore } from './store';
 import { CommandTiming } from './command-timing';
 import { disposeWarmPowerShell, getWarmPowerShellStats, prewarmPowerShell } from './warm-powershell';
 import type { ProcessSpawnInput } from './types';
+import { refreshWindowsCommandPath } from './windows-command-path';
 
 assert.deepEqual(parseDirectExecCommand("rg -n 'save_path|freight04.cfg' -g '*.gd' -g '!tests/**'"), ['rg','-n','save_path|freight04.cfg','-g','*.gd','-g','!tests/**']);
 assert.deepEqual(parseDirectExecCommand("node -e 'console.log(''it works'')'"), ['node','-e',"console.log('it works')"]);
@@ -56,6 +57,7 @@ async function main() {
     return { ...result, phases };
   }
   async function ready() {
+    await refreshWindowsCommandPath();
     prewarmPowerShell('powershell.exe', resolveCommandEnv(), cwd);
     for (let i = 0; i < 100 && !getWarmPowerShellStats().ready; i++) await new Promise(r => setTimeout(r, 100));
     assert.ok(getWarmPowerShellStats().ready, 'need an available spare to exercise stdin regression');

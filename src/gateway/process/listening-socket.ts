@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import net from 'node:net';
 
 interface ListeningSocket {
   LocalAddress: string;
@@ -43,4 +44,31 @@ export async function probeListeningSocket(port: number): Promise<ListeningSocke
     execFile(command, args, { encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => resolve(error ? null : parseListeningSocket(stdout, port, windows)));
   });
+}
+
+function connects(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    const done = (open: boolean) => { socket.destroy(); resolve(open); };
+    socket.setTimeout(1000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** True when something on this machine accepts connections on the port (IPv4 or IPv6 loopback). */
+export async function portAccepts(port: number): Promise<boolean> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  return (await Promise.all([connects(port, '127.0.0.1'), connects(port, '::1')])).includes(true);
+}
+
+/** Wait until the port accepts connections, the process ends, or the time is up. */
+export async function waitForPort(port: number, ended: () => boolean, timeoutMs = 10_000): Promise<'listening' | 'ended' | 'timeout'> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await portAccepts(port)) return 'listening';
+    if (ended()) return 'ended';
+    if (Date.now() >= deadline) return 'timeout';
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }

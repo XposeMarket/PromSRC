@@ -6,6 +6,7 @@
  */
 import { renderAskCard } from '../features/approvals/ask-card.js';
 import { api } from '../api.js';
+import { sendApproval } from '../features/approvals/owner-approval.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
 
@@ -159,11 +160,13 @@ export async function refreshPairingPending() {
     const includesDesktop = typeof window.prometheusPairingAdmin?.request === 'function';
     list.innerHTML = reqs.map(req => {
       const act = (action) => `data-pairing-action="${action}" data-id="${escHtml(req.id)}"`;
+      const home = req.home;
       return `<div class="ask-box" data-pairing-req="${escHtml(req.id)}">${renderAskCard({
-        id: `pair:${req.id}`, title: `Pair ${req.deviceName || 'this phone'}?`,
-        note: includesDesktop ? 'It will be able to see and control this computer.' : 'It will be able to use Prometheus, but not see or control this computer’s screen.',
-        rows: [['Device', _summarizeUA(req.userAgent)], ['Address', req.ipHint]].filter(([, value]) => value),
-        deny: { label: 'Deny', attrs: act('deny') }, allow: { label: 'Allow', attrs: act('approve') },
+        id: `pair:${req.id}`, title: home ? `Let ${home.name} use this computer?` : `Pair ${req.deviceName || 'this phone'}?`,
+        note: home ? 'Its owner’s chats can work here. New chats start there. Your existing chats stay here.'
+          : includesDesktop ? 'It can see and control this computer during its own Live View tasks.' : 'It can use Prometheus without screen access.',
+        rows: home ? [['Address', home.address]] : [['Device', _summarizeUA(req.userAgent)], ['Address', req.ipHint]].filter(([, value]) => value),
+        deny: { label: 'Deny', attrs: act('deny') }, allow: { label: 'Allow', attrs: act(home ? 'allow-home' : 'approve') },
       })}</div>`;
     }).join('');
 
@@ -173,7 +176,11 @@ export async function refreshPairingPending() {
         const act = btn.getAttribute('data-pairing-action');
         btn.disabled = true;
         try {
-          if (act === 'approve') {
+          if (act === 'allow-home') {
+            const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
+            if (answer?.approvalId) await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`);
+            showToast?.('Allowed', 'This computer is being added there.', 'success');
+          } else if (act === 'approve') {
             const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
             if (!ok?.success) throw new Error(ok?.error || 'Approve failed');
             if (includesDesktop && ok.desktopLive !== true) {

@@ -2494,21 +2494,6 @@
       </div>
     </div>
     <div id="chat-text-selection-popover" class="chat-text-selection-popover" role="menu" aria-label="Highlighted text actions" hidden></div>
-    <div id="chat-new-context-dock" class="chat-new-context-dock" hidden>
-      <button
-        id="chat-new-context-trigger"
-        class="chat-new-context-trigger"
-        type="button"
-        onclick="toggleDesktopNewChatContextPopover(event)"
-        aria-label="Choose chat project"
-        aria-expanded="false"
-      >
-        <span class="chat-new-context-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></span>
-        <span class="chat-new-context-value"><strong id="chat-new-context-label">Chat</strong><small>Directed chat</small></span>
-        <span class="chat-new-context-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
-      </button>
-      <div id="chat-new-context-popover" class="chat-new-context-popover" role="dialog" aria-label="Choose chat project" hidden></div>
-    </div>
     <div class="chat-input-area">
       <div id="main-goal-strip" class="main-goal-strip" style="display:none"></div>
       <div id="desktop-plan-slot" class="desktop-plan-card" hidden></div>
@@ -2639,6 +2624,34 @@
           </div>
         </div>
       </div>
+    </div>
+    <div id="chat-new-context-dock" class="chat-new-context-dock ea-composer-caption" hidden>
+      <button
+        id="chat-new-context-trigger"
+        class="chat-new-context-trigger"
+        type="button"
+        onclick="toggleDesktopNewChatContextPopover(event)"
+        aria-label="Choose chat project"
+        aria-expanded="false"
+      >
+        <span class="chat-new-context-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></span>
+        <span class="chat-new-context-value"><strong id="chat-new-context-label">Chat</strong></span>
+        <span class="chat-new-context-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+      </button>
+      <span class="chat-new-context-dot" aria-hidden="true">·</span>
+      <button
+        id="chat-new-computer-trigger"
+        class="chat-new-context-trigger chat-new-computer-trigger"
+        type="button"
+        onclick="toggleDesktopNewChatContextPopover(event,'computers')"
+        aria-label="Choose a computer"
+        aria-expanded="false"
+      >
+        <span class="chat-new-context-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+        <span class="chat-new-context-value"><strong id="chat-new-computer-label">This PC</strong></span>
+        <span class="chat-new-context-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+      </button>
+      <div id="chat-new-context-popover" class="chat-new-context-popover" role="dialog" aria-label="Choose chat project" hidden></div>
     </div>
   </div>
 </main>
@@ -5464,7 +5477,7 @@
 
     <!-- Computers that do work for this one -->
     <div id="settings-panel-computers" class="sk-page sk-page-legacy" style="display:none;padding:14px 16px">
-      <p class="sk-lede">Let your other computers do work for Prom. Your chats, memory and schedules stay on this one.</p>
+      <p class="sk-lede">Use your other computers from here. Start a chat or project on one of them and it works there. Memory and schedules stay on this one.</p>
       <div id="settings-computers-root"></div>
     </div>
 

@@ -14,7 +14,7 @@ export type Snapshot = {
   data: Map<string, Buffer>;
 };
 
-export const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', '.venv', '__pycache__', '.cache', '.next', '.aws', '.ssh', '.gnupg', '.prometheus']);
+export const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', '.venv', '__pycache__', '.cache', '.next', '.aws', '.ssh', '.gnupg', '.prometheus', '.prometheus-moves']);
 const SECRET_FILES = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|vault\.(key|enc)|vault\.key\.enc|credentials(\.json)?|cookies(\.sqlite)?|.+\.(pem|key|p12|pfx|keystore|jks|mobileprovision))$/i;
 const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/i;
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
@@ -59,7 +59,7 @@ export function validateFiles(files: FileEntry[], limits: { files: number; bytes
 
 function git(root: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile('git', ['-C', root, ...args], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30_000 }, (error, stdout) => resolve(error ? null : stdout));
+    execFile('git', ['-c', 'core.fsmonitor=false', '-C', root, ...args], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30_000 }, (error, stdout) => resolve(error ? null : stdout));
   });
 }
 

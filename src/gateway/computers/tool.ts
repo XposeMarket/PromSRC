@@ -12,6 +12,7 @@ import type { BringResult, CopyResult, OnConflict } from './project-sync';
 import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './protocol';
 import { executorAvailable, getComputerHome, homeEndpoint, joinLines } from './runtime';
 import { computersEnabled } from './tool-def';
+import { moveProject } from './move';
 
 const minutes = (ms: number): string => { const total = Math.floor(ms / 60_000); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`; };
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -24,7 +25,7 @@ const condition = (health: Health): string => [
   health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? ' and plugged in' : ', NOT plugged in'}` : '', health.locked ? 'screen locked' : '',
 ].filter(Boolean).join(', ');
 
-function ending(job: Job): string {
+export function ending(job: Job): string {
   if (job.state === 'awaiting_approval') return 'waiting for the owner to approve it';
   if (job.state === 'waiting') return 'waiting for its turn';
   if (job.state === 'copying') return `copying the project${job.progress ? `: ${job.progress}` : ''}`;
@@ -44,11 +45,11 @@ function ending(job: Job): string {
   return `${labels[receipt!.state] || receipt!.state}${receipt!.exitCode !== null ? ` (exit ${receipt!.exitCode})` : ''}${receipt!.durationMs ? ` in ${(receipt!.durationMs / 1000).toFixed(1)}s` : ''}${receipt!.detail && receipt!.state !== 'failed' ? `. ${receipt!.detail}` : ''}`;
 }
 
-function clipMiddle(text: string, limit: number): string {
+export function clipMiddle(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit / 4)}\n[... ${text.length - limit} characters left out ...]\n${text.slice(-limit * 3 / 4)}`;
 }
 
-const plain = (output: string): string => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+export const plain = (output: string): string => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 const copied = (copy: CopyResult): string => (copy.written || copy.deleted
   ? `${plural(copy.written, 'file')} updated${copy.deleted ? `, ${copy.deleted} removed` : ''}, ${megabytes(copy.sentBytes)} sent; ${plural(copy.totalFiles, 'file')} in the project`
   : `already up to date, ${plural(copy.totalFiles, 'file')}`);
@@ -101,19 +102,22 @@ async function overview(home: ComputerHome, sessionId: string): Promise<string> 
   const codes = chat ? home.openJoins().length : 0;
   if (codes) asking.push(`${plural(codes, 'join code')} not used yet: no computer has connected with ${codes === 1 ? 'it' : 'them'}.`);
   if (!computers.length) return asking.length ? ['No other computer has joined yet.', ...asking].join('\n') : 'No other computer has joined yet. Use action "add" to get the line to paste there.';
-  const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
+  const caller = callerFor(sessionId);
+  const { projectsLivingOn } = require('./place') as typeof import('./place');
+  const access = (id: string): string => { const left = home.accessLeft(sessionId, id); return !chat ? '' : caller.own && home.mayChat(caller, id) ? ', your chats may work there' : left ? `, this chat may use it for ${minutes(left)} more` : ', this chat needs approval to use it'; };
   const lines = await Promise.all(computers.map(async (device) => {
     const projects = await home.projectsOn(device.id).catch(() => null);
     const ports = home.openPorts().filter((item) => item.deviceId === device.id && item.chatId === sessionId);
     return [
       `${device.name} [${device.id}]: ${device.online ? 'online' : `offline, last seen ${new Date(device.lastSeenAt).toISOString()}`}${device.paused ? ', PAUSED by the owner' : ''}${device.running.map((job) => `, running job ${job.id}${job.light ? ' (light)' : ''}`).join('')}${device.blockedBy ? `, BLOCKED: the ending of job ${device.blockedBy.id} is not known` : ''}${access(device.id)}`,
+      ...projectsLivingOn([device.id]).map((project) => `  Project "${project.name}" lives there in ${project.place!.folder}, ${plural(project.sessions.length, 'chat')} (project_id ${project.id})`),
       device.note ? `  For: ${device.note}` : '', `  ${describe(device.descriptor)}`, device.health ? `  Now: ${condition(device.health)}` : '',
       ports.length ? `  Ports open here: ${ports.map((item) => `${item.port} as http://127.0.0.1:${item.local}`).join(', ')}` : '',
-      !projects ? '  It did not answer just now, so it may have gone to sleep.' : projects.length ? `  Projects kept there: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
+      !projects ? '  It did not answer just now, so it may have gone to sleep.' : projects.length ? `  Copies of projects from here: ${projects.map((item) => `${item.label} (${plural(item.files, 'file')})`).join(', ')}` : '',
     ].filter(Boolean).join('\n');
   }));
   const workflows = home.workflows.list().map(({ grant, uses, lastUsedAt }) => `  ${grant.id.slice(0, 8)}: ${grant.kind} "${grant.callerLabel}" on ${grant.deviceName} in ${grant.projectLabel}, ${grant.commands.length ? plural(grant.commands.length, 'command') : 'any command'}, up to ${grant.maxMinutes} min, used ${plural(uses, 'time')}${lastUsedAt ? `, last ${new Date(lastUsedAt).toISOString()}` : ''}`);
-  return [...lines, ...asking, ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
+  return [`This main computer: ${home.name}. For move_project it is called "main".`, ...lines, ...asking, ...(workflows.length ? ['Approved workflows:', ...workflows] : [])].join('\n');
 }
 
 const turnSignal = (ctx: CapabilityExecutionContext): AbortSignal | undefined => (ctx.deps as any)?.abortSignal?.signal;
@@ -187,11 +191,17 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
 
+  if (action === 'move_project') {
+    const word = (value: unknown): string => String(value ?? '').trim();
+    return moveProject(home, { caller, sessionId: ctx.sessionId, computer: word(args.computer), project: word(args.project), folder: word(args.folder), toFolder: word(args.to_folder), exclude: strings(args.exclude), onConflict: args.on_conflict as OnConflict, signal });
+  }
+
   // From here on, only the owner's own chat. These change what others may do.
   const ownerChat = (): void => { if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can do this. Report what you need and let the main chat ask.'); };
   if (action === 'end') {
     ownerChat();
     const { device, had, stopping } = await home.endAccess(ctx.sessionId, args.computer);
+    if (home.mayChat(caller, device.id)) return `This chat stopped what it did on ${device.name}. Your chats may still work there; "settings" with allow_chats false turns that off.${stopping ? ` Job ${stopping.id}: ${ending(await home.wait(stopping.id, 20_000))}.` : ''}`;
     return `${had ? `This chat can no longer use ${device.name}.` : `This chat was not allowed to use ${device.name}.`} The next command there needs a new approval.${stopping ? ` Job ${stopping.id}: ${ending(await home.wait(stopping.id, 20_000))}.` : ''}`;
   }
   if (action === 'remove') {
@@ -215,9 +225,9 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (action === 'settings') {
     ownerChat();
     const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
-    const device = await home.setDevice(args.computer, { paused: flag(args.paused), note: typeof args.note === 'string' ? args.note : undefined, name: args.name === undefined || args.name === '' ? undefined : String(args.name) }, { chatId: ctx.sessionId, signal });
+    const device = await home.setDevice(args.computer, { paused: flag(args.paused), chats: flag(args.allow_chats), note: typeof args.note === 'string' ? args.note : undefined, name: args.name === undefined || args.name === '' ? undefined : String(args.name) }, { chatId: ctx.sessionId, signal });
     const unseen = device.paused ? home.outOfReach(device.id) : [];
-    return `${device.name}: ${device.paused ? 'paused, no new work runs there' : 'takes work'}${device.note ? `, for: ${device.note}` : ''}.${unseen.length ? ` It cannot be reached now, so ${plural(unseen.length, 'job')} may still be running there until contact is back or ${minutes(Math.max(...unseen.map((job) => job.awayMs || 60_000)))} without contact are over.` : ''}`;
+    return `${device.name}: ${device.paused ? 'paused, no new work runs there' : 'takes work'}${home.mayChat({ ...caller, own: true }, device.id) ? ', your chats may work there' : ', chats ask first'}${device.note ? `, for: ${device.note}` : ''}.${unseen.length ? ` It cannot be reached now, so ${plural(unseen.length, 'job')} may still be running there until contact is back or ${minutes(Math.max(...unseen.map((job) => job.awayMs || 60_000)))} without contact are over.` : ''}`;
   }
   if (action === 'forget') {
     ownerChat();
@@ -239,7 +249,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     ].join('\n');
   }
   if (action === 'clear') { ownerChat(); return (await home.clear(args.job_id, ctx.sessionId, signal)) ? 'Cleared. New jobs can run on that computer again.' : 'Not cleared. That computer stays blocked.'; }
-  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, end, allow, disallow, settings, forget, add, remove, clear.');
+  if (action !== 'run') throw new ComputerError('bad_action', 'action must be one of: list, run, input, status, cancel, open_port, close_port, copy, bring, move_project, end, allow, disallow, settings, forget, add, remove, clear.');
 
   const denied = evaluateHardToolDeny({ toolName: 'run_command', args: { command: String(args.command || '') } } as any);
   if (denied.denied) throw new ComputerError('not_allowed', (denied as any).reason || (denied as any).message || 'This command is not allowed.');
