@@ -88,6 +88,13 @@ async function main(): Promise<void> {
     const dir = path.join(h.root, 'summary-fixture');
     trace.setTraceDirectory(dir);
     await trace.runInTrace({ sessionId: 'rollup' }, async () => {
+      const first = trace.startRemoteApprovalWait(2);
+      const second = trace.startRemoteApprovalWait(4);
+      first(6);
+      first(7);
+      second(9);
+      trace.startRemoteApprovalWait(12)(14);
+      trace.startRemoteApprovalWait(15); // still pending when the turn aborts
       trace.recordSpan({ kind: 'model_call', name: 'provider', status: 'ok', startedAt: 1, durationMs: 10 });
       trace.recordSpan({ kind: 'tool', name: 'workspace_run', attrs: { action: 'wait', error: 'private fixture' }, status: 'error', startedAt: 1, durationMs: 8 });
       trace.recordTurnActivity('recoveryRetries', 1);
@@ -103,7 +110,7 @@ async function main(): Promise<void> {
     }
     const { traceId: summaryId, ...summary } = JSON.parse(line);
     assert.ok(summaryId);
-    assert.deepEqual(summary, { sessionId: 'rollup', startedAt: 1, durationMs: 15, outcome: 'aborted', modelCalls: 1, modelMs: 10, toolCalls: 1, toolErrors: 1, toolMs: 8, waitToolMs: 8, contextQueueMs: 3, recoveryRetries: 1 });
+    assert.deepEqual(summary, { remoteApprovalWaitMs: 10, sessionId: 'rollup', startedAt: 1, durationMs: 15, outcome: 'aborted', modelCalls: 1, modelMs: 10, toolCalls: 1, toolErrors: 1, toolMs: 8, waitToolMs: 8, contextQueueMs: 3, recoveryRetries: 1 });
     trace.setTraceDirectory(null);
     // 4. No trace context = no spans (tracing never runs outside a turn).
     assert.equal(trace.recordSpan({ kind: 'tool', name: 'orphan', startedAt: Date.now(), status: 'ok' }), null);

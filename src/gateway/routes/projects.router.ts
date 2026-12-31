@@ -57,13 +57,16 @@ import {
 import { getSession, sessionExists, getSessionSummaryById } from '../session.js';
 import { hydrateProjectSessions as hydrateProjectSessionsFromIndex } from '../projects/project-session-hydration.js';
 import { withPendingChatModel } from '../chat/chat-model-route.js';
+import { ComputerError } from '../computers/protocol.js';
+import { newChatsStartAt } from '../computers/self.js';
+import { computerName } from '../computers/tool-def.js';
 import { isStorageBoundaryError } from '../storage/storage-paths.js';
 
 const router = Router();
 
 function sendProjectError(res: Response, err: any, fallback: string): void {
   // A folder outside the allowed paths is a user choice to fix, not a server fault.
-  const userError = isStorageBoundaryError(err) || err?.code === 'PROJECT_DIR_NOT_ALLOWED' || err?.code === 'PROJECT_DIR_NOT_GRANTABLE';
+  const userError = isStorageBoundaryError(err) || err?.code === 'PROJECT_DIR_NOT_ALLOWED' || err?.code === 'PROJECT_DIR_NOT_GRANTABLE' || err instanceof ComputerError;
   res.status(userError ? 400 : 500).json({ error: err?.message || fallback });
 }
 
@@ -78,12 +81,18 @@ function parseStrictBooleanQuery(value: unknown, fallback: boolean): boolean | n
 // Reads the session index only. Loading each chat in full here blocked the
 // gateway for seconds on every project list request.
 function hydrateProjectSessions(project: any): any {
-  return hydrateProjectSessionsFromIndex(pruneUnstartedProjectChats(project), (id) => withPendingChatModel(getSessionSummaryById(id)));
+  return withComputer(hydrateProjectSessionsFromIndex(pruneUnstartedProjectChats(project), (id) => withPendingChatModel(getSessionSummaryById(id))));
 }
+
+/** The pages show the computer a project lives on by its name now. */
+const withComputer = (project: any): any => (project?.place ? { ...project, place: { ...project.place, name: computerName(project.place.computer) } } : project);
 
 // A folder is text; null/'' mean no folder. Anything else would silently unlink it.
 const FOLDER_PATH_ERROR = 'workspacePath must be a folder path (text).';
-const isFolderPathInput = (value: unknown) => value === undefined || value === null || typeof value === 'string';
+const isPlace = (value: any): value is { computer: string; folder: string } => typeof value?.computer === 'string' && typeof value?.folder === 'string';
+const isFolderPathInput = (value: unknown) => value === undefined || value === null || typeof value === 'string' || isPlace(value);
+/** A folder here, or one on another computer, which is looked up there. */
+const folderFrom = async (value: unknown) => (isPlace(value) ? (require('../computers/place') as typeof import('../computers/place')).checkedPlace(value.computer, value.folder) : resolveAllowedProjectDirectory(value as string));
 
 router.get('/api/projects', (_req: Request, res: Response) => {
   try { res.json(listSidebarProjects(hydrateProjectSessions)); }
@@ -99,12 +108,12 @@ router.post('/api/projects/reorder', (req: Request, res: Response) => {
   } catch (err) { sendProjectError(res, err, 'Could not save project order'); }
 });
 
-router.post('/api/projects', (req: Request, res: Response) => {
+router.post('/api/projects', async (req: Request, res: Response) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name is required' });
     if (!isFolderPathInput(req.body?.workspacePath)) return res.status(400).json({ error: FOLDER_PATH_ERROR });
-    res.status(201).json(createProject(name, resolveAllowedProjectDirectory(req.body?.workspacePath)));
+    res.status(201).json(withComputer(createProject(name, await folderFrom(req.body?.workspacePath))));
   } catch (err: any) { sendProjectError(res, err, 'Failed to create project'); }
 });
 
@@ -153,18 +162,21 @@ router.put('/api/projects/:id/context', (req: Request, res: Response) => {
   } catch (err: any) { sendProjectError(res, err, 'Failed to save project notes'); }
 });
 
-router.patch('/api/projects/:id', (req: Request, res: Response) => {
+router.patch('/api/projects/:id', async (req: Request, res: Response) => {
   try {
     const updates: any = {};
     if (req.body?.name !== undefined) updates.name = String(req.body.name).trim();
     if (!isFolderPathInput(req.body?.workspacePath)) return res.status(400).json({ error: FOLDER_PATH_ERROR });
-    if (req.body?.workspacePath !== undefined) updates.workspacePath = resolveAllowedProjectDirectory(req.body.workspacePath);
+    // The same folder on the same computer needs no look there, so the rest can be saved while that computer is off.
+    const now = getProject(req.params.id)?.place;
+    const wanted = req.body?.workspacePath;
+    if (wanted !== undefined && !(now && isPlace(wanted) && wanted.computer === now.computer && wanted.folder === now.folder)) updates.workspacePath = await folderFrom(wanted);
     if (req.body?.instructions !== undefined) updates.instructions = String(req.body.instructions);
     if (req.body?.memorySnapshot !== undefined) updates.memorySnapshot = String(req.body.memorySnapshot);
     if (req.body?.pinned !== undefined) updates.pinnedAt = req.body.pinned === true ? Date.now() : 0;
     const project = updateProject(req.params.id, updates);
     if (!project) return res.status(404).json({ error: 'Project not found' });
-    res.json(project);
+    res.json(withComputer(project));
   } catch (err: any) { sendProjectError(res, err, 'Failed to update project'); }
 });
 
@@ -185,8 +197,10 @@ router.delete('/api/projects/:id', (req: Request, res: Response) => {
   } catch (err: any) { sendProjectError(res, err, 'Failed to delete project'); }
 });
 
-router.post('/api/projects/:id/sessions', (req: Request, res: Response) => {
+router.post('/api/projects/:id/sessions', async (req: Request, res: Response) => {
   try {
+    const elsewhere = await newChatsStartAt();
+    if (elsewhere) return res.status(409).json({ code: 'works_for_home', error: elsewhere });
     if (!getProject(req.params.id)) return res.status(404).json({ error: 'Project not found' });
     const sessionId = crypto.randomUUID();
     const isOnboarding = req.body?.isOnboarding === true;

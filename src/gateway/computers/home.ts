@@ -11,23 +11,25 @@ import fs from 'fs';
 import path from 'path';
 import WebSocket from 'ws';
 import {
-  BlobReceiver, ComputerError, HANDSHAKE_MS, JOIN_TTL_MS, LEASE_MS, LIMITS, PROTOCOL,
+  AWAY_MS, BlobReceiver, ComputerError, HANDSHAKE_MS, HOME_FEATURES, JOIN_TTL_MS, LEASE_MS, LIMITS, PROTOCOL,
   blobFrames, canonicalJson, checkCode, deniedCommand, deviceIdFor, isNonce, jobDigest, nonce, sha256, sign, verify,
   type Descriptor, type Health, type JobGrant, type JobSpec, type KeyPair, type Receipt, type Transcript,
 } from './protocol';
 import { AGENT_CONTROL_MS, ControlDesk, type ControlSurface } from './control-home';
 import { mono } from './executor';
 import { writeJson } from './json-file';
-import { HOME, pickRule, sameRule, type Rule, type Task } from './placement';
+import { Pipes, PortDesk, isPort, pipeId, type OpenPort } from './ports';
 import { HashCache, indexDigest, indexProject, pinRoot, sameRoot, type Left, type Root } from './project-index';
-import { bringBack, copyToComputer, type BringResult, type CopyResult, type OnConflict } from './project-sync';
+import { SeenOutput } from './output';
+import { bringBack, copyToComputer, type BringResult, type CopyResult, type OnConflict, type Wire } from './project-sync';
+import { isParcel } from './projects';
 import { Requests } from './requests';
 import { captureSnapshot, pathProblem, validateFiles, writeFiles, type Snapshot } from './snapshot';
 import { Workflows, type ActiveIds, type Caller, type Operation, type SavedWorkflow, type Workflow } from './workflows';
 
 export type Device = { id: string; key: string; name: string; endpoint: string; descriptor: Descriptor; joinedAt: number; epoch: number; lastSeenAt: number; removedAt?: number;
-  /** Takes test work only. */
-  testsOnly?: boolean;
+  /** What the owner wants it for, in their own words. It guides the choice of a computer and gives no permission. */
+  note?: string;
   /** Joined, but the owner does not want work there for now. */
   paused?: boolean;
 };
@@ -44,8 +46,18 @@ export type Job = {
   /** Set when the job never ran: declined, expired, or refused by the other computer. */
   notRun?: string;
   receipt?: Receipt; resultDir?: string; clearedAt?: number;
+  /** Its log could not be saved there, so output.log holds only what was seen here while it ran. */
+  seenOnly?: boolean;
+  /** Only in the process that ends: the restarted Prometheus looks after it, and this is what its records say. */
+  movedOn?: 'handed over' | 'running' | 'stopping' | 'out of reach';
   light?: boolean;
+  /** How long it goes on there without contact. Absent when it stops with the lease. */
+  awayMs?: number;
+  /** It takes text while it runs. */
+  interactive?: boolean;
   project?: { id: string; label: string };
+  /** The real folder there it runs in, for a project that lives on that computer. */
+  place?: string;
   copy?: CopyResult;
   /** The project as it really was there when the command started. Differs from inputDigest when files changed only there. */
   ranDigest?: string;
@@ -63,13 +75,13 @@ type Join = { id: string; chatId: string; name: string; endpoint: string; expire
   deviceKey?: string;
   /** The name on the owner's approval card, while that card is open. */
   asking?: string };
-type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; offered?: boolean; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
-type Live = { spec: JobSpec; data: Map<string, Buffer>; output: string };
+type Connection = { ws: WebSocket; id: string; device: Device; online: boolean; closing: boolean; renewedAt: number; requests: Requests; pipes: Pipes; offeredAt?: number; incoming: { receipt: Receipt; blobs: BlobReceiver } | null };
+type Live = { data: Map<string, Buffer>; seen: SeenOutput };
 /** The owner let one chat use one computer, for as long as the program there keeps running. */
 /** `since` is the same object while one yes follows another without a gap. After a gap it is a new one, and nothing from before counts under it. */
 type Access = { since: object; instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
 
-export type ApprovalCard = { type: 'join' | 'chat' | 'clear' | 'job' | 'workflow' | 'control'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
+export type ApprovalCard = { type: 'join' | 'chat' | 'chats' | 'clear' | 'job' | 'workflow' | 'control'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
   /** Who asked, when that is not a chat with the owner. */
   from?: string };
 export type HomeOptions = {
@@ -87,12 +99,14 @@ export type HomeOptions = {
   onOutput?: (job: Job, text: string) => void;
   /** Which approved workflows count. Kept where no file edit or tool can reach. */
   activeWorkflows?: ActiveIds;
-  onRules?: (rules: Rule[], name: (deviceId: string) => string) => void;
+  /** Which computers there are, or what they are for, may have changed. */
+  onComputers?: (computers: Array<{ id: string; name: string; note?: string }>) => void;
   /** The program that can see and use the screen of that kind of computer. */
   screenHelper?: (descriptor: Descriptor) => { data: Buffer; sha256: string } | null;
   /** The program other computers should be running. */
   program?: () => { data: Buffer; sha256: string } | null;
   /** Tests shorten these. */
+  awayMs?: number;
   graceMs?: number;
   accessMs?: number;
   screenMs?: number;
@@ -105,12 +119,18 @@ export type JobRequest = {
   caller?: Caller;
   /** Runs in this project's folder on that computer, after bringing it up to date. Used instead of `folder`. */
   project?: ProjectRef; onConflict?: OnConflict; allowDeletes?: boolean; bring?: string[];
+  /** Runs in this real folder there, where a project of that computer lives. Used instead of `folder` and `project`. */
+  place?: string;
   light?: boolean; waitMs?: number;
+  /** Keeps its input open for `sendInput`. */
+  interactive?: boolean;
 };
 type Ask = { op: Operation; command?: string; force?: boolean; minutes: number; project?: { id: string; label: string }; title: string; summary: string; detail: string; facts: string[]; files?: string[] };
 
 const MAX_WAITING_CONNECTIONS = 20;
 export const ACCESS_MS = 8 * 60 * 60_000;
+export type PlaceLook = { folder: string; branch: string; rules: Array<{ name: string; text: string }> };
+const PLACE_CHATS_ONLY = 'Only a chat with the owner can work in a project that lives on another computer. A schedule or agent uses computer_ops there, with an approved workflow.';
 /** One thing being done under an approval. Taking that approval away ends it, wherever it has got to. */
 type Pending = { chatId: string; deviceId: string; workflowId?: string; screen?: boolean; bringing?: boolean; abort: AbortController; ended: () => boolean };
 /** Throws when what was approved no longer holds. Asked again before each step that cannot be undone. */
@@ -120,6 +140,10 @@ export const HANDED_OVER = 'Prometheus restarted while this turn was running, an
 const pair = (chatId: string, deviceId: string): string => JSON.stringify([chatId, deviceId]);
 const clip = (value: unknown, max: number): string => String(value ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max);
 const SHOWN_FILES = 500;
+/** An update that was not taken is offered again after this long. */
+const OFFER_AGAIN_MS = 10 * 60_000;
+/** Longer than a Home that ends can go on. A stop left for it is thrown away after this. */
+const STOP_KEPT_MS = 24 * 60 * 60_000;
 const duration = (ms: number): string => (ms < 60_000 ? `${ms / 1000} seconds` : `${Number((ms / 60_000).toFixed(2))} minutes`).replace(/^1 (second|minute)s$/, '1 $1');
 export const megabytes = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
@@ -128,11 +152,12 @@ function cleanDescriptor(raw: any): Descriptor {
   const tools: Record<string, string> = {};
   for (const name of ['node', 'npm', 'git', 'python', 'python3', 'ffmpeg', 'swift', 'xcodebuild']) if (raw?.tools?.[name]) tools[name] = clip(raw.tools[name], 60).replace(/[^\w.+() -]/g, '');
   return {
-    name: clip(raw?.name, 60) || 'Computer', platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
+    name: clip(raw?.name, 60) || 'Computer', host: clip(raw?.host, 120) || undefined, platform: ['darwin', 'win32', 'linux'].includes(raw?.platform) ? raw.platform : 'unknown', osVersion: clip(raw?.osVersion, 40),
     arch: clip(raw?.arch, 12), shell: clip(raw?.shell, 80), cpus: Number(raw?.cpus) || 0, memoryGb: Number(raw?.memoryGb) || 0, tools,
     instanceId: /^[a-f0-9-]{36}$/.test(String(raw?.instanceId)) ? raw.instanceId : '',
     gpu: (Array.isArray(raw?.gpu) ? raw.gpu.slice(0, 4) : []).map((name: unknown) => clip(name, 60)).filter(Boolean),
     features: (Array.isArray(raw?.features) ? raw.features.slice(0, 20) : []).map(String).filter((name: string) => /^[a-z]+\/\d{1,3}$/.test(name)),
+    chats: /^([A-Za-z]:\\|\/)[^\x00-\x1f]{1,400}$/.test(String(raw?.chats)) ? String(raw.chats) : undefined,
     program: /^[a-f0-9]{64}$/.test(String(raw?.program)) ? raw.program : undefined,
     declined: (Array.isArray(raw?.declined) ? raw.declined.slice(0, 20) : []).map(String).filter((hash: string) => /^[a-f0-9]{64}$/.test(hash)),
   };
@@ -188,35 +213,47 @@ export class ComputerHome {
   /** Aborted when this Home stops taking work: open cards close, and nothing they answered counts. */
   private readonly over = new AbortController();
   private readonly sockets = new Set<WebSocket>();
-  private rules: Rule[] = [];
   private projects: Record<string, SavedProject> = {};
   private readonly caches = new Map<string, HashCache>();
   private readonly health = new Map<string, Health>();
   private readonly pending = new Set<Pending>();
+  /** Throws once the yes an interactive job was started under is over. A later yes never opens it again. */
+  private readonly typing = new Map<string, () => void>();
+  /** Jobs that began under an earlier Home. That one may still hold their computer, or a turn that wants them stopped. */
+  private inherited = new Set<string>();
+  /** Written into the records, so the Home that ends can tell what the new one says from what it wrote itself. */
+  private readonly writer = crypto.randomUUID();
+  private stopWatch: NodeJS.Timeout | null = null;
   /** What a running job was allowed under, asked again before its results are fetched. Not kept over a restart. */
   private readonly permits = new Map<string, () => void>();
   private readonly desk = new ControlDesk((deviceId, session) => this.closeSession(deviceId, session));
+  private readonly ports = new PortDesk();
   /** One copy at a time per project and computer. */
   private readonly turns = new Map<string, Promise<unknown>>();
   workflows: Workflows;
 
-  constructor(private readonly options: HomeOptions) { this.workflows = this.makeWorkflows([]); }
+  /** The approvals that count: workflows, and computers all chats may use. */
+  private readonly ids: ActiveIds;
 
-  private makeWorkflows(saved: SavedWorkflow[]): Workflows {
+  constructor(private readonly options: HomeOptions) {
     let ids: string[] = [];
-    return new Workflows(saved, this.options.keys, this.options.activeWorkflows || { get: () => ids, set: (next) => { ids = next; } });
+    this.ids = options.activeWorkflows || { get: () => ids, set: (next) => { ids = next; } };
+    this.workflows = this.makeWorkflows([]);
   }
+
+  private makeWorkflows(saved: SavedWorkflow[]): Workflows { return new Workflows(saved, this.options.keys, this.ids); }
 
   async load(): Promise<void> {
     let raw: string;
     try { raw = await fs.promises.readFile(this.options.stateFile, 'utf8'); } catch (error: any) { if (error?.code === 'ENOENT') return; throw error; }
     // An unreadable file must not look like "no computers and no unknown jobs".
-    const saved = JSON.parse(raw) as { devices: Device[]; jobs: Job[]; workflows?: SavedWorkflow[]; rules?: Rule[]; projects?: Record<string, SavedProject> };
+    const saved = JSON.parse(raw) as { devices: Device[]; jobs: Job[]; workflows?: SavedWorkflow[]; projects?: Record<string, SavedProject> };
     this.workflows = this.makeWorkflows(saved.workflows || []);
-    this.rules = saved.rules || [];
     this.projects = saved.projects || {};
     this.devices = new Map(saved.devices.map((device) => [device.id, device]));
-    this.options.onRules?.(this.rules, (id) => this.deviceName(id));
+    // Older records list the chats that once used a computer. Which chats belong there follows from their project.
+    for (const device of saved.devices) delete (device as { chats?: unknown }).chats;
+    this.announce();
     // All of them first: settling one saves the whole list.
     for (const job of saved.jobs) this.jobs.set(job.id, job);
     for (const job of saved.jobs) {
@@ -226,6 +263,13 @@ export class ComputerHome {
       else if (job.state === 'returning') this.settle(job, { state: 'finished', bringError: 'Prometheus restarted while files were coming back. They are still on that computer.' });
       else if ([...ON_DEVICE, 'disconnected'].includes(job.state)) this.lost(job);
     }
+    // Also those the owner stopped waiting for: a stop for one may still be on its way.
+    this.inherited = new Set([...this.jobs.values()].filter((job) => this.maybeRunning(job) || (job.clearedAt && !job.receipt)).map((job) => job.id));
+    for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
+      const file = path.join(this.stopsDir, name);
+      if (Date.now() - (await fs.promises.stat(file).catch(() => ({ mtimeMs: 0 }))).mtimeMs > STOP_KEPT_MS) await fs.promises.rm(file, { force: true });
+    }
+    if ([...this.jobs.values()].some((job) => this.maybeRunning(job))) { this.watchStops(); await this.save(); }
   }
 
   get lifetime(): AbortSignal { return this.over.signal; }
@@ -237,20 +281,23 @@ export class ComputerHome {
     return yes && !this.over.signal.aborted;
   }
 
+  private announce(): void { this.options.onComputers?.([...this.devices.values()].filter((device) => !device.removedAt).map(({ id, name, note }) => ({ id, name, note }))); }
+
   private save(): Promise<void> {
     if (this.retired) {
       const refused = Promise.reject(new ComputerError('ended', 'Using other computers was turned off or restarted, so this was not saved.'));
       refused.catch(() => { /* callers that depend on it await it */ });
       return refused;
     }
-    this.options.onRules?.(this.rules, (id) => this.deviceName(id));
+    this.announce();
     // Only jobs whose ending is settled are ever dropped.
     const settled = [...this.jobs.values()].filter((job) => job.state === 'finished' || job.clearedAt).sort((a, b) => b.createdAt - a.createdAt);
-    for (const job of settled.slice(200)) {
+    // Every command of a chat that works there is a job too. They must not push the others out.
+    for (const job of [...settled.filter((item) => !item.place).slice(200), ...settled.filter((item) => item.place).slice(200)]) {
       this.jobs.delete(job.id);
       void fs.promises.rm(path.join(this.options.resultsDir, job.id), { recursive: true, force: true }).catch(() => { /* left on disk */ });
     }
-    const body = JSON.parse(JSON.stringify({ v: 1, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), rules: this.rules, projects: this.projects }));
+    const body = JSON.parse(JSON.stringify({ v: 1, writer: this.writer, devices: [...this.devices.values()], jobs: [...this.jobs.values()], workflows: this.workflows.all(), projects: this.projects }));
     const next = this.saving.catch(() => { /* reported to its own caller */ }).then(() => writeJson(this.options.stateFile, body));
     this.saving = next;
     next.catch(() => { /* callers that depend on it await it */ });
@@ -259,9 +306,9 @@ export class ComputerHome {
 
   // ---- what callers can see ------------------------------------------------
 
-  list(): Array<Device & { online: boolean; blockedBy: Job | null; running: Job[]; health: Health | null; screen: { label: string; since: number } | null }> {
+  list(): Array<Device & { online: boolean; chats: boolean; blockedBy: Job | null; running: Job[]; outOfReach: Job[]; health: Health | null; screen: { label: string; since: number } | null }> {
     return [...this.devices.values()].filter((device) => !device.removedAt).map((device) => ({
-      ...device, online: this.online(device.id) !== null, blockedBy: this.blocker(device.id), running: this.running(device.id),
+      ...device, online: this.online(device.id) !== null, chats: Boolean(this.trust(device.id)), blockedBy: this.blocker(device.id), running: this.running(device.id), outOfReach: this.outOfReach(device.id),
       health: this.online(device.id) ? this.health.get(device.id) || null : null, screen: this.desk.holder(device.id),
     }));
   }
@@ -273,7 +320,12 @@ export class ComputerHome {
     return matches.length === 1 ? matches[0] : null;
   }
   recentJobs(limit = 30): Job[] { return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit); }
-  liveOutput(id: string): string { return this.live.get(id)?.output || ''; }
+  liveOutput(id: string): string { return this.live.get(id)?.seen.text() || ''; }
+  /** What it printed since `from`, and where that ends. */
+  outputSince(id: string, from: number): { text: string; end: number } {
+    const seen = this.live.get(id)?.seen;
+    return seen && seen.end > from ? { text: seen.text(from), end: seen.end } : { text: '', end: from };
+  }
   hasOpenJoin(id?: string): boolean {
     const now = Date.now();
     return id === undefined ? [...this.joins.values()].some((join) => join.expiresAt > now) : (this.joins.get(id)?.expiresAt || 0) > now;
@@ -289,12 +341,15 @@ export class ComputerHome {
   get name(): string { return this.options.name; }
   joinEndpoint(id: string): string { return this.joins.get(id)?.endpoint || ''; }
 
+  /** The computer that holds this key, once it has joined. */
+  withKey(key: string): Device | null { const device = this.devices.get(deviceIdFor(key)); return device && !device.removedAt ? device : null; }
+
   /** Exact id or unique name. Never falls back to another computer. */
   find(wanted: string, ending = false): Device {
     if (!ending) this.stillMine();
     const text = String(wanted || '').trim();
     const active = [...this.devices.values()].filter((device) => !device.removedAt);
-    if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => device.name).join(', ') || 'none have joined yet'}.`);
+    if (!text) throw new ComputerError('no_target', `Say which computer: ${active.map((device) => (device.note ? `${device.name} (for: ${device.note})` : device.name)).join(', ') || 'none have joined yet'}. Work on this computer does not need this tool.`);
     const byId = active.find((device) => device.id === text);
     if (byId) return byId;
     const named = active.filter((device) => device.name.toLowerCase() === text.toLowerCase());
@@ -308,48 +363,33 @@ export class ComputerHome {
   }
   private unresolved(job: Job): boolean { return !job.clearedAt && (job.state === 'unknown' || job.state === 'disconnected'); }
   private blocker(deviceId: string): Job | null { return [...this.jobs.values()].find((job) => job.deviceId === deviceId && this.unresolved(job)) || null; }
+  /** Running there, or it may be: contact was lost and it has not said how it ended. */
+  private maybeRunning(job: Job): boolean { return [...ON_DEVICE, 'disconnected'].includes(job.state) || (job.state === 'unknown' && !job.receipt && !job.clearedAt); }
+  /** Jobs that may still run on a computer nobody can reach now. */
+  outOfReach(deviceId: string): Job[] { return [...this.jobs.values()].filter((job) => job.deviceId === deviceId && !ON_DEVICE.includes(job.state) && this.maybeRunning(job)); }
   private running(deviceId: string): Job[] { return [...this.jobs.values()].filter((job) => job.deviceId === deviceId && ['copying', 'returning', ...ON_DEVICE].includes(job.state)); }
 
-  // ---- where work goes -----------------------------------------------------
+  // ---- each computer --------------------------------------------------------
 
-  listRules(): Rule[] { return this.rules; }
-  deviceName(id: string): string { return id === HOME ? 'this computer (Home)' : this.devices.get(id)?.name || 'a removed computer'; }
+  deviceName(id: string): string { return this.devices.get(id)?.name || 'a removed computer'; }
 
-  async setRule(rule: Rule): Promise<void> {
-    this.rules = [...this.rules.filter((item) => !sameRule(item, rule)), rule];
-    await this.save();
-  }
-  async removeRule(rule: Rule): Promise<boolean> {
-    const before = this.rules.length;
-    this.rules = this.rules.filter((item) => !sameRule(item, rule));
-    await this.save();
-    return this.rules.length < before;
-  }
-
-  /** The named computer, or the one a rule names. Null means this computer. Never a substitute for one that is off. */
-  place(work: { computer?: string; project?: string; task: Task }): { device: Device | null; why: string } {
-    const named = String(work.computer || '').trim();
-    if (named.toLowerCase() === HOME) return { device: null, why: 'You asked for this computer.' };
-    if (named && named.toLowerCase() !== 'auto') return { device: this.find(named), why: 'You named it.' };
-    const rule = pickRule(this.rules, work);
-    if (!rule) return { device: null, why: 'No rule covers this work, so it belongs on this computer (Home).' };
-    if (rule.deviceId === HOME) return { device: null, why: 'A rule keeps this work on this computer (Home).' };
-    const device = this.devices.get(rule.deviceId);
-    if (!device || device.removedAt) throw new ComputerError('not_found', 'The rule for this work names a computer that was removed. Name a computer, or change the rule.');
-    return { device, why: `A rule sends ${[rule.task && `${rule.task} work`, rule.project && `work in ${rule.project}`].filter(Boolean).join(' and ')} there.` };
-  }
+  private readonly limits = new Map<string, number>();
+  /** Grows with every limit the owner sets. A yes to a card from before the last one does not lift it. */
+  limited(deviceId: string): number { return this.limits.get(deviceId) || 0; }
 
   /** Every limit this change would lift, in the words the owner reads. */
-  lifts(device: Device, change: { testsOnly?: boolean; paused?: boolean }): string[] {
-    return [device.paused && change.paused === false ? 'let work run there again' : '', device.testsOnly && change.testsOnly === false ? 'let it take all kinds of work, not only tests' : ''].filter(Boolean);
+  lifts(device: Device, change: { paused?: boolean; chats?: boolean }): string[] {
+    return [...(device.paused && change.paused === false ? ['let work run there again'] : []), ...(change.chats === true && !this.trust(device.id) ? ['let all your chats run commands and change files there'] : [])];
   }
   liftCard(device: Device, lifting: string[]): Omit<ApprovalCard, 'chatId'> {
-    return { type: 'clear', title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'), facts: ['Each chat, schedule and agent still needs its own approval.'] };
+    return { type: 'clear', title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'),
+      facts: this.trust(device.id) || lifting.some((item) => item.includes('chats')) ? ['All your chats in the Prometheus app may then work there until you turn it off. Schedules and agents still need their own approval.', this.trustFacts(device)[0]] : ['Your chats, and each schedule and agent, still need your approval.'] };
   }
 
-  /** Stopping or limiting work takes effect at once. Lifting what the owner set needs the owner. `lifting` is what the owner already said yes to. */
-  async setDevice(wanted: string, change: { testsOnly?: boolean; paused?: boolean; name?: string }, by: { owner: true; lifting?: string[] } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
+  /** A pause takes effect at once. Lifting it needs the owner. `lifting` is what the owner already said yes to. */
+  async setDevice(wanted: string, change: { paused?: boolean; chats?: boolean; name?: string; note?: string }, by: { owner: true; lifting?: string[]; asked?: number } | { chatId: string; signal?: AbortSignal }): Promise<Device> {
     const device = this.find(wanted);
+    const asked = 'owner' in by ? by.asked ?? this.limited(device.id) : this.limited(device.id);
     let agreed = 'owner' in by ? by.lifting : [];
     if (!('owner' in by)) {
       const lifting = this.lifts(device, change);
@@ -357,26 +397,67 @@ export class ComputerHome {
       agreed = lifting;
     }
     // A limit set while the card was open was not on it.
-    if (device.removedAt || (agreed && this.lifts(device, change).some((item) => !agreed!.includes(item)))) throw new ComputerError('changed', `${device.name} changed after you were asked, so nothing was done. Try again.`);
+    const lifted = this.lifts(device, change);
+    if (device.removedAt || (lifted.length && this.limited(device.id) !== asked) || (agreed && lifted.some((item) => !agreed!.includes(item)))) throw new ComputerError('changed', `${device.name} changed after you were asked, so nothing was done. Try again.`);
     if (change.name !== undefined) {
       const name = clip(change.name, 60);
       if (!name || [...this.devices.values()].some((other) => other !== device && !other.removedAt && other.name.toLowerCase() === name.toLowerCase())) throw new ComputerError('bad_name', 'Choose a name no other computer has.');
       device.name = name;
     }
-    if (change.testsOnly !== undefined) device.testsOnly = change.testsOnly || undefined;
+    if (change.note !== undefined) device.note = clip(change.note, 300) || undefined;
     if (change.paused !== undefined) device.paused = change.paused || undefined;
     // Before the first wait, so nothing slips in between.
-    if (change.paused || change.testsOnly) this.endControl(device.id);
+    if (change.paused || change.chats === false) this.limits.set(device.id, this.limited(device.id) + 1);
+    if (change.paused) { this.haltPlaces(device); this.endControl(device.id); this.ports.close((item) => item.deviceId === device.id); }
+    const noChats = change.chats === false ? this.endTrust(device) : null;
+    if (change.chats === true) this.giveTrust(device);
     await this.save();
+    await noChats;
     if (device.paused) {
       this.endPending((item) => item.deviceId === device.id, `Cancelled: the owner paused ${device.name}.`);
-      await Promise.all(this.running(device.id).map((job) => this.cancel(job.id)));
+      await Promise.all([...this.jobs.values()].filter((job) => job.deviceId === device.id && (job.state === 'copying' || job.state === 'returning' || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
     }
     this.options.audit?.('computer_changed', { computer: device.name, id: device.id, ...change });
     return device;
   }
 
   // ---- which chats may use a computer --------------------------------------
+
+  /**
+   * Set while the owner lets all chats of the app work on that computer. Kept with the approved
+   * workflows, where no file edit or tool can reach, so it outlives a restart. Each yes has its own
+   * name: what was asked for under an earlier one does not count under a later one.
+   */
+  private trust(deviceId: string): string { return this.ids.get().find((id) => id.startsWith(`chats:${deviceId}:`)) || ''; }
+  private giveTrust(device: Device): void {
+    if (this.trust(device.id)) return;
+    this.ids.set([...this.ids.get(), `chats:${device.id}:${crypto.randomUUID()}`]);
+    this.options.audit?.('computer_chats_allowed', { computer: device.name, id: device.id });
+  }
+  private dropTrust(deviceId: string): void { if (this.trust(deviceId)) this.ids.set(this.ids.get().filter((id) => !id.startsWith(`chats:${deviceId}:`))); }
+  /** What a chat asked for in a project there and is not done yet changes nothing any more. */
+  private haltPlaces(device: Device, chat = ''): void {
+    if (device.descriptor.features?.includes('place/1')) void this.online(device.id)?.requests.ask('place.halt', { chat }).catch(() => { /* the end of the connection stops it too */ });
+  }
+  /** Takes effect at once for every chat, also one that came in over a messenger, and stops what they run there. */
+  private async endTrust(device: Device): Promise<void> {
+    this.dropTrust(device.id);
+    this.haltPlaces(device);
+    for (const key of [...this.access.keys()]) { const [chatId, deviceId] = JSON.parse(key); if (deviceId === device.id) this.forgetAccess(chatId, deviceId); }
+    this.ports.close((item) => item.deviceId === device.id);
+    this.endPending((item) => item.deviceId === device.id && !item.workflowId && !item.screen, `Cancelled: the owner turned off chats on ${device.name}.`);
+    this.options.audit?.('computer_chats_ended', { computer: device.name, id: device.id });
+    await Promise.all([...this.jobs.values()].filter((job) => job.deviceId === device.id && (!job.caller || job.caller.kind === 'chat') && (['awaiting_approval', 'waiting', 'copying'].includes(job.state) || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
+  }
+  /** What to ask before each step while this chat may work there for at least `ms`, or null when it needs the owner first. */
+  private yes(caller: Caller, device: Device, ms = 1): (() => void) | null {
+    const trust = caller.own ? this.trust(device.id) : '';
+    if (trust) return () => { if (this.trust(device.id) !== trust) throw new ComputerError('ended', `The owner turned off chats on ${device.name}.`); };
+    return this.accessLeft(caller.id, device.id) >= ms ? this.accessCheck(caller.id, device) : null;
+  }
+  /** The open card that asks for all chats, by computer, and how it was answered. 'gone' means nobody did. */
+  private readonly asking = new Map<string, Promise<'yes' | 'no' | 'gone'>>();
+  mayChat(caller: Caller, deviceId: string): boolean { const device = this.devices.get(deviceId); return Boolean(device && !device.removedAt && this.yes(caller, device)); }
 
   /** Milliseconds left for this chat on this computer, or 0. Both clocks count, so neither sleep nor a changed clock extends it. */
   accessLeft(chatId: string, deviceId: string): number {
@@ -386,13 +467,20 @@ export class ComputerHome {
     const left = (this.options.accessMs ?? ACCESS_MS) - Math.max(mono() - access.mono, Date.now() - access.wall);
     if (left > 0 && device && !device.removedAt && device.descriptor.instanceId === access.instanceId) return left;
     // Once over it stays over, whatever a clock says next.
-    this.forgetAccess(chatId, deviceId);
+    this.expire(chatId, deviceId);
     return 0;
   }
 
   private forgetAccess(chatId: string, deviceId: string): void {
     clearTimeout(this.access.get(pair(chatId, deviceId))?.timer);
     this.access.delete(pair(chatId, deviceId));
+  }
+
+  /** The time is up, whoever notices it first. What this chat runs there ends with it. */
+  private expire(chatId: string, deviceId: string): void {
+    this.forgetAccess(chatId, deviceId);
+    this.ports.close((item) => item.chatId === chatId && item.deviceId === deviceId);
+    void this.stopFor(chatId, deviceId, ['waiting', 'copying']).catch(() => { /* the job keeps its own time limit */ });
   }
 
   /** Throws once the yes that counts now is over, also when there has been another one since. */
@@ -406,17 +494,15 @@ export class ComputerHome {
     const since = this.accessLeft(chatId, device.id) ? this.access.get(pair(chatId, device.id))!.since : {};
     this.forgetAccess(chatId, device.id);
     // Sending files takes time too, so a job can still be running when the time is up. It stops then.
-    const timer = setTimeout(() => {
-      this.forgetAccess(chatId, device.id);
-      void this.stopFor(chatId, device.id, ['waiting', 'copying', 'sending', 'running', 'disconnected']).catch(() => { /* the job keeps its own time limit */ });
-    }, this.options.accessMs ?? ACCESS_MS);
+    const timer = setTimeout(() => this.expire(chatId, device.id), this.options.accessMs ?? ACCESS_MS);
     timer.unref();
     this.access.set(pair(chatId, device.id), { since, instanceId, mono: mono(), wall: Date.now(), timer });
     this.options.audit?.('computer_chat_allowed', { computer: device.name, id: device.id, chatId });
   }
 
-  private stopFor(chatId: string, deviceId: string, states: JobState[]): Promise<Job[]> {
-    return Promise.all([...this.jobs.values()].filter((job) => job.chatId === chatId && job.deviceId === deviceId && states.includes(job.state)).map((job) => this.cancel(job.id)));
+  /** What runs there or may still run, and jobs in one of `before`, which have not started. */
+  private stopFor(chatId: string, deviceId: string, before: JobState[]): Promise<Job[]> {
+    return Promise.all([...this.jobs.values()].filter((job) => job.chatId === chatId && job.deviceId === deviceId && (before.includes(job.state) || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
   }
 
   /** Takes effect at once, also for jobs still being prepared or waiting for a yes, and stops what this chat is running there. */
@@ -424,11 +510,13 @@ export class ComputerHome {
     const device = this.find(wanted, true);
     const commands = this.accessLeft(chatId, device.id) > 0;
     this.forgetAccess(chatId, device.id);
+    this.ports.close((item) => item.chatId === chatId && item.deviceId === device.id);
     const had = this.endControl(device.id, chatId) || commands;
+    this.haltPlaces(device, chatId);
     this.endings.set(pair(chatId, device.id), (this.endings.get(pair(chatId, device.id)) || 0) + 1);
     this.endPending((item) => item.chatId === chatId && item.deviceId === device.id, `Cancelled: this chat stopped using ${device.name}.`);
     this.options.audit?.('computer_chat_ended', { computer: device.name, id: device.id, chatId });
-    const stopped = await this.stopFor(chatId, device.id, ['awaiting_approval', 'waiting', 'copying', ...ON_DEVICE, 'disconnected']);
+    const stopped = await this.stopFor(chatId, device.id, ['awaiting_approval', 'waiting', 'copying']);
     return { device, had, stopping: stopped.find((job) => job.approvedAt) || null };
   }
 
@@ -507,14 +595,17 @@ export class ComputerHome {
         device.epoch += 1;
         device.lastSeenAt = Date.now();
         device.descriptor = { ...descriptor, name: device.name };
+        // A program that started again is not the one that was approved. What was open for it closes now.
+        for (const key of [...this.access.keys()]) { const [chatId, deviceId] = JSON.parse(key); if (deviceId === id) this.accessLeft(chatId, deviceId); }
         await this.save();
         if (device.removedAt) { reply({ t: 'revoked' }); ws.close(4001, 'removed'); return; }
         if (this.over.signal.aborted) { ws.terminate(); return; }
         connection = { ws, id: transcript.connectionId, device, online: false, closing: false, renewedAt: Date.now(), incoming: null,
-          requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }) };
+          requests: new Requests({ ws, connectionId: transcript.connectionId, device: { id, key: device.key, name: device.name, platform: descriptor.platform }, instanceId: descriptor.instanceId, epoch: device.epoch, homePrivateKey: this.options.keys.privateKey }),
+          pipes: new Pipes({ send: (message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); }, sendFrame: (frame) => { if (ws.readyState === WebSocket.OPEN) ws.send(frame); }, buffered: () => ws.bufferedAmount, cut: () => ws.terminate() }) };
         this.connections.set(id, connection);
         step = 'ready';
-        reply({ t: 'ready', epoch: device.epoch, homeName: this.options.name });
+        reply({ t: 'ready', epoch: device.epoch, homeName: this.options.name, features: HOME_FEATURES });
       })().catch((error) => {
         if (!(error instanceof ComputerError)) console.warn('[computers] connection closed:', error?.message || error);
         ws.terminate();
@@ -561,27 +652,29 @@ export class ComputerHome {
     return device;
   }
 
-  /** Takes effect here at once. An unreachable computer stops within its 30 second lease and cannot reconnect. */
+  /** Takes effect here at once. An unreachable computer cannot reconnect, and stops what it runs when its time without contact is over. */
   async remove(wanted: string): Promise<{ device: Device; stopping: Job | null; reachable: boolean }> {
     const device = this.find(wanted);
-    const there = [...this.jobs.values()].filter((job) => job.deviceId === device.id && [...ON_DEVICE, 'disconnected'].includes(job.state));
+    const there = [...this.jobs.values()].filter((job) => job.deviceId === device.id && this.maybeRunning(job));
     const stopping = there[0] || null;
     device.removedAt = Date.now();
     this.endPending((item) => item.deviceId === device.id, `Cancelled: ${device.name} was removed.`);
-    for (const job of there) job.stopRequested = true;
+    for (const job of there) { job.stopRequested = true; if (this.inherited.has(job.id)) await this.leaveStop(job.id); }
     this.endControl(device.id);
+    this.ports.close((item) => item.deviceId === device.id);
     this.workflows.remove((grant) => grant.deviceId === device.id);
-    this.rules = this.rules.filter((rule) => rule.deviceId !== device.id);
+    this.dropTrust(device.id);
     await this.save();
     this.options.audit?.('computer_removed', { computer: device.name, id: device.id });
     const connection = this.connections.get(device.id);
+    let told = false;
     if (connection) {
       connection.closing = true;
-      this.send(connection, { t: 'revoked' });
+      told = this.send(connection, { t: 'revoked' });
       // Left open briefly for the stopped job's result. No lease is given in that time.
       setTimeout(() => connection.ws.terminate(), stopping ? 20_000 : 2_000).unref();
     }
-    return { device, stopping, reachable: Boolean(connection) };
+    return { device, stopping, reachable: told };
   }
 
   // ---- messages from a joined computer ------------------------------------
@@ -595,6 +688,7 @@ export class ComputerHome {
   private async receive(connection: Connection, raw: Buffer, binary: boolean): Promise<void> {
     if (this.connections.get(connection.device.id) !== connection) return;
     if (binary) {
+      if (connection.pipes.receive(raw)) return;
       // No waiting before this point: parts must be taken in the order they arrive.
       if (connection.incoming?.blobs.wants(raw)) {
         connection.incoming.blobs.push(raw);
@@ -613,7 +707,8 @@ export class ComputerHome {
       this.send(connection, { t: 'lease', seq: message.seq, epoch: message.epoch });
       connection.renewedAt = Date.now();
       connection.online = true;
-    } else if (message.t === 'status') this.reconcile(connection, message);
+    } else if (message.t === 'pipe') connection.pipes.control(message);
+    else if (message.t === 'status') this.reconcile(connection, message);
     else if (message.t === 'op_result' || message.t === 'op_part') await connection.requests.answer(message);
     else if (message.t === 'health') { this.health.set(deviceId, cleanHealth(message.health)); this.offerUpdate(connection); }
     else if (message.t === 'update_ready') await this.sendUpdate(connection, message.sha256);
@@ -632,9 +727,9 @@ export class ComputerHome {
     } else if (message.t === 'output') {
       const job = mine(message.jobId);
       const live = job && this.live.get(job.id);
-      if (!job || !live || typeof message.text !== 'string' || live.output.length > LIMITS.logBytes) return;
-      live.output += message.text;
-      this.options.onOutput?.(job, message.text);
+      if (!job || !live || typeof message.text !== 'string') return;
+      const fresh = live.seen.add(message.text, Number.isSafeInteger(message.end) ? Number(message.end) : undefined);
+      if (fresh) this.options.onOutput?.(job, fresh);
     } else if (message.t === 'leave') await this.remove(deviceId);
   }
 
@@ -642,9 +737,9 @@ export class ComputerHome {
   private offerUpdate(connection: Connection): void {
     const { device } = connection;
     const program = this.options.program?.();
-    if (connection.offered || !program || !device.descriptor.program || device.descriptor.program === program.sha256 || !device.descriptor.features?.includes('update/1') || device.descriptor.declined?.includes(program.sha256)) return;
-    if (this.handedOver || this.running(device.id).length || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
-    connection.offered = true;
+    if (Date.now() - (connection.offeredAt || 0) < OFFER_AGAIN_MS || !program || !device.descriptor.program || device.descriptor.program === program.sha256 || !device.descriptor.features?.includes('update/1') || device.descriptor.declined?.includes(program.sha256)) return;
+    if (this.handedOver || this.running(device.id).length || [...this.pending].some((item) => item.deviceId === device.id) || [...this.access.keys()].some((key) => JSON.parse(key)[1] === device.id)) return;
+    connection.offeredAt = Date.now();
     const grant = { v: 1, deviceId: device.id, connectionId: connection.id, sha256: program.sha256, size: program.data.length };
     this.send(connection, { t: 'update', grant, sig: sign(this.options.keys.privateKey, 'update', grant) });
     this.options.audit?.('computer_update_sent', { computer: device.name, id: device.id, program: program.sha256 });
@@ -652,7 +747,7 @@ export class ComputerHome {
 
   private async sendUpdate(connection: Connection, hash: unknown): Promise<void> {
     const program = this.options.program?.();
-    if (connection.offered && program && program.sha256 === hash) await connection.requests.sendExpected(program.sha256, program.data);
+    if (connection.offeredAt && program && program.sha256 === hash) await connection.requests.sendExpected(program.sha256, program.data);
   }
 
   private async sendFiles(connection: Connection, job: Job, live: Live): Promise<void> {
@@ -664,6 +759,7 @@ export class ComputerHome {
       }
     }
     live.data.clear();
+    this.letGo();
   }
 
   /** After a reconnect, compares what each side believes about unfinished jobs. */
@@ -675,6 +771,8 @@ export class ComputerHome {
       if (running.get(job.id) === job.digest && !job.clearedAt) {
         this.clearGrace(job.id);
         job.state = job.stopRequested ? 'stopping' : 'running';
+        // A restarted Home has none. What the job printed last follows right after this.
+        if (!this.live.has(job.id)) this.live.set(job.id, { data: new Map(), seen: new SeenOutput(LIMITS.logBytes) });
         this.changed(job.id);
         void this.save();
         if (job.stopRequested) this.send(connection, { t: 'cancel', jobId: job.id });
@@ -698,6 +796,8 @@ export class ComputerHome {
       receipt.changes = [];
     }
     const expected = new Map([...(receipt.log ? [receipt.log] : []), ...receipt.changes].map((item) => [item.sha256, item]));
+    // File data and connections to ports share the line, so one name can never mean both.
+    if ([...expected.keys()].some((hash) => connection.pipes.has(hash))) throw new ComputerError('protocol', 'bad receipt');
     connection.incoming = { receipt, blobs: new BlobReceiver([...expected.values()]) };
     if (connection.incoming.blobs.complete) await this.complete(connection);
   }
@@ -705,22 +805,27 @@ export class ComputerHome {
   private async complete(connection: Connection): Promise<void> {
     const incoming = connection.incoming!;
     connection.incoming = null;
-    const { receipt, blobs } = incoming;
+    let { receipt } = incoming;
+    const { blobs } = incoming;
     const job = this.jobs.get(receipt.jobId)!;
     if (!job.receipt) {
       if (this.finishing.has(job.id)) return;
       this.finishing.add(job.id);
-      const dir = path.join(this.options.resultsDir, job.id);
+      let dir = path.join(this.options.resultsDir, job.id);
       try {
-        // Its receipt is written last. With the same one there, this result is whole, and someone may be using it: a restarted Home gets it twice.
-        const whole = await fs.promises.readFile(path.join(dir, 'receipt.json'), 'utf8').then((text) => { const saved = JSON.parse(text); return saved.jobDigest === job.digest && canonicalJson(saved.receipt) === canonicalJson(receipt); }).catch(() => false);
-        if (!whole) {
-          // Rebuilt from scratch if an earlier attempt was cut off.
-          await fs.promises.rm(dir, { recursive: true, force: true });
+        // Its receipt is written last. With one for this job there, that result is whole, and someone may be using it: a restarted
+        // Home gets it twice, and the second time files may be missing over there. The first one stays.
+        const saved = await fs.promises.readFile(path.join(dir, 'receipt.json'), 'utf8').then((text) => JSON.parse(text)).catch(() => null);
+        if (saved?.jobDigest === job.digest && saved.receipt?.jobId === job.id) receipt = await this.addKept(job, receipt, saved, dir, blobs);
+        else {
+          // An attempt that was cut off, or a folder someone changed. It is moved aside, because it may hold someone's work.
+          // When something there is open and it cannot be moved, this result gets a folder of its own.
+          if ((await fs.promises.readdir(dir).catch(() => [])).length) await fs.promises.rename(dir, `${dir}-earlier-${Date.now()}`).catch(() => { dir = `${dir}-${Date.now()}`; });
           await fs.promises.mkdir(path.join(dir, 'files'), { recursive: true });
           if (receipt.log) await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!);
+          else if (this.liveOutput(job.id)) { await fs.promises.writeFile(path.join(dir, 'output.log'), this.liveOutput(job.id)); job.seenOnly = true; }
           await writeFiles(path.join(dir, 'files'), receipt.changes, blobs.done);
-          await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, receipt }, null, 2));
+          await fs.promises.writeFile(path.join(dir, 'receipt.json'), JSON.stringify({ computer: job.ranOn, command: job.command, inputDigest: job.inputDigest, jobDigest: job.digest, seenOnly: job.seenOnly, receipt }, null, 2));
         }
       } catch (error) {
         console.warn('[computers] could not save a job result:', error instanceof Error ? error.message : error);
@@ -740,6 +845,38 @@ export class ComputerHome {
       }
     }
     this.confirm(connection, job.id);
+  }
+
+  /**
+   * The signed receipt says how the job ended. The folder that is here already may
+   * only add files it still holds, checked by their content, and gets those it lacks.
+   */
+  private async addKept(job: Job, receipt: Receipt, saved: any, dir: string, blobs: BlobReceiver): Promise<Receipt> {
+    const holds = async (name: string, item: any): Promise<boolean> => typeof item?.sha256 === 'string' && await fs.promises.readFile(path.join(dir, ...name.split('/'))).then((bytes) => bytes.length === item.size && sha256(bytes) === item.sha256, () => false);
+    const changes = [...receipt.changes];
+    for (const file of Array.isArray(saved.receipt.changes) ? saved.receipt.changes.slice(0, LIMITS.returnedFiles) : []) {
+      if (pathProblem(file?.path) === '' && !changes.some((item) => item.path === file.path) && await holds(`files/${file.path}`, file)) changes.push(file);
+    }
+    const files = path.join(dir, 'files');
+    const missing: Receipt['notReturned'] = [];
+    for (const file of receipt.changes) {
+      if (await holds(`files/${file.path}`, file)) continue;
+      const taken = await fs.promises.lstat(path.join(files, ...file.path.split('/'))).catch(() => null);
+      const failed = taken ? 'a different file is already in its place here' : await writeFiles(files, [file], blobs.done).then(() => '', () => 'could not be saved here');
+      if (!failed) continue;
+      changes.splice(changes.indexOf(file), 1);
+      missing.push({ path: file.path, reason: failed });
+    }
+    let log = receipt.log || (await holds('output.log', saved.receipt.log) ? saved.receipt.log : null);
+    if (receipt.log && !await holds('output.log', receipt.log)) {
+      await fs.promises.rename(path.join(dir, 'output.log'), path.join(dir, `output-earlier-${Date.now()}.log`)).catch(() => { /* there was none, or it is open and stays */ });
+      const saved = await fs.promises.writeFile(path.join(dir, 'output.log'), blobs.done.get(receipt.log.sha256)!, { flag: 'wx' }).then(() => true, () => false);
+      if (!saved) { log = null; missing.push({ path: 'output.log', reason: 'a different file is in its place here' }); }
+    }
+    // A log that came and found another file in its place is not what was seen here.
+    job.seenOnly = !receipt.log && !log && saved.seenOnly === true ? true : undefined;
+    const here = new Set([...changes.map((file) => file.path), ...(log ? ['output.log'] : [])]);
+    return { ...receipt, log, changes, notReturned: [...receipt.notReturned.filter((item) => !here.has(item.path)), ...missing] };
   }
 
   /** After a handover the other computer keeps its result, and gives it to the new Home, which owns the records. */
@@ -768,7 +905,7 @@ export class ComputerHome {
     this.clearGrace(job.id);
     Object.assign(job, change, { finishedAt: Date.now(), progress: undefined });
     // Output seen before a lost connection is worth keeping until the real log arrives.
-    if (job.state === 'finished' || job.receipt) this.live.delete(job.id);
+    if (job.state === 'finished' || job.receipt) { this.live.delete(job.id); this.typing.delete(job.id); }
     this.options.audit?.('computer_job_ended', { id: job.id, chatId: job.chatId, computer: job.deviceName, state: job.state, result: job.receipt?.state || job.notRun || 'unknown' });
     void this.save();
     this.changed(job.id);
@@ -778,8 +915,10 @@ export class ComputerHome {
   /**
    * A restart lets running turns finish in this process, while the new one is
    * already the owner's Prometheus. So this one starts nothing more, writes the
-   * records a last time, and lets go of each computer as soon as nothing runs
-   * there. The computer then connects to the new one by itself.
+   * records a last time, and lets go of each computer. That computer connects to
+   * the new one by itself, with what it runs, so the new one can stop it. A turn
+   * that waits here for a job reads its ending from the records. A program that
+   * cannot go on without contact is kept until its job is over.
    */
   async handOver(): Promise<void> {
     if (this.handedOver || this.closed) return;
@@ -788,6 +927,7 @@ export class ComputerHome {
     // Closes every open card, and nothing new gets one.
     this.over.abort(new ComputerError('restarting', HANDED_OVER));
     this.endPending((item) => !item.bringing, HANDED_OVER);
+    this.ports.close(() => true);
     for (const id of this.devices.keys()) this.desk.end(id);
     const unsent = (): Job[] => [...this.jobs.values()].filter((job) => ['awaiting_approval', 'waiting', 'copying'].includes(job.state));
     for (let i = 0; i < 40 && unsent().length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -796,24 +936,79 @@ export class ComputerHome {
     for (let last: Promise<void> | null = null; last !== this.saving;) { last = this.saving; await last.catch(() => { /* reported to its caller */ }); }
     this.retired = true;
     this.letGo();
+    // Those already out of reach are the new one's too.
+    for (const job of this.jobs.values()) if (!ON_DEVICE.includes(job.state) && this.maybeRunning(job)) void this.follow(job);
+    // It may be asked to stop what still hangs on a line this one keeps.
+    this.watchStops();
   }
 
   private stillMine(): void { if (this.handedOver) throw new ComputerError('restarting', HANDED_OVER); }
 
   private letGo(): void {
     if (!this.handedOver || !this.retired) return;
-    const kept = new Set([...this.connections.values()].filter(({ device }) => this.running(device.id).length).map(({ ws }) => ws));
+    // One whose files are still on their way needs the line that carries them.
+    const stays = (job: Job): boolean => !job.awayMs || !['running', 'stopping'].includes(job.state) || Boolean(this.live.get(job.id)?.data.size);
+    const kept = new Set([...this.connections.values()].filter(({ device }) => this.running(device.id).some(stays)).map(({ ws }) => ws));
     for (const ws of this.sockets) if (!kept.has(ws)) ws.close(1012, 'restarting');
+  }
+
+  /** Follows a job in the records of the Home that took over, so a turn that waits here learns what is known there, and no more. */
+  private async follow(job: Job): Promise<void> {
+    if (job.movedOn) return;
+    this.clearGrace(job.id);
+    job.state = 'disconnected';
+    job.movedOn = 'handed over';
+    for (; !this.closed; await new Promise((resolve) => setTimeout(resolve, 1_000).unref())) {
+      const records = await fs.promises.readFile(this.options.stateFile, 'utf8').then((text) => JSON.parse(text) as { writer?: string; jobs: Job[] }, () => null);
+      const now = records?.writer === this.writer ? undefined : records?.jobs.find((item) => item.id === job.id);
+      if (!now) continue;
+      if (now.state === 'finished' || now.receipt || now.clearedAt) {
+        Object.assign(job, now, { movedOn: undefined });
+        this.changed(job.id);
+        return;
+      }
+      job.movedOn = now.state === 'running' || now.state === 'stopping' ? now.state : 'out of reach';
+      const state = now.state === 'unknown' ? 'unknown' : 'disconnected';
+      if (job.state !== state) { job.state = state; this.changed(job.id); }
+    }
+  }
+
+  private get stopsDir(): string { return path.join(path.dirname(this.options.stateFile), 'stops'); }
+
+  /** For the other Home, during a restart. Both look there every second, and each acts on a job whose computer it holds. */
+  private async leaveStop(id: string): Promise<void> {
+    await fs.promises.mkdir(this.stopsDir, { recursive: true });
+    await fs.promises.writeFile(path.join(this.stopsDir, id), '');
+  }
+
+  private watchStops(): void {
+    if (this.stopWatch) return;
+    const over = (): boolean => (this.handedOver ? ![...this.jobs.values()].some((job) => ON_DEVICE.includes(job.state)) : ![...this.inherited].some((id) => { const job = this.jobs.get(id); return job && this.maybeRunning(job); }));
+    const look = async (): Promise<void> => {
+      for (const name of await fs.promises.readdir(this.stopsDir).catch(() => [] as string[])) {
+        if (this.closed) return;
+        const job = this.jobs.get(name);
+        if (this.handedOver) { if (job && ON_DEVICE.includes(job.state) && !job.stopRequested) await this.cancel(name); continue; }
+        // Only for jobs from before. It stays until that computer said how the job ended, because the earlier Home may
+        // hold the line to it, also when the owner stopped waiting for its ending.
+        if (job && this.inherited.has(name) && this.maybeRunning(job)) { if (!job.stopRequested) await this.cancel(name); }
+        // One nobody here knows any more, because its record was dropped as old, is left for the other Home.
+        else if (job && (!this.inherited.has(name) || job.receipt || job.notRun)) await fs.promises.rm(path.join(this.stopsDir, name), { force: true });
+      }
+      if (over() && this.stopWatch) { clearInterval(this.stopWatch); this.stopWatch = null; }
+    };
+    this.stopWatch = setInterval(() => void look().catch((error) => console.warn('[computers] could not read a stop request:', error?.message || error)), 1_000);
+    this.stopWatch.unref();
   }
 
   private changed(id: string): void { for (const wake of [...(this.waiters.get(id) || [])]) wake(); }
   private clearGrace(id: string): void { clearTimeout(this.graceTimers.get(id)); this.graceTimers.delete(id); }
 
-  /** The executor stops itself when its lease runs out. Until it reports back, how the job ended is not known. */
+  /** The job goes on there for a while, then that computer stops it. Until it reports back, how it ended is not known. */
   private lost(job: Job): void {
     job.state = 'disconnected';
     this.clearGrace(job.id);
-    const timer = setTimeout(() => { if (job.state === 'disconnected') this.settle(job, { state: 'unknown' }); }, this.options.graceMs ?? LEASE_MS + 10_000);
+    const timer = setTimeout(() => { if (job.state === 'disconnected') this.settle(job, { state: 'unknown' }); }, this.options.graceMs ?? Math.max(LEASE_MS, job.awayMs || 0) + 10_000);
     timer.unref();
     this.graceTimers.set(job.id, timer);
   }
@@ -822,9 +1017,14 @@ export class ComputerHome {
     if (this.connections.get(connection.device.id) !== connection) return;
     this.connections.delete(connection.device.id);
     connection.requests.close();
+    connection.pipes.closeAll();
     // The other side closed its session with the line. The next use starts a new one.
     this.desk.letGo(connection.device.id);
-    for (const job of this.jobs.values()) if (job.deviceId === connection.device.id && ON_DEVICE.includes(job.state)) { this.lost(job); this.changed(job.id); }
+    for (const job of this.jobs.values()) {
+      if (job.deviceId !== connection.device.id || !ON_DEVICE.includes(job.state)) continue;
+      if (this.retired && !this.closed) void this.follow(job); else this.lost(job);
+      this.changed(job.id);
+    }
     if (!this.closed) void this.save();
   }
 
@@ -834,6 +1034,7 @@ export class ComputerHome {
     if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was run, and it was not run on this computer instead.`);
     const blocked = this.blocker(device.id);
     if (blocked) {
+      if (blocked.state === 'disconnected') throw new ComputerError('outcome_pending', `${device.name} lost contact while job ${blocked.id.slice(0, 8)} was running. ${blocked.awayMs ? `The job goes on there for up to ${duration(blocked.awayMs)} without contact, and` : 'It'} reports by itself when the connection is back. Nothing else was run, there or here.`);
       throw new ComputerError('outcome_pending', `Job ${blocked.id.slice(0, 8)} on ${device.name} has no confirmed ending, so nothing else will run there yet. If it does not report back by itself, check that computer, then use action "clear" with that job_id.`);
     }
     const connection = this.online(device.id);
@@ -859,12 +1060,11 @@ export class ComputerHome {
    * one for commands. For anyone else it is for this run, an hour at most.
    * `deliver` gets the answer and a check to ask until it has been handed over.
    */
-  async control<T>(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; task?: Task; purpose?: string; signal?: AbortSignal; deliver: (answer: any, check: () => void) => Promise<T> }): Promise<T> {
+  async control<T>(input: { caller: Caller; computer: string; surface: ControlSurface; params: Record<string, unknown>; purpose?: string; signal?: AbortSignal; deliver: (answer: any, check: () => void) => Promise<T> }): Promise<T> {
     const device = this.find(input.computer);
-    const { caller, surface, params, task } = input;
+    const { caller, surface, params } = input;
     const reach = (): Connection => {
       if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was done there.`);
-      if (device.testsOnly && task !== 'test' && task !== 'apple') throw new ComputerError('tests_only', `${device.name} is kept for tests. Pass task "test" or "apple" if this is one, or choose another computer.`);
       const connection = this.online(device.id);
       if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was done, there or here.`);
       return connection;
@@ -1005,10 +1205,8 @@ export class ComputerHome {
     let why = '';
     if (caller.kind === 'chat') {
       // No job may outlast the approval it runs under.
-      if (general && this.accessLeft(caller.id, device.id) >= Math.max(1, ask.minutes * 60_000)) {
-        const allowed = this.accessCheck(caller.id, device);
-        return { check: () => { standing(); allowed(); } };
-      }
+      const allowed = general ? this.yes(caller, device, Math.max(1, ask.minutes * 60_000)) : null;
+      if (allowed) return { check: () => { standing(); allowed(); } };
     } else {
       const found = this.workflows.match(caller, request);
       if ('workflow' in found) {
@@ -1026,10 +1224,25 @@ export class ComputerHome {
       why = found.why;
     }
     const whole = caller.kind === 'chat' && general;
-    const approved = await this.ask({
-      type: whole ? 'chat' : 'job', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
+    if (whole && caller.own) {
+      // Another chat is asking the same already. Its answer counts for this one too.
+      const asked = this.asking.get(device.id);
+      if (asked) {
+        const answer = await Promise.race([asked, new Promise<'gone'>((resolve) => { if (signal.aborted) resolve('gone'); signal.addEventListener('abort', () => resolve('gone'), { once: true }); })]);
+        standing();
+        return answer === 'no' ? null : this.authorize(caller, device, ask, item);
+      }
+    }
+    const card = this.ask({
+      type: !whole ? 'job' : caller.own ? 'chats' : 'chat', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
+    if (whole && caller.own) {
+      const answer = card.then((yes) => (yes ? 'yes' as const : signal.aborted ? 'gone' as const : 'no' as const), (error) => (error?.code === 'not_answered' ? 'no' as const : 'gone' as const));
+      this.asking.set(device.id, answer);
+      void answer.then(() => { if (this.asking.get(device.id) === answer) this.asking.delete(device.id); });
+    }
+    const approved = await card;
     if (!approved) { if (signal.aborted) standing(); return null; }
     this.options.progress?.(caller.chatId);
     // The computer may have dropped, restarted or been removed while the card was open.
@@ -1039,17 +1252,28 @@ export class ComputerHome {
       if (device.descriptor.instanceId !== instanceId) throw new ComputerError('restarted', `${device.name} restarted after you were asked, so that approval no longer applies.`);
     };
     same();
-    if (whole) this.allow(caller.id, device, instanceId);
-    const allowed = whole ? this.accessCheck(caller.id, device) : undefined;
+    if (whole && caller.own) this.giveTrust(device); else if (whole) this.allow(caller.id, device, instanceId);
+    const allowed = whole ? this.yes(caller, device) : undefined;
     return { check: () => { standing(); same(); allowed?.(); } };
   }
 
-  private chatFacts(device: Device): string[] {
+  /** The most it can be. An older program there stops after 30 seconds. */
+  private get awayFact(): string { return `If contact with that computer is lost, a command that is already running goes on there for up to ${duration(this.options.awayMs ?? AWAY_MS)}, then it is stopped.`; }
+  private chatTitle(caller: Caller, device: Device): string { return `Let ${caller.own ? 'your chats' : 'this chat'} use ${device.name}?`; }
+  private chatFacts(caller: Caller, device: Device): string[] {
+    if (caller.own) return [
+      `Until you turn this off, all your chats in the Prometheus app can run commands on ${device.name}, read and change files there, and copy project folders both ways, without asking again. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
+      `To turn it off, use Settings > Computers, or tell Prom. Schedules, agents and the screen of ${device.name} still need their own approval.`,
+      this.awayFact,
+    ];
     return [
       `For ${ACCESS_MS / 3_600_000} hours, this chat can run more commands on ${device.name} and send it files without asking again. It can also copy your project folders there and bring files back into them here. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
       `To end it sooner, tell Prom to stop using ${device.name}, or stop Prometheus there. Restarting Prometheus also ends it, but a command that is already running may finish.`,
+      this.awayFact,
     ];
   }
+  /** An older program there stops with the lease. */
+  private awayMs(device: Device): number | undefined { return device.descriptor.features?.includes('away/1') ? this.options.awayMs ?? AWAY_MS : undefined; }
   private trustFacts(device: Device): string[] {
     const { osVersion, arch, instanceId } = device.descriptor;
     return [`Commands run as the person signed in on ${device.name}, with their access. They are not sandboxed.`, `${osVersion} ${arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`];
@@ -1065,8 +1289,8 @@ export class ComputerHome {
       const project = await this.projectFor(input.project);
       const whole = input.caller.kind === 'chat' && input.op !== 'forget';
       const permit = await this.authorize(input.caller, device, {
-        op: input.op, force: input.force, minutes: 0, project, title: whole ? `Let this chat use ${device.name}?` : `${input.what} ${device.name}?`, summary: `${input.what} ${device.name}.`, detail: input.detail,
-        facts: [...(input.facts || []), ...(whole ? this.chatFacts(device) : []), ...this.trustFacts(device)],
+        op: input.op, force: input.force, minutes: 0, project, title: whole ? this.chatTitle(input.caller, device) : `${input.what} ${device.name}?`, summary: `${input.what} ${device.name}.`, detail: input.detail,
+        facts: [...(input.facts || []), ...(whole ? this.chatFacts(input.caller, device) : []), ...this.trustFacts(device)],
       }, item);
       if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was copied or changed.');
       return await this.inTurn(device.id, project.id, async () => {
@@ -1123,13 +1347,129 @@ export class ComputerHome {
     }, (connection, project, check) => connection.requests.ask('project.forget', { id: project.id }, { timeoutMs: 10 * 60_000, check }));
   }
 
-  /** What is kept there. Names and counts only, so it needs no approval. */
+  private placeOn(wanted: string): { device: Device; connection: Connection } {
+    const device = this.find(wanted);
+    if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was done there.`);
+    const connection = this.online(device.id);
+    if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was done, there or here.`);
+    if (!device.descriptor.features?.includes('place/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    return { device, connection };
+  }
+
+  /** One step in the folder of a project that lives there: its files, a search, or what a chat should know first. */
+  async inPlace(input: { caller: Caller; computer: string; folder: string; kind: 'file' | 'look'; params?: object; what: string; signal?: AbortSignal }): Promise<any> {
+    return this.withPlace(input, async ({ wire, check }) => {
+      const answer = await wire.op(`place.${input.kind}`, { ...input.params, folder: input.folder, chat: input.caller.chatId }, { check });
+      // What was read goes nowhere once the yes is over.
+      check();
+      return answer;
+    });
+  }
+
+  /** Steps in a folder there under one yes, which `check` asks again before each of them. */
+  async withPlace<T>(input: { caller: Caller; computer: string; folder: string; what: string; signal?: AbortSignal }, work: (there: { wire: Wire; check: () => void }) => Promise<T>): Promise<T> {
+    const { caller, folder } = input;
+    if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', PLACE_CHATS_ONLY);
+    const { device } = this.placeOn(input.computer);
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    try {
+      const permit = await this.authorize(caller, device, {
+        op: 'place', minutes: 0, title: this.chatTitle(caller, device), summary: `Work in ${folder} on ${device.name}.`, detail: input.what, facts: [...this.chatFacts(caller, device), ...this.trustFacts(device)],
+      }, item);
+      if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was read or changed there.');
+      const stop = (): void => this.haltPlaces(device, caller.chatId);
+      item.abort.signal.addEventListener('abort', stop, { once: true });
+      try { return await work({ wire: this.placeOn(device.id).connection.requests.forComputer(), check: permit.check }); } finally { item.abort.signal.removeEventListener('abort', stop); }
+    } finally { item.done(); }
+  }
+
+  /** What a chat should know about its folder, when it may work there already. Never asks the owner and never waits long. */
+  async lookQuietly(caller: Caller, computer: string, folder: string): Promise<PlaceLook | null> {
+    const device = this.devices.get(computer);
+    const check = this.handedOver || !device || device.removedAt ? null : this.yes(caller, device);
+    if (!check) return null;
+    const look = await this.placeOn(computer).connection.requests.ask('place.look', { folder }, { timeoutMs: 5_000, check });
+    check();
+    return look;
+  }
+
+  /** For the owner's own pages: checks a folder, or shows the folders in one. */
+  async checkPlace(computer: string, folder: string): Promise<PlaceLook> { return this.placeOn(computer).connection.requests.ask('place.look', { folder }, { timeoutMs: 15_000 }); }
+  async foldersOn(computer: string, folder: string): Promise<object> { return this.placeOn(computer).connection.requests.ask('place.folders', { folder }, { timeoutMs: 15_000 }); }
+
+  /** What is kept there. Names and counts only, so it needs no approval. A computer that just fell asleep still counts as online, so this does not wait long. */
   async projectsOn(wanted: string): Promise<Array<{ id: string; label: string; usedAt: number; files: number }>> {
     const device = this.find(wanted);
     const connection = this.online(device.id);
     if (!connection || !device.descriptor.features?.includes('projects/1')) return [];
-    const { projects } = await connection.requests.ask('project.list', {});
-    return (Array.isArray(projects) ? projects.slice(0, 200) : []).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
+    const { projects } = await connection.requests.ask('project.list', {}, { timeoutMs: 4_000 });
+    return (Array.isArray(projects) ? projects.slice(0, 200) : []).filter((item: any) => !isParcel(String(item?.id))).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
+  }
+
+  // ---- a port of that computer, opened here --------------------------------
+
+  /** Under the chat's yes for commands there, which already reach everything on that computer's localhost. */
+  async openPort(input: { caller: Caller; computer: string; port: number; purpose?: string; signal?: AbortSignal }): Promise<{ open: OpenPort; listening: boolean }> {
+    const { caller, port } = input;
+    if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can open a port of another computer here.');
+    if (!isPort(port)) throw new ComputerError('bad_port', 'Give the port number the server there listens on, for example 5173.');
+    const device = this.find(input.computer);
+    const usable = (): void => {
+      if (device.removedAt) throw new ComputerError('removed', `${device.name} was removed.`);
+      if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}. Nothing was opened.`);
+    };
+    const reach = (): Connection => {
+      usable();
+      const connection = this.online(device.id);
+      if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was opened.`);
+      return connection;
+    };
+    reach();
+    if (!device.descriptor.features?.includes('ports/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    let permit: Permit | null;
+    let listening: boolean;
+    try {
+      permit = await this.authorize(caller, device, {
+        op: 'port', minutes: 0, title: this.chatTitle(caller, device), summary: clip(input.purpose, 300) || `Open a page or server that runs on ${device.name}.`, detail: `Port ${port} of ${device.name}, opened on this computer only`,
+        facts: [...this.chatFacts(caller, device), ...this.trustFacts(device)],
+      }, item);
+      if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was opened.');
+      ({ listening } = await reach().requests.ask('port.open', { port }, { timeoutMs: 20_000, check: permit.check }));
+      permit.check();
+    } finally { item.done(); }
+    // Stopping the turn that opened it does not close it. The end of the chat's yes does.
+    const allowed = this.yes(caller, device);
+    const check = (): void => { this.stillMine(); if (!allowed) throw new ComputerError('ended', `This chat may no longer use ${device.name}.`); allowed(); if (item.ended()) throw new ComputerError('ended', `This chat stopped using ${device.name}.`); usable(); };
+    const open = await this.ports.open({
+      deviceId: device.id, chatId: caller.chatId, port, check,
+      connect: async (socket) => {
+        const connection = reach();
+        const stream = pipeId();
+        const pipe = connection.pipes.add(stream, socket);
+        try { await connection.requests.ask('port.open', { port, stream }, { timeoutMs: 20_000, check }); } catch (error) { connection.pipes.drop(stream, true); throw error; }
+        pipe.start();
+      },
+    });
+    this.options.audit?.('computer_port_opened', { computer: device.name, id: device.id, chatId: caller.chatId, port, local: open.local });
+    return { open, listening: listening === true };
+  }
+
+  openPorts(): OpenPort[] { return this.ports.list(); }
+
+  /** By the id from the list, or by the port there or here. A chat closes its own; the owner's page any. */
+  closePort(wanted: string, chatId?: string, computer?: string): OpenPort {
+    const text = String(wanted || '').trim();
+    const deviceId = computer ? this.find(computer, true).id : undefined;
+    const mine = this.ports.list().filter((item) => (chatId === undefined || item.chatId === chatId) && (deviceId === undefined || item.deviceId === deviceId));
+    // The port there is what a chat knows. The one here only counts when no port there fits.
+    const found = [(item: OpenPort) => item.id === text, (item: OpenPort) => String(item.port) === text, (item: OpenPort) => String(item.local) === text]
+      .map((fits) => mine.filter(fits)).find((fitting) => fitting.length) || [];
+    const one = found.length === 1 ? found[0] : null;
+    if (!one) throw new ComputerError(found.length ? 'ambiguous' : 'not_found', found.length ? 'That port is open for more than one computer. Name the computer too.' : 'No such port is open.');
+    this.ports.close((item) => item.id === one.id);
+    this.options.audit?.('computer_port_closed', { computer: this.deviceName(one.deviceId), id: one.deviceId, port: one.port });
+    return one;
   }
 
   // ---- approved workflows --------------------------------------------------
@@ -1149,7 +1489,7 @@ export class ComputerHome {
       detail: commands.length ? commands.join('\n') : 'Any command in that project folder',
       facts: [
         `Who: ${workflow.kind === 'schedule' ? 'the schedule' : 'the agent'} "${workflow.label}". ${clip(workflow.about, 300)}`,
-        `Each run stops after ${duration(input.minutes * 60_000)} at most.`,
+        `Each run stops after ${duration(input.minutes * 60_000)} at most. ${this.awayFact}`,
         commands.length ? 'Before a command, the project is copied there. Files it names as results come back to a new folder under computer-jobs. It may not copy or fetch anything else.' : 'It may also copy the project there, and fetch files from it to a new folder under computer-jobs.',
         'It stops counting if its instructions, the computer or the project change.',
         'Commands that publish, push, deploy or send still ask each time. A script it runs could do more than its name says, so approve only work you trust.',
@@ -1167,7 +1507,7 @@ export class ComputerHome {
 
   private async endWorkflow(id: string): Promise<void> {
     this.endPending((item) => item.workflowId === id, 'Cancelled: the approval for this workflow was removed or replaced.');
-    await Promise.all([...this.jobs.values()].filter((job) => job.workflowId === id && !['finished', 'unknown'].includes(job.state)).map((job) => this.cancel(job.id)));
+    await Promise.all([...this.jobs.values()].filter((job) => job.workflowId === id && job.state !== 'finished').map((job) => this.cancel(job.id)));
   }
 
   /** Takes effect at once, also for work still waiting or copying, and stops what it is running. */
@@ -1195,11 +1535,20 @@ export class ComputerHome {
     const minutes = request.maxMinutes ?? 10;
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > most) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${most}.`);
     const light = request.light === true;
+    if (request.interactive) {
+      // What is typed later was never on an approval card, so only the chat the owner is in may do it.
+      if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can start a command that takes input.');
+      if (!device.descriptor.features?.includes('input/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    }
     // A chat has the owner in it, and is stopped when it stays silent for longer than this.
     const waitMs = Math.min((caller.kind === 'chat' ? 30 : 240) * 60_000, Math.max(0, request.waitMs || 0));
     const free = (): Connection | null => { try { return this.ready(device, light); } catch (error) { if (waitMs > 0 && error instanceof ComputerError && error.code === 'busy') return null; throw error; } };
     free();
     if (request.project) this.needsProjects(device);
+    if (request.place !== undefined) {
+      if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', PLACE_CHATS_ONLY);
+      this.placeOn(device.id);
+    }
     // From here on, taking the approval away reaches this job wherever it has got to.
     const item = this.begin(request.chatId, device.id, request.signal);
     try { return await this.prepareAndSend({ request, device, caller, command, minutes, light, waitMs, free }, item); } finally { item.done(); }
@@ -1222,7 +1571,7 @@ export class ComputerHome {
     const job: Job = {
       id: crypto.randomUUID(), deviceId: device.id, deviceName: device.name, instanceId: device.descriptor.instanceId, chatId: request.chatId, command, purpose: clip(request.purpose, 300), source: label,
       digest: '', inputDigest, ranOn: structuredClone(device.descriptor), fileCount, totalBytes, omitted: snapshot.omitted.slice(0, 500), maxRuntimeMs, state: 'awaiting_approval', createdAt: Date.now(),
-      light: light || undefined, project: project ? { id: project.id, label } : undefined, bring: project && request.bring?.length ? request.bring : undefined, caller: { kind: caller.kind, label: caller.label },
+      light: light || undefined, awayMs: this.awayMs(device), interactive: request.interactive || undefined, project: project ? { id: project.id, label } : undefined, place: request.place, bring: project && request.bring?.length ? request.bring : undefined, caller: { kind: caller.kind, label: caller.label },
     };
     this.jobs.set(job.id, job);
     this.aborts.set(job.id, abort);
@@ -1234,14 +1583,15 @@ export class ComputerHome {
       const secrets = snapshot.omitted.filter((item) => item.reason === 'may hold secrets').length;
       const without = secrets ? `, leaves out ${secrets} that may hold secrets` : '';
       const sends = source ? `copies the project ${label} (${fileCount} files, ${megabytes(totalBytes)}${without}) to a folder kept on ${device.name}, sending only what changed,`
+        : request.place !== undefined ? `runs in the folder ${request.place} on ${device.name}`
         : fileCount ? `sends ${fileCount} file${fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${label ? ` from ${label}` : ''}${without},` : 'sends no files';
       const names = source ? [...source.index.keys()] : snapshot.files.map((file) => file.path);
       const [trust, where] = this.trustFacts(device);
       const permit = await this.authorize(caller, device, {
-        op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? `Let this chat use ${device.name}?` : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
+        op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
-          ...(caller.kind === 'chat' ? this.chatFacts(device) : []), trust,
-          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
+          ...(caller.kind === 'chat' ? this.chatFacts(caller, device) : []), trust,
+          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
@@ -1284,12 +1634,13 @@ export class ComputerHome {
       permit.check();
       const spec: JobSpec = {
         v: 1, jobId: job.id, deviceId: device.id, instanceId, sessionId: request.chatId, command, purpose: job.purpose, maxRuntimeMs, capabilities: ['files', 'terminal'], source: label,
-        files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, light: light || undefined,
+        files: snapshot.files, omitted: job.omitted, project: project ? { id: project.id, revision } : undefined, folder: request.place, light: light || undefined, awayMs: job.awayMs, interactive: job.interactive ? true : undefined,
       };
       Object.assign(job, { state: 'sending', instanceId, digest: jobDigest(spec), progress: undefined });
       if (permit.workflow) this.workflows.used(permit.workflow, job.id, command);
       if (job.bring) this.permits.set(job.id, permit.check);
-      this.live.set(job.id, { spec, data: snapshot.data, output: '' });
+      this.live.set(job.id, { data: snapshot.data, seen: new SeenOutput(LIMITS.logBytes) });
+      if (job.interactive) this.typing.set(job.id, permit.check);
       // On disk before it leaves, so a crash here is seen as "may have run".
       try { await this.save(); } catch (error) { return notRun(`The job could not be recorded, so it was not sent: ${error instanceof Error ? error.message : String(error)}`); }
       if (job.stopRequested) return notRun('Cancelled before it was sent.');
@@ -1323,18 +1674,70 @@ export class ComputerHome {
     return job;
   }
 
+  /** Types into a running job of this chat. Resolves once that computer has passed it on, with the place its output had reached before. */
+  async sendInput(input: { caller: Caller; jobId: string; text: string; end?: boolean; signal?: AbortSignal }): Promise<{ job: Job; from: number }> {
+    const { caller, text, end } = input;
+    const job = this.job(input.jobId);
+    if (!job) throw new ComputerError('not_found', 'No such job.');
+    if (caller.kind !== 'chat' || job.chatId !== caller.id) throw new ComputerError('not_yours', 'Only the chat that started that job can type into it.');
+    if (!job.interactive) throw new ComputerError('not_interactive', 'That job was not started to take input. Start it again with interactive true.');
+    const denied = text.trim() ? deniedCommand(text) : '';
+    if (denied) throw new ComputerError('not_allowed', denied);
+    if (!text && !end) throw new ComputerError('no_input', 'Say what to type in "input", or set end_input.');
+    const device = this.devices.get(job.deviceId)!;
+    const item = this.begin(caller.chatId, device.id, input.signal);
+    try {
+      const allowed = this.typing.get(job.id) || ((): void => { throw new ComputerError('ended', 'The approval that job was started under is over, so nothing more can be typed into it. Stop it and start it again.'); });
+      const connection = this.connections.get(device.id);
+      const check = (): void => {
+        if (item.abort.signal.aborted) throw item.abort.signal.reason;
+        if (item.ended()) throw new ComputerError('ended', `This chat stopped using ${device.name}.`);
+        if (job.state !== 'running') throw new ComputerError('not_running', job.state === 'disconnected' ? `${device.name} lost contact. Try again when it is back.` : 'That job is not running any more.');
+        allowed();
+        if (device.paused) throw new ComputerError('paused', `The owner paused ${device.name}.`);
+      };
+      check();
+      if (!connection) throw new ComputerError('offline', `${device.name} is offline.`);
+      const from = this.live.get(job.id)?.seen.end || 0;
+      await connection.requests.ask('job.input', { jobId: job.id, text, end: end || undefined }, { timeoutMs: 20_000, check });
+      this.options.audit?.('computer_job_input', { id: job.id, chatId: caller.chatId, computer: device.name, characters: text.length, end });
+      return { job, from };
+    } finally { item.done(); }
+  }
+
+  /** Waits until a job has printed something after `from` and is quiet again, or ended, or up to `ms`. */
+  async settledOutput(id: string, from: number, ms: number): Promise<{ text: string; end: number }> {
+    const over = Date.now() + ms;
+    for (let last = from; ;) {
+      const now = this.outputSince(id, from);
+      if ((now.end > from && now.end === last) || Date.now() >= over || !['running', 'stopping'].includes(this.jobs.get(id)?.state || '')) return now;
+      last = now.end;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(400, Math.max(1, over - Date.now()))));
+    }
+  }
+
+  /** Waits until a new job runs and has printed something, ended, or `ms` are over. */
+  async settledStart(id: string, ms: number): Promise<void> {
+    const over = Date.now() + ms;
+    while (Date.now() < over && this.jobs.get(id)?.state === 'sending') await new Promise((resolve) => setTimeout(resolve, 100));
+    await this.settledOutput(id, 0, over - Date.now());
+  }
+
   /** Asks for a stop. The job counts as stopped only when the computer confirms it. */
   async cancel(id: string): Promise<Job> {
     const job = this.job(id);
     if (!job) throw new ComputerError('not_found', 'No such job.');
     if (['awaiting_approval', 'waiting', 'copying'].includes(job.state)) { this.aborts.get(job.id)?.abort(new ComputerError('cancelled', 'Cancelled.')); return this.wait(job.id, 5_000); }
-    if (['finished', 'unknown', 'returning'].includes(job.state)) return job;
+    // One that is only out of sight may still be running. It is told as soon as it is back.
+    if (job.state === 'finished' || job.state === 'returning' || (job.state === 'unknown' && (job.receipt || job.clearedAt))) return job;
     job.stopRequested = true;
     const connection = this.connections.get(job.deviceId);
-    if (connection && job.state !== 'disconnected') {
+    if (connection && job.state !== 'disconnected' && job.state !== 'unknown') {
       job.state = 'stopping';
       this.send(connection, { t: 'cancel', jobId: job.id });
     }
+    // Around a restart the other Home may be the one that can reach that computer, or that keeps the records.
+    if (this.handedOver || this.inherited.has(job.id)) await this.leaveStop(job.id);
     await this.save().catch((error) => { if (!this.handedOver) throw error; });
     return job;
   }
@@ -1365,10 +1768,12 @@ export class ComputerHome {
     const joined = new Set([...this.connections.values()].map((connection) => connection.ws));
     for (const ws of this.sockets) if (!joined.has(ws)) ws.terminate();
     this.endPending(() => true, reason);
+    this.ports.close(() => true);
     for (const access of this.access.values()) clearTimeout(access.timer);
     this.access.clear();
+    for (const device of this.devices.values()) this.dropTrust(device.id);
     // One that cannot be reached now is told when it comes back, and stops by itself when its lease runs out.
-    for (const job of this.jobs.values()) if (job.state === 'unknown' && !job.receipt) job.stopRequested = true;
+    for (const job of this.jobs.values()) if (job.state === 'unknown' && !job.receipt) { job.stopRequested = true; if (this.inherited.has(job.id)) await this.leaveStop(job.id); }
     const active = [...this.jobs.values()].filter((job) => !['finished', 'unknown'].includes(job.state));
     await Promise.all(active.map((job) => this.cancel(job.id)));
     await Promise.all(active.filter((job) => job.state !== 'disconnected').map((job) => this.wait(job.id, 15_000)));
@@ -1377,9 +1782,11 @@ export class ComputerHome {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.stopWatch) clearInterval(this.stopWatch);
     this.over.abort(new ComputerError('ended', 'Cancelled: Prometheus is stopping.'));
     this.endPending(() => true, 'Cancelled: Prometheus is stopping.');
-    for (const connection of this.connections.values()) connection.requests.close();
+    this.ports.close(() => true);
+    for (const connection of this.connections.values()) { connection.requests.close(); connection.pipes.closeAll(); }
     for (const ws of this.sockets) ws.terminate();
     for (const timer of this.graceTimers.values()) clearTimeout(timer);
     for (const access of this.access.values()) clearTimeout(access.timer);

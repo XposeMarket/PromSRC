@@ -31,6 +31,7 @@ import os from 'os';
 import { getConfig } from '../../config/config.js';
 import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
 import { hydrateProjectSessions } from './project-session-hydration.js';
+import { mustNotBeMoving } from '../computers/move-lock';
 import {
   assertSafeStorageId,
   isSafeStorageId,
@@ -73,11 +74,27 @@ export interface ProjectExternalImportBinding {
   linkState: 'linked' | 'permission_required' | 'unavailable';
 }
 
+/** A real folder on another computer the owner joined. */
+export interface ProjectPlace { computer: string; folder: string }
+
+/** An earlier folder of a project that moved. It stays as it was then, and is brought up to date when the project comes back. */
+export interface ProjectCopy { computer: string; folder: string;
+  /** What it held then. When it holds something else now, someone worked there. */
+  digest: string; exclude: string[]; at: number;
+  /** The same with which files can be run, as that computer sees it. */
+  seal?: string;
+  /** What was on its way there. A lost connection can hide that it arrived. */
+  sent?: string }
+
 export interface Project {
   id: string;
   name: string;
   /** Optional user-selected directory that scopes this project's work. */
   workspacePath?: string;
+  /** Set when the project lives on another computer. It then has no folder here. */
+  place?: ProjectPlace;
+  /** Empty `computer` is this one. */
+  copies?: ProjectCopy[];
   /** The user's project instructions. Injected in full; the model never edits them. */
   instructions: string;
   /** Legacy field, kept for old clients. Folded into the notes by the v2 cleanup. */
@@ -754,14 +771,19 @@ export function pruneUnstartedProjectChats<T extends { id: string; sessions?: Pr
   return { ...project, sessions: kept };
 }
 
-export function createProject(name: string, workspacePath = ''): Project {
+const linkTo = (project: Project, folder: string | ProjectPlace): void => {
+  project.place = folder && typeof folder === 'object' ? { computer: folder.computer, folder: folder.folder } : undefined;
+  project.workspacePath = folder && typeof folder === 'string' ? path.resolve(folder) : undefined;
+};
+
+export function createProject(name: string, folder: string | ProjectPlace = ''): Project {
+  mustNotBeMoving(folder);
   const id = generateId();
   const now = Date.now();
   ensureProjectDirs(id);
 
   const project: Project = {
     id, name,
-    ...(workspacePath ? { workspacePath: path.resolve(workspacePath) } : {}),
     instructions: '',
     memorySnapshot: '',
     contextVersion: 2,
@@ -770,6 +792,7 @@ export function createProject(name: string, workspacePath = ''): Project {
     createdAt: now,
     updatedAt: now,
   };
+  linkTo(project, folder);
   ensureProjectContextFile(project);
   saveProject(project);
   console.log(`[ProjectStore] Created project "${name}" (${id})`);
@@ -798,13 +821,15 @@ export function findProjectByExternalImportDedupeKey(dedupeKey: string): Project
 
 export function updateProject(
   id: string,
-  updates: Partial<Pick<Project, 'name' | 'workspacePath' | 'instructions' | 'memorySnapshot' | 'pinnedAt'>>
+  updates: Partial<Pick<Project, 'name' | 'instructions' | 'memorySnapshot' | 'pinnedAt' | 'copies'>> & { workspacePath?: string | ProjectPlace }
 ): Project | null {
   const project = loadProjectFromDisk(id);
   if (!project) return null;
+  mustNotBeMoving(updates.workspacePath);
 
   if (updates.name !== undefined) project.name = updates.name;
-  if (updates.workspacePath !== undefined) project.workspacePath = updates.workspacePath ? path.resolve(updates.workspacePath) : undefined;
+  if (updates.workspacePath !== undefined) linkTo(project, updates.workspacePath);
+  if (updates.copies !== undefined) project.copies = updates.copies;
   if (updates.instructions !== undefined) project.instructions = updates.instructions;
   if (updates.memorySnapshot !== undefined) project.memorySnapshot = updates.memorySnapshot;
   if (updates.pinnedAt !== undefined) project.pinnedAt = updates.pinnedAt ? Number(updates.pinnedAt) : undefined;

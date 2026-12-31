@@ -333,10 +333,10 @@ for (const decl of [...surfaceGutterDecls, ...inlineGutterDecls]) {
 if (!themes.includes('--chat-content-max-width: clamp(720px, 480px + 20cqw, 960px)')) {
   throw new Error('wide desktop chat must use a bounded, pane-relative track');
 }
-// Keep the Directed chat shelf inset by 6px on each side, including with Canvas.
+// The project and computer under the composer share its width, including with Canvas.
 if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\.chat-empty:not\(\.desktop-voice-mode\) \{\s*--chat-column-width:\s*min\(var\(--chat-content-max-width\),\s*calc\(100% - 60px\)\)\s*!important;/.test(themes)
-  || !/#chat-view > \.chat-new-context-dock \{[^}]*width: calc\(var\(--chat-content-max-width\) - 12px\);\s*max-width: calc\(100% - 72px\)/.test(sourceComponents)) {
-  throw new Error('empty-chat composer must track the Directed chat shelf width (shelf + 12px)');
+  || !/#chat-new-context-dock\.ea-composer-caption \{\s*width: var\(--chat-column-width/.test(read('web-ui/src/styles/external-agents.css'))) {
+  throw new Error('the project and computer pickers must be as wide as the composer above them');
 }
 
 // One rail width (Dec 2 2026): the collapsed rail, the automatic Canvas rail,

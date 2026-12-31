@@ -81,6 +81,8 @@ const _WS_CONNECT_TIMEOUT_MS = 10000;
 const _WS_STALE_AFTER_MS = 35000;
 const _WS_LIVENESS_CHECK_MS = 10000;
 let _wsBackoffIdx = 0;
+let _wsRecoveryUntil = 0;
+let _wsFastRetries = 0;
 let _wsReconnectTimer = null;
 let _wsConnectTimer = null;
 let _wsWaitingForOnline = false;
@@ -92,7 +94,13 @@ let _wsResumeGraceUntil = 0;
 let _wsResumeGraceTimer = null;
 
 function _wsNextDelay() {
-  const d = _WS_BACKOFF_DELAYS[Math.min(_wsBackoffIdx, _WS_BACKOFF_DELAYS.length - 1)];
+  // Keep the normal first retry. A fast refusal during a restart should
+  // not turn into a multi-second wait, or consume the long-outage backoff.
+  if (_wsBackoffIdx === 1 && _wsFastRetries < 4 && Date.now() < _wsRecoveryUntil && document.visibilityState !== 'hidden') {
+    _wsFastRetries++;
+    return 400;
+  }
+  const d = _WS_BACKOFF_DELAYS[_wsBackoffIdx];
   _wsBackoffIdx = Math.min(_wsBackoffIdx + 1, _WS_BACKOFF_DELAYS.length - 1);
   return d;
 }
@@ -163,10 +171,14 @@ export function connectWS(options = {}) {
     }
   }, timeoutMs);
 
+  let opened = false;
   ws.onopen = () => {
     if (!_isCurrentWs(ws, generation)) return;
     _wsConnecting = false;
     _wsClearConnectTimer();
+    opened = true;
+    _wsRecoveryUntil = 0;
+    _wsFastRetries = 0;
     _wsResetBackoff();
     _wsLastMessageAt = Date.now();
     wsEventBus._dispatch({ type: 'ws:open', timestamp: Date.now() });
@@ -188,6 +200,7 @@ export function connectWS(options = {}) {
     if (!_isCurrentWs(ws, generation)) return;
     _wsConnecting = false;
     _wsClearConnectTimer();
+    if (opened && [1006, 1012].includes(event?.code)) _wsRecoveryUntil = Date.now() + 5000;
     wsEventBus._dispatch({ type: 'ws:close', timestamp: Date.now(), code: event?.code, reason: event?.reason || '' });
     _wsScheduleReconnect();
   };
@@ -206,7 +219,7 @@ export function ensureWSConnected(options = {}) {
   const current = window.ws;
   if (current && current.readyState === WebSocket.OPEN) return current;
   if (current && current.readyState === WebSocket.CONNECTING) return current;
-  return connectWS({ ...options, reconnectDelayMs: 0 });
+  return connectWS(options);
 }
 
 function isMobileSurface() {
@@ -246,7 +259,7 @@ function probeWsOnResume() {
       if (window.ws !== current || current.readyState !== WebSocket.OPEN) return;
       if (_wsLastMessageAt > now) return;
       wsEventBus._dispatch({ type: 'ws:stale', timestamp: Date.now(), inboundAgeMs: Date.now() - _wsLastMessageAt, source: 'resume' });
-      connectWS({ force: true, timeoutMs: 6000, reconnectDelayMs: 0 });
+      connectWS({ force: true, timeoutMs: 6000 });
     }, 12000);
     return;
   }
@@ -266,7 +279,7 @@ const _wsLivenessTimer = setInterval(() => {
   const inboundAgeMs = now - _wsLastMessageAt;
   if (inboundAgeMs <= _WS_STALE_AFTER_MS) return;
   wsEventBus._dispatch({ type: 'ws:stale', timestamp: now, inboundAgeMs, source: 'watchdog' });
-  connectWS({ force: true, timeoutMs: 6000, reconnectDelayMs: 0 });
+  connectWS({ force: true, timeoutMs: 6000 });
 }, _WS_LIVENESS_CHECK_MS);
 try { _wsLivenessTimer?.unref?.(); } catch {}
 

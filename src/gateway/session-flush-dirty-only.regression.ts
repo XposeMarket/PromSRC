@@ -10,6 +10,7 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-flush-'));
 process.env.PROMETHEUS_CONFIG_DIR = tmp;
 process.env.PROMETHEUS_DATA_DIR = tmp;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(tmp, 'workspace');
 
 async function main() {
   const session = await import('./session');

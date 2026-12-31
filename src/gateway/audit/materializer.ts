@@ -363,6 +363,7 @@ const DEFAULT_CHILD_MAX_OLD_SPACE_MB = 768;
 const DEFAULT_CHILD_TIMEOUT_MS = 4 * 60_000;
 
 let _timer: NodeJS.Timeout | null = null;
+let _initialTimer: NodeJS.Timeout | null = null;
 let _running = false;
 let _lastRunAt = 0;
 let _intervalMs: number | null = null;
@@ -1137,14 +1138,18 @@ export function startAuditMaterializer(opts: StartAuditMaterializerOpts): void {
   };
 
   const initialDelay = Math.min(INITIAL_DELAY_MS, intervalMs);
-  const initialTimer = setTimeout(runSafe, initialDelay);
-  if (typeof initialTimer.unref === 'function') initialTimer.unref();
+  _initialTimer = setTimeout(runSafe, initialDelay);
+  if (typeof _initialTimer.unref === 'function') _initialTimer.unref();
   _timer = setInterval(runSafe, intervalMs);
   if (typeof _timer.unref === 'function') _timer.unref();
   console.log(`[AuditMaterializer] Started (interval=${intervalMs}ms)`);
 }
 
 export function stopAuditMaterializer(): void {
+  if (_initialTimer) {
+    clearTimeout(_initialTimer);
+    _initialTimer = null;
+  }
   if (_timer) {
     clearInterval(_timer);
     _timer = null;

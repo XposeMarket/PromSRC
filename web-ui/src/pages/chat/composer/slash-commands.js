@@ -423,8 +423,9 @@ export function handleImmediateChatSlashCommand(message) {
   if (command === '/side' || command.startsWith('/side ')) {
     const initialText = raw.slice('/side'.length).trim();
     clearChatComposerAfterSend(input);
-    openOrCreateSideChat(initialText);
-    showToast('Side chat opened', initialText ? 'Sending your first side-chat message.' : 'Split view is ready.', 'success');
+    void openOrCreateSideChat(initialText, raw).then((side) => {
+      if (side) showToast('Side chat opened', initialText ? 'Sending your first side-chat message.' : 'Split view is ready.', 'success');
+    });
     return true;
   }
   if (command === '/update') {

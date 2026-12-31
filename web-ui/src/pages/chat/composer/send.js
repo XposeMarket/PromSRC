@@ -11,7 +11,7 @@ import { addSessionProcessEntry, desktopChatRuntime, getSessionQueuedPrompts } f
 import { ensureCreativeFeatureRuntime } from '../creative/feature-loaders.js';
 import { applySessionCreativeMode, getCreativeModeMeta, normalizeCreativeMode } from '../creative/mode.js';
 import { hasPendingPrometheusQuestion, submitPendingPrometheusQuestionFromComposer } from '../approvals/questions.js';
-import { beginDesktopProjectChatSession, desktopNewChatContext, isDesktopNewChatDraft } from '../session/new-chat-context.js';
+import { startDesktopNewChat } from '../session/new-chat-context.js';
 import { restoreDesktopComposerAfterFailedSend } from '../session/session-switch.js';
 import { markVoicePendingTurn, processVoicePendingTurns, removeVoicePendingTurnInternal } from '../voice/pending-turns.js';
 import {
@@ -104,7 +104,6 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   applySessionCreativeMode,
   applyStreamStateToWindow,
   applyToolActivityEvent,
-  beginDesktopProjectChatSession,
   beginFinalResponse,
   buildCombinedCallerContext,
   buildFileContextNote,
@@ -124,7 +123,6 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   designMultiSelectedElements,
   designSelectionToAttachmentPreview,
   desktopChatRuntime,
-  desktopNewChatContext,
   desktopTraceThoughtKind,
   ensureActiveChatSessionExists,
   ensureCreativeFeatureRuntime,
@@ -153,7 +151,7 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   isBareThinkingLiveTraceText,
   isBrowserDesignMode,
   isDesktopChatTransportDisconnect,
-  isDesktopNewChatDraft,
+  startDesktopNewChat,
   isDesktopProgressNarration,
   isDesktopSummaryThoughtEvent,
   isDesktopTraceThoughtType,

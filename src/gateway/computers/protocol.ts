@@ -12,8 +12,10 @@ import zlib from 'zlib';
 
 export const PROTOCOL = 'prometheus-computer/1';
 export const CONNECT_PATH = '/api/computers/connect';
-/** The executor stops work this long after its last renewal was sent. */
+/** The executor takes nothing new, and lets go of the screen, this long after its last renewal was sent. */
 export const LEASE_MS = 30_000;
+/** A command that is already running goes on this long without contact, then it is stopped there. */
+export const AWAY_MS = 15 * 60_000;
 export const RENEW_MS = 10_000;
 export const HANDSHAKE_MS = 10_000;
 export const JOIN_TTL_MS = 15 * 60_000;
@@ -32,7 +34,10 @@ export const LIMITS = {
 } as const;
 
 /** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
-export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1'] as const;
+export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1', 'away/1', 'input/1', 'ports/1', 'place/1', 'chats/1', 'move/1'] as const;
+
+/** What Home says it understands, in its first message. Without a name here, the program does what an older Home expects. */
+export const HOME_FEATURES = ['output/1'] as const;
 
 export type FileEntry = {
   path: string;
@@ -59,8 +64,14 @@ export type JobSpec = {
   omitted: Array<{ path: string; reason: string }>;
   /** Runs in this project's own folder there, at exactly this copy, instead of a new empty folder. */
   project?: { id: string; revision: string };
+  /** Runs in this real folder there, where a project of that computer lives. */
+  folder?: string;
   /** Light jobs, such as a local server or a quick check, may run beside others. Absent means heavy. */
   light?: true;
+  /** How long it may go on without contact with Home. Absent means it stops with the lease. */
+  awayMs?: number;
+  /** Text can be typed into it while it runs. */
+  interactive?: true;
 };
 
 /** One short request, such as comparing a project. Signed for one connection and used once, in order. */
@@ -90,6 +101,8 @@ export type Receipt = {
 
 export type Descriptor = {
   name: string;
+  /** What the computer calls itself, whatever name it has here. */
+  host?: string;
   platform: string;
   osVersion: string;
   arch: string;
@@ -99,6 +112,8 @@ export type Descriptor = {
   tools: Record<string, string>;
   instanceId: string;
   gpu?: string[];
+  /** The folder there for chats that are in no project. */
+  chats?: string;
   features?: string[];
   /** Fingerprint of the program it runs. */
   program?: string;

@@ -9,7 +9,7 @@ import {
 import {
   gatewayDisplayName, setGatewayNickname, gatewayStatusLabel,
   getGatewayFilter,
-  loadGatewayCatalog,
+  loadGatewayCatalog, loadGatewayViews,
   refreshGatewayStatuses,
   onGatewayCatalogChanged,
   setGatewayFilter,
@@ -90,15 +90,15 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   page.innerHTML = `
     ${renderMobileHeader({ title: 'Gateway Connections', online: true, leftIcon: 'back', hideTitle: false })}
     <main class="pm-body pm-gateways-page" id="pm-gateways-page">
-      <section class="pm-gateway-scan-fallback" aria-label="Pair a gateway">
-        <div><strong>Pair from a computer</strong></div>
-        <button type="button" class="pm-btn ghost" id="pm-gateway-scan">Open camera scanner</button>
+      <section class="pm-gateway-scan-fallback" aria-label="Add a computer">
+        <div><strong>Add a computer</strong><p>Scan the pairing code its Prometheus shows in Settings &gt; Devices.</p></div>
+        <button type="button" class="pm-btn ghost" id="pm-gateway-scan">Scan code</button>
       </section>
       <section class="pm-gateway-filter" aria-labelledby="pm-gateway-devices-title">
         <div class="pm-gateway-section-head"><h2 id="pm-gateway-devices-title">Devices</h2><button type="button" class="pm-btn ghost" id="pm-gateway-device-add" aria-label="Add device" title="Add device">+</button></div>
         <div class="pm-gateway-filter-actions"><button type="button" class="pm-btn ghost" id="pm-gateway-filter-all" aria-pressed="true">All</button><div id="pm-gateway-filter-options" class="pm-gateway-filter-options"></div></div>
       </section>
-      <section aria-labelledby="pm-gateway-list-title"><div class="pm-gateway-section-head"><h2 id="pm-gateway-list-title">Connected gateways</h2><button type="button" class="pm-btn ghost" id="pm-gateway-refresh">Refresh</button></div><div id="pm-gateway-list" class="pm-gateway-list"><div class="pm-gateway-empty">Loading gateway status…</div></div></section>
+      <section aria-labelledby="pm-gateway-list-title"><div class="pm-gateway-section-head"><h2 id="pm-gateway-list-title">This phone is paired with</h2><button type="button" class="pm-btn ghost" id="pm-gateway-refresh">Refresh</button></div><div id="pm-gateway-list" class="pm-gateway-list"><div class="pm-gateway-empty">Loading gateway status…</div></div></section>
       <div id="pm-computers" class="pm-computers"></div>
     </main>`;
   wireHeaderActions(page, { onLeft: () => navigate?.('#mobile/chat') });
@@ -115,7 +115,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
     const filter = getGatewayFilter();
     const selected = new Set(filter.gatewayIds || []);
     filterAll.setAttribute('aria-pressed', String(filter.mode === 'all'));
-    optionsEl.innerHTML = entries.map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(gatewayDisplayName(entry))}</span></label>`).join('');
+    optionsEl.innerHTML = loadGatewayViews().map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(gatewayDisplayName(entry))}</span></label>`).join('');
     optionsEl.querySelectorAll('[data-gateway-filter-id]').forEach((input) => input.addEventListener('change', () => {
       const next = [...optionsEl.querySelectorAll('input:checked')].map((item) => item.getAttribute('data-gateway-filter-id'));
       setGatewayFilter(next);
@@ -125,7 +125,9 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   }
 
   function renderList() {
-    entries = loadGatewayCatalog();
+    // One that works for another Prometheus is listed under Computers, not a second time here.
+    const elsewhere = new Set(loadGatewayViews().filter((view) => view.uses.length).map((view) => view.gatewayId));
+    entries = loadGatewayCatalog().filter((entry) => !elsewhere.has(entry.gatewayId));
     list.innerHTML = entries.length ? entries.map((entry) => _gatewayCard(entry)).join('') : '<div class="pm-gateway-empty">No gateways are paired on this phone.</div>';
     list.querySelectorAll('[data-gateway-action]').forEach((button) => button.addEventListener('click', async () => {
       const id = button.getAttribute('data-gateway-id') || '';
@@ -170,12 +172,13 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   page.querySelector('#pm-gateway-device-add')?.addEventListener('click', () => navigate?.('#mobile/pair/add'));
   page.querySelector('#pm-gateway-scan')?.addEventListener('click', () => _openPairingScanner(navigate));
   page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { void computers.rescan(); await refreshGatewayStatuses(); renderList(); });
-  filterAll?.addEventListener('click', () => { setGatewayFilter(entries.map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
+  filterAll?.addEventListener('click', () => { setGatewayFilter(loadGatewayViews().map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
+  let paired = loadGatewayCatalog().map((entry) => entry.gatewayId).join();
   const unsubscribe = onGatewayCatalogChanged(detail => {
     if (detail?.type === 'gateway_identity_migrated' && detail.fromGatewayIds.includes(editingId)) editingId = detail.gateway.gatewayId;
-    const paired = entries.map((entry) => entry.gatewayId).join();
+    const ids = () => loadGatewayCatalog().map((entry) => entry.gatewayId).join();
     renderList(); renderFilter();
-    if (entries.map((entry) => entry.gatewayId).join() !== paired) void computers.rescan();
+    if (ids() !== paired) { paired = ids(); void computers.rescan(); }
   });
   const computers = mountMobileComputers(page.querySelector('#pm-computers'));
   page._pmCleanup = () => { unsubscribe(); closeEditor?.(); computers.stop(); };

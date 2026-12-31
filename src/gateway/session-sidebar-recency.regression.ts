@@ -29,6 +29,10 @@ async function main(): Promise<void> {
     for (const id of ['recency_pin_old', 'recency_pin_new', 'recency_plain_old', 'recency_plain_new']) {
       await say(id, `hello ${id}`);
     }
+    const some = sessionApi.listSessionSummaries({ scope: 'all', state: 'all', limit: 1, only: new Set(['recency_plain_old', 'recency_pin_old', 'gone']) });
+    assert.deepEqual([some.sessions.map((session) => session.id), some.total, some.hasMore], [['recency_plain_old'], 2, true], 'a list of some chats counted others');
+    const find = (only: string[]) => sessionApi.searchSessionSummaries('hello', { scope: 'all', state: 'all', only: new Set(only) }).map((session) => session.id);
+    assert.deepEqual([find(['recency_pin_new']), find([])], [['recency_pin_new'], []], 'a search in some chats found others');
     sessionApi.setSessionPinned('recency_pin_old', true);
     sessionApi.setSessionPinned('recency_pin_new', true);
     assert.deepEqual(list(true), ['recency_pin_new', 'recency_pin_old']);

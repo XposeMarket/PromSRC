@@ -17,6 +17,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat/turn-timing';
+import { computersNow } from '../../../computers/tool-def';
 import { shouldRecordWorkerBatchTiming } from '../../../chat/worker-batch-timing';
 import { goalReminderForTool } from '../../../chat/goal-reminder';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from '../../../chat/model-response-recovery';
@@ -348,7 +349,7 @@ export async function handleChatUntraced(
   // priority over the global config path. Project sessions are an explicit user
   // binding, so they remain authoritative for interactive chat as well. Ordinary
   // sessions still follow the current launcher/config to avoid stale workspaces.
-  const workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
+  let workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
     ? sessionWorkspace
     : configuredWorkspace);
   const workContextConfig = (getConfig().getConfig() as any)?.work_context || {};
@@ -2294,6 +2295,11 @@ export async function handleChatUntraced(
       : null;
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
+      // The project of this chat moved: the rest of this turn works where it is now.
+      if (toolName === 'computer_ops' && toolArgs?.action === 'move_project' && !toolResult.error && sessionProject) {
+        workspacePath = (require('../../../computers/move') as typeof import('../../../computers/move')).workspaceNow(sessionId);
+        setWorkspace(sessionId, workspacePath);
+      }
       if (toolName === 'gateway_restart' && !toolResult.error) {
         if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
         else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;
@@ -2775,11 +2781,12 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       : selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText, smallContext });
     const baseSystemPrompt = buildBaseSystemPrompt(smallContext, presentation.stable);
     const modelSystemBlock = (isBootStartupTurn || isBrainThoughtRuntime) ? '' : currentModelSystemBlock;
+    const nowLine = [`Current date: ${dateStr}, ${timeStr}.`, computersNow()].filter(Boolean).join('\n');
     if (mode === 'switch_model') {
       return markSystemPromptBuilt(assembleCacheAwareSystemPrompt({
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: switchModelPersonalityCtx || '',
-        volatileParts: [`Current date: ${dateStr}, ${timeStr}.`, presentation.volatile, resourceContextBlock],
+        volatileParts: [nowLine, presentation.volatile, resourceContextBlock],
       }), false);
     }
     if (isBrainThoughtRuntime) {
@@ -2806,7 +2813,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: personalityCtx,
         volatileBeforePersonality: [
-          `Current date: ${dateStr}, ${timeStr}.`,
+          nowLine,
           workingContextBlock,
           recentToolLog,
           codingContextPacketDecision.block,
@@ -2829,7 +2836,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       stableParts: [baseSystemPrompt, modelSystemBlock],
       personalityContext: personalityCtx,
       volatileBeforePersonality: [
-        `Current date: ${dateStr}, ${timeStr}.`,
+        nowLine,
         workingContextBlock,
         recentToolLog,
         codingContextPacketDecision.block,

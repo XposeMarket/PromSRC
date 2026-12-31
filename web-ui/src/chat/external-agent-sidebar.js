@@ -9,8 +9,8 @@
 // Rendering of individual chat rows stays with each surface (the caller passes
 // its own row renderer), so rows look exactly like every other chat.
 import {
-  agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
-  setAgentChoice, setExternalAgentRequest,
+  agentComputer, agentComputerChanged, agentName, esc, externalAgentRequest, getAgentChoice, loadAgentFolders, loadExternalAgents, onExternalAgentsChange, selectableAgents,
+  resetAgentComputer, setAgentChoice, setExternalAgentRequest,
 } from './external-agent-ui.js';
 import { agentLogoHtml } from './external-agent-logos.js';
 import './project-folder-field.js';
@@ -46,14 +46,18 @@ export function onHarnessSidebarChange(fn) { st.listeners.add(fn); return () => 
 /** Session id -> { agentId, cwd, title, at, imported }. Cheap; refreshed at most every 10 s. */
 export function refreshHarnessSessionMap(force = false) {
   if (!force && (st.loading || Date.now() - st.loadedAt < 10_000)) return st.loading || Promise.resolve(st.map);
-  st.loading = externalAgentRequest('/api/external-agents/session-map').then((data) => {
+  const computer = agentComputer();
+  const loading = externalAgentRequest('/api/external-agents/session-map').then((data) => {
+    if (computer !== agentComputer()) return st.map;
     const map = data?.sessions && typeof data.sessions === 'object' ? data.sessions : {};
     const key = JSON.stringify(map);
+    st.ignoreCase = data?.ignoreCase;
     st.map = map; st.loadedAt = Date.now();
     if (key !== st.mapKey) { st.mapKey = key; notify(); }
     return st.map;
-  }).catch(() => { st.loadedAt = Date.now(); return st.map; }).finally(() => { st.loading = null; });
-  return st.loading;
+  }).catch(() => { st.loadedAt = Date.now(); return st.map; }).finally(() => { if (st.loading === loading) st.loading = null; });
+  st.loading = loading;
+  return loading;
 }
 
 export function harnessOfSession(session) {
@@ -79,7 +83,12 @@ function knownHarnesses() {
   return [...ids].sort((a, b) => (ORDER.indexOf(a) + 99) % 99 - (ORDER.indexOf(b) + 99) % 99);
 }
 
-function normPath(p) { return String(p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase(); }
+// Windows and macOS paths ignore case; on Linux /code/App and /code/app are two folders. The
+// selected computer says which it is; an older one that does not is judged by its paths.
+function normPath(p) {
+  const path = String(p || '').replace(/[\\/]+$/, '');
+  return st.ignoreCase ?? /^(?:[a-z]:|[\\/]{2})/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
 function baseName(p) { const parts = String(p || '').split(/[\\/]/).filter(Boolean); return parts[parts.length - 1] || String(p || ''); }
 // Short, quiet names: "Folder: C:\\a\\b\\repo" -> "repo". Real project names are kept.
 function shortLabel(label, path) {
@@ -88,7 +97,7 @@ function shortLabel(label, path) {
   return text;
 }
 
-function harnessGroups() {
+function harnessGroups(only) {
   void refreshHarnessSessionMap();
   return knownHarnesses().filter((id) => isHarnessVisible(id) && !CONTACT_AGENTS.has(id)).map((id) => {
     const folders = new Map();
@@ -96,16 +105,16 @@ function harnessGroups() {
     // that project instead: one project, any agent.
     for (const f of cachedFolders(id)) if (f?.path && !f.projectId) folders.set(normPath(f.path), { key: normPath(f.path), path: f.path, label: shortLabel(f.label, f.path), chats: [] });
     for (const [sid, entry] of Object.entries(st.map)) {
-      if (entry?.agentId !== id || entry.projectId) continue;
+      if (entry?.agentId !== id || entry.projectId || (only && !only.has(sid))) continue;
       const key = entry.cwd ? normPath(entry.cwd) : '~imported';
       if (!folders.has(key)) folders.set(key, { key, path: entry.cwd || '', label: entry.cwd ? baseName(entry.cwd) : 'Imported chats', chats: [] });
       folders.get(key).chats.push({ id: sid, title: entry.title, at: entry.at });
     }
-    const list = [...folders.values()];
+    const list = [...folders.values()].filter((f) => !only || f.chats.length);
     list.forEach((f) => f.chats.sort((a, b) => b.at - a.at));
     list.sort((a, b) => (b.chats[0]?.at || 0) - (a.chats[0]?.at || 0));
     return { id, name: agentName(id), folders: list, chatCount: list.reduce((n, f) => n + f.chats.length, 0) };
-  });
+  }).filter((group) => !only || group.chatCount);
 }
 
 const CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
@@ -113,10 +122,11 @@ const FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 
 /**
  * Harness sections for the Projects list. `chatRow({ id, title, lastMessageAt })`
- * returns the surface's own chat row HTML. Empty string when no harness is on.
+ * returns the surface's own chat row HTML. `only` limits it to these chat ids.
+ * Empty string when no harness is on.
  */
-export function harnessProjectsHtml({ chatRow, surface = 'desktop' } = {}) {
-  const groups = harnessGroups();
+export function harnessProjectsHtml({ chatRow, surface = 'desktop', only } = {}) {
+  const groups = harnessGroups(only);
   if (!groups.length) return '';
   return `<div class="ea-harness-projects ea-harness-${surface}">${groups.map((g) => {
     const hKey = `h:${g.id}`;
@@ -219,7 +229,7 @@ function openFilterMenu(anchor) {
 
 // ---- Folder for a harness chat: the existing Chat/Project picker -------------
 // When a harness runs the new chat, the Chat/Project popover lists THAT
-// harness's projects/folders (its own history) instead of Prometheus projects.
+// harness's own projects (its registry and history) instead of Prometheus projects.
 const folderCache = new Map();
 const FOLDER_TTL_MS = 30_000; // projects get linked/unlinked; keep the lists fresh
 function cachedFolders(id) {
@@ -227,7 +237,7 @@ function cachedFolders(id) {
   if (!hit || (!hit.loading && Date.now() - hit.at > FOLDER_TTL_MS)) {
     const entry = { list: hit?.list || [], at: Date.now(), loading: true };
     folderCache.set(id, entry);
-    loadAgentFolders(id, { fresh: !!hit }).then((list) => {
+    loadAgentFolders(id, { fresh: true }).then((list) => {
       entry.list = Array.isArray(list) ? list : [];
       entry.at = Date.now();
       entry.loading = false;
@@ -238,6 +248,39 @@ function cachedFolders(id) {
 }
 
 function folderName(f) { return f?.projectName || shortLabel(f?.label, f?.path); }
+
+/** Default folder + the selected agent's own projects. Same-named projects also show their parent folder. */
+function pickerRows(choice) {
+  const selected = normPath(choice.cwd);
+  const own = cachedFolders(choice.id).filter((f) => f?.path && (f.fromAgent !== false || normPath(f.path) === selected));
+  const names = own.map(folderName);
+  const rows = own.map((f, i) => ({
+    path: f.path,
+    label: names.filter((n) => n === names[i]).length > 1 ? `${names[i]} (${baseName(f.path.replace(/[\\/]+[^\\/]+[\\/]*$/, ''))})` : names[i],
+    selected: normPath(f.path) === selected,
+  }));
+  return [{ path: '', label: 'Default folder', selected: !selected }, ...rows];
+}
+
+/** Agents and projects always belong to the selected computer: reload both when it changes. */
+export function syncHarnessComputer() {
+  if (!agentComputerChanged()) return;
+  folderCache.clear();
+  st.ignoreCase = undefined;
+  st.autoKey = '';
+  st.map = {};
+  st.mapKey = '';
+  clearNativeProjectLabel();
+  void resetAgentComputer();
+  void refreshHarnessSessionMap(true);
+}
+
+/** The mobile page dropped its Prometheus project; do not bring the old name back. */
+function clearNativeProjectLabel() {
+  const el = document.querySelector('#pm-new-chat-project .pm-new-chat-context-value strong');
+  if (el?.dataset.eaNative !== undefined) el.dataset.eaNative = 'Chat';
+  else if (el) el.textContent = 'Chat';
+}
 
 function folderLabelFor(choice) {
   if (!choice.cwd) return 'Default folder';
@@ -267,18 +310,11 @@ function overrideLabel(el, text) {
 }
 
 function folderRowsHtml(id, choice) {
-  const all = cachedFolders(id).filter((f) => f?.path);
-  const row = (f) => {
-    const selected = normPath(f.path) === normPath(choice.cwd);
-    return `<button type="button" class="ea-folder-option${selected ? ' is-active' : ''}" data-ea-folder-path="${esc(f.path)}" aria-selected="${selected}" title="${esc(f.path || 'The chat project folder, or the Prometheus workspace')}">
-        <span class="ea-harness-folder-icon">${FOLDER}</span><span class="ea-folder-name">${esc(f.path ? folderName(f) : f.label)}</span><span class="ea-folder-check" aria-hidden="true">${selected ? '✓' : ''}</span></button>`;
-  };
-  const projects = all.filter((f) => f.projectId);
-  const folders = all.filter((f) => !f.projectId);
+  const row = (f) => `<button type="button" class="ea-folder-option${f.selected ? ' is-active' : ''}" data-ea-folder-path="${esc(f.path)}" aria-selected="${f.selected}" title="${esc(f.path || 'The chat project folder, or the Prometheus workspace')}">
+        <span class="ea-harness-folder-icon">${FOLDER}</span><span class="ea-folder-name">${esc(f.label)}</span><span class="ea-folder-check" aria-hidden="true">${f.selected ? '✓' : ''}</span></button>`;
   return `<div class="ea-folder-list">
-    ${projects.length ? `<div class="ea-folder-title"><span>Projects</span></div>${projects.map(row).join('')}` : ''}
-    <div class="ea-folder-title">${agentLogoHtml(id)}<span>${esc(agentName(id))} folders</span></div>
-    ${[{ path: '', label: 'Default folder' }, ...folders].map(row).join('')}
+    <div class="ea-folder-title">${agentLogoHtml(id)}<span>${esc(agentName(id))} projects</span></div>
+    ${pickerRows(choice).map(row).join('')}
   </div>`;
 }
 
@@ -291,7 +327,7 @@ function decoratePopover(pop, nativeChatSelector, choice) {
   }
   // Harness projects never depend on Prometheus projects loading.
   const nativeChat = pop.querySelector(nativeChatSelector);
-  const key = `${choice.id}|${normPath(choice.cwd)}|${cachedFolders(choice.id).length}`;
+  const key = JSON.stringify([choice.id, pickerRows(choice)]);
   if (mine && mine.dataset.key === key) return;
   mine?.remove();
   pop.classList.add('ea-folder-mode');
@@ -314,7 +350,9 @@ function decoratePopover(pop, nativeChatSelector, choice) {
 }
 
 function syncFolderUi() {
+  syncHarnessComputer();
   let choice = getAgentChoice();
+  if (choice.id !== 'prometheus') cachedFolders(choice.id); // ready before the picker opens
   // "+" on a Prometheus project, then a harness picked: run it in that project's folder.
   if (choice.id !== 'prometheus' && !choice.cwd) {
     const name = nativeProjectName();
@@ -337,10 +375,18 @@ function syncFolderUi() {
 // ---- Wiring ------------------------------------------------------------------
 async function startHarnessChat(id, path) {
   closeFilterMenu();
+  syncHarnessComputer();
+  const computer = agentComputer();
+  const apply = () => {
+    syncHarnessComputer();
+    const c = getAgentChoice();
+    // The folder exists only on the computer it was picked for.
+    if (computer === agentComputer() && (c.id !== id || c.cwd !== path)) setAgentChoice(id, path);
+  };
   try { await st.hooks.newChat?.(); } catch { /* the new-chat page still opens */ }
-  setAgentChoice(id, path);
+  apply();
   // The new-chat page can mount a moment later; re-apply once it has.
-  setTimeout(() => { const c = getAgentChoice(); if (c.id !== id || c.cwd !== path) setAgentChoice(id, path); }, 350);
+  setTimeout(apply, 350);
 }
 
 function onDocClick(event) {
@@ -408,13 +454,7 @@ const FOLDER_PREFIX = '__ea_folder__:';
 export function harnessFolderPickerOptions() {
   const choice = getAgentChoice();
   if (choice.id === 'prometheus') return null;
-  const all = cachedFolders(choice.id).filter((f) => f?.path);
-  const options = [...all.filter((f) => f.projectId), { path: '', label: 'Default folder' }, ...all.filter((f) => !f.projectId)];
-  return options.map((f) => ({
-    value: FOLDER_PREFIX + f.path,
-    label: f.path ? folderName(f) : f.label,
-    selected: normPath(f.path) === normPath(choice.cwd),
-  }));
+  return pickerRows(choice).map((f) => ({ value: FOLDER_PREFIX + f.path, label: f.label, selected: f.selected }));
 }
 
 /** Handle a native picker value; returns true when it was a harness folder. */
@@ -423,6 +463,7 @@ export function pickHarnessFolderOption(value) {
   if (!text.startsWith(FOLDER_PREFIX)) return false;
   const choice = getAgentChoice();
   if (choice.id === 'prometheus') return true;
+  clearNativeProjectLabel();
   setAgentChoice(choice.id, text.slice(FOLDER_PREFIX.length));
   syncFolderUi();
   return true;

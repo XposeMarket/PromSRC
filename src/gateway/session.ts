@@ -435,7 +435,13 @@ export interface Session {
    * first message, immutable after. Never coexists with externalImport.
    */
   externalAgent?: ExternalAgentBinding;
+  /** Set when this chat works on another computer. A project it is in goes before this. */
+  computer?: SessionComputer;
 }
+
+/** Another computer the owner joined, and the folder a chat works in there. */
+export interface SessionComputer { id: string; folder: string }
+const normalizeSessionComputer = (value: any): SessionComputer | undefined => (typeof value?.id === 'string' && value.id && typeof value.folder === 'string' && value.folder ? { id: value.id, folder: value.folder } : undefined);
 
 export interface SessionMutationScope {
   allowedFiles?: string[];
@@ -478,6 +484,7 @@ export interface SessionSummary {
   externalImport?: Pick<ExternalImportBinding, 'version' | 'source' | 'continuation' | 'sourceResume' | 'importedAt'>;
   /** Live connected agent (Codex, ...). Never carries anything from the agent's auth. */
   externalAgent?: ExternalAgentSummary;
+  computer?: SessionComputer;
 }
 
 export interface SessionSearchResult extends SessionSummary {
@@ -496,6 +503,8 @@ export interface SessionListOptions {
   state?: 'active' | 'settled' | 'all';
   /** Return only sessions that are currently pinned. */
   pinnedOnly?: boolean;
+  /** Return only these sessions. */
+  only?: Set<string>;
   // When true and a first-party chat channel is requested, also include
   // automated scheduled-task sessions (auto_*, stored under 'system'). This
   // lets each client surface those shared threads in its primary chat list.
@@ -1241,6 +1250,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     voiceRoom: input?.voiceRoom && typeof input.voiceRoom === 'object' ? input.voiceRoom as VoiceRoomMetadata : null,
     externalImport: normalizeOptionalIndexField(() => normalizeExternalImportSummary(input?.externalImport), undefined),
     externalAgent: normalizeExternalAgentSummary(input?.externalAgent),
+    computer: normalizeSessionComputer(input?.computer),
   };
 }
 
@@ -1528,6 +1538,7 @@ function buildSessionSummary(session: Session): SessionSummary {
         }
       : undefined,
     externalAgent: session.externalImport ? undefined : summarizeExternalAgentBinding(session.externalAgent),
+    computer: normalizeSessionComputer(session.computer),
   };
 }
 
@@ -1625,6 +1636,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       voiceRoom: data?.voiceRoom && typeof data.voiceRoom === 'object' ? data.voiceRoom as VoiceRoomMetadata : null,
       externalImport: normalizeExternalImport(data?.externalImport),
       externalAgent: data?.externalImport ? undefined : summarizeExternalAgentBinding(normalizeExternalAgentBinding(data?.externalAgent)),
+      computer: normalizeSessionComputer(data?.computer),
     };
   } catch {
     return null;
@@ -1853,7 +1865,8 @@ export function listSessionSummaries(channel?: Session['channel']): SessionSumma
 export function listSessionSummaries(options: SessionListOptions): SessionListPage;
 export function listSessionSummaries(input?: Session['channel'] | SessionListOptions): SessionSummary[] | SessionListPage {
   const options = typeof input === 'object' && input !== null ? input : { channel: input };
-  const sorted = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const all = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const sorted = options.only ? all.filter((summary) => options.only!.has(summary.id)) : all;
   if (typeof input !== 'object' || input === null) return sorted;
 
   const limit = Number.isFinite(Number(options.limit))
@@ -1936,6 +1949,8 @@ export function searchSessionSummaries(
     includeAutomated?: boolean;
     limit?: number;
     includeContent?: boolean;
+    /** Search only these sessions. */
+    only?: Set<string>;
     maxContentScanFiles?: number;
     maxContentScanBytes?: number;
     maxContentFileBytes?: number;
@@ -1947,7 +1962,8 @@ export function searchSessionSummaries(
   const limit = Number.isFinite(Number(options.limit))
     ? Math.max(1, Math.min(200, Math.floor(Number(options.limit))))
     : 80;
-  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state);
+  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state)
+    .filter((summary) => !options.only || options.only.has(summary.id));
   const results: SessionSearchResult[] = [];
   const titleMatchedIds = new Set<string>();
 
@@ -2843,6 +2859,7 @@ export function getSession(id: string): Session {
         chatModelRoute: normalizeChatModelRoute(data.chatModelRoute),
         externalImport: normalizeExternalImport(data.externalImport),
         externalAgent: data.externalImport ? undefined : normalizeExternalAgentBinding(data.externalAgent),
+        computer: normalizeSessionComputer(data.computer),
       };
       sessions.set(sessionId, session);
       setSessionCacheWeight(sessionId, session, raw.length);
@@ -3893,6 +3910,23 @@ export function setSessionExternalAgent(id: string, binding: ExternalAgentBindin
   flushSession(id);
   return session.externalAgent;
 }
+
+/** Where a chat works when that is another computer. Never creates a chat that does not exist. */
+export function getSessionComputer(id: string): SessionComputer | undefined {
+  const sessionId = String(id || '').trim();
+  if (!sessionId) return undefined;
+  const cached = sessions.get(sessionId);
+  if (cached) return cached.computer;
+  return sessionExists(sessionId) ? getSession(sessionId).computer : undefined;
+}
+
+export function setSessionComputer(id: string, computer: SessionComputer | null): void {
+  getSession(id).computer = normalizeSessionComputer(computer);
+  flushSession(id);
+}
+
+/** Every listed chat that has a computer of its own. */
+export const sessionsWithComputer = (): SessionSummary[] => Object.values(loadSessionIndex().summaries).filter((summary) => summary.computer);
 
 export function cleanupSessions(nowMs: number = Date.now()): { deleted: number; scanned: number } {
   ensureSessionDir();

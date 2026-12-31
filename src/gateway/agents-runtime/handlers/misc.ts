@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
-import { probeListeningSocket } from '../../process/listening-socket';
+import { portAccepts, probeListeningSocket, waitForPort } from '../../process/listening-socket';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -13,7 +13,7 @@ import { agentProcessAccessError, filterRunsForAgent } from './../../process/use
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
 import { onRuntimeSteerQueued } from './../../live-runtime-registry';
-import type { ProcessRunExit } from './../../process/types';
+import type { ProcessRunExit, ProcessRunRecord } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
 import { executeAgentBuilderTool } from './../agent-builder-integration';
@@ -1440,6 +1440,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               ? 300_000
               : parsedNoOutput;
           }
+          // With a port, return once it answers, so the next call in the same block can use it.
+          const port = Number(args.port) || 0;
+          const waitsForPort = Number.isInteger(port) && port > 0 && port < 65536;
+          const stopped = () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted);
+          const portTaken = waitsForPort && await portAccepts(port);
           const run = await getProcessSupervisor().spawn({
             command: normalizedCmd,
             cwd: commandCwd.cwd,
@@ -1453,16 +1458,27 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             toolCallId: deps.toolCallId,
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
+            cancellation: deps.abortSignal,
           });
           let wakeNote = '';
           if (wakeOnExit) {
             try { wakeNote = `\n${armExitWake(run.runId)}`; }
             catch (err: any) { wakeNote = `\nStarted, but the wake was not set: ${err?.message || err}`; }
           }
+          let portNote = '';
+          if (portTaken) portNote = `\nWARNING: port ${port} was already in use before this started, so a page there may belong to another process.`;
+          else if (port && !waitsForPort) portNote = `\nPort ${port} is not a valid port (1-65535), so start did not wait for it.`;
+          else if (waitsForPort) {
+            const outcome = await waitForPort(port, () => stopped() || getProcessSupervisor().get(run.runId)?.state === 'exited');
+            portNote = outcome === 'listening' ? `\nListening on port ${port}.`
+              : stopped() ? `\nStopped waiting for port ${port}. The process may still be running.`
+              : outcome === 'ended' ? `\nWARNING: the process exited before port ${port} opened. Read its log.`
+                : `\nPort ${port} is not open yet after 10s. The process is still running.`;
+          }
           return {
             name,
             args,
-            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${wakeNote}`,
+            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${portNote}${wakeNote}`,
             error: false,
             extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };
@@ -1497,6 +1513,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const portOwner = await probeListeningSocket(Number(args.port));
           return { name, args, result: JSON.stringify({
             process: run,
+            ...(run.state === 'exited' && run.durationMs != null ? { summary: `Finished in ${(run.durationMs / 1000).toFixed(1)}s` }
+              : run.launcherExit ? { summary: 'Launcher exited. Output pipes remain open under supervision.' } : {}),
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
@@ -1528,10 +1546,12 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
         }
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
-        const observation = await boundedProcessWait<ProcessRunExit>({
+        const observation = await boundedProcessWait<ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> }>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
-          subscribe: (complete, fail) => supervisor.observeExit(runId, complete, fail),
+          subscribe: (complete, fail) => args.wait_for === 'supervision'
+            ? supervisor.observeExit(runId, complete, fail)
+            : supervisor.observeCommand(runId, complete, fail),
           interrupt: finished() ? undefined : { subscribe: (stop) => onRuntimeSteerQueued(sessionId, stop) },
           onProgress: (elapsedMs) => deps.sendSSE?.('tool_progress', {
             toolCallId: deps.toolCallId, action: name, name, phase: 'waiting',
@@ -1564,13 +1584,23 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           };
         }
         const exit = observation.value;
+        if ('launcher' in exit) {
+          const { code, signal, durationMs } = exit.launcher;
+          return {
+            name, args, error: code !== 0 || !!signal,
+            result: `Launcher exited in ${(durationMs / 1000).toFixed(1)}s (${signal || 'code ' + code}). Output pipes remain open. Supervision continues for ${runId}. Use wait_for="supervision" to wait for closure.\n${supervisor.log(runId, 4000)}`,
+            extra: { runId, launcherExit: exit.launcher, stillRunning: true },
+          };
+        }
         cancelProcessExitWakes(runId, sessionId);
+        const duration = supervisor.get(runId)?.durationMs;
+        const elapsed = duration == null ? '' : ` Finished in ${(duration / 1000).toFixed(1)}s`;
         const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
           name,
           args,
-          result: `${runId} [${outcome.label}]\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
+          result: `${runId} [${outcome.label}]${elapsed}\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
           error: !outcome.ok,
           extra: {
             runId,

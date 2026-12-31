@@ -410,9 +410,12 @@ function prepareTeamManagerRuntime(team: any, sessionId: string): { modelOverrid
     : (rawModel ? { modelOverride: rawModel } : {});
 }
 
-function buildTeamCallerContext(teamId: string): string {
+type ManagerPictures = NonNullable<CoordinatorConversationOptions['attachments']>;
+
+/** Empties the manager's inbox: the text goes into the context, the pictures sent with it are returned for the turn. */
+function buildTeamCallerContext(teamId: string): { callerContext: string; inboxPictures: ManagerPictures } {
   const team = getManagedTeam(teamId);
-  if (!team) return '';
+  if (!team) return { callerContext: '', inboxPictures: [] };
 
   const agentList = team.subagentIds
     .map(id => {
@@ -438,7 +441,7 @@ function buildTeamCallerContext(teamId: string): string {
     includeArtifacts: true,
   }) || '  (no recent room state)';
 
-  const pendingManagerMessages = drainManagerMessages(teamId);
+  const { messages: pendingManagerMessages, pictures: inboxPictures } = drainManagerMessages(teamId);
   const managerInbox = pendingManagerMessages.length > 0
     ? pendingManagerMessages.map((m, i) => `  ${i + 1}. ${m}`).join('\n')
     : '';
@@ -472,7 +475,7 @@ function buildTeamCallerContext(teamId: string): string {
   const manager = ensureManagedTeamManagerAgent(team);
   const managerPrompt = stripLegacyGeneratedAgentPromptLines(String(readAgentPromptFile(manager.identityPath, { migrateLegacy: true })?.content || '')).trim();
 
-  return [
+  const callerContext = [
     `=== MANAGER MODE ===`,
     `You are the distinct manager agent for the team: "${team.name}" (ID: ${team.id}). You are not Prom or the main user chat.`,
     managerPrompt ? `\n[MANAGER AGENT IDENTITY]\n${managerPrompt}` : '',
@@ -495,6 +498,12 @@ function buildTeamCallerContext(teamId: string): string {
     // instruction registry so they are linted against the manager tool surface.
     buildTeamManagerRules(team.id),
   ].filter(Boolean).join('\n');
+  return { callerContext, inboxPictures };
+}
+
+function turnAttachments(...groups: Array<ManagerPictures | undefined>): ManagerPictures | undefined {
+  const pictures = groups.flatMap((group) => group || []);
+  return pictures.length > 0 ? pictures : undefined;
 }
 
 // Safety cap: absolute max turns to prevent runaway (high enough to not interfere normally)
@@ -563,7 +572,7 @@ export async function runCoordinatorConversation(
     }
 
     // Rebuild caller context each turn (picks up latest team chat, goal state, thread)
-    const callerContext = buildTeamCallerContext(teamId);
+    const { callerContext, inboxPictures } = buildTeamCallerContext(teamId);
     try { setWorkspace(sessionId, resolveManagerExecutionRoot(teamId)); } catch { /* non-fatal */ }
 
     // Preload the manager's hands-on tool categories (workspace_write) in the coordinator session every turn
@@ -620,7 +629,7 @@ export async function runCoordinatorConversation(
         managerRouting.modelOverride,
         'team_manager',
         options.toolFilter || TEAM_MANAGER_TOOL_FILTER,
-	        turn === 0 && Array.isArray(options.attachments) && options.attachments.length > 0 ? options.attachments : undefined,
+	        turnAttachments(turn === 0 ? options.attachments : undefined, inboxPictures),
 	        undefined,
 	        managerRouting.providerOverride,
 	        undefined,
@@ -867,7 +876,7 @@ export async function runCoordinatorConversationDetailed(
         break;
       }
 
-      const callerContext = buildTeamCallerContext(teamId);
+      const { callerContext, inboxPictures } = buildTeamCallerContext(teamId);
       try { setWorkspace(sessionId, resolveManagerExecutionRoot(teamId)); } catch { /* non-fatal */ }
 
       prepareTeamManagerToolScope(sessionId);
@@ -913,7 +922,7 @@ export async function runCoordinatorConversationDetailed(
           managerRouting.modelOverride,
           'team_manager',
           options.toolFilter || TEAM_MANAGER_TOOL_FILTER,
-          turn === 0 && Array.isArray(options.attachments) && options.attachments.length > 0 ? options.attachments : undefined,
+          turnAttachments(turn === 0 ? options.attachments : undefined, inboxPictures),
 	          undefined,
 	          managerRouting.providerOverride,
 	          undefined,
@@ -1144,7 +1153,7 @@ export async function runCoordinatorReview(
   if (!team || team.manager?.paused === true) return;
 
   const sessionId = getCoordSessionId(teamId);
-  const callerContext = buildTeamCallerContext(teamId);
+  const { callerContext, inboxPictures } = buildTeamCallerContext(teamId);
   const bfn = broadcastFn || _deps.broadcastTeamEvent;
   const runtimeId = registerLiveRuntime({
     kind: 'team_manager',
@@ -1188,7 +1197,7 @@ export async function runCoordinatorReview(
       managerRouting.modelOverride,
       'team_manager',
       TEAM_MANAGER_TOOL_FILTER,
-      undefined,
+      turnAttachments(inboxPictures),
       undefined,
       managerRouting.providerOverride,
       undefined,

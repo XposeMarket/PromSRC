@@ -107,26 +107,23 @@ try {
     }
   };
   const area = page.locator("#chat-view > .chat-input-area");
-  const toolbar = (enabled) =>
-    page.evaluate(async (enabled) => {
-      const { mountMinimalAgentComposer } =
-        await import("/src/chat/external-agent-composer.js");
-      mountMinimalAgentComposer(enabled);
-    }, enabled);
+  await page.waitForSelector('#chat-view > .chat-input-area.ea-minimal-composer');
   const access = area.locator('prom-chat-access #trigger');
+  // Measure both elements in the same frame while the composer is animating.
+  const boxes = async (a, b) => page.evaluate(elements => elements.map(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  }), await Promise.all([a.elementHandle(), b.elementHandle()]));
   const beside = async (selector) => {
-    const left = await area.locator(selector).boundingBox();
-    const right = await access.boundingBox();
+    const [left, right] = await boxes(area.locator(selector), access);
     assert.ok(left && right && right.width > 0);
     const gap = right.x - left.x - left.width;
     assert.ok(gap >= -1 && gap <= 12, `shield gap: ${gap}px`);
     assert.ok(Math.abs(right.y + right.height / 2 - left.y - left.height / 2) <= 2, 'shield must be on the attachment row');
   };
-  await toolbar(true);
   await beside('.agent-toggle .chat-attach-btn');
   const detached = async () => {
-    const shell = await area.boundingBox(),
-      plan = await slot.boundingBox();
+    const [shell, plan] = await boxes(area, slot);
     assert.ok(Math.abs(plan.width - shell.width) <= 2);
     assert.ok(Math.abs(shell.y - plan.y - plan.height - 10) <= 2);
   };
@@ -150,7 +147,7 @@ try {
   // #1216 replaced the old switcher with the .ep-picker quick view. Each check
   // proves the composer layout (grid or flex), then really clicks the first
   // picker control whose midpoint is inside the plan box. A plan that occludes
-  // the control fails Playwright's hit test here.
+  // the control will receive the click instead.
   const checkReasoning = async (name, layoutDisplay) => {
     const picker = page.locator('#model-switcher-popover');
     for (let i = 0; i < 2 && !(await picker.isVisible()); i++) {
@@ -163,7 +160,8 @@ try {
     const planBox = await slot.boundingBox();
     const midInPlan = box => !!box && box.width > 0 && box.height > 0 && box.y + box.height / 2 > planBox.y && box.y + box.height / 2 < planBox.y + planBox.height;
     let target = null, selectorUsed = null;
-    for (const selector of ['.ep-tabs button', '.ep-search input', '.ep-track input[type=range]']) {
+    // On a collapsed plan the Default label can overlap even when the range sits above it.
+    for (const selector of ['.ep-tabs button', '.ep-search input', '.ep-track input[type=range]', '.ep-labels button:first-child']) {
       const loc = picker.locator(selector);
       for (let i = 0, n = await loc.count(); i < n && !target; i++) {
         if (midInPlan(await loc.nth(i).boundingBox())) target = loc.nth(i);
@@ -190,7 +188,6 @@ try {
     if ((await planButton.getAttribute('aria-expanded')) !== String(expanded)) await planButton.click();
     assert.equal(await planButton.getAttribute('aria-expanded'), String(expanded));
   };
-  await toolbar(false);
   await ensurePlan(false);
   const transcript = page.locator('#chat-messages');
   await transcript.evaluate(el => {
@@ -221,13 +218,10 @@ try {
     assert.equal((await scrollState()).top, readingTop);
   }
   await page.locator('#plan-scroll-fixture').evaluate(el => el.remove());
-  await checkReasoning('reasoning-grid', 'grid');
   await ensurePlan(true);
-  await toolbar(true);
   await ensurePlan(false);
   await checkReasoning('reasoning-over-plan', 'flex');
   await ensurePlan(true);
-  await toolbar(false);
   await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
     host.innerHTML = '<div class="chat-question-card chat-question-card-pending">Choose a layout</div>';
@@ -291,8 +285,7 @@ try {
   await slot.locator('button').click();
   await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(960, 650));
   await check();
-  await toolbar(false);
-  await beside('.chat-attach-btn');
+  await beside('.agent-toggle .chat-attach-btn');
   await detached();
   await check();
   await page.evaluate(() => {
@@ -330,7 +323,6 @@ try {
       .evaluate((e) => e.offsetHeight),
     0,
   );
-  await toolbar(true);
   await beside('.agent-toggle .chat-attach-btn');
   await area.getByRole('button', { name: 'Permissions: Lite', exact: true }).waitFor();
   await access.click();

@@ -16,8 +16,6 @@ import {
   searchMobileChatSessions,
 } from './mobile-api.js';
 import {
-  loadMobileGatewaySessionGroups,
-  searchMobileGatewaySessions,
   parseTargetNamespacedId,
   targetNamespacedId,
   bindMobileSessionTarget,
@@ -29,6 +27,7 @@ import {
   getPendingGatewayPair,
   onGatewayCatalogChanged,
 } from './mobile-gateway-catalog.js';
+import { loadMobileGatewaySessionGroups, searchMobileGatewaySessions } from './mobile-gateway-sessions.js';
 import { connectWS, ensureWSConnected } from '../ws.js';
 import {
   buildMobileSettingsHandoffUrl,

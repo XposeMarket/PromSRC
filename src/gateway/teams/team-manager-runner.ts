@@ -37,6 +37,8 @@ import { claimAgentForTeamWorkspace } from './team-workspace';
 // Backward-compat no-op (server-v2.ts calls this)
 export function setTeamRunAgentFn(_fn: any): void { /* no-op */ }
 
+type ManagerAttachments = CoordinatorConversationOptions['attachments'];
+
 type ActiveManagerRun = {
   startedAt: number;
   kind: 'conversation' | 'review';
@@ -47,7 +49,7 @@ type ActiveManagerRun = {
 
 const activeManagerRuns = new Map<string, ActiveManagerRun>();
 
-function queueForActiveManager(teamId: string, from: string, message: string): boolean {
+function queueForActiveManager(teamId: string, from: string, message: string, attachments: ManagerAttachments): boolean {
   const text = String(message || '').trim();
   if (!text) return false;
   const active = activeManagerRuns.get(teamId);
@@ -61,6 +63,7 @@ function queueForActiveManager(teamId: string, from: string, message: string): b
       '',
       'Treat this as new user/system context for the current run. Do not restart or duplicate work that is already in progress; update, supersede, or acknowledge only if it changes the active objective.',
     ].join('\n'),
+    attachments,
   );
 }
 
@@ -71,6 +74,7 @@ export async function runWithManagerSingleFlight<T>(
   run: () => Promise<T>,
   onQueuedMessages?: () => Promise<void>,
   exclusive?: { waiting(): void; acquired(): void },
+  attachments?: ManagerAttachments,
 ): Promise<{ queued: true } | { queued: false; value: T }> {
   let active = activeManagerRuns.get(teamId);
   if (exclusive && active) {
@@ -79,7 +83,7 @@ export async function runWithManagerSingleFlight<T>(
   }
   exclusive?.acquired();
   if (active) {
-    queueForActiveManager(teamId, kind === 'review' ? 'system' : 'team_owner', queuedMessage);
+    queueForActiveManager(teamId, kind === 'review' ? 'system' : 'team_owner', queuedMessage, attachments);
     return { queued: true };
   }
 
@@ -496,8 +500,10 @@ export async function handleManagerConversation(
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      options,
+      { ...options, attachments: undefined }, // the queued messages bring their own
     ),
+    undefined,
+    options.attachments,
   );
 }
 
@@ -521,9 +527,10 @@ export async function handleManagerConversationDetailed(
       '[PROCESS QUEUED MANAGER INBOX]\nProcess the user/system messages that arrived while you were already running. They are in your injected manager inbox. Do not duplicate dispatches already completed or running; only adjust, continue, or respond to the new context.',
       broadcastFn,
       false,
-      options,
+      { ...options, attachments: undefined }, // the queued messages bring their own
     ).then(() => undefined),
     exclusive,
+    options.attachments,
   );
   if (singleFlight.queued) {
     return {

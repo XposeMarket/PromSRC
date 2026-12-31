@@ -27,6 +27,7 @@ export function toolWaitDurationMs(toolName, rawArgs) {
   const name = String(toolName || '').trim().toLowerCase();
   if (!name || name === 'await_prometheus_question_response') return 0;
   const args = parseArgs(rawArgs);
+  if (args.wake_on_exit === true || args.wakeOnExit === true) return 0;
   const action = String(args.action || '').trim().toLowerCase();
   if (!WAIT_TOOL_NAMES.test(name) && action !== 'wait') return 0;
   const raw = args.wait_ms ?? args.waitMs ?? args.timeout_ms ?? args.timeoutMs;
@@ -51,7 +52,7 @@ export function formatCountdown(remainingMs) {
 }
 
 export function waitCountdownText(deadline, now = Date.now()) {
-  return `Waiting · ${formatCountdown(deadline - now)} left`;
+  return `Waiting · up to ${formatCountdown(deadline - now)}`;
 }
 
 // Deadline for the newest tool call in a trace group, if it is still open
@@ -70,8 +71,10 @@ export function openToolWaitDeadline(entries) {
 export function waitCountdownHtml(entries, now = Date.now()) {
   const deadline = openToolWaitDeadline(entries);
   if (!deadline) return '';
+  const activity = entries.findLast(entry => entry?.activity?.kind === 'operation')?.activity;
+  const showAt = Number(activity?.startedAt || 0) + 500;
   ensureWaitCountdownTicker();
-  return `<span class="pm-tool-wait-countdown" data-deadline="${deadline}" style="color:var(--prom-muted, currentColor);opacity:.8;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap">${waitCountdownText(deadline, now)}</span>`;
+  return `<span class="pm-tool-wait-countdown" data-deadline="${deadline}" data-show-at="${showAt}" style="color:var(--prom-muted, currentColor);opacity:.8;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap">${now < showAt ? '' : waitCountdownText(deadline, now)}</span>`;
 }
 
 // Old gateways sent "Still connected ... (13s)" pills well before 60s of
@@ -95,7 +98,7 @@ export function tickWaitCountdowns(root = typeof document !== 'undefined' ? docu
   const nodes = root?.querySelectorAll ? root.querySelectorAll('.pm-tool-wait-countdown[data-deadline]') : [];
   nodes.forEach((node) => {
     const deadline = Number(node.getAttribute('data-deadline'));
-    if (!deadline) return;
+    if (!deadline || now < Number(node.getAttribute('data-show-at'))) return;
     const text = waitCountdownText(deadline, now);
     if (node.textContent !== text) node.textContent = text;
   });

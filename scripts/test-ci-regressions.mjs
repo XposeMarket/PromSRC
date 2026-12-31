@@ -34,6 +34,11 @@ for (const entry of [...manifest.regressions, ...Object.values(manifest.setups)]
     }
   }
 }
+// Keep the standalone audit and the worker pool's independently runnable files identical.
+const mobileAudit = manifest.regressions.find(entry => entry.name === 'Verify mobile and desktop chat regression audit');
+assert.ok(mobileAudit, 'mobile regression audit must stay registered');
+assert.deepEqual(commandsOf(mobileAudit), pkg.scripts['test:mobile-regression-audit'].split(' && '),
+  'keep the complete mobile audit in the same order as its standalone npm script');
 ok(`manifest has ${manifest.regressions.length} valid regressions whose scripts and files exist`);
 
 assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x' }, { name: 'a', run: 'y' }] }), /duplicate regression name/);
@@ -53,6 +58,14 @@ for (const bad of ['a', ['../unsafe'], ['scripts/*'], [null]]) {
 for (const workflow of ['pr-regression', 'storage-layout-contract']) {
   assert.ok(select('.github/workflows/' + workflow + '.yml').includes('scripts/test-ci-passes.mjs'));
 }
+// A front-end module and a gateway module each select their own tests.
+// Construct file names without making this runner test a textual match itself.
+const mobileTest = ['scripts/test-mobile-composer', 'launcher.mjs'].join('-');
+const computerTest = ['src/gateway/computers/projects', 'regression.ts'].join('.');
+const mobileChecks = select(['web-ui/src/mobile/chat/composer/placement', 'js'].join('.'));
+const computerChecks = select(['src/gateway/computers/project-sync', 'ts'].join('.'));
+assert.ok(mobileChecks.includes(mobileTest) && !mobileChecks.includes(computerTest));
+assert.ok(computerChecks.includes(computerTest) && !computerChecks.includes(mobileTest));
 const html = select('web-ui/index.html');
 assert.ok(html.includes('scripts/test-desktop-chat-layout-contract.mjs'));
 assert.ok(!html.includes('src/gateway/coding/terminal-change-tracker.regression.ts'));
@@ -63,6 +76,13 @@ for (const file of ['scripts/test-desktop-sources-dock.mjs', 'scripts/test-deskt
   assert.ok(select('web-ui/src/pages/chat/sources/source-panel.js').includes(file));
 }
 ok('real markup, gateway polling and changed Sources tests are selected without unrelated fixtures');
+
+const popoverTest = ['scripts/test-mobile-composer', 'popovers.mjs'].join('-');
+const sheetGeometry = ['web-ui/src/mobile/mobile-reasoning-sheet', 'geometry.js'].join('-');
+assert.ok(select(popoverTest).includes(popoverTest));
+assert.ok(select(sheetGeometry).includes(popoverTest));
+assert.ok(!select(['src/gateway/computers/project-sync', 'ts'].join('.')).includes(popoverTest));
+ok('mobile popover coverage follows sheet geometry without adding it to gateway-only changes');
 
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.
 const workflow = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/pr-regression.yml'), 'utf8'));
@@ -174,6 +194,23 @@ assert.deepEqual(affinity.find((shard) => shard.entries.length === 2).setups, ['
 assert.deepEqual(parseShard('2/4'), { index: 2, count: 4 });
 for (const bad of ['0/4', '5/4', '2', 'a/b']) assert.throws(() => parseShard(bad));
 ok('shard plan covers every regression once, is deterministic and keeps setups together');
+
+// A panel edit must not build the backend merely because a server test
+// imports its own session module. A mixed edit must still run both suites.
+const panelDir = 'web-ui/src/pages/chat/browser/';
+const panelTest = ['scripts/test-browser-panel', 'routing.mjs'].join('-');
+const serverSession = 'src/gateway/' + 'session' + '.ts';
+const serverTests = select(serverSession);
+assert.ok(serverTests.length && !serverTests.includes(panelTest));
+for (const name of ['session', 'control']) {
+  const file = panelDir + name + '.js';
+  const selected = select(file);
+  assert.ok(selected.includes(panelTest));
+  assert.ok(!selected.includes('scripts/test-main-chat-restart-retrigger.mjs'));
+  const mixed = planRelated(manifest, [file, serverSession]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+  assert.ok(mixed.includes(panelTest) && serverTests.every(test => mixed.includes(test)));
+}
+ok('browser panel and server session tests stay independent');
 
 // 4. Runner semantics on fixture manifests (real child processes, quiet output).
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ci-runner-'));
