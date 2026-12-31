@@ -52,7 +52,7 @@ export function renderComputers(state, kit, extra = {}) {
   if (data.self?.joined) {
     parts.push(kit.section('This computer', kit.row({
       name: `Works for ${data.self.home.replace(/^https?:\/\//, '')}`, status: data.self.running ? { text: 'Connected', tone: 'on' } : { text: 'Not connected', tone: 'off' },
-      lines: ['New chats start there, not in this Prometheus. Your chats here stay.', data.self.background ? 'Runs without a window and starts when you sign in.' : 'It does not start by itself when you sign in.'],
+      lines: ['You can still start and continue chats here.', data.self.background ? 'Runs without a window and starts when you sign in.' : 'It does not start by itself when you sign in.'],
       buttons: [data.self.running && data.self.background ? '' : kit.button(data.self.running ? 'Start at sign-in' : 'Start', 'start'), kit.button('Stop working for it', 'leave', {}, 'danger')].filter(Boolean),
     })));
   }

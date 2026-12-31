@@ -161,7 +161,7 @@ export async function refreshPairingPending() {
         <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
           <div class="sk-name">${escHtml(req.home.name)} wants to use this computer</div>
           <div class="sk-desc">${escHtml(req.home.address)}</div>
-          <div class="sk-desc">Its owner's chats can then work here. New chats start there, not in this Prometheus. Your chats here stay.</div>
+          <div class="sk-desc">Its owner's chats can run commands and change files here. You can still start and continue chats here.</div>
         </div></div>
         <div class="sk-ctl">
           <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
