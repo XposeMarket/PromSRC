@@ -1,5 +1,19 @@
 // A real, directly tapped select: Safari owns presentation and accessibility.
 // The overlay lives beside (never inside) the visual button.
+/** Chat, New project and the given Prometheus projects, for the new-chat project picker. */
+export function projectPickerOptions(projects = [], selectedId = '', none = '') {
+  return [
+    { value: '', label: 'Chat', selected: !selectedId },
+    { value: '__pm_new_project__', label: 'New project…' },
+    ...projects.map((project) => ({
+      value: String(project.id),
+      label: project.name || 'Untitled project',
+      selected: String(project.id) === selectedId,
+    })),
+    ...(none ? [{ value: '__pm_none__', label: none, disabled: true }] : []),
+  ];
+}
+
 export function attachNativePicker(trigger, { label, options, onChange, multiple = false }) {
   if (!trigger?.parentElement) return { refresh() {}, destroy() {} };
   const host = document.createElement('span');

@@ -925,14 +925,19 @@ export class MCPManager {
     return tools;
   }
 
-  async startEnabledServers(): Promise<void> {
+  async startEnabledServers(options: { startup?: boolean } = {}): Promise<void> {
     const enabled = this.configs.filter(c => c.enabled);
     if (enabled.length === 0) {
       console.log('[MCP] No enabled servers configured');
       return;
     }
     console.log(`[MCP] Auto-connecting ${enabled.length} enabled server(s)...`);
-    const results = await Promise.allSettled(enabled.map(c => this.connect(c.id)));
+    // Preserve parallel handshakes so an offline server cannot stall the rest.
+    await Promise.allSettled(enabled.map(c => {
+      const state = this.sessions.get(c.id)?.status;
+      if (options.startup && (state === 'connected' || state === 'connecting')) return;
+      return this.connect(c.id);
+    }));
     const status = this.getStatus();
     const connected = status.filter(s => s.status === 'connected');
     const failed = status.filter(s => s.status === 'error');

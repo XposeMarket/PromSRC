@@ -4,6 +4,7 @@
  * `computers.enabled` is true; while off there is no endpoint and no tool.
  */
 import fs from 'fs';
+import { startRemoteApprovalWait } from '../observability/turn-trace';
 import path from 'path';
 import os from 'os';
 import type { Server as HttpServer } from 'http';
@@ -17,9 +18,8 @@ import { ownerSurfaceState } from '../routes/secure-access.router';
 import { noteToolProgress, openToolWait } from '../chat/main-chat-execution-owner';
 import { getApprovalQueue, serializeApprovalForClient } from '../verification-flow';
 import { HANDED_OVER, ComputerHome, type ApprovalCard } from './home';
-import { describeRule } from './placement';
 import { CONNECT_PATH, ComputerError, MAX_FRAME_BYTES, generateKeys, normalizeEndpoint, sha256, type KeyPair } from './protocol';
-import { computersEnabled, setPlacementText } from './tool-def';
+import { computersEnabled, setKnownComputers } from './tool-def';
 
 // Reserved vault namespace: config, MCP and model tools cannot read or write it.
 const HOME_KEY = 'secure.access.computers.home-key';
@@ -37,12 +37,17 @@ export function homeEndpoint(): string {
   return normalizeEndpoint(endpoint);
 }
 
+function savedHomeKeys(): KeyPair | null {
+  const saved = getVault(getConfig().getConfigDir()).get(HOME_KEY, CALLER)?.expose();
+  return saved ? JSON.parse(saved) : null;
+}
+/** Whether this is the key of this Prometheus itself. Also while using other computers is turned off. */
+export const isOwnHomeKey = (publicKey: string): boolean => savedHomeKeys()?.publicKey === publicKey;
 function homeKeys(): KeyPair {
-  const vault = getVault(getConfig().getConfigDir());
-  const saved = vault.get(HOME_KEY, CALLER)?.expose();
-  if (saved) return JSON.parse(saved);
+  const saved = savedHomeKeys();
+  if (saved) return saved;
   const keys = generateKeys();
-  vault.set(HOME_KEY, JSON.stringify(keys), CALLER);
+  getVault(getConfig().getConfigDir()).set(HOME_KEY, JSON.stringify(keys), CALLER);
   return keys;
 }
 
@@ -58,7 +63,7 @@ function audit(event: string, details: Record<string, unknown>): void {
   try { appendAuditEntry({ sessionId: details.chatId, actionType: 'tool_call', toolName: 'computer_ops', toolArgs: { event, ...details }, resultSummary: event } as any); } catch { /* best effort */ }
 }
 
-/** Shows the card and resolves true only for an approval that carried owner proof. */
+/** Shows the card and resolves true only for an approval that carried owner proof. Rejects when nobody answered in time, which is not a no. */
 export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSignal, onAsked?: (approvalId: string) => void): Promise<boolean> {
   if (signal.aborted) return false;
   const queue = getApprovalQueue();
@@ -72,16 +77,27 @@ export async function requestOwnerApproval(card: ApprovalCard, signal: AbortSign
   signal.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => queue.resolve(record.id, false, 'policy:timeout'), APPROVAL_TTL_MS);
   timer.unref();
+  const finishWait = startRemoteApprovalWait();
   try {
     const answered = new Promise<boolean>((resolve) => queue.onResolve(record.id, (approved) => resolve(approved && takeOwnerVerification(record.id))));
     onAsked?.(record.id);
     const answer = await answered;
-    broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(queue.get(record.id) || record) });
+    finishWait();
+    const now = queue.get(record.id) || record;
+    broadcast({ type: answer ? 'approval_approved' : 'approval_denied', sessionId: card.chatId, approvalId: record.id, summary: card.title, approval: serializeApprovalForClient(now) });
+    if (!answer && now.resolvedBy === 'policy:timeout') throw new ComputerError('not_answered', `Nobody answered the approval card within ${APPROVAL_TTL_MS / 60_000} minutes, so nothing was done. That is not a no: ask again when the owner is there.`);
     return answer;
   } finally {
+    finishWait();
     clearTimeout(timer);
     signal.removeEventListener('abort', cancel);
   }
+}
+
+const SYSTEMS: Record<string, string> = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' };
+function whoIsOnline(home: ComputerHome): string {
+  const now = home.list().map((device) => `${device.name} (${SYSTEMS[device.descriptor.platform] || device.descriptor.platform}) ${device.paused ? 'paused by the owner' : device.online ? 'online' : 'offline'}`);
+  return now.length ? `Other computers for computer_ops: ${now.join(', ')}.` : '';
 }
 
 let starting: Promise<ComputerHome> | null = null;
@@ -95,12 +111,12 @@ export function getComputerHome(): Promise<ComputerHome> {
   starting ||= (async () => {
     const config = getConfig();
     const workspace = String((config.getConfig() as any)?.workspace?.path || '').trim();
-    const home = new ComputerHome({
+    const home: ComputerHome = new ComputerHome({
       stateFile: path.join(config.getConfigDir(), 'computers', 'home.json'), resultsDir: path.join(workspace, 'computer-jobs'),
       keys: homeKeys(), name: os.hostname(), requestApproval: requestOwnerApproval, audit, activeWorkflows, screenHelper, progress: (chatId) => noteToolProgress(chatId),
       waiting: (chatId, ms) => { const wait = openToolWait(chatId); wait.until(ms); return wait.close; },
       program: () => { const program = executorBundle(); return program ? { data: Buffer.from(program.text), sha256: program.hash } : null; },
-      onRules: (rules, name) => setPlacementText(rules.map((rule) => describeRule(rule, name)).join('; ').slice(0, 1_500)),
+      onComputers: (computers) => setKnownComputers(computers, () => whoIsOnline(home)),
     });
     await home.load();
     return home;
@@ -249,6 +265,8 @@ export const executorAvailable = (): boolean => executorBundle() !== null;
 
 export function attachComputers(server: HttpServer): { close: () => void } {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
+  // The first turn after a start should know which computers there are, also when none has connected yet.
+  if (computersEnabled()) void getComputerHome().catch((error) => console.warn('[computers] not available:', error?.message || error));
   server.on('upgrade', (req, socket, head) => {
     if (String(req.url || '').split('?', 1)[0] !== CONNECT_PATH) return;
     // Browsers always send Origin; the executor never does.

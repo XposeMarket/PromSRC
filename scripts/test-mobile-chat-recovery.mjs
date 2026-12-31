@@ -789,7 +789,7 @@ assert.match(index, /if \(window\.pmIsReloadGuardActive\(\)\) return;[\s\S]{0,40
 assert.match(gatewayServer, /type: 'gateway_heartbeat'/, 'gateway must send application-level WebSocket heartbeats');
 assert.match(ws, /_WS_STALE_AFTER_MS/, 'client must track an inbound-silence threshold');
 assert.match(ws, /type: 'ws:stale'/, 'client must report and replace an OPEN-but-silent WebSocket');
-assert.match(ws, /connectWS\(\{ force: true, timeoutMs: 6000, reconnectDelayMs: 0 \}\)/, 'stale sockets must reconnect immediately');
+assert.match(ws, /connectWS\(\{ force: true, timeoutMs: 6000 \}\)/, 'stale sockets must reconnect immediately');
 assert.match(broadcaster, /gateway-event-loop-stalls\.ndjson/, 'gateway must retain event-loop stall diagnostics');
 assert.match(auditMaterializer, /fork\(__filename/, 'audit materialization must run in a disposable child process outside the gateway');
 assert.match(auditMaterializer, /prometheus_audit_materializer/, 'audit child must have an explicit process entrypoint');

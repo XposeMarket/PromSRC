@@ -11,6 +11,8 @@
  * poll.
  *
  * This path:
+ *  - merges the harness's own project registry (agent-project-registry.ts), so projects
+ *    without a readable chat are listed too;
  *  - enumerates only the requested harness's own history, asynchronously, yielding to the
  *    event loop every 24 entries (warmAgentIndex), so no slice blocks for more than ~20 ms;
  *  - shares one scan between concurrent callers;
@@ -19,6 +21,7 @@
  *  - caches "no history" (unknown harness, folder missing) the same way as a real result.
  */
 import { listAgentGroups, warmAgentIndex, type AgentGroup } from '../imports/import-agents';
+import { listRegisteredProjects, mergeAgentProjects } from './agent-project-registry';
 
 export const AGENT_FOLDER_GROUPS_FRESH_MS = 5 * 60_000;
 
@@ -33,8 +36,12 @@ const entries = new Map<string, Entry>();
 const inflight = new Map<string, Promise<AgentGroup[]>>();
 
 async function scanAgentHistory(scanKey: string): Promise<AgentGroup[]> {
-  const listing = await warmAgentIndex(scanKey);
-  return listAgentGroups(scanKey, {}, listing).groups;
+  const [history, registered] = await Promise.all([
+    // No readable history must not hide the harness's registered projects.
+    warmAgentIndex(scanKey).then((listing) => listAgentGroups(scanKey, {}, listing).groups).catch(() => []),
+    listRegisteredProjects(scanKey),
+  ]);
+  return mergeAgentProjects(history, registered);
 }
 
 let scanner: Scanner = scanAgentHistory;

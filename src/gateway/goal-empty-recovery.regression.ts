@@ -6,6 +6,7 @@ import path from 'node:path';
 // Real session store, goal runner, restart checkpoints and leases. No live gateway/model.
 const root = process.env.GOAL_TEST_ROOT || fs.mkdtempSync(path.join(os.tmpdir(), 'goal-empty-'));
 process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
 process.env.PROMETHEUS_APP_ROOT = root;
 /** The gateway that took over, as its own process on the same data. */
 async function replacement(sid: string) {

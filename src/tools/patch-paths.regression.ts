@@ -4,8 +4,37 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+async function checkGatewayTracking(root: string, patch: string) {
+  const { handleWorkspaceTool } = await import('../gateway/agents-runtime/handlers/workspace.js');
+  for (const mode of ['preview', 'check', 'invalid', 'apply']) {
+    const calls: string[] = [];
+    const result = await handleWorkspaceTool({
+      name: mode === 'preview' ? 'preview_patch' : 'apply_patch',
+      args: { patch, check: mode === 'check' },
+      workspacePath: root,
+      validatePatchTargetPaths: () => ['project/rate.js'],
+      quoteArg: JSON.stringify,
+      resolveAllowedWorkspacePath: () => ({ absPath: path.join(root, 'project/rate.js') }),
+      snapshotPreMutation: () => calls.push('snapshot'),
+      withWorkspaceSnapshots: (value: unknown) => value,
+      deps: {
+        async runCommandCaptured(command: string, _cwd: string, _timeout: number, options?: { trackWorkspaceChanges?: boolean }) {
+          const check = command.includes(' --check ');
+          calls.push(check ? 'check' : 'apply');
+          assert.equal(options?.trackWorkspaceChanges, check ? false : undefined);
+          return { code: mode === 'invalid' ? 1 : 0, stdout: '', stderr: '' };
+        },
+      },
+    } as unknown as Parameters<typeof handleWorkspaceTool>[0]);
+    assert.equal(result.error, mode === 'invalid', String(result.result));
+    if (mode === 'invalid') assert.match(String(result.result), /Patch check failed/);
+    assert.deepEqual(calls, mode === 'apply' ? ['check', 'snapshot', 'apply'] : ['check']);
+  }
+}
+
 async function main() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prom-patch-paths-'));
+  process.env.PROMETHEUS_DATA_DIR = root;
   process.env.PROMETHEUS_WORKSPACE_DIR = root;
   const { executeApplyPatch } = await import('./files.js');
   try {
@@ -17,6 +46,7 @@ async function main() {
     const diff = (name: string) => `--- ${name}\n+++ ${name}\n@@ -1 +1 @@\n-old\n+new\n`;
     const patch = diff('project/rate.js');
     const read = (name: string) => fs.readFile(file(name), 'utf8').then(text => text.replace(/\r\n/g, '\n'));
+    await checkGatewayTracking(root, patch);
     const preview = await executeApplyPatch({ patch, check: true });
     assert.equal(preview.success, true, preview.error);
     assert.equal(await read('project/rate.js'), 'old\n');

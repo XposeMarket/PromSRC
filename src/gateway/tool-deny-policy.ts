@@ -80,6 +80,38 @@ function commandMatches(command: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(command));
 }
 
+/**
+ * Splits a script at ; | & and line ends that are outside quotes and parentheses, so a rule about one
+ * command's arguments does not read the next command's. Text inside quotes stays with its command:
+ * a nested `powershell -Command "..."` is still seen whole.
+ */
+export function splitStatements(command: string): string[] {
+  const text = String(command || '').replace(/`\r?\n/g, ' ');
+  const parts: string[] = [];
+  let quote = '';
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (!depth && /[;|&\n]/.test(ch) && !(ch === '&' && text[i - 1] === '>')) { parts.push(text.slice(start, i)); start = i + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+// A lone "/" or "C:\" only names what is deleted when it belongs to the same Remove-Item. Further on in a
+// script it is a separator in some text, which used to refuse the removal of two named temp files.
+const removesRoot = (rawCommand: string): boolean => splitStatements(rawCommand).some((statement) => {
+  const cmd = lower(statement).replace(/\s+/g, ' ');
+  return /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*\s[a-z]:[\/\\]?$/i.test(cmd)
+    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*(^|\s)[a-z]:\\?(\s|$)/i.test(cmd)
+    || /remove-item\b[\s\S]*(^|\s)(\/|\/\*)(\s|$)/i.test(cmd);
+});
+
 function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
   const cmd = lower(rawCommand).replace(/\s+/g, ' ');
   const compact = cmd.replace(/\s+/g, '');
@@ -108,9 +140,7 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
     /rm\s+-[a-z]*r[a-z]*f[a-z]*\s+(\/|\/\*|[a-z]:[\/\\]?)(\s|$)/i.test(cmd)
     || /rmdir\s+\/s\s+\/q\s+[a-z]:\\?(\s|$)/i.test(cmd)
     || /del\s+\/f\s+\/s\s+\/q\s+[a-z]:\\?(\s|$)/i.test(cmd)
-    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*\s[a-z]:[\/\\]?$/i.test(cmd)
-    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*(^|\s)[a-z]:\\?(\s|$)/i.test(cmd)
-    || /remove-item\b[\s\S]*(^|\s)(\/|\/\*)(\s|$)/i.test(cmd)
+    || removesRoot(rawCommand)
   ) {
     return deny(
       'root_or_drive_deletion',

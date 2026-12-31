@@ -54,6 +54,7 @@ import {
 } from './draining-gateway-guard.js';
 import { getInjectedMasterKey } from '../security/vault-key-bootstrap.js';
 import { HANDOFF_RESTART_RESULT, handoffRestartTarget, isHandoffRestartRequest, isHandoffRestartResult } from '../gateway/runtime/handoff-restart-forward.js';
+import { quickRestartPool } from '../gateway/vault-warmup.js';
 import { gatewayNodeFlagExtras } from '../gateway/runtime/gateway-node-flags.js';
 import { createSystemCpuMeter } from '../gateway/core/system-cpu.js';
 import {
@@ -920,6 +921,7 @@ async function runSupervisedGateway(): Promise<void> {
         PROMETHEUS_SUPERVISED_GATEWAY_CHILD: '1',
         PROMETHEUS_SUPERVISOR_STATE_DIR: supervisorStateDir,
         PROMETHEUS_GATEWAY_PROCESS_STARTED_AT: String(launchedGatewayProcessStartedAt),
+        ...quickRestartPool(explicitQuickRestart, process.env.UV_THREADPOOL_SIZE),
         ...(explicitQuickRestart ? { PROMETHEUS_HOT_RESTART: '1' } : {}),
         // Name the newest draining predecessor, so the hot child keeps its
         // turns owned there and watches for its exit even without a manifest.

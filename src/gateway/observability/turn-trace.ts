@@ -52,6 +52,23 @@ const storage = new AsyncLocalStorage<TraceContext>();
 type Counters = { modelCalls: number; modelMs: number; toolCalls: number; toolErrors: number; toolMs: number; waitToolMs: number; contextQueueMs: number; recoveryRetries: number };
 const counters = new WeakMap<TraceContext, Counters>();
 
+// Count wall time with at least one outstanding remote approval. This can
+// overlap other work and is already included in tool durations.
+const ownerWaits = new WeakMap<TraceContext, { active: number; since: number; elapsed: number }>();
+export function startRemoteApprovalWait(now = Date.now()): (end?: number) => void {
+  const ctx = storage.getStore();
+  if (!ctx || !counters.has(ctx)) return () => {};
+  const wait = ownerWaits.get(ctx) ?? { active: 0, since: now, elapsed: 0 };
+  ownerWaits.set(ctx, wait);
+  if (wait.active++ === 0) wait.since = now;
+  let done = false;
+  return (end = Date.now()) => {
+    if (done) return;
+    done = true;
+    if (--wait.active === 0) wait.elapsed += Math.max(0, end - wait.since);
+  };
+}
+
 export function recordTurnActivity(kind: 'contextQueueMs' | 'recoveryRetries', value: number): void {
   const ctx = currentTrace();
   const counts = ctx && counters.get(ctx);
@@ -142,7 +159,9 @@ export function recordSpan(span: Omit<TraceSpan, 'traceId' | 'spanId' | 'parentT
       if (['process_wait', 'background_wait', 'background_join'].includes(full.name) || (['workspace_run', 'background_ops'].includes(full.name) && attrs.action === 'wait')) counts.waitToolMs += ms;
     } else if (counts && full.kind === 'turn' && summarizeTurn && traceDir) {
       counters.delete(ctx);
-      const row = { traceId, parentTraceId: ctx.parentTraceId, sessionId: ctx.sessionId.slice(0, 256), startedAt: full.startedAt, durationMs: ms, outcome: full.status, ...counts };
+      const wait = ownerWaits.get(ctx);
+      const remoteApprovalWaitMs = wait && Math.min(ms, wait.elapsed + (wait.active ? Math.max(0, full.startedAt + ms - wait.since) : 0));
+      const row = { ...(wait ? { remoteApprovalWaitMs } : {}), traceId, parentTraceId: ctx.parentTraceId, sessionId: ctx.sessionId.slice(0, 256), startedAt: full.startedAt, durationMs: ms, outcome: full.status, ...counts };
       void appendBoundedLogLine(path.join(traceDir, 'summaries', 'turns.jsonl'), JSON.stringify(row) + '\n', 2 * 1024 * 1024, 4).catch(() => undefined);
     }
   }

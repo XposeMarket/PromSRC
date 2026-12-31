@@ -17,9 +17,8 @@ import { asScheduledRun, currentScheduledRun, scheduleDigest, scheduledRunGotIns
 import { agentDigest, callerFor, subject, type Workforce } from './caller';
 import { Executor } from './executor';
 import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
-import { cleanRule, pickRule, type Rule } from './placement';
 import { BLOCK_BYTES, HashCache, indexProject, readIndex, writeIndex, type Index } from './project-index';
-import { planCopy, prepareRequest, tooManyDeletes } from './project-sync';
+import { copyToComputer, planCopy, prepareRequest, tooManyDeletes } from './project-sync';
 import { TextParts, blobFrames, blockTag, generateKeys, packText, sha256, sign, unpackText } from './protocol';
 import { ProjectStore } from './projects';
 import { reachesOutside, type Caller } from './workflows';
@@ -245,6 +244,87 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.ok(rest.sentBytes <= BLOCK_BYTES * 3 + 3, `${rest.sentBytes} bytes were sent again`);
     assert.ok(fs.readFileSync(path.join(there(pc), 'a.bin')).equals(data));
     assert.equal(read(there(pc), 'keep.txt'), 'new');
+    await bench.stop();
+  }],
+
+  ['a copy asks for the space it really needs, and an update waits for one that is under way', async () => {
+    const bench = await new Bench().start();
+    const pc = await bench.add('PC', { install: async () => { throw new Error('it was installed'); }, program: 'a'.repeat(64) });
+    const executor = bench.executors[0] as any;
+    const dir = folder({ 'keep.txt': 'old' });
+    await bench.copy(dir);
+    // What arrives and what is made from it are both there for a moment, so 6 MB needs 12.
+    put(dir, 'a.bin', crypto.randomBytes(6 * 1024 * 1024));
+    const spare = 2 * 1024 ** 3;
+    executor.projects.free = async () => spare + 9 * 1024 * 1024;
+    await assert.rejects(bench.copy(dir), code('no_space'));
+    assert.equal(fs.existsSync(path.join(there(pc), 'a.bin')), false);
+    executor.projects.free = async () => spare + 13 * 1024 * 1024;
+    // Two copies at once cannot both count on the same space.
+    const second = folder({ 'b.bin': crypto.randomBytes(6 * 1024 * 1024) });
+    const wire = (bench.home as any).connections.values().next().value.requests.forComputer();
+    const block = wire.sendBlock;
+    const stop = new Error('the approval ended');
+    let first = true;
+    await assert.rejects(copyToComputer({ ...wire, sendBlock: async (...args: any[]) => {
+      if (!first) return block(...args);
+      first = false;
+      await assert.rejects(bench.copy(dir), code('no_space'), 'the same space was promised twice');
+      throw stop;
+    } }, { id: 'second-0123456789', name: 'second', root: second, index: (await indexProject(second, new HashCache(path.join(second, '..', 'hashes-second.json')))).index }), stop);
+    // Given up on by Home: nothing is under way there any more, and its space is free again.
+    await until('it to let go', () => !executor.projects.receiving && executor.projects.promised(null) === 0);
+    // Counted until it is really on the disk, and no longer once a copy went quiet.
+    const store = executor.projects as any;
+    const plan = async (): Promise<any> => store.prepare({ id: 'second-0123456789', writes: [{ path: 'q.bin', size: 5, sha256: sha256('quiet'), exec: false }], deletes: [], forget: [] });
+    const { transfer } = await plan();
+    assert.equal(store.promised(null), 10);
+    const project = store.open.get('second-0123456789');
+    let write!: () => void;
+    project.transfer.queue = new Promise<void>((resolve) => { write = resolve; });
+    for (const frame of blobFrames(Buffer.from('quiet'), blockTag(transfer, sha256('quiet')))) store.receive(frame);
+    assert.equal(store.promised(null), 10, 'data that waits for the disk was forgotten');
+    write();
+    await until('it to be written', () => project.writing === 0);
+    assert.equal(store.promised(null), 5);
+    // A commit that waits for a slow disk keeps its space, whatever else asks meanwhile.
+    let slow!: () => void;
+    project.transfer.queue = new Promise<void>((resolve) => { slow = resolve; });
+    project.transfer.need.set('missing', { hash: 'x', size: 0, got: 0, parts: [] });
+    const waiting = assert.rejects(store.commit({ id: 'second-0123456789', transfer }), code('incomplete'));
+    await until('it to wait', () => project.placing);
+    project.transfer.at -= 11 * 60_000;
+    assert.equal(store.promised(null), 5, 'space was taken from a copy that is being put in place');
+    slow();
+    await waiting;
+    project.transfer.at -= 11 * 60_000;
+    assert.deepEqual([store.promised(null), store.receiving], [0, false], 'a copy nobody goes on with keeps its space');
+    assert.equal(project.transfer, null, 'space was given away and could be taken back');
+    await assert.rejects(store.commit({ id: 'second-0123456789', transfer }), code('stale'), 'it took its space back without asking');
+    assert.equal(store.promised(null), 0);
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const commit = executor.projects.commit.bind(executor.projects);
+    executor.projects.commit = async (...args: any[]) => { await held; return commit(...args); };
+    const copying = bench.copy(dir);
+    await until('the copy to be put in place', () => executor.working > 0 && executor.projects.receiving);
+    const update = async (): Promise<boolean> => {
+      const { deviceId, connectionId } = executor;
+      const grant = { v: 1, deviceId, connectionId, sha256: 'b'.repeat(64), size: 10 };
+      executor.startUpdate({ grant, sig: sign(bench.options.keys.privateKey, 'update', grant) });
+      const taken = executor.update !== null;
+      executor.update = null;
+      return taken;
+    };
+    assert.equal(await update(), false, 'an update was taken during a copy');
+    release();
+    assert.equal((await copying).written, 1);
+    await until('it to be idle', () => executor.working === 0);
+    assert.equal(await update(), true);
+    executor.updating = true;
+    await assert.rejects(bench.copy(dir), code('busy'), 'work began under an update');
+    executor.updating = false;
     await bench.stop();
   }],
 
@@ -519,6 +599,15 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.home.forgetProject({ caller: chat(), computer: 'PC', project });
     assert.equal(bench.cards.length, cards + 3);
     assert.deepEqual([fs.readdirSync(path.join(pc, 'projects')), read(dir, 'src.txt')], [[], 'two ']);
+
+    // It fell asleep: the connection still looks open, but nothing answers.
+    const { ws } = (bench.home as any).online(bench.home.list()[0].id);
+    const { send } = ws;
+    ws.send = () => { /* never arrives */ };
+    const asked = Date.now();
+    await assert.rejects(bench.home.projectsOn('PC'), code('no_answer'));
+    assert.ok(Date.now() - asked < 10_000, 'listing the computers waited for one that sleeps');
+    ws.send = send;
     await bench.stop();
   }],
 
@@ -853,11 +942,17 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal((await bench.run('echo hi')).receipt?.state, 'succeeded');
     const newer = Buffer.concat([original, Buffer.from('\n// newer\n')]);
     program = newer;
-    const offer = (): void => { const home = bench.home as any; for (const link of home.connections.values()) { link.offered = false; home.offerUpdate(link); } };
+    const offer = (): void => { const home = bench.home as any; for (const link of home.connections.values()) { link.offeredAt = 0; home.offerUpdate(link); } };
     offer();
     await pause(1_500);
     assert.equal(now(), sha256(original), 'it updated under a chat that was using it');
     await bench.home.endAccess('chat', 'PC');
+    // Nor while a schedule copies a project, which no chat and no job stands for.
+    const copying = (bench.home as any).begin('schedule', bench.home.list()[0].id);
+    offer();
+    await pause(1_500);
+    assert.equal(now(), sha256(original), 'it updated in the middle of a copy');
+    copying.done();
     offer();
     await until('the newer version', () => now() === sha256(newer));
     assert.ok(fs.readFileSync(installed).equals(newer));
@@ -880,8 +975,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run'){setInterval(()=>{},1000);return}\n"), original]);
     offer();
     await until('it to be tried', () => fs.readFileSync(installed).equals(program));
-    await until('the one before, again', () => now() === sha256(newer));
-    assert.equal(bench.home.list()[0].descriptor.declined?.length, 2);
+    // Until it connects again, the list still shows how it was before the try.
+    await until('the one before, again', () => now() === sha256(newer) && bench.home.list()[0].descriptor.declined?.length === 2);
     // One that ends by itself, saying it cannot go on, is on probation as well.
     program = Buffer.concat([Buffer.from("if(process.argv[2]==='__run')process.exit(3);\n"), original]);
     offer();
@@ -899,20 +994,22 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
   }],
 
-  ['rules choose the place and never a substitute', async () => {
-    const rules: Rule[] = [{ project: 'games', deviceId: 'g5' }, { task: 'media', deviceId: 'g5' }, { project: 'games/live-server', deviceId: 'home' }, { task: 'apple', deviceId: 'mac' }];
-    const pick = (project: string | undefined, task: any): string | undefined => pickRule(rules, { project, task })?.deviceId;
-    assert.deepEqual([pick('games/a', 'build'), pick('Games\\a', 'play'), pick('games/live-server', 'other'), pick('games/a', 'apple'), pick('site', 'media'), pick('site', 'test'), pick('gamesome', 'build')], ['g5', 'g5', 'home', 'mac', 'g5', undefined, undefined]);
-    for (const bad of [{}, { project: '../x' }, { project: 'C:/x' }, { task: 'nope' }]) assert.throws(() => cleanRule(bad, 'g5'));
-
-    const bench = await new Bench().start();
+  ['the owner says what a computer is for, and none is a substitute for another', async () => {
+    const told: any[] = [];
+    const bench = new Bench();
+    bench.options.onComputers = (computers) => told.push(computers);
+    await bench.start();
+    assert.deepEqual(bench.home.list(), [], 'a new Home knows a computer nobody added');
     await bench.add();
-    const { id } = bench.home.list()[0];
-    await bench.home.setRule({ project: 'games', deviceId: id });
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build' }).device?.name, 'PC');
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build', computer: 'home' }).device, null);
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: undefined }], 'it came with something the owner did not say');
+    await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /Say which computer: PC\./);
+    await bench.home.setDevice('PC', { note: '  long renders,\nand games ' }, { chatId: 'chat' });
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: 'long renders, and games' }]);
     await bench.restartHome();
-    assert.equal(bench.home.place({ project: 'games/a', task: 'build' }).device?.name, 'PC', 'a computer that is off was replaced by another place');
+    assert.equal(bench.home.list()[0].note, 'long renders, and games', 'a restart lost it');
+    await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /PC \(for: long renders, and games\)/);
+    await bench.home.setDevice('PC', { note: '' }, { owner: true });
+    assert.equal(bench.home.list()[0].note, undefined);
     await until('PC back', () => bench.online());
     await bench.home.setDevice('PC', { paused: true }, { chatId: 'chat' });
     await assert.rejects(bench.run('echo no'), code('paused'));
@@ -923,7 +1020,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.answer = () => true;
     assert.equal((await bench.run('echo yes')).receipt?.state, 'succeeded');
     await bench.home.remove('PC');
-    assert.deepEqual(bench.home.listRules(), []);
+    assert.deepEqual(told.at(-1), []);
     await bench.stop();
   }],
 ];
@@ -932,12 +1029,18 @@ const nobody: Workforce = { jobs: () => [], agents: () => [], task: () => null, 
 
 (async () => {
   const only = process.argv[2];
-  for (const [name, test] of tests) {
-    if (only && !name.includes(only)) continue;
+  const chosen = tests.filter(([name]) => !only || name.includes(only));
+  const run = async ([name, test]: (typeof tests)[number]): Promise<void> => {
     const at = Date.now();
     await test();
     console.log(`ok - ${name} (${Date.now() - at} ms)`);
-  }
+  };
+  // Replacing an fs function changes it for every case, so a case that does that runs alone.
+  const alone = chosen.filter(([, test]) => /\bpromises\.\w+ ?= ?[^=]/.test(String(test)));
+  for (const one of alone) await run(one);
+  // The others have their own Home, folders and ports, and mostly wait. The longest is near the end, so start there.
+  const left = chosen.filter((one) => !alone.includes(one));
+  await Promise.all([1, 2, 3].map(async () => { for (let next = left.pop(); next; next = left.pop()) await run(next); }));
   // A computer that was just removed may still be deleting its own files.
   await until('the test folders to be free', () => { try { fs.rmSync(root, { recursive: true, force: true }); return true; } catch { return false; } });
   process.exit(0);

@@ -82,7 +82,8 @@ try {
         </div>
         <div id="chat-new-context-dock" class="chat-new-context-dock ea-composer-caption">
           <button class="chat-new-context-trigger" id="trigger" type="button"><span class="chat-new-context-icon" id="ctx-icon">${icon(15)}</span><span class="chat-new-context-value"><span id="chat-new-context-label">Chat</span></span><span class="chat-new-context-chevron" id="chev">${icon(14)}</span></button>
-          <span class="ea-caption-computer"><span id="dot" aria-hidden="true">·</span><span id="pc-icon">${icon(13)}</span><span id="pc-label">This PC</span></span>
+          <span class="chat-new-context-dot" id="dot" aria-hidden="true">·</span>
+          <button class="chat-new-context-trigger" id="chat-new-computer-trigger" type="button"><span class="chat-new-context-icon" id="pc-icon">${icon(15)}</span><span class="chat-new-context-value"><span id="pc-label">This PC</span></span><span class="chat-new-context-chevron">${icon(14)}</span></button>
         </div>
       </div></main></div></div></div></div></body>`);
     await page.evaluate(({ attrs, style }) => {

@@ -28,7 +28,7 @@ assert.deepEqual(full.activeSessionIds, slim.activeSessionIds);
 assert.equal(full.runs[0].checkpoint.length, 300000);
 const bytes = x=>Buffer.byteLength(JSON.stringify(x));
 assert.ok(bytes(slim)<1024 && bytes(full)>1800000);
-for (const file of ['mobile-api','mobile-gateway-catalog']) assert.ok(mobile(file).includes('/api/mobile/chat/runs?view=ids'));
+for (const file of ['mobile-api','mobile-gateway-sessions']) assert.ok(mobile(file).includes('/api/mobile/chat/runs?view=ids'));
 const source = mobile('mobile-api');
 let target='first', grant='fixture', calls=0, fail=false, now=0;
 const events = {};

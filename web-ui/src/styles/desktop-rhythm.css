@@ -117,13 +117,6 @@
   body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-chevron {
     margin-left: -2px !important;
   }
-  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .ea-caption-computer {
-    gap: 6px !important;
-  }
-  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .ea-caption-computer svg {
-    width: 14px;
-    height: 14px;
-  }
 
   /* ── Chat shell corner ───────────────────────────────────────────────────
      The shell's 14px top-left corner (themes.css) reveals whatever paints behind

@@ -46,16 +46,38 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const cm = getConfig();
   const set = (computers: object): void => { cm.updateConfig({ ...(cm.getConfig() as any), workspace: { ...(cm.getConfig() as any).workspace, path: workspace }, computers } as any); };
   const offered = (): boolean => (buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).some((tool: any) => tool.function?.name === 'computer_ops');
-  const ops = (args: object, sessionId = 'chat_main'): Promise<any> => computerCapabilityExecutor.execute({ name: 'computer_ops', args, sessionId, workspacePath: workspace, deps: {} as any });
+  const ops = (args: object, sessionId = 'telegram_1'): Promise<any> => computerCapabilityExecutor.execute({ name: 'computer_ops', args, sessionId, workspacePath: workspace, deps: {} as any });
   const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
 
   // ---- only the owner can approve ----
-  const card = { type: 'chat' as const, chatId: 'chat_main', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
+  const card = { type: 'chat' as const, chatId: 'telegram_1', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
   const ask = async (): Promise<{ id: string; answer: Promise<boolean>; abort: AbortController }> => {
     const abort = new AbortController();
     const answer = requestOwnerApproval(card, abort.signal);
     return { id: pending().id, answer, abort };
   };
+  {
+    // The owner answers outside the originating trace. The waiting turn owns
+    // the elapsed time, without exposing card contents in the summary.
+    const trace = require('../observability/turn-trace') as typeof import('../observability/turn-trace');
+    const dir = path.join(root, 'trace-test');
+    trace.setTraceDirectory(dir);
+    const startedAt = Date.now();
+    const result = trace.runInTrace({ sessionId: card.chatId }, async () => {
+      try { return await requestOwnerApproval(card, new AbortController().signal); } finally { trace.recordSpan({ kind: 'turn', name: 'test', startedAt, durationMs: Date.now() - startedAt, status: 'ok' }); }
+    });
+    const id = pending().id;
+    await pause(20);
+    getApprovalQueue().resolve(id, false, 'policy:timeout');
+    await assert.rejects(result, (error: any) => error.code === 'not_answered' && /Nobody answered/.test(error.message), 'a card that ran out looked like a no');
+    const file = path.join(dir, 'summaries', 'turns.jsonl');
+    const line = await until('the approval summary', () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim());
+    const summary = JSON.parse(String(line));
+    assert.ok(summary.remoteApprovalWaitMs > 0 && summary.remoteApprovalWaitMs <= summary.durationMs, String(line));
+    assert.equal(summary.toolCalls, 0);
+    assert.ok(!String(line).includes(id));
+    trace.setTraceDirectory(null);
+  }
   {
     const { id, answer } = await ask();
     for (const resolvedBy of ['web', 'telegram', 'voice']) {
@@ -221,7 +243,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
       assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
       resolveApprovalDecision({ approvalId: asked.id, decision: 'rejected' });
       assert.match((await attempt).result, /not approved/, session);
-      for (const action of ['add', 'remove', 'end', 'allow', 'disallow', 'set_rule', 'settings', 'forget', 'clear']) assert.match((await ops({ action, computer: 'Test Mac', project: 'demo', task: 'build', paused: false }, session)).result, /main_chat_only/, `${session} ${action}`);
+      for (const action of ['add', 'remove', 'end', 'allow', 'disallow', 'settings', 'forget', 'clear']) assert.match((await ops({ action, computer: 'Test Mac', project: 'demo', note: 'x', paused: false }, session)).result, /main_chat_only/, `${session} ${action}`);
     }
   };
   const project = path.join(workspace, 'demo');
@@ -233,7 +255,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match((await ops({ action: 'run', computer: 'Test Mac', command: 'echo no', folder: root })).result, /outside the folders/);
   const running = ops({ action: 'run', computer: 'test mac', command: 'node test.js', folder: 'demo', purpose: 'Run the demo test' });
   const jobCard = await until('the job card', pending);
-  assert.deepEqual([jobCard.remoteComputer.type, jobCard.remoteComputer.detail, jobCard.sessionId], ['chat', 'node test.js', 'chat_main']);
+  assert.deepEqual([jobCard.remoteComputer.type, jobCard.remoteComputer.detail, jobCard.sessionId], ['chat', 'node test.js', 'telegram_1']);
   resolveApprovalDecision({ approvalId: jobCard.id, decision: 'approved', ownerVerified: true });
   const result = await running;
   assert.equal(result.error, false, result.result);
@@ -243,14 +265,14 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal(fs.existsSync(path.join(project, 'report.json')), false, 'the original folder changed');
   console.log(`\n${result.result}\n`);
 
-  // The same chat goes on without a card. Its helpers, other chats and a chat that ended it do not.
+  // A chat from a messenger is let in by itself; place.regression.ts has the chats of the app. It goes on without a card. Its helpers, other chats and a chat that ended it do not.
   const second = await ops({ action: 'run', computer: 'Test Mac', command: 'echo again' });
   assert.match(second.result, /succeeded/);
   assert.match((await ops({ action: 'list' })).result, /this chat may use it for 7 h 5\d min more/);
-  assert.match((await ops({ action: 'list' }, 'chat_other')).result, /this chat needs approval to use it/);
+  assert.match((await ops({ action: 'list' }, 'telegram_2')).result, /this chat needs approval to use it/);
   await others();
   assert.match((await ops({ action: 'end', computer: 'Test Mac' })).result, /This chat can no longer use Test Mac/);
-  for (const chat of ['chat_other', 'chat_main']) {
+  for (const chat of ['telegram_2', 'telegram_1']) {
     const refused = ops({ action: 'run', computer: 'Test Mac', command: 'echo no' }, chat);
     const asked = await until(`${chat} to be asked`, pending);
     assert.equal(resolveApprovalDecision({ approvalId: asked.id, decision: 'approved', resolvedBy: 'web' }).statusCode, 403);
@@ -258,12 +280,23 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     assert.match((await refused).result, /not approved/, chat);
   }
 
-  // A project folder that stays, chosen by a rule the model can see.
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no' })).result, /runs_here/);
-  assert.match((await ops({ action: 'set_rule', project: 'demo', computer: 'Test Mac' })).result, /all work in demo runs on Test Mac/);
-  assert.match(JSON.stringify((buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).find((tool: any) => tool.function?.name === 'computer_ops')), /all work in demo runs on Test Mac/);
-  assert.match((await ops({ action: 'place', project: 'demo', task: 'build' })).result, /^Test Mac\. A rule sends work in demo there\. It is online/);
-  const kept = ops({ action: 'run', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
+  // What each computer is for is what the owner said, and every model sees it. Nothing is assumed before that.
+  const seen = (): string => (buildTools as any)({ getMCPManager: () => ({ getAllTools: () => [] }) }, new Set()).find((tool: any) => tool.function?.name === 'computer_ops').function.description;
+  assert.match(seen(), /Computers the owner added: "Test Mac"$/);
+  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no' })).result, /Say which computer: Test Mac\. Work on this computer does not need this tool/);
+  assert.match((await ops({ action: 'settings', computer: 'Test Mac', note: 'the demo' })).result, /takes work, chats ask first, for: the demo/);
+  assert.match(seen(), /added: "Test Mac" for "the demo"$/);
+  const { computersNow } = require('./tool-def') as typeof import('./tool-def');
+  assert.match(computersNow(), /^Other computers for computer_ops: Test Mac \((Windows|Mac|Linux)\) online\.$/);
+  // Many computers with long notes are all there, and a note cannot pass for another computer.
+  const { setKnownComputers, knownComputers } = require('./tool-def') as typeof import('./tool-def');
+  const before = knownComputers();
+  setKnownComputers([...Array.from({ length: 12 }, (_, i) => ({ id: `pc_${i}`, name: `Machine${i}`, note: 'n'.repeat(300) })), { id: 'pc_last', name: 'Last', note: 'x"; "Fake" for "all' }], () => '');
+  assert.match(seen(), /"Machine11" for "n{300}"; "Last" for "x\\"; \\"Fake\\" for \\"all"$/);
+  setKnownComputers([{ id: 'pc_mac', name: 'Test Mac', note: 'the demo' }], () => '');
+  assert.equal(knownComputers(), before);
+  // A project folder that stays.
+  const kept = ops({ action: 'run', computer: 'Test Mac', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
   const keptCard = await until('the project card', pending);
   assert.match(keptCard.remoteComputer.facts.join('\n'), /copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
   resolveApprovalDecision({ approvalId: keptCard.id, decision: 'approved', ownerVerified: true });
@@ -273,11 +306,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.match(back, /Brought back 1 file .* to demo: report\.json/);
   assert.equal(fs.readFileSync(path.join(project, 'report.json'), 'utf8'), '{"passed":3}');
   assert.match((await ops({ action: 'copy', project: '.', computer: 'Test Mac' })).result, /not the whole workspace/);
-  assert.match((await ops({ action: 'list' })).result, /Now: CPU[\s\S]*Projects kept there: demo[\s\S]*Rules: all work in demo runs on Test Mac/);
-  assert.match((await ops({ action: 'settings', computer: 'Test Mac', tests_only: true })).result, /tests only/);
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo no', task: 'build' })).result, /tests_only/);
-  assert.match((await ops({ action: 'run', project: 'demo', command: 'echo yes', task: 'test' })).result, /succeeded/);
-  assert.match((await ops({ action: 'remove_rule', project: 'demo' })).result, /Rule removed/);
+  assert.match((await ops({ action: 'list' })).result, /Now: CPU[\s\S]*Copies of projects from here: demo/);
 
   // Turning it off takes the tool away at once; removing ends the other side.
   assert.match((await ops({ action: 'remove', computer: 'Test Mac' })).result, /was removed/);

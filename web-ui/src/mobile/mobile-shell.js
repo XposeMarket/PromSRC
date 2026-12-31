@@ -25,11 +25,10 @@ import {
   getGateway,
   gatewayDisplayName, getGatewayFilter, filterGatewayEntries,
   setGatewayFilter,
-  loadGatewayCatalog,
+  loadGatewayCatalog, loadGatewayViews,
   gatewayStatusLabel,
   isMobileGatewayCatalogEnabled,
   gatewayFetchJson,
-  loadMobileGatewayPinnedSessions,
   refreshGatewayStatuses,
   onGatewayCatalogChanged,
   parseTargetNamespacedId,
@@ -52,7 +51,7 @@ const _projectSnapshots = new Map();
 let _projectScope = '';
 function _currentProjectScope() {
   if (!isMobileGatewayCatalogEnabled()) return `origin:${window.__pmMobileActiveGatewayOrigin || location.origin}`;
-  return JSON.stringify(filterGatewayEntries().map(entry => [entry.gatewayId, entry.origin]));
+  return JSON.stringify(filterGatewayEntries().map(entry => [entry.gatewayId, entry.origin, entry.computers]));
 }
 function _clearDrawerProjects() {
   ++_drawerSearchSeq;
@@ -1659,7 +1658,7 @@ function _renderDrawerGatewayFilterPanel() {
     panel.innerHTML = '';
     return;
   }
-  const entries = loadGatewayCatalog();
+  const entries = loadGatewayViews();
   if (!isMobileGatewayCatalogEnabled() || entries.length <= 1) {
     panel.hidden = true;
     panel.innerHTML = '';
@@ -1678,7 +1677,7 @@ function _renderDrawerGatewayFilterPanel() {
     button.addEventListener('click', () => {
       const id = String(button.getAttribute('data-drawer-gateway-filter') || '').trim();
       const current = getGatewayFilter();
-      const currentEntries = loadGatewayCatalog();
+      const currentEntries = loadGatewayViews();
       const currentSelected = new Set(current.mode === 'all' ? currentEntries.map((entry) => entry.gatewayId) : current.gatewayIds);
       if (id === 'all') {
         setGatewayFilter(currentEntries.map((entry) => entry.gatewayId));
@@ -1705,7 +1704,7 @@ function _mountDrawerGatewayFilterPanel() {
   } catch {}
   _drawerGatewayFilterCleanup = onGatewayCatalogChanged((detail) => {
     const type = String(detail?.type || '');
-    if (['filter_changed', 'gateway_upserted', 'gateway_forgotten'].includes(type) && _projectScope !== _currentProjectScope()) {
+    if (['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'computers_changed'].includes(type) && _projectScope !== _currentProjectScope()) {
       _clearDrawerProjects();
       _resetDrawerPageState();
       _clearDrawerKeepDepth();
@@ -1735,7 +1734,7 @@ function _mountDrawerGatewayFilterPanel() {
         }
       }
     }
-    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed'].includes(String(detail.type || ''))) {
+    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed', 'computers_changed'].includes(String(detail.type || ''))) {
       _renderDrawerGatewayFilterPanel();
     }
   });
@@ -2108,7 +2107,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       const pageState = _drawerPageStateFor();
       head.innerHTML = '<div class="pm-drawer-section-title">' + (_drawerSessionView === 'settled' ? 'Settled' : 'Sessions') + '</div>';
       _renderDrawerProjects();
-      sessionList.innerHTML = _sessionPageHtml(pageState, 'No chats yet.');
+      sessionList.innerHTML = _sessionPageHtml(pageState, _noChatsText());
       const pins = _drawerPinnedSessions?.filter(s => pageState.projectRuns?.has(s.gatewayId || ''));
       _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, pins);
       _wireDrawerInfiniteScroll({ loadSessions, onOpenSession, searchSessions, onNewChat });
@@ -2131,7 +2130,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
           renderContent();
         }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
       _migrateLegacyPinnedSessionsToServer()
-        .then(() => gatewayId ? loadMobileGatewayPinnedSessions({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
+        .then(() => gatewayId ? loadSessions.loadPinned({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
         .then((remotePinned) => {
           if (!isCurrent() || !requestedPage.projectRuns.has(gatewayId) || !Array.isArray(remotePinned)) return;
           const otherPins = (_drawerPinnedSessions || []).filter(s => (s.gatewayId || '') !== gatewayId);
@@ -2498,7 +2497,7 @@ function _renderVisibleDrawerSessionPage() {
   _syncDrawerPriorityUi();
   const pageState = _drawerPageStateFor();
   _renderDrawerProjects();
-  sessionList.innerHTML = _sessionPageHtml(pageState, 'No chats yet.');
+  sessionList.innerHTML = _sessionPageHtml(pageState, _noChatsText());
   _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, _drawerPinnedSessions);
 }
 
@@ -2626,13 +2625,24 @@ function _sessionStateMeta(session) {
   };
 }
 
+const _onlyUsedComputers = (gatewayId) => Boolean(gatewayId && isMobileGatewayCatalogEnabled() && filterGatewayEntries().find(entry => entry.gatewayId === gatewayId)?.computers);
+// Agent folders come from the open chat's gateway. Unless all of its chats are chosen, only those in the list count.
+function _agentChatsShown(rows) {
+  const active = String(window.__pmMobileActiveGatewayId || '');
+  if (!isMobileGatewayCatalogEnabled() || !getGateway(active) || filterGatewayEntries().some(entry => entry.gatewayId === active && !entry.computers)) return undefined;
+  return new Set(rows.filter(s => s.gatewayId === active).map(s => s.targetSessionId));
+}
+function _noChatsText() {
+  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chats on this computer yet.' : 'No chats yet.';
+}
+
 function _renderDrawerProjects() {
   const projectsEl = _drawerEl?.querySelector('#pm-drawer-project-list');
   if (!projectsEl) return;
   if (_drawerSessionView === 'settled') { projectsEl.innerHTML = ''; return; }
   const page = _drawerPageStateFor();
   const gateways = _projectScope === _currentProjectScope() ? [...(page.projectRuns?.keys() || [])] : [];
-  _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions));
+  _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions, _onlyUsedComputers(id)));
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
   if (gateways.length > 1) {
     const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
@@ -2642,6 +2652,7 @@ function _renderDrawerProjects() {
   const pageSessions = _drawerPageStateFor().sessions || [];
   const harness = harnessProjectsHtml({
     surface: 'mobile',
+    only: _agentChatsShown([...pageSessions, ...(_drawerPinnedSessions || [])]),
     chatRow: (c) => _sessionButtonHtml({ id: c.id, title: c.title, lastMessageAt: c.lastMessageAt, ...(pageSessions.find((s) => String(s?.id || '') === c.id) || {}) }, { projectChild: true }),
   });
   projectsEl.innerHTML = (projects.length || harness)
@@ -2742,7 +2753,9 @@ function _drawerRowMeta(status, time) {
 function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
-  const computer = project.gatewayLabel ? ` · ${escapeHtml(project.gatewayLabel)}` : '';
+  // The computer it lives on, or the Prometheus it comes from when several are shown.
+  const from = project.place?.name || project.gatewayLabel;
+  const computer = from ? ` · ${escapeHtml(from)}` : '';
   const isOpen = _drawerExpandedProjectIds.has(id);
   const isPinned = _isProjectPinned(project);
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
@@ -2777,7 +2790,7 @@ function _sessionButtonHtml(session, options = {}) {
   const time = timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : '';
   return `
     <button class="pm-session-row${state.stateClass}${activeClass}${importedClass}${options.projectChild ? ' pm-project-chat-row' : ''}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(session?.computerName ? `${title} · ${session.computerName}` : title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
       ${roomRoster ? `<span class="pm-session-subline"><span class="pm-session-gateway">${escapeHtml(roomRoster)}</span></span>` : ''}
     </button>
   `;
@@ -2797,7 +2810,7 @@ function _searchResultButtonHtml(session, query) {
   const isActive = _isActiveDrawerSession(session?.id);
   const activeClass = isActive ? ' is-active-session' : '';
   const ariaCurrent = isActive ? ' aria-current="page"' : '';
-  const projectLabel = session?.projectName ? escapeHtml(session.projectName) : '';
+  const projectLabel = escapeHtml(session?.projectName || session?.computerName || '');
   // Origin channel is intentionally not shown in search results either.
   return `
     <button class="pm-session-row pm-search-result-row${state.stateClass}${activeClass}${importedClass}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
@@ -3170,7 +3183,7 @@ async function _openProjectSettingsSheet(project) {
   const scope = _currentProjectScope();
   const fields = await loadProjectFields();
   if (!fields || scope !== _currentProjectScope()) return;
-  const { projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } = fields;
+  const { projectFolderFieldHtml, projectFolderValue, wireProjectFolderField, readProjectFolder } = fields;
   _closeSessionSheetImmediate();
   var scrim = document.createElement('div');
   scrim.id = 'pm-sess-sheet-scrim';
@@ -3190,7 +3203,7 @@ async function _openProjectSettingsSheet(project) {
       '<form class="pm-move-new-project pm-project-settings-form" novalidate>' +
         '<label class="pm-project-folder-label" for="pm-project-instructions">Instructions</label>' +
         '<textarea id="pm-project-instructions" class="pm-project-folder-input pm-project-instructions-input" rows="6" placeholder="Rules every chat in this project follows. Prometheus never edits these.">' + escapeHtml(project.instructions || '') + '</textarea>' +
-        projectFolderFieldHtml('pm-settings', project.workspacePath || '') +
+        projectFolderFieldHtml('pm-settings', projectFolderValue(project)) +
         '<div class="pm-move-new-project-error" role="alert" hidden></div>' +
         '<div class="pm-move-new-project-actions">' +
           '<button type="button" class="pm-move-btn" data-settings-cancel>Cancel</button>' +

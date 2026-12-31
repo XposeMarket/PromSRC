@@ -497,16 +497,6 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
   startupMark('runtime recovery complete');
   await yieldStartup();
 
-  // Auto-connect enabled MCP servers after the gateway is already responsive.
-  // Network handshakes and broken credentials should not hold the startup UI hostage.
-  if (!skipInPreview('mcp-servers')) {
-    const mcpStartupTimer = setTimeout(() => {
-      getMCPManager().startEnabledServers().catch((err: any) => console.warn('[MCP] Startup error:', err?.message));
-    }, 120_000);
-    if (typeof (mcpStartupTimer as any).unref === 'function') (mcpStartupTimer as any).unref();
-    startupMark('mcp startup deferred');
-  }
-
   if (!skipInPreview('cron-scheduler')) {
     cronScheduler.start();
     console.log('[CronScheduler] Tick loop started.');

@@ -15,16 +15,26 @@ function baseName(p) {
   return parts[parts.length - 1] || String(p || '');
 }
 
+/** Where a project is now: a folder here, or `{ computer, folder }` on another computer. */
+export const projectFolderValue = (project) => project?.place || project?.workspacePath || '';
+/** The same for people. */
+export const projectFolderText = (project) => (project?.place ? `${project.place.name || 'Another computer'}: ${project.place.folder}` : String(project?.workspacePath || '').trim());
+
 /** Markup for the optional folder field. `value` pre-fills (editing an existing project). */
 export function projectFolderFieldHtml(prefix = 'pm', value = '') {
   const id = `${prefix}-project-folder-${++seq}`;
+  const place = value && typeof value === 'object' ? value : null;
+  if (place) value = place.folder;
   return `<div class="pm-project-folder" data-project-folder-field>
+    <label class="pm-project-folder-label" for="${id}-computer" data-project-computer-label hidden>Computer</label>
+    <select id="${id}-computer" class="pm-project-folder-input" data-project-computer hidden>${place ? `<option value="${esc(place.computer)}" selected>${esc(place.name || '')}</option>` : '<option value=""></option>'}</select>
     <label class="pm-project-folder-label" for="${id}">Folder <span>optional</span></label>
     <input id="${id}" class="pm-project-folder-input" data-project-folder type="text" autocomplete="off" spellcheck="false" value="${esc(value)}" placeholder="Paste a folder path to link" list="${id}-list" />
     <datalist id="${id}-list"></datalist>
+    <div class="pm-project-folder-browse" data-project-folder-browse hidden></div>
     <div class="pm-project-folder-chips" data-project-folder-chips></div>
     <div class="pm-project-folder-access" data-project-folder-access hidden></div>
-    <div class="pm-project-folder-hint">Chats from any agent working in this folder show up in the project.</div>
+    <div class="pm-project-folder-hint" data-project-folder-hint>Chats from any agent working in this folder show up in the project.</div>
   </div>`;
 }
 
@@ -62,6 +72,7 @@ export function wireProjectFolderField(root, request) {
   if (!field || field.dataset.wired) return;
   field.dataset.wired = '1';
   const input = field.querySelector('[data-project-folder]');
+  const elsewhere = () => field.querySelector('[data-project-computer]')?.value || '';
   const list = field.querySelector('datalist');
   const chips = field.querySelector('[data-project-folder-chips]');
   chips?.addEventListener('click', (event) => {
@@ -93,13 +104,13 @@ export function wireProjectFolderField(root, request) {
   async function checkAccess() {
     const value = String(input?.value || '').trim();
     const mine = ++checkSeq;
-    if (!value) return show('');
+    if (!value || elsewhere()) return show('');
     try {
       const access = await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`);
-      if (mine === checkSeq && field.isConnected) render(access);
+      if (mine === checkSeq && field.isConnected && !elsewhere()) render(access);
     } catch { if (mine === checkSeq) show(''); }
   }
-  input?.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => void checkAccess(), 450); });
+  input?.addEventListener('input', () => { checkSeq++; show(''); clearTimeout(timer); timer = setTimeout(() => void checkAccess(), 450); });
   input?.addEventListener('change', () => { clearTimeout(timer); void checkAccess(); });
   notice?.addEventListener('click', async (event) => {
     const btn = event.target.closest('[data-folder-access]');
@@ -108,17 +119,19 @@ export function wireProjectFolderField(root, request) {
     event.stopPropagation();
     const revoke = btn.getAttribute('data-folder-access') === 'revoke';
     btn.disabled = true;
+    const mine = ++checkSeq;
     try {
       const value = String(input?.value || '').trim();
       const result = revoke
         ? await accessRequest(`/api/projects/folder-access?path=${encodeURIComponent(value)}`, { method: 'DELETE' })
         : await accessRequest('/api/projects/folder-access', { method: 'POST', body: JSON.stringify({ path: value }) });
       if (result?.error) throw new Error(result.error);
-      render(result);
+      if (mine === checkSeq) render(result);
     } catch (error) {
-      show(`<span class="is-warn">${esc(error?.message || 'Could not change folder access.')}</span>`);
+      if (mine === checkSeq) show(`<span class="is-warn">${esc(error?.message || 'Could not change folder access.')}</span>`);
     }
   });
+  void import('./project-place-field.js').then((place) => place.wireProjectPlace(field, accessRequest, () => { checkSeq++; show(''); })).catch(() => { /* a folder here still works */ });
   if (input?.value) void checkAccess();
   void suggestedProjectFolders(request).then((paths) => {
     if (!field.isConnected) return;
@@ -137,7 +150,9 @@ export function wireProjectFolderField(root, request) {
 
 export function readProjectFolder(root) {
   const value = String(root?.querySelector?.('[data-project-folder]')?.value || '').trim();
-  return value || undefined;
+  const computer = root?.querySelector?.('[data-project-computer]')?.value;
+  // Without a folder this is refused, instead of quietly making a project here.
+  return computer ? { computer, folder: value } : value || undefined;
 }
 
 /**
@@ -192,6 +207,7 @@ export function normalizeDesktopNewChatProjects(data) {
       id: String(p.id).trim(),
       name: String(p.name || '').trim() || 'Untitled project',
       workspacePath: String(p.workspacePath || ''),
+      ...(p.place ? { place: p.place } : {}),
       pinnedAt: Number(p.pinnedAt || 0),
       updatedAt: Number(p.updatedAt || 0),
     }))
@@ -206,6 +222,10 @@ if (typeof window !== 'undefined') {
     html: projectFolderFieldHtml,
     wire: wireProjectFolderField,
     read: readProjectFolder,
+    // As typed so far, to show the form again.
+    draft: (root) => { const value = readProjectFolder(root); return value?.computer ? { ...value, name: root.querySelector('[data-project-computer]').selectedOptions[0]?.textContent } : value || ''; },
+    value: projectFolderValue,
+    text: projectFolderText,
     mountMoveNewProjectForm,
   };
 }

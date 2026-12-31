@@ -22,6 +22,8 @@ import { SKIP_DIRS, pathProblem, walk } from './snapshot';
 const TRASH_DAYS = 14;
 const SPARE_BYTES = 2 * 1024 ** 3;
 const LISTED = 500;
+/** A copy that heard nothing for this long is over. It can be started again, and what arrived is kept. */
+const QUIET_MS = 10 * 60_000;
 
 type Info = { v: 1; id: string; name: string; createdAt: number; usedAt: number };
 /** `from` is the old spelling of a file that only changed upper and lower case. */
@@ -30,11 +32,21 @@ type Changes = { writes: Write[]; deletes: Array<{ path: string; expect: string 
 type Journal = Changes & { v: 1; trash: string };
 type Transfer = Omit<Changes, 'adopt'> & { id: string; adopt: Index;
   /** By the tag its data carries, so data for one copy can never land in another. */
-  need: Map<string, { hash: string; size: number; got: number; parts: Buffer[] }>; local: Map<string, { path: string; at: number; size: number }>; queue: Promise<void> };
-type Project = { id: string; dir: string; files: string; info: Info; base: Index; cache: HashCache; transfer: Transfer | null };
+  need: Map<string, { hash: string; size: number; got: number; parts: Buffer[] }>; local: Map<string, { path: string; at: number; size: number }>; queue: Promise<void>;
+  /** When data last came in for it. */
+  at: number };
+type Project = { id: string; dir: string; files: string; info: Info; base: Index; cache: HashCache; transfer: Transfer | null;
+  /** Room the files of its current copy will take. Counts while that copy is under way. */
+  claimed: number;
+  /** Received, and not on the disk yet. */
+  writing: number;
+  /** Its files are being put together now. */
+  placing: boolean };
 export type Stamp = Map<string, string>;
 export type ProjectChanges = { changed: Array<{ path: string; size: number; kind: 'added' | 'modified' }>; deleted: string[]; more: number };
 
+/** A project that moves, packed. Never one of the owner's copies. */
+export const isParcel = (id: string): boolean => /^moving-[a-f0-9]{16,40}$/.test(id);
 export const isProjectId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,70}$/.test(value);
 const names = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
@@ -70,7 +82,7 @@ export class ProjectStore {
     const files = await fs.promises.realpath(path.join(dir, 'files'));
     await this.genuine(dir, files);
     const base = readIndex((await readJson<unknown[]>(path.join(dir, 'state', 'base.json'))) || []);
-    const project: Project = { id, dir, files, info, base, cache: new HashCache(path.join(dir, 'state', 'hashes.json')), transfer: null };
+    const project: Project = { id, dir, files, info, base, cache: new HashCache(path.join(dir, 'state', 'hashes.json')), transfer: null, claimed: 0, writing: 0, placing: false };
     const unfinished = await readJson<Journal>(this.journal(project));
     if (unfinished) await this.apply(project, unfinished);
     this.open.set(id, project);
@@ -118,6 +130,19 @@ export class ProjectStore {
     return found;
   }
 
+  /** The folder of a package on its way to or from here. `empty` starts a new one. Only for ids made for that. */
+  parcel(id: string, empty = false): Promise<string> {
+    return this.turn(id, async () => {
+      if (!isParcel(id)) throw new ComputerError('bad_project', 'That is not a package of a move.');
+      const project = await this.load(id, empty ? 'A project on its way' : undefined);
+      if (!empty) return project.files;
+      for (const name of await fs.promises.readdir(project.files)) await fs.promises.rm(path.join(project.files, name), { recursive: true, force: true });
+      project.base.clear();
+      await this.saveBase(project);
+      return project.files;
+    });
+  }
+
   /** What was last agreed, and what these files are now. */
   look(params: any): Promise<object> {
     return this.turn(params?.id, async () => {
@@ -141,6 +166,16 @@ export class ProjectStore {
     const stat = await fs.promises.statfs(await fs.promises.realpath(this.dir));
     return stat.bavail * stat.bsize;
   }
+
+  /** What copies of other projects still need: data on its way, and files made from it. */
+  private promised(except: Project): number {
+    // Its space is given away here, so it is really over, whatever a clock says later.
+    for (const project of this.open.values()) if (project.transfer && !project.placing && !this.moving(project)) this.release(project);
+    return [...this.open.values()].filter((project) => project !== except).reduce((sum, project) => sum + project.writing
+      + (project.placing || this.moving(project) ? project.claimed + [...project.transfer?.need.values() || []].reduce((more, item) => more + item.size, 0) : 0), 0);
+  }
+
+  private moving(project: Project): boolean { return project.transfer !== null && performance.now() - project.transfer.at < QUIET_MS; }
 
   private async expectNow(project: Project, name: string, expect: string | null): Promise<void> {
     await safeTarget(project.files, name);
@@ -166,8 +201,6 @@ export class ProjectStore {
       for (const [name, entry] of adopt) await this.expectNow(project, name, entry.sha256);
 
       const total = writes.reduce((sum, item) => sum + item.size, 0);
-      if (total + SPARE_BYTES > await this.free()) throw new ComputerError('no_space', `That computer does not have enough free space: this needs ${Math.ceil(total / 1024 ** 3)} GB plus 2 GB spare.`);
-
       const local: Transfer['local'] = new Map();
       for (const name of project.base.keys()) {
         const entry = await project.cache.entry(project.files, name);
@@ -190,9 +223,14 @@ export class ProjectStore {
         }
       }
       await fs.promises.mkdir(path.join(project.dir, 'state', 'blocks'), { recursive: true });
+      const free = await this.free();
+      // No waiting from here to the claim below, so two copies cannot both count on the same space.
+      // What arrives is kept until the files made from it are complete, so both take space for a moment.
+      if (total + sending + this.promised(project) + SPARE_BYTES > free) throw new ComputerError('no_space', `That computer does not have enough free space: this copy needs ${((total + sending) / 1024 ** 3).toFixed(1)} GB for a moment, plus 2 GB spare and what other copies need.`);
       // The connection that asked may be gone by now. Its data will never come.
       alive();
-      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve() };
+      project.transfer = { id, writes, deletes, forget: names(params.forget), adopt, need, local, queue: Promise.resolve(), at: performance.now() };
+      project.claimed = total;
       return { transfer: id, need: [...wanted], sending, total };
     });
   }
@@ -206,30 +244,43 @@ export class ProjectStore {
       const transfer = project.transfer;
       const want = transfer?.need.get(tag);
       if (!transfer || !want) continue;
+      // Its space may be promised to another copy by now, so it has to ask again. What arrived is kept.
+      if (!this.moving(project)) { this.release(project); return false; }
+      transfer.at = performance.now();
       const chunk = Buffer.from(frame.subarray(32));
       want.got += chunk.length;
-      if (!chunk.length || want.got > want.size) { project.transfer = null; throw new ComputerError('unexpected_data', 'Received more file data than declared.'); }
+      if (!chunk.length || want.got > want.size) { this.release(project); throw new ComputerError('unexpected_data', 'Received more file data than declared.'); }
       want.parts.push(chunk);
       if (want.got < want.size) return true;
       const data = Buffer.concat(want.parts);
       const { hash } = want;
       transfer.need.delete(tag);
-      if (sha256(data) !== hash) { project.transfer = null; throw new ComputerError('hash_mismatch', 'File data arrived altered.'); }
+      if (sha256(data) !== hash) { this.release(project); throw new ComputerError('hash_mismatch', 'File data arrived altered.'); }
       const file = this.block(project, hash);
+      project.writing += data.length;
       transfer.queue = transfer.queue.then(async () => {
         await fs.promises.writeFile(`${file}.part`, data);
         await replaceFile(`${file}.part`, file);
-      });
+      }).finally(() => { project.writing -= data.length; });
       transfer.queue.catch(() => { /* reported by commit */ });
       return true;
     }
     return false;
   }
 
-  get receiving(): boolean { return [...this.open.values()].some((project) => project.transfer); }
+  get receiving(): boolean { return [...this.open.values()].some((project) => project.placing || this.moving(project)); }
+
+  private release(project: Project): void { project.transfer = null; if (!project.placing) project.claimed = 0; }
+
+  /** Home gave up on this copy. Blocks that arrived stay for the next try. */
+  drop(params: any): object {
+    const project = [...this.open.values()].find((item) => item.id === params?.id);
+    if (project?.transfer && project.transfer.id === params.transfer) this.release(project);
+    return {};
+  }
 
   /** The connection that carried them is gone. Blocks that arrived stay on disk for the next try. */
-  abandon(): void { for (const project of this.open.values()) project.transfer = null; }
+  abandon(): void { for (const project of this.open.values()) if (project.transfer) this.release(project); }
 
   /** Writes received data to disk before more is accepted, so memory stays small. */
   async settle(): Promise<void> { await Promise.all([...this.open.values()].map((project) => project.transfer?.queue.catch(() => { /* reported by commit */ }))); }
@@ -238,31 +289,44 @@ export class ProjectStore {
     return this.turn(params?.id, async () => {
       const project = await this.load(params.id);
       alive();
+      if (project.transfer && !this.moving(project)) this.release(project);
       const transfer = project.transfer;
       if (!transfer || transfer.id !== params.transfer) throw new ComputerError('stale', 'That copy is no longer in progress. Start it again.');
-      await transfer.queue;
-      if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
-      if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');
-      project.transfer = null;
-      // Everything is put together and checked first. Only then does anything in the project move.
-      const staged = path.join(project.dir, 'state', 'staged');
-      await fs.promises.rm(staged, { recursive: true, force: true });
-      await fs.promises.mkdir(staged, { recursive: true });
-      for (const [i, item] of transfer.writes.entries()) await this.assemble(project, transfer, item, path.join(staged, String(i)));
-      for (const item of transfer.writes) await this.expectNow(project, item.from ?? item.path, item.expect);
-      for (const item of transfer.deletes) await this.expectNow(project, item.path, item.expect);
-      const journal: Journal = {
-        v: 1, trash: path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-')),
-        writes: transfer.writes, deletes: transfer.deletes, forget: transfer.forget, adopt: writeIndex(transfer.adopt),
-      };
-      // From the moment this is in place the copy is finished, whatever happens to the connection. Before that, nothing is.
-      await writeJson(this.journal(project), journal, alive);
-      let left: string[];
-      // If this fails halfway, the project is read again from disk and finished before anything else uses it.
-      try { left = await this.apply(project, journal); } catch (error) { this.open.delete(project.id); throw error; }
-      await this.pruneTrash(project);
-      return { revision: await this.revision(project), written: transfer.writes.length, deleted: transfer.deletes.length, files: project.base.size, left };
+      // From here to the end its space stays its own, however slow the disk is.
+      project.placing = true;
+      try {
+        await transfer.queue;
+        if (project.transfer !== transfer) throw new ComputerError('stale', 'That copy was ended meanwhile. Start it again.');
+        if (transfer.need.size) throw new ComputerError('incomplete', `${transfer.need.size} parts did not arrive. Start the copy again; what arrived is kept.`);
+        if (this.inUse(project.id)) throw new ComputerError('busy', 'A heavy job started in this project, so its files were not changed.');
+        project.transfer = null;
+        return await this.putInPlace(project, transfer, alive);
+      } finally {
+        project.placing = false;
+        if (project.transfer) project.transfer.at = performance.now(); else project.claimed = 0;
+      }
     });
+  }
+
+  private async putInPlace(project: Project, transfer: Transfer, alive: () => void): Promise<object> {
+    // Everything is put together and checked first. Only then does anything in the project move.
+    const staged = path.join(project.dir, 'state', 'staged');
+    await fs.promises.rm(staged, { recursive: true, force: true });
+    await fs.promises.mkdir(staged, { recursive: true });
+    for (const [i, item] of transfer.writes.entries()) await this.assemble(project, transfer, item, path.join(staged, String(i)));
+    for (const item of transfer.writes) await this.expectNow(project, item.from ?? item.path, item.expect);
+    for (const item of transfer.deletes) await this.expectNow(project, item.path, item.expect);
+    const journal: Journal = {
+      v: 1, trash: path.join(project.dir, 'trash', new Date().toISOString().replace(/[:.]/g, '-')),
+      writes: transfer.writes, deletes: transfer.deletes, forget: transfer.forget, adopt: writeIndex(transfer.adopt),
+    };
+    // From the moment this is in place the copy is finished, whatever happens to the connection. Before that, nothing is.
+    await writeJson(this.journal(project), journal, alive);
+    let left: string[];
+    // If this fails halfway, the project is read again from disk and finished before anything else uses it.
+    try { left = await this.apply(project, journal); } catch (error) { this.open.delete(project.id); throw error; }
+    await this.pruneTrash(project);
+    return { revision: await this.revision(project), written: transfer.writes.length, deleted: transfer.deletes.length, files: project.base.size, left };
   }
 
   /**
