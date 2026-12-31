@@ -25,6 +25,9 @@ import { pathProblem } from './snapshot';
 const PART_BYTES = 1024 ** 3;
 const SPARE_BYTES = 2 * 1024 ** 3;
 const KEPT_DAYS = 14;
+/** Local files are copied while nobody can reach the folder, so not more than this. */
+const COPY_BYTES = 200 * 1024 ** 2;
+const SPARE = /(^|\/)(node_modules|\.venv|__pycache__|\.cache|\.next)$/i;
 const HEX = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 /** Every name but Git's own notes about work in progress, and what an earlier move kept. */
@@ -79,8 +82,10 @@ type Content = { sha256: string; size: number; part: number; at: number };
 type Package = { v: 1; state: WireState; contents: Content[]; packs: string[] };
 type Check = () => void;
 type Scratch = { dir: string; count: number };
-/** `stay`: what only the older folder has, and the new one gets from it, such as .env and node_modules. */
-type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; stay: string[] };
+/** What only the older folder has. `spare`: programs make it again. */
+type Local = { name: string; to: string; spare: boolean };
+/** `heavy`: too much to copy, so it moves over when the new folder is in its place. `print`: the older folder as it was set aside. */
+type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; heavy: Local[]; print: string };
 
 /** Null when it is not there. Any other failure is one: a file that cannot be read is not a file that is gone. */
 const ifThere = <T>(work: Promise<T>): Promise<T | null> => work.catch((error) => { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error; });
@@ -185,7 +190,7 @@ async function surveyRepo(root: string, at: string, places: string[], files: Ind
     const entry = files.get(there);
     if (!staged.has(name)) { if (entry) repo.marks.intent.push(name); continue; }
     if (tag === 'h' || tag === 's') repo.marks.assumed.push(name);
-    if (entry && /^s$/i.test(tag)) repo.marks.skipped.push(name);
+    if (/^s$/i.test(tag) && (entry || await isFile(dir, name))) repo.marks.skipped.push(name);
     // A link is a file with its target in it on Windows, and a real link elsewhere. Git makes the right one.
     if (entry && mode !== '120000') { if (process.platform === 'win32') entry.exec = mode === '100755'; continue; }
     files.delete(there);
@@ -197,6 +202,15 @@ async function surveyRepo(root: string, at: string, places: string[], files: Ind
     const come = new Set(repo.fromGit.map((name) => inside(at, name)));
     for (let i = left.length - 1; i >= 0; i -= 1) if (come.has(left[i].path)) left.splice(i, 1);
     const changed = new Set(list(await git(dir, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z'])));
+    // Git says nothing about files it was told not to look at.
+    const quiet = repo.fromGit.filter((name) => !changed.has(name) && (repo.marks.assumed.includes(name) || repo.marks.skipped.includes(name)));
+    const plain: string[] = [];
+    for (const name of quiet) if ((await fs.promises.lstat(path.join(dir, ...name.split('/')))).isFile()) plain.push(name);
+    if (plain.length) {
+      const ids = (await git(dir, ['hash-object', '--stdin-paths'], { input: `${plain.join('\n')}\n` })).split('\n');
+      const held = new Map(tracked.map((row) => [row.slice(row.indexOf('\t') + 1), row.split(' ')[2]]));
+      for (const [i, name] of plain.entries()) if (held.get(name) !== ids[i]) changed.add(name);
+    }
     repo.held = repo.fromGit.filter((name) => changed.has(name));
     left.push(...repo.held.map((name) => ({ path: inside(at, name), reason: 'its latest change; the staged version went along' })));
   }
@@ -674,7 +688,7 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
     const stamp = crypto.randomBytes(4).toString('hex');
     const work = path.join(yardOf(root), stamp);
     const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
-    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', stay: [] };
+    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', heavy: [], print: '' };
     let behind: string[] = [];
     try {
       await fs.promises.mkdir(work, { recursive: true });
@@ -692,21 +706,21 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
         // Nobody can reach either folder by its name now. What was saved until this moment counts.
         const was = await look(old);
         if (was.seal !== input.expect) throw changed();
-        // What Git tracks is as the project says, also when that is gone.
-        const tracked = new Set(wanted.repos.flatMap((repo) => [...repo.missing, ...repo.fromGit].map((name) => nameKey(inside(repo.path, name)))));
-        note.stay = [...was.left.map((item) => item.path), ...was.own].filter((name) => !tracked.has(nameKey(name)));
+        const locals = await localsOf(old, was, wanted);
+        note.heavy = locals.heavy;
+        note.print = await imprint(old, note.heavy);
         await save(work, note);
-        const held = await keepHeld(old, fresh, was, wanted);
-        behind = [...held.filter((name) => tracked.has(nameKey(name))), ...await carry(old, fresh, note.stay)];
+        behind = [...locals.behind, ...await copyLocals(old, fresh, locals.over, locals.copy)];
       }
       await expose(root, work);
     } catch (error) { throw await giveBack(root, work, note, error); }
 
-    // It is done. Tidying up cannot make it fail any more.
+    // It is done. Nothing after this can make it fail any more.
+    for (const item of note.heavy) if (!await bringOver(old, root, item).catch(() => false)) behind.push(item.name);
     try {
       if (!now) await tidy(root, work);
-      else await save(work, { ...note, at: Date.now(), phase: 'done' });
-      for (const item of await notes(root)) if (item.note.phase === 'done' && Date.now() - item.note.at > KEPT_DAYS * 86_400_000 && !await touched(item.work, item.note.at)) await remove(item.work);
+      else await save(work, { ...note, phase: 'done' });
+      for (const item of await notes(root)) if (item.note.phase === 'done' && Date.now() - item.note.at > KEPT_DAYS * 86_400_000 && await untouched(item.work, item.note)) await remove(item.work);
     } catch { /* the next move tidies up */ }
     return { kept: now ? old : '', behind };
   });
@@ -739,50 +753,94 @@ async function undo(root: string, work: string, note: Note): Promise<void> {
   if (await exists(old)) {
     await ifThere(fs.promises.rmdir(root)).catch(() => { /* seen in the next line */ });
     if (await exists(root)) throw twoFolders(root, work, true);
-    await carry(fresh, old, note.stay);
     await shift(old, root);
   }
   await tidy(root, work);
 }
 
-/** Files that may hold secrets, are tracked, and were changed here: they never travel, so this computer's own version stays. Answers which have no place. */
-async function keepHeld(old: string, fresh: string, was: State, wanted: Wanted): Promise<string[]> {
+/** What to do with everything that is only in the older folder, or is another there. */
+async function localsOf(old: string, was: State, wanted: Wanted): Promise<{ over: Local[]; copy: Local[]; heavy: Local[]; behind: string[] }> {
+  const result = { over: [] as Local[], copy: [] as Local[], heavy: [] as Local[], behind: [] as string[] };
+  const names = (pick: (repo: Repo) => string[]): Set<string> => new Set(wanted.repos.flatMap((repo) => pick(repo).map((name) => nameKey(inside(repo.path, name)))));
+  const [fromGit, missing] = [names((repo) => repo.fromGit), names((repo) => repo.missing)];
+  const moved = was.repos.flatMap((repo) => { const now = wanted.repos.find(sameRepo(repo)); return now && now.path !== repo.path ? [[`${repo.path}/`, `${now.path}/`]] : []; });
+  for (const name of new Set([...was.left.map((item) => item.path), ...was.own])) {
+    const stat = await ifThere(fs.promises.lstat(path.join(old, ...name.split('/'))));
+    if (!stat) continue;
+    const [before, after] = moved.find(([start]) => name.startsWith(start)) || ['', ''];
+    const item = { name, to: after + name.slice(before.length), spare: SPARE.test(name) };
+    // Git has a version of it, and this computer its own: that one stays in use here.
+    if (fromGit.has(nameKey(name))) { if (stat.isFile()) result.over.push(item); else result.behind.push(name); }
+    // The project has it no more. It is not brought back, and not kept secret either.
+    else if (missing.has(nameKey(name))) result.behind.push(name);
+    else if (item.spare || (stat.isDirectory() ? await weigh(path.join(old, ...name.split('/'))) : stat.size) > COPY_BYTES) result.heavy.push(item);
+    else result.copy.push(item);
+  }
+  return result;
+}
+
+/** Whether something can go to `name` in a folder: nothing is there, and no link leads away from it. */
+async function isFree(root: string, name: string): Promise<boolean> {
+  const to = path.join(root, ...name.split('/'));
+  if (await exists(to)) return false;
+  for (let at = path.dirname(to); at !== root; at = path.dirname(at)) { const stat = await ifThere(fs.promises.lstat(at)); if (stat && !stat.isDirectory()) return false; }
+  return true;
+}
+
+/** Copies, so the older folder stays whole and the new one can be thrown away until it is in its place. Answers what has none. */
+async function copyLocals(old: string, fresh: string, over: Local[], copy: Local[]): Promise<string[]> {
   const behind: string[] = [];
-  for (const repo of was.repos) {
-    const now = wanted.repos.find(sameRepo(repo));
-    for (const name of repo.held) {
-      const [from, to] = [path.join(old, repo.path, ...name.split('/')), path.join(fresh, now!.path, ...name.split('/'))];
-      if (now!.fromGit.includes(name) && (await ifThere(fs.promises.lstat(from)))?.isFile() && (await ifThere(fs.promises.lstat(to)))?.isFile() && await isFile(path.join(fresh, now!.path), name)) await fs.promises.copyFile(from, to);
-      else behind.push(inside(repo.path, name));
+  for (const item of over) {
+    const to = path.join(fresh, ...item.to.split('/'));
+    if (await isFile(fresh, item.to) && (await fs.promises.lstat(to)).isFile()) await fs.promises.copyFile(path.join(old, ...item.name.split('/')), to);
+    else behind.push(item.name);
+  }
+  for (const item of copy) {
+    const to = path.join(fresh, ...item.to.split('/'));
+    if (!await isFree(fresh, item.to)) { behind.push(item.name); continue; }
+    await fs.promises.mkdir(path.dirname(to), { recursive: true });
+    try { await fs.promises.cp(path.join(old, ...item.name.split('/')), to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE }); } catch (error: any) {
+      // Windows lets only some accounts make links.
+      if (error?.code !== 'EPERM' || !(await fs.promises.lstat(path.join(old, ...item.name.split('/')))).isSymbolicLink()) throw error;
+      behind.push(item.name);
     }
   }
   return behind;
 }
 
-/** What only one folder has goes into the other, neither of which anyone can reach. Answers what has no place there. */
-async function carry(source: string, target: string, stay: string[]): Promise<string[]> {
-  const behind: string[] = [];
-  for (const name of stay) {
-    const parts = name.split('/');
-    const [from, to] = [path.join(source, ...parts), path.join(target, ...parts)];
-    if (!await exists(from)) continue;
-    // Never through a link, which can lead anywhere.
-    let free = !await exists(to);
-    for (let at = path.dirname(to); free && at !== target; at = path.dirname(at)) { const stat = await ifThere(fs.promises.lstat(at)); if (stat && !stat.isDirectory()) free = false; }
-    if (!free) { behind.push(name); continue; }
-    await fs.promises.mkdir(path.dirname(to), { recursive: true });
-    await shift(from, to);
-  }
-  return behind;
+/** In one step, and never over something that is there. */
+async function bringOver(old: string, root: string, item: Local): Promise<boolean> {
+  const [from, to] = [path.join(old, ...item.name.split('/')), path.join(root, ...item.to.split('/'))];
+  if (!await isFree(root, item.to)) return false;
+  await fs.promises.mkdir(path.dirname(to), { recursive: true });
+  // A folder cannot replace one with something in it. A file could, so it gets a second name first.
+  if ((await fs.promises.lstat(from)).isDirectory()) await shift(from, to, 8);
+  else { await fs.promises.link(from, to); await fs.promises.rm(from, { force: true }).catch(() => { /* only a second name */ }); }
+  return true;
 }
 
-/** Someone worked in a kept folder since: then it stays. */
-async function touched(work: string, at: number): Promise<boolean> {
-  for (const entry of await ifThere(fs.promises.readdir(path.join(work, 'old'), { recursive: true, withFileTypes: true })) || []) {
-    const stat = await ifThere(fs.promises.lstat(path.join(entry.parentPath, entry.name)));
-    if (stat && Math.max(stat.mtimeMs, stat.birthtimeMs) > at + 60_000) return true;
+/** Every file in a kept folder with its size and time, but for what moved out of it. */
+async function imprint(old: string, heavy: Local[]): Promise<string> {
+  const out = new Set(heavy.map((item) => item.name));
+  const rows: string[] = [];
+  const stack = [''];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    for (const entry of await fs.promises.readdir(path.join(old, dir), { withFileTypes: true })) {
+      const name = inside(dir, entry.name);
+      if (out.has(name)) continue;
+      if (entry.isDirectory()) { stack.push(name); rows.push(name); continue; }
+      const stat = await fs.promises.lstat(path.join(old, name));
+      rows.push(`${name}\0${stat.size}\0${stat.mtimeMs}`);
+    }
   }
-  return false;
+  return sha256(rows.sort().join('\n'));
+}
+/** A kept folder goes only when it is exactly what was set aside, and nothing in it is the only one of its kind. */
+async function untouched(work: string, note: Note): Promise<boolean> {
+  const old = path.join(work, 'old');
+  for (const item of note.heavy) if (!item.spare && await exists(path.join(old, ...item.name.split('/')))) return false;
+  return Boolean(note.print) && await imprint(old, note.heavy) === note.print;
 }
 
 /** Only for a move that has nothing to keep. */
@@ -800,7 +858,7 @@ async function notes(root: string): Promise<Array<{ work: string; note: Note }>>
   for (const name of await ifThere(fs.promises.readdir(yardOf(root))) || []) {
     const work = path.join(yardOf(root), name);
     const note = /^[0-9a-f]{8}$/.test(name) ? await readJson<Note>(path.join(work, 'move.json')) : null;
-    if (note?.v === 1 && Array.isArray(note.stay)) found.push({ work, note });
+    if (note?.v === 1 && Array.isArray(note.heavy)) found.push({ work, note });
   }
   return found;
 }
@@ -812,7 +870,7 @@ async function recover(root: string): Promise<void> {
     // Another program with that number after two hours is not the one that wrote this.
     if (note.pid !== process.pid && Date.now() - note.at < 2 * 3_600_000 && alive(note.pid)) throw new ComputerError('busy', 'This folder is being updated by a move right now. Try again in a minute.');
     // The new folder appeared: only the word of it is missing.
-    if (await exists(path.join(work, 'old')) && !await exists(path.join(work, 'new'))) await save(work, { ...note, at: Date.now(), phase: 'done' });
+    if (await exists(path.join(work, 'old')) && !await exists(path.join(work, 'new'))) await save(work, { ...note, phase: 'done' });
     else await undo(root, work, note);
   }
 }

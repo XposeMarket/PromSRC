@@ -31,6 +31,7 @@ import os from 'os';
 import { getConfig } from '../../config/config.js';
 import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
 import { hydrateProjectSessions } from './project-session-hydration.js';
+import { mustNotBeMoving } from '../computers/move-lock';
 import {
   assertSafeStorageId,
   isSafeStorageId,
@@ -776,6 +777,7 @@ const linkTo = (project: Project, folder: string | ProjectPlace): void => {
 };
 
 export function createProject(name: string, folder: string | ProjectPlace = ''): Project {
+  mustNotBeMoving(folder);
   const id = generateId();
   const now = Date.now();
   ensureProjectDirs(id);
@@ -823,6 +825,7 @@ export function updateProject(
 ): Project | null {
   const project = loadProjectFromDisk(id);
   if (!project) return null;
+  mustNotBeMoving(updates.workspacePath);
 
   if (updates.name !== undefined) project.name = updates.name;
   if (updates.workspacePath !== undefined) linkTo(project, updates.workspacePath);
