@@ -8,8 +8,9 @@
  *
  * Git's data travels as objects and names, never as files of .git: a hook or a
  * setting from another computer must not start to run here. An older folder is
- * never changed: it is set aside in one step and kept whole for a while, so no
- * failure, crash or late save can lose what was in it.
+ * never changed: it is set aside in one step, checked once more, and kept for a
+ * while. The new one appears only when nothing is left to do, and from then on it
+ * is the owner's: nothing takes it back or removes it.
  */
 import { spawn } from 'child_process';
 import crypto from 'crypto';
@@ -62,6 +63,8 @@ export type Repo = {
   lfs: Record<string, number>;
 };
 export type State = { files: Index; repos: Repo[]; left: Left; digest: string; bytes: number;
+  /** The digest and which files can be run. Only for comparing a folder with itself, later. */
+  seal: string;
   /** Which files can be run. Null on Windows, which does not know. */
   modes: string | null;
   /** Folders with nothing in them. */
@@ -76,8 +79,8 @@ type Content = { sha256: string; size: number; part: number; at: number };
 type Package = { v: 1; state: WireState; contents: Content[]; packs: string[] };
 type Check = () => void;
 type Scratch = { dir: string; count: number };
-/** `stay`: what the older folder has and the new one must get from it, such as .env and node_modules. */
-type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'swapping' | 'done' | 'undone'; stay: string[] };
+/** `stay`: what only the older folder has, and the new one gets from it, such as .env and node_modules. */
+type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; stay: string[] };
 
 /** Null when it is not there. Any other failure is one: a file that cannot be read is not a file that is gone. */
 const ifThere = <T>(work: Promise<T>): Promise<T | null> => work.catch((error) => { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error; });
@@ -125,12 +128,18 @@ function address(value: string): string {
 
 const tipsOf = (repo: Pick<Repo, 'refs' | 'head' | 'stash'>): string[] => [...new Set([...Object.values(repo.refs), ...(HEX.test(repo.head) ? [repo.head] : []), ...repo.stash.map((item) => item.id)])];
 
-async function surveyRepo(root: string, at: string, places: string[], files: Index, left: Left, scratch: Scratch): Promise<Repo> {
+const sameRepo = (a: { path: string }) => (b: { path: string }): boolean => nameKey(a.path) === nameKey(b.path);
+
+async function surveyRepo(root: string, at: string, places: string[], files: Index, left: Left, scratch: Scratch, cache: HashCache): Promise<{ repo: Repo; large: string[] }> {
   const dir = path.join(root, at);
   const own = path.join(dir, '.git');
   const shown = at || 'This project';
   if (await exists(path.join(own, 'index.lock'))) throw new ComputerError('busy', `Git is working in ${shown === 'This project' ? 'this project' : shown} right now. Try again when it is done. If nothing runs there, delete .git/index.lock first.`);
   for (const [name, what] of UNFINISHED) if (await exists(path.join(own, name))) throw new ComputerError('unfinished', `${shown} is in the middle of a ${what}. Finish or abort it first, then move the project.`);
+  for (const name of await ifThere(fs.promises.readdir(path.join(own, 'worktrees'))) || []) {
+    const link = (await ifThere(fs.promises.readFile(path.join(own, 'worktrees', name, 'gitdir'), 'utf8')) || '').trim();
+    if (link && await exists(path.resolve(own, 'worktrees', name, link))) throw new ComputerError('worktrees', `${shown} has another working folder of the same Git repository in ${path.dirname(path.resolve(own, 'worktrees', name, link))}. That one cannot go along, and would break. Commit what is in it and remove it with "git worktree remove", then move the project.`);
+  }
   const branch = await run(dir, ['symbolic-ref', '-q', 'HEAD']);
   const refs: Record<string, string> = {};
   for (const row of (await git(dir, ['for-each-ref', '--format=%(objectname) %(refname) %(symref)'])).split('\n')) {
@@ -209,10 +218,17 @@ async function surveyRepo(root: string, at: string, places: string[], files: Ind
   repo.settings = repo.settings.filter(([name]) => !name.startsWith('remote.') || known.has(name.slice('remote.'.length, name.lastIndexOf('.'))));
 
   const large = path.join(own, 'lfs', 'objects');
+  const kept: string[] = [];
   for (const entry of await ifThere(fs.promises.readdir(large, { recursive: true, withFileTypes: true })) || []) {
-    if (entry.isFile() && SHA256.test(entry.name)) repo.lfs[entry.name] = (await fs.promises.stat(lfsFile(dir, entry.name))).size;
+    if (!entry.isFile() || !SHA256.test(entry.name)) continue;
+    const name = inside(at, `.git/lfs/objects/${entry.name.slice(0, 2)}/${entry.name.slice(2, 4)}/${entry.name}`);
+    const found = await cache.entry(root, name);
+    if (!found) continue;
+    kept.push(name);
+    // Its name says what must be in it.
+    if (found.sha256 === entry.name) repo.lfs[entry.name] = found.size; else left.push({ path: name, reason: 'a damaged download of Git LFS' });
   }
-  return repo;
+  return { repo, large: kept };
 }
 /** As Git sees it: a folder with that name, or the same place through a link, is not that file. */
 async function isFile(dir: string, name: string): Promise<boolean> {
@@ -274,7 +290,7 @@ const digestOf = (files: Index, repos: Repo[]): string => sha256(canonicalJson({
 
 const modesOf = (files: Index): string => sha256([...files].filter(([, entry]) => entry.exec).map(([name]) => name).sort().join('\n'));
 type Compared = { digest: string; modes: string | null; repos: Repo[] };
-const hasLarge = (a: Repo[], b: Repo[]): boolean => b.every((repo) => { const own = a.find((item) => item.path === repo.path)?.lfs || {}; return Object.keys(repo.lfs).every((id) => id in own); });
+const hasLarge = (a: Repo[], b: Repo[]): boolean => b.every((repo) => { const own = a.find(sameRepo(repo))?.lfs || {}; return Object.keys(repo.lfs).every((id) => id in own); });
 /** Whether `a` is everything `b` is. Windows cannot tell which files can be run, so there that does not count. */
 export const holds = (a: Compared, b: Compared): boolean => a.digest === b.digest && (a.modes === null || b.modes === null || a.modes === b.modes) && hasLarge(a.repos, b.repos);
 
@@ -299,10 +315,16 @@ async function surveyWith(root: string, cache: HashCache, exclude: string[], scr
     bytes += entry.size;
     if (bytes > PROJECT_LIMITS.bytes) throw new ComputerError('too_large', 'This project is larger than 60 GB. Use "exclude" to leave folders out.');
   }
-  await cache.save(files);
+  const known = new Set(files.keys());
   const repos: Repo[] = [];
-  for (const at of places) repos.push(await surveyRepo(root, at, places, files, left, scratch));
-  return { files, repos, left, empty, own, digest: digestOf(files, repos), modes: process.platform === 'win32' ? null : modesOf(files), bytes };
+  for (const at of places) {
+    const { repo, large } = await surveyRepo(root, at, places, files, left, scratch, cache);
+    repos.push(repo);
+    for (const name of large) known.add(name);
+  }
+  await cache.save(known);
+  const [digest, modes] = [digestOf(files, repos), process.platform === 'win32' ? null : modesOf(files)];
+  return { files, repos, left, empty, own, digest, modes, seal: sha256(`${digest} ${modes ?? ''}`), bytes };
 }
 
 async function withScratch<T>(dir: string, work: (scratch: Scratch) => Promise<T>): Promise<T> {
@@ -364,12 +386,12 @@ async function copyPart(from: { file: string; at: number; size: number }, write:
   return hash.digest('hex');
 }
 
-/** Puts into `into` what is missing on the other side. The folder must still be as it was seen: `digest`. */
-export function pack(shop: Workshop, root: string, input: { exclude?: unknown; have: Have; digest: string; into: string; check?: Check }): Promise<string[]> {
+/** Puts into `into` what is missing on the other side. The folder must still be as it was seen: `seal`. */
+export function pack(shop: Workshop, root: string, input: { exclude?: unknown; have: Have; seal: string; into: string; check?: Check }): Promise<string[]> {
   const check = input.check || (() => { /* nothing ends it early */ });
   return inTurn(root, () => withScratch(shop.temp, async (scratch) => {
     const state = await surveyWith(root, cacheFor(shop, root), cleanExclude(input.exclude), scratch);
-    if (state.digest !== input.digest) throw new ComputerError('changed', 'Files in the project changed just now. Try again when nothing is writing there.');
+    if (state.seal !== input.seal) throw new ComputerError('changed', 'Files in the project changed just now. Try again when nothing is writing there.');
     const has = new Set(input.have.contents);
     const need = new Map<string, { file: string; size: number }>();
     for (const [name, entry] of state.files) if (!has.has(entry.sha256)) need.set(entry.sha256, { file: path.join(root, name), size: entry.size });
@@ -382,7 +404,7 @@ export function pack(shop: Workshop, root: string, input: { exclude?: unknown; h
       check();
       const dir = path.join(root, repo.path);
       const wanted = [...tipsOf(repo), ...(repo.index ? [repo.index] : [])];
-      const theirs = input.have.repos.find((item) => item.path === repo.path);
+      const theirs = input.have.repos.find(sameRepo(repo));
       // With another cut in the history, what they have says nothing about what is behind it.
       const known = theirs && canonicalJson(theirs.shallow) === canonicalJson(repo.shallow) ? theirs.tips.filter((id) => HEX.test(id)) : [];
       const found = known.length ? (await git(dir, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: `${known.join('\n')}\n` })).split('\n').filter((row) => / (commit|tag)$/.test(row)).map((row) => row.split(' ')[0]) : [];
@@ -556,7 +578,7 @@ const yardOf = (root: string): string => path.join(path.dirname(root), '.prometh
 const save = (work: string, note: Note): Promise<void> => writeJson(path.join(work, 'move.json'), note);
 const remove = (dir: string): Promise<void> => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10 });
 
-/** One step on the same disk. Windows refuses while a virus scanner reads new files, or a program works in the folder. */
+/** One step on the same disk, to a place where nothing is. Windows refuses while a virus scanner reads new files, or a program works in the folder. */
 async function shift(from: string, to: string, attempts = 40): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try { return await fs.promises.rename(from, to); } catch (error: any) {
@@ -585,13 +607,13 @@ async function build(shop: Workshop, dir: string, wanted: Wanted, from: string, 
     if (!source) throw new ComputerError('incomplete', `"${path.basename(target)}" did not arrive.`);
     await place(source, hash, target, exec, check);
   };
-  const olds = wanted.repos.map((repo) => now?.repos.find((item) => item.path === repo.path));
+  const olds = wanted.repos.map((repo) => now?.repos.find(sameRepo(repo)));
   await fs.promises.mkdir(dir);
   for (const [i, repo] of wanted.repos.entries()) {
     check();
     const at = path.join(dir, repo.path);
     // Its hooks, settings and older commits are this computer's own: they come from the folder that was here.
-    if (olds[i]) await fs.promises.cp(path.join(root, repo.path, '.git'), path.join(at, '.git'), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE, filter: (name) => !/\.lock$|fsmonitor--daemon/.test(path.basename(name)) });
+    if (olds[i]) await fs.promises.cp(path.join(root, olds[i]!.path, '.git'), path.join(at, '.git'), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE, filter: (name) => !/\.lock$|fsmonitor--daemon/.test(path.basename(name)) });
     else await init(at, repo);
     if (canonicalJson(olds[i]?.shallow || []) !== canonicalJson(repo.shallow)) await setShallow(at, repo.shallow);
     await takeObjects(at, repo, wanted.packs[i] && path.join(from, wanted.packs[i]));
@@ -601,21 +623,14 @@ async function build(shop: Workshop, dir: string, wanted: Wanted, from: string, 
     const was = now?.files.get(file);
     await put(entry.sha256, target, entry.exec || (wanted.modes === null && was?.exec === true));
     // A file that did not change keeps its time, so nothing is built again for it.
-    if (was?.sha256 === entry.sha256) { const stat = await ifThere(fs.promises.lstat(path.join(root, ...file.split('/')))); if (stat) await fs.promises.utimes(target, stat.atime, stat.mtime); }
+    if (was?.sha256 === entry.sha256) { const stat = await ifThere(fs.promises.lstat(path.join(root, ...file.split('/')))); if (stat) { await fs.promises.utimes(target, stat.atime, stat.mtime); if (!(stat.mode & 0o200)) await fs.promises.chmod(target, stat.mode); } }
   }
   for (const name of wanted.empty) await fs.promises.mkdir(path.join(dir, ...name.split('/')), { recursive: true });
-  const own = new Set<string>();
   for (const [i, repo] of wanted.repos.entries()) {
-    const at = path.join(dir, repo.path);
-    for (const id of Object.keys(repo.lfs)) if (!await exists(lfsFile(at, id))) await put(id, lfsFile(at, id), false);
-    // One the owner changed here, and that never travels, stays as it is.
-    for (const file of olds[i]?.held || []) {
-      const source = path.join(root, repo.path, ...file.split('/'));
-      if (!repo.fromGit.includes(file) || !await isFile(path.join(root, repo.path), file) || !(await fs.promises.lstat(source)).isFile()) continue;
-      const target = path.join(at, ...file.split('/'));
-      await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await fs.promises.copyFile(source, target);
-      own.add(inside(repo.path, file));
+    for (const id of Object.keys(repo.lfs)) {
+      if (id in (olds[i]?.lfs || {})) continue;
+      await fs.promises.rm(lfsFile(path.join(dir, repo.path), id), { force: true });
+      await put(id, lfsFile(path.join(dir, repo.path), id), false);
     }
   }
   for (const [i, repo] of wanted.repos.entries()) {
@@ -626,8 +641,7 @@ async function build(shop: Workshop, dir: string, wanted: Wanted, from: string, 
     if (old) await keepCommits(at, old, repo, stamp);
     await pointTo(at, old || { refs: {}, stash: [] }, repo);
     await setIndex(at, repo.index);
-    const out = repo.fromGit.filter((file) => !own.has(inside(repo.path, file)));
-    if (out.length) await git(at, ['checkout-index', '-z', '--stdin'], { input: out.join('\0') });
+    if (repo.fromGit.length) await git(at, ['checkout-index', '-z', '--stdin'], { input: repo.fromGit.join('\0') });
     await mark(at, repo.marks);
     await refresh(at);
   }
@@ -639,8 +653,8 @@ async function build(shop: Workshop, dir: string, wanted: Wanted, from: string, 
 }
 
 /**
- * `expect` is what the folder there must still hold, or null when there must be nothing.
- * Answers where the older folder is kept, and what of it could not be taken over yet.
+ * `expect` is the seal of what the folder there must still hold, or null when there must be nothing.
+ * Answers where the older folder is kept, and what of it has no place in the new one.
  */
 export function unpack(shop: Workshop, root: string, input: { from: string; expect: string | null; exclude?: unknown; check?: Check }): Promise<{ kept: string; behind: string[] }> {
   const check = input.check || (() => { /* nothing ends it early */ });
@@ -649,89 +663,134 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
     const wanted = await readPackage(input.from);
     const exclude = cleanExclude(input.exclude);
     const look = (dir: string): Promise<State> => withScratch(shop.temp, (scratch) => surveyWith(dir, cacheFor(shop, root), exclude, scratch));
+    const changed = (): ComputerError => new ComputerError('changed', 'Files in the folder there changed just now, so nothing was replaced. Try again.');
     const occupied = Boolean((await ifThere(fs.promises.readdir(root)))?.length);
     if (input.expect === null && occupied) throw new ComputerError('exists', `There is something in ${root} now, so the project was not put there.`);
     const now = input.expect !== null && occupied ? await look(root) : null;
-    if (input.expect !== null && now?.digest !== input.expect) throw new ComputerError('changed', 'Files in the folder there changed just now, so nothing was replaced. Try again.');
-    const lost = now?.repos.find((repo) => !wanted.repos.some((item) => item.path === repo.path));
+    if (input.expect !== null && now?.seal !== input.expect) throw changed();
+    const lost = now?.repos.find((repo) => !wanted.repos.some(sameRepo(repo)));
     if (lost) throw new ComputerError('lost_history', `${lost.path || 'The project'} has a Git history there, but no longer on the computer it comes from. Nothing was replaced.`);
 
     const stamp = crypto.randomBytes(4).toString('hex');
     const work = path.join(yardOf(root), stamp);
     const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
-    // What Git tracks is as the project says, also when that is gone.
-    const tracked = new Set(wanted.repos.flatMap((repo) => [...repo.missing, ...repo.fromGit].map((file) => nameKey(inside(repo.path, file)))));
-    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', stay: now ? [...now.left.map((item) => item.path), ...now.own].filter((name) => !tracked.has(nameKey(name))) : [] };
+    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', stay: [] };
+    let behind: string[] = [];
     try {
       await fs.promises.mkdir(work, { recursive: true });
-      await fs.promises.writeFile(path.join(yardOf(root), '.gitignore'), '*\n');
+      await fs.promises.writeFile(path.join(yardOf(root), '.gitignore'), IGNORE, { flag: 'wx' }).catch((error) => { if (error?.code !== 'EEXIST') throw error; });
       await save(work, note);
       let bytes = [...wanted.files.values()].reduce((sum, entry) => sum + entry.size, 0) + await weigh(input.from);
       for (const repo of now?.repos || []) bytes += await weigh(path.join(root, repo.path, '.git'));
       await enoughRoom(work, bytes);
       await build(shop, fresh, wanted, input.from, root, now, exclude, stamp, check);
       check();
-      note.phase = 'swapping';
+      note.phase = 'aside';
       await save(work, note);
-      if (now) await shift(root, old);
-      // Only an empty folder goes. Anything that came in meanwhile makes this fail.
-      else await ifThere(fs.promises.rmdir(root)).catch((error) => { throw ['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error?.code) ? new ComputerError('exists', `There is something in ${root} now, so the project was not put there.`) : error; });
-    } catch (error) {
-      // The folder there was not touched. What cannot be removed now is removed by the next look at it.
-      await tidy(root, work).catch(() => { /* see above */ });
-      throw error;
-    }
-    try {
-      await shift(fresh, root);
-      // Saved there in the very last moment: then that counts.
-      if (now && (await look(old)).digest !== input.expect) throw new ComputerError('changed', 'Files in the folder there changed just now, so nothing was replaced. Try again.');
-    } catch (error) { throw await putBack(root, work, note, Boolean(now), error); }
+      if (now) {
+        await shift(root, old);
+        // Nobody can reach either folder by its name now. What was saved until this moment counts.
+        const was = await look(old);
+        if (was.seal !== input.expect) throw changed();
+        // What Git tracks is as the project says, also when that is gone.
+        const tracked = new Set(wanted.repos.flatMap((repo) => [...repo.missing, ...repo.fromGit].map((name) => nameKey(inside(repo.path, name)))));
+        note.stay = [...was.left.map((item) => item.path), ...was.own].filter((name) => !tracked.has(nameKey(name)));
+        await save(work, note);
+        const held = await keepHeld(old, fresh, was, wanted);
+        behind = [...held.filter((name) => tracked.has(nameKey(name))), ...await carry(old, fresh, note.stay)];
+      }
+      await expose(root, work);
+    } catch (error) { throw await giveBack(root, work, note, error); }
 
-    const behind = await carry(root, old, note.stay);
-    // It is done. Tidying up cannot make it fail any more, and the next move goes on with it.
+    // It is done. Tidying up cannot make it fail any more.
     try {
       if (!now) await tidy(root, work);
-      else if (!behind.length) await save(work, { ...note, phase: 'done' });
-      for (const item of await notes(root)) if (/^(done|undone)$/.test(item.note.phase) && Date.now() - item.note.at > KEPT_DAYS * 86_400_000) await remove(item.work);
-    } catch { /* see above */ }
+      else await save(work, { ...note, at: Date.now(), phase: 'done' });
+      for (const item of await notes(root)) if (item.note.phase === 'done' && Date.now() - item.note.at > KEPT_DAYS * 86_400_000 && !await touched(item.work, item.note.at)) await remove(item.work);
+    } catch { /* the next move tidies up */ }
     return { kept: now ? old : '', behind };
   });
 }
 
-/** The older folder in its place again. The new one is kept too: someone may already have saved something in it. */
-async function putBack(root: string, work: string, note: Note, had: boolean, error: unknown): Promise<unknown> {
-  const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
-  try {
-    if (!await exists(fresh) && await exists(root)) await shift(root, fresh);
-    if (had) await shift(old, root);
-    await save(work, { ...note, phase: 'undone' });
-    return error;
-  } catch { return noting(error, had ? [` What was in ${root} is in ${old} for the moment; the next move puts it back.`] : []); }
+const IGNORE = '*\n';
+
+/** The new folder at its place. This is the last step of a move. */
+async function expose(root: string, work: string): Promise<void> {
+  // Only an empty folder goes. Anything that came in meanwhile stays.
+  await ifThere(fs.promises.rmdir(root)).catch(() => { /* seen in the next line */ });
+  if (await exists(root)) throw twoFolders(root, work, await exists(path.join(work, 'old')));
+  await shift(path.join(work, 'new'), root);
 }
 
-/** What only this computer has goes from the older folder into the new one. Answers what could not. */
-async function carry(root: string, old: string, stay: string[]): Promise<string[]> {
+const twoFolders = (root: string, work: string, had: boolean): ComputerError => (had
+  ? new ComputerError('two_folders', `A move was interrupted, and there is another folder at ${root} now. What was there before is in ${path.join(work, 'old')}. Put the folder at ${root} somewhere else and try again: then the one from before comes back.`)
+  : new ComputerError('exists', `There is something in ${root} now, so the project was not put there.`));
+
+/** Everything as it was. The new folder never appeared, so nothing in it is anyone's work. */
+async function giveBack(root: string, work: string, note: Note, error: unknown): Promise<unknown> {
+  const old = path.join(work, 'old');
+  try { await undo(root, work, note); return error; } catch {
+    // The next look at this folder does what could not be done now.
+    return await exists(old).catch(() => true) && (error as ComputerError)?.code !== 'two_folders' ? noting(error, [` What was in ${root} is in ${old} for the moment; the next move puts it back.`]) : error;
+  }
+}
+async function undo(root: string, work: string, note: Note): Promise<void> {
+  const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
+  if (await exists(old)) {
+    await ifThere(fs.promises.rmdir(root)).catch(() => { /* seen in the next line */ });
+    if (await exists(root)) throw twoFolders(root, work, true);
+    await carry(fresh, old, note.stay);
+    await shift(old, root);
+  }
+  await tidy(root, work);
+}
+
+/** Files that may hold secrets, are tracked, and were changed here: they never travel, so this computer's own version stays. Answers which have no place. */
+async function keepHeld(old: string, fresh: string, was: State, wanted: Wanted): Promise<string[]> {
   const behind: string[] = [];
-  for (const name of stay) {
-    const parts = name.split('/');
-    const [from, to] = [path.join(old, ...parts), path.join(root, ...parts)];
-    try {
-      if (!await exists(from) || await exists(to)) continue;
-      // Never through a link, which can lead anywhere.
-      for (let at = path.dirname(to); at !== root; at = path.dirname(at)) { const stat = await ifThere(fs.promises.lstat(at)); if (stat && !stat.isDirectory()) throw new Error('a link or a file is there now'); }
-      await fs.promises.mkdir(path.dirname(to), { recursive: true });
-      await shift(from, to, 8);
-    } catch { behind.push(name); }
+  for (const repo of was.repos) {
+    const now = wanted.repos.find(sameRepo(repo));
+    for (const name of repo.held) {
+      const [from, to] = [path.join(old, repo.path, ...name.split('/')), path.join(fresh, now!.path, ...name.split('/'))];
+      if (now!.fromGit.includes(name) && (await ifThere(fs.promises.lstat(from)))?.isFile() && (await ifThere(fs.promises.lstat(to)))?.isFile() && await isFile(path.join(fresh, now!.path), name)) await fs.promises.copyFile(from, to);
+      else behind.push(inside(repo.path, name));
+    }
   }
   return behind;
 }
 
-/** Only for a move that replaced nothing. */
+/** What only one folder has goes into the other, neither of which anyone can reach. Answers what has no place there. */
+async function carry(source: string, target: string, stay: string[]): Promise<string[]> {
+  const behind: string[] = [];
+  for (const name of stay) {
+    const parts = name.split('/');
+    const [from, to] = [path.join(source, ...parts), path.join(target, ...parts)];
+    if (!await exists(from)) continue;
+    // Never through a link, which can lead anywhere.
+    let free = !await exists(to);
+    for (let at = path.dirname(to); free && at !== target; at = path.dirname(at)) { const stat = await ifThere(fs.promises.lstat(at)); if (stat && !stat.isDirectory()) free = false; }
+    if (!free) { behind.push(name); continue; }
+    await fs.promises.mkdir(path.dirname(to), { recursive: true });
+    await shift(from, to);
+  }
+  return behind;
+}
+
+/** Someone worked in a kept folder since: then it stays. */
+async function touched(work: string, at: number): Promise<boolean> {
+  for (const entry of await ifThere(fs.promises.readdir(path.join(work, 'old'), { recursive: true, withFileTypes: true })) || []) {
+    const stat = await ifThere(fs.promises.lstat(path.join(entry.parentPath, entry.name)));
+    if (stat && Math.max(stat.mtimeMs, stat.birthtimeMs) > at + 60_000) return true;
+  }
+  return false;
+}
+
+/** Only for a move that has nothing to keep. */
 async function tidy(root: string, work: string): Promise<void> {
-  if (await exists(path.join(work, 'old'))) return;
+  await remove(path.join(work, 'new'));
   await remove(work);
   const yard = yardOf(root);
-  if ((await fs.promises.readdir(yard)).some((name) => name !== '.gitignore')) return;
+  if ((await fs.promises.readdir(yard)).some((name) => name !== '.gitignore') || await fs.promises.readFile(path.join(yard, '.gitignore'), 'utf8') !== IGNORE) return;
   await fs.promises.rm(path.join(yard, '.gitignore'), { force: true });
   await fs.promises.rmdir(yard);
 }
@@ -746,17 +805,15 @@ async function notes(root: string): Promise<Array<{ work: string; note: Note }>>
   return found;
 }
 
-/** Finishes what a crash left half done. Every step can be repeated. */
+/** Finishes what a crash left half done. Where the new folder is says how far it came, so this can be repeated. */
 async function recover(root: string): Promise<void> {
   for (const { work, note } of await notes(root)) {
-    if (nameKey(note.root) !== nameKey(root) || note.phase === 'done' || note.phase === 'undone') continue;
+    if (nameKey(note.root) !== nameKey(root) || note.phase === 'done') continue;
     // Another program with that number after two hours is not the one that wrote this.
     if (note.pid !== process.pid && Date.now() - note.at < 2 * 3_600_000 && alive(note.pid)) throw new ComputerError('busy', 'This folder is being updated by a move right now. Try again in a minute.');
-    const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
-    if (!await exists(old)) { await tidy(root, work); continue; }
-    if (!await exists(root)) { await shift(old, root); await save(work, { ...note, phase: 'undone' }); continue; }
-    if (await exists(fresh)) throw new ComputerError('two_folders', `A move was interrupted, and there is another folder at ${root} now. What was there before is in ${old}. Put the one you do not want somewhere else, then try again.`);
-    if (!(await carry(root, old, note.stay)).length) await save(work, { ...note, phase: 'done' });
+    // The new folder appeared: only the word of it is missing.
+    if (await exists(path.join(work, 'old')) && !await exists(path.join(work, 'new'))) await save(work, { ...note, at: Date.now(), phase: 'done' });
+    else await undo(root, work, note);
   }
 }
 function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code === 'EPERM'; } }

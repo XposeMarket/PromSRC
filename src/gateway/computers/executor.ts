@@ -621,7 +621,7 @@ export class Executor {
       case 'move.survey': { const folder = await folderToBe(params.folder, this.options.dir); const state = await survey(this.workshop, folder, params.exclude); return { folder, state: state && toWire(state) }; }
       case 'move.pack': {
         const folder = await openFolder(params.folder, this.options.dir);
-        return { files: await pack(this.workshop, folder, { exclude: params.exclude, have: params.have, digest: String(params.digest), into: await this.projects.parcel(String(params.id), true), check: alive }) };
+        return { files: await pack(this.workshop, folder, { exclude: params.exclude, have: params.have, seal: String(params.seal), into: await this.projects.parcel(String(params.id), true), check: alive }) };
       }
       case 'move.unpack': {
         const folder = await folderToBe(params.folder, this.options.dir);

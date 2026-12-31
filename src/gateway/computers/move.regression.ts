@@ -93,10 +93,10 @@ async function folders(): Promise<void> {
     const into = path.join(root, 'parcels', String(parcels += 1));
     const state = (await survey(mine, from))!;
     const there = await survey(theirs, to);
-    const names = await pack(mine, from, { have: haveOf(there && toWire(there)), digest: state.digest, into });
+    const names = await pack(mine, from, { have: haveOf(there && toWire(there)), seal: state.seal, into });
     options.spoil?.(into);
     const bytes = names.reduce((sum, name) => sum + fs.statSync(path.join(into, name)).size, 0);
-    const done = await unpack(theirs, to, { from: into, expect: there?.digest ?? null, check: options.check });
+    const done = await unpack(theirs, to, { from: into, expect: there?.seal ?? null, check: options.check });
     assert.equal((await survey(theirs, to))!.digest, state.digest);
     return { ...done, names, bytes };
   };
@@ -149,14 +149,14 @@ async function folders(): Promise<void> {
   assert.ok(has(a, '.git/hooks/post-checkout') && !has(a, 'hook-ran'));
 
   // ---- an older folder that changed meanwhile is not touched ----
-  const stale = (await survey(theirs, a))!.digest;
+  const stale = (await survey(theirs, a))!.seal;
   put(a, 'src/game.js', 'mine\n');
   const parcel = path.join(root, 'parcels', 'stale');
-  await pack(mine, b, { have: { contents: [], repos: [] }, digest: (await survey(mine, b))!.digest, into: parcel });
+  await pack(mine, b, { have: { contents: [], repos: [] }, seal: (await survey(mine, b))!.seal, into: parcel });
   await refused(unpack(theirs, a, { from: parcel, expect: stale }), 'changed');
   assert.equal(read(a, 'src/game.js'), 'mine\n');
   await refused(unpack(theirs, a, { from: parcel, expect: null }), 'exists');
-  await refused(pack(mine, b, { have: { contents: [], repos: [] }, digest: 'x', into: path.join(root, 'parcels', 'x') }), 'changed');
+  await refused(pack(mine, b, { have: { contents: [], repos: [] }, seal: 'x', into: path.join(root, 'parcels', 'x') }), 'changed');
 
   // ---- one failure at every step: all of it, or exactly what was there ----
   const [c, d] = [path.join(root, 'c'), path.join(root, 'd')];
@@ -174,7 +174,7 @@ async function folders(): Promise<void> {
   let steps = 0;
   const into = path.join(root, 'parcels', 'steps');
   const [from, there] = [(await survey(mine, c))!, (await survey(theirs, d))!];
-  await pack(mine, c, { have: haveOf(toWire(there)), digest: from.digest, into });
+  await pack(mine, c, { have: haveOf(toWire(there)), seal: from.seal, into });
   for (const step of ['rename', 'copyFile', 'writeFile', 'mkdir', 'open', 'readdir', 'rm', 'utimes', 'lstat']) {
     // There are very many looks at files. Some of them stand for all.
     for (let nth = 1, reached = true; reached && !(quick && nth > 1); nth += step === 'lstat' ? 9 : 1) {
@@ -184,7 +184,7 @@ async function folders(): Promise<void> {
       reached = false;
       io[step] = async (...args: any[]) => { calls += 1; if (calls === nth) { reached = true; throw Object.assign(new Error('disk error'), { code: 'EIO' }); } return real.apply(fs.promises, args); };
       let failed = false;
-      try { await unpack(theirs, d, { from: into, expect: there.digest }); } catch { failed = true; } finally { io[step] = real; }
+      try { await unpack(theirs, d, { from: into, expect: there.seal }); } catch { failed = true; } finally { io[step] = real; }
       if (reached) steps += 1;
       // The next look finishes what one error alone could not.
       await survey(theirs, d);
@@ -195,7 +195,7 @@ async function folders(): Promise<void> {
   // Every way back fails as well: the next look still puts it right.
   again();
   { const real = io.rename; io.rename = async (from: string, to: string) => { if (from.endsWith('new') || to === d) throw Object.assign(new Error('disk error'), { code: 'EIO' }); return real(from, to); };
-    await assert.rejects(unpack(theirs, d, { from: into, expect: there.digest }), /disk error[\s\S]*for the moment; the next move puts it back/).finally(() => { io.rename = real; }); }
+    await assert.rejects(unpack(theirs, d, { from: into, expect: there.seal }), /disk error[\s\S]*for the moment; the next move puts it back/).finally(() => { io.rename = real; }); }
   assert.equal(fs.existsSync(d), false);
   await survey(theirs, d);
   assert.deepEqual(seen(d), old);
@@ -203,8 +203,17 @@ async function folders(): Promise<void> {
   // ---- what is saved in the very last moment counts, and is never lost ----
   again();
   { const real = io.rename; io.rename = async (from: string, to: string) => { if (from === d) { put(d, 'x', 'saved just now'); git(d, 'add', 'x'); put(d, 'x', 'old x'); git(d, 'branch', 'made-just-now'); git(d, 'update-ref', 'refs/stash', 'HEAD', '-m', 'stash made just now', '--create-reflog'); } return real(from, to); };
-    await refused(unpack(theirs, d, { from: into, expect: there.digest }), 'changed').finally(() => { io.rename = real; }); }
+    await refused(unpack(theirs, d, { from: into, expect: there.seal }), 'changed').finally(() => { io.rename = real; }); }
   assert.deepEqual([git(d, 'show', ':x'), git(d, 'branch', '--list', 'made-just-now').trim(), git(d, 'stash', 'list').includes('made just now'), read(d, '.env')], ['saved just now', 'made-just-now', true, 'only here']);
+
+  assert.equal(fs.existsSync(yard), false, 'something was left beside it');
+  // Also a file that never travels: one made just then, and one that is tracked.
+  for (const name of ['made.key', 'key.pem']) {
+    again();
+    const real = io.rename; io.rename = async (from: string, to: string) => { if (from === d) put(d, name, 'saved just now'); return real(from, to); };
+    await unpack(theirs, d, { from: into, expect: there.seal }).finally(() => { io.rename = real; });
+    assert.deepEqual([read(d, name), read(d, 'x'), read(d, '.env')], ['saved just now', 'new x', 'only here']);
+  }
 
   // ---- a file that cannot be read is not left out quietly ----
   { const real = io.lstat; io.lstat = async (name: string, ...rest: any[]) => { if (name === path.join(c, 'keep')) throw Object.assign(new Error('disk error'), { code: 'EIO' }); return real(name, ...rest); };
@@ -212,19 +221,44 @@ async function folders(): Promise<void> {
 
   // ---- a folder of someone else beside it, also with a name like ours ----
   again();
-  put(root, '.prometheus-moves/0123abcd/new/mine.txt', 'my notes'); put(root, 'd.arriving-0123abcd/mine.txt', 'my notes');
-  await go(c, d);
-  assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, 'd.arriving-0123abcd/mine.txt')], ['my notes', 'my notes']);
+  put(root, '.prometheus-moves/0123abcd/new/mine.txt', 'my notes'); put(root, '.prometheus-moves/.gitignore', 'my rules');
+  const first = await go(c, d);
+  // Kept for two weeks, and longer when someone worked in it since.
+  const ago = Date.now() - 15 * 86_400_000;
+  const age = (kept: string): void => { const file = path.join(kept, '..', 'move.json'); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), at: ago })); };
+  const calm = (dir: string): void => { for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) fs.utimesSync(path.join(entry.parentPath, entry.name), ago / 1000, ago / 1000); };
+  put(c, 'z', 'zzz'); const second = await go(c, d);
+  for (const { kept } of [first, second]) { calm(kept); age(kept); }
+  put(first.kept, 'rescued.txt', 'my work');
+  const { birthtimeMs } = fs.statSync(path.join(second.kept, 'x'));
+  put(c, 'z', 'zz'); await go(c, d);
+  assert.equal(read(first.kept, 'rescued.txt'), 'my work');
+  // A disk that knows when a file was made keeps this one too: it was made a minute ago.
+  assert.equal(fs.existsSync(second.kept), birthtimeMs > ago + 60_000);
+  assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, '.prometheus-moves/.gitignore')], ['my notes', 'my rules']);
+
+  // ---- a repository inside it that only got capitals ----
+  const [n1, n2] = [path.join(root, 'nest a'), path.join(root, 'nest b')];
+  put(n1, 'readme', 'x'); small(path.join(n1, 'Library'));
+  await go(n1, n2);
+  git(path.join(n1, 'Library'), 'config', 'user.note', 'mine');
+  fs.renameSync(path.join(n2, 'Library'), path.join(n2, 'LIBRARY')); put(n2, 'LIBRARY/x', 'changed');
+  await go(n2, n1);
+  assert.deepEqual([fs.readdirSync(n1).sort(), git(path.join(n1, 'LIBRARY'), 'config', 'user.note'), read(n1, 'LIBRARY/x')], [['LIBRARY', 'readme'], 'mine', 'changed']);
 
   // ---- large files Git LFS keeps ----
   const [e1, e2] = [path.join(root, 'lfs a'), path.join(root, 'lfs b')];
   const lfs = (dir: string, data: string): string => { const id = crypto.createHash('sha256').update(data).digest('hex'); put(dir, `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`, data); return `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`; };
-  small(e1); const first = lfs(e1, 'large one');
+  small(e1); const one = lfs(e1, 'large one');
   await go(e1, e2);
-  assert.equal(read(e2, first), 'large one');
-  put(e1, 'image.raw', 'large one'); const second = lfs(e1, 'large two');
+  assert.equal(read(e2, one), 'large one');
+  put(e1, 'image.raw', 'large one'); const two = lfs(e1, 'large two');
   await go(e1, e2);
-  assert.deepEqual([read(e2, 'image.raw'), read(e2, second)], ['large one', 'large two']);
+  assert.deepEqual([read(e2, 'image.raw'), read(e2, two)], ['large one', 'large two']);
+  // Half a download is not that file.
+  put(e2, two, 'large'); put(e1, 'x', 'and more');
+  await go(e1, e2);
+  assert.equal(read(e2, two), 'large two');
   const { holds } = await import('./project-move');
   const third = lfs(e1, 'large three');
   assert.equal(holds(toWire((await survey(theirs, e2))!), toWire((await survey(mine, e1))!)), false, 'a missing large file counted as there');
@@ -245,22 +279,30 @@ async function folders(): Promise<void> {
     const child = `const m=require(${JSON.stringify(path.join(__dirname, 'project-move.ts'))});const fs=require('fs');const real=fs.promises.rename;fs.promises.rename=async(from,to)=>{const d=${JSON.stringify(d)};if(${when})process.exit(9);return real(from,to)};const shop={temp:${JSON.stringify(theirs.temp)}};(${work}).then(()=>process.exit(0),(e)=>{console.error(e);process.exit(1)})`;
     assert.throws(() => execFileSync(process.execPath, ['--import', 'tsx', '-e', child], { cwd: path.join(__dirname, '..', '..', '..'), stdio: 'pipe' }), (error: any) => error.status === 9 || assert.fail(String(error.stderr || 'it did not die')));
   };
-  const unpacking = `m.unpack(shop,d0,{from:${JSON.stringify(into)},expect:${JSON.stringify(there.digest)}})`.replace('d0', () => JSON.stringify(d));
+  const unpacking = `m.unpack(shop,d0,{from:${JSON.stringify(into)},expect:${JSON.stringify(there.seal)}})`.replace('d0', () => JSON.stringify(d));
   const looking = `m.survey(shop,${JSON.stringify(d)})`;
-  // The older folder is aside, the new one is not there yet; and the look that puts it back dies too.
-  again(); die(unpacking, 'to===d');
-  assert.equal(fs.existsSync(d), false);
-  die(looking, 'to===d'); die(looking, "from.includes('.prometheus-moves')&&to.endsWith('move.json')");
-  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual(seen(d), old); }
-  // The new one is there, without what only the older one had.
-  again(); die(unpacking, "to.endsWith('.env')");
-  assert.equal(has(d, '.env'), false);
-  die(looking, "to.endsWith('node_modules')");
-  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual(seen(d), wanted); }
-  // It died, and someone made another folder with that name: neither is touched.
+  // The older folder is aside, and the new one has all but its place; or only half of what it gets from the older one.
+  for (const when of ['to===d', "to.endsWith('node_modules')", "to.endsWith('.env')"]) {
+    again(); die(unpacking, when);
+    assert.equal(fs.existsSync(d), false);
+    // The look that puts it back dies too, twice.
+    if (when === 'to===d') die(looking, "to.endsWith('node_modules')");
+    die(looking, 'to===d');
+    for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual(seen(d), old, when); }
+    assert.equal(fs.existsSync(yard), false);
+  }
+  // The new one is there, and only the word of it is missing. What is saved in it now stays.
+  again(); die(unpacking, "to.endsWith('move.json')&&fs.existsSync(d)&&fs.existsSync(require('path').join(to,'..','old'))");
+  assert.deepEqual(seen(d), wanted);
+  put(d, 'after.txt', 'saved after');
+  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.equal(read(d, 'after.txt'), 'saved after'); }
+  // It died, and someone made another folder with that name: neither is touched, and the older one comes back when that is gone.
   again(); die(unpacking, 'to===d'); put(d, 'other.txt', 'mine');
-  await survey(theirs, d).then(() => assert.fail('it chose one'), (error) => assert.equal(error.code, 'two_folders', error.message));
-  assert.equal(read(d, 'other.txt'), 'mine');
+  for (let i = 0; i < 2; i += 1) await survey(theirs, d).then(() => assert.fail('it chose one'), (error) => assert.equal(error.code, 'two_folders', error.message));
+  assert.deepEqual(all(d), { 'other.txt': all(d)['other.txt'] });
+  fs.renameSync(d, path.join(root, 'other project'));
+  await survey(theirs, d);
+  assert.deepEqual(seen(d), old);
   again();
   await go(c, d);
   assert.deepEqual(seen(d), wanted);
@@ -285,6 +327,10 @@ async function folders(): Promise<void> {
   git(c, 'merge', '--abort');
   const linked = path.join(root, 'linked'); git(c, 'worktree', 'add', '-q', linked);
   await refused(survey(mine, linked), 'linked_repo');
+  // The other working folder would lose its repository.
+  await refused(survey(mine, c), 'worktrees');
+  fs.rmSync(linked, { recursive: true, force: true });
+  assert.ok(await survey(mine, c), 'one that is gone still counted');
   // A shallow clone stays one, a project without Git needs none, and an empty folder is nothing.
   const shallow = path.join(root, 'shallow'); execFileSync('git', ['clone', '-q', '--depth', '1', `file://${c.replace(/\\/g, '/')}`, shallow], { stdio: 'pipe' });
   await go(shallow, path.join(root, 'shallow there'));
@@ -416,21 +462,49 @@ async function chats(): Promise<void> {
   assert.equal(getProject(project.id)!.workspacePath, here);
   assert.equal((await move('chat_game', { computer: 'Studio' })).error, false);
 
+  // ---- stopped while the folder here is made: it stays as it was, and the project where it was ----
+  put(there, 'src/game.js', 'not here yet\n');
+  { const stop = new AbortController(), cp = io.cp, was = [all(here), history(here)];
+    io.cp = async (...args: any[]) => { stop.abort(); return cp.apply(fs.promises, args); };
+    const stopped = await executeTool('computer_ops', { action: 'move_project', computer: 'main' }, workspace, { abortSignal: { signal: stop.signal } } as any, 'chat_game').finally(() => { io.cp = cp; });
+    assert.equal(stopped.error, true, stopped.result);
+    assert.deepEqual([all(here), history(here), getProject(project.id)!.place], [...was, { computer: id, folder: there }]); }
+
+  // ---- one at a time, also for a Prometheus that is just being replaced ----
+  const held = path.join(root, '.prometheus', 'computers', 'moves', 'move.lock');
+  fs.writeFileSync(held, '1');
+  assert.match((await move('chat_game', { computer: 'main' })).result, /Another move is going on/);
+  fs.utimesSync(held, 1, 1);
+
   // ---- a folder belongs to one project ----
+  assert.match((await move('chat_other', { folder: 'games/my game', computer: 'Studio' })).result, /My Game is already on Studio/, 'the folder it left became a second project');
   assert.match((await move('chat_other', { project: 'games/my game', computer: 'Studio' })).result, /My Game is already on Studio/, 'the folder it left became a second project');
   const twin = path.join(workspace, 'twin'); put(twin, 'a.txt', 'a'); createProject('Twin', twin);
   assert.match((await move('chat_other', { project: 'Twin', computer: 'Studio', to_folder: there })).result, /taken\): The folder .+ belongs to the project My Game/);
+  // A link that leads somewhere else in the middle of it.
+  const [alias, one, two] = ['alias', 'one', 'two'].map((name) => path.join(person, name));
+  for (const dir of [one, two]) fs.mkdirSync(dir);
+  fs.symlinkSync(one, alias, 'junction');
+  requests.ask = async function (kind: string, ...rest: any[]) { const answer = await send.call(this, kind, ...rest); if (kind === 'move.survey' && fs.realpathSync(alias) === fs.realpathSync(one)) { fs.rmSync(alias, { recursive: true }); fs.symlinkSync(two, alias, 'junction'); } return answer; };
+  assert.match((await move('chat_other', { project: 'Twin', computer: 'Studio', to_folder: alias }).finally(() => { requests.ask = send; })).result, /leads to another folder now/);
+  assert.equal(listProjects().find((item) => item.name === 'Twin')!.workspacePath, twin);
   // The folder it left is gone altogether: coming back makes it again.
   fs.renameSync(here, path.join(workspace, 'games', 'put aside'));
   const whole = await move('chat_other', { project: 'my game', computer: 'main' });
   assert.equal(whole.error, false, whole.result);
   assert.deepEqual([all(here), history(here)], [all(there), history(there)]);
+  // Another project lives inside the older folder: that would go away with it.
+  const { updateProject } = require('../projects/project-store') as typeof import('../projects/project-store');
+  const child = createProject('Child', { computer: id, folder: path.join(there, 'notes') });
+  put(here, 'src/game.js', 'once more\n');
+  assert.match((await move('chat_game', { computer: 'Studio' })).result, /taken\): .+ has a folder in it where another project lives: Child/);
+  updateProject(child.id, { workspacePath: '' });
 
   // ---- a folder that is no project yet, a name that is taken, and what is no project ----
   const site = path.join(workspace, 'site'); put(site, 'index.html', '<h1>hi</h1>');
   put(person, 'prometheus-projects/site/other.txt', 'someone else');
   assert.match((await move('chat_other', { project: 'site', computer: 'Studio' })).result, /exists\): There is already a folder/);
-  assert.equal(listProjects().length, 2, 'a project was made for a move that did not happen');
+  assert.equal(listProjects().length, 3, 'a project was made for a move that did not happen');
   const other = path.join(person, 'prometheus-projects', 'site 2');
   const [second, twice] = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
   assert.match(twice.result, /Another move is going on/);
@@ -492,4 +566,4 @@ async function chats(): Promise<void> {
     console.log('PASS: a project moves to another computer and back, whole or not at all.');
   } finally { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }); } catch { /* the system cleans its temporary folder */ } }
   process.exit(0);
-})().catch((error) => { console.error(error); process.exit(1); });
+})().catch((error) => { console.error(error); if (process.env.GITHUB_ACTIONS) console.log(`::error title=move::${String(error?.stack || error).slice(0, 3_000).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`); process.exit(1); });

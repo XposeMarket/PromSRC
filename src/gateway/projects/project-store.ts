@@ -80,6 +80,8 @@ export interface ProjectPlace { computer: string; folder: string }
 export interface ProjectCopy { computer: string; folder: string;
   /** What it held then. When it holds something else now, someone worked there. */
   digest: string; exclude: string[]; at: number;
+  /** The same with which files can be run, as that computer sees it. */
+  seal?: string;
   /** What was on its way there. A lost connection can hide that it arrived. */
   sent?: string }
 
