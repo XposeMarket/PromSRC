@@ -30,6 +30,7 @@ import {
   resolveResultCharBudget,
   shouldSkipSearchPath,
   summarizeFileForTool,
+  assertTextContent,
   validateFileSyntax,
   type SearchMatcher,
 } from './file-intelligence';
@@ -395,6 +396,7 @@ export async function executeRead(args: ReadToolArgs): Promise<ToolResult> {
       };
     }
     const content = await fs.readFile(absPath, 'utf-8');
+    assertTextContent(args.path, content);
     const allLines = splitLinesEolSafe(content);
     const exactLine = resolvePositiveLineArg(args.line ?? args.line_number ?? args.lineNumber ?? args.physical_line);
     if (exactLine != null) {
@@ -1312,6 +1314,7 @@ export async function executeReadFilesBatch(args: ReadFilesBatchArgs): Promise<T
         continue;
       }
       const content = await fs.readFile(absPath, 'utf-8');
+      assertTextContent(String(filename), content);
       const allLines = splitLinesEolSafe(content);
       const allowFull = entry.full === true || entry.allow_large === true || args.full === true || args.allow_large === true;
       // Batch reads return useful, capped content by default. Summary mode is

@@ -31,6 +31,31 @@ async function main(): Promise<void> {
     assert.equal(allMissing.error, true, allMissing.result);
     assert.deepEqual(allMissing.extra?.batchRead, { succeeded: 0, failed: 3, omitted: 0 });
 
+    // A picture or other binary file is refused by every read, with the tool that can open it.
+    const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n\0\0\0\rIHDR', 'latin1'), Buffer.from(Array.from({ length: 4000 }, (_, i) => (i * 37) % 256))]);
+    fs.writeFileSync(path.join(workspace, 'shot.png'), png);
+    fs.writeFileSync(path.join(workspace, 'photo.jpg'), Buffer.from('ffd8ffe000104a46494600010101006000600000ffdb0043', 'hex'));
+    fs.writeFileSync(path.join(workspace, 'pack.bin'), Buffer.from('PK\x03\x04\x14\0\0\0\x08\0\0\0rest', 'latin1'));
+    const readOne = (target: string, extra: Record<string, unknown> = {}) => executeTool('workspace_read', { action: 'read', path: target, ...extra }, workspace, {}, 'batch-status-test');
+    for (const target of ['shot.png', 'photo.jpg']) {
+      const picture = await readOne(target);
+      assert.equal(picture.error, true, picture.result);
+      assert.match(picture.result, /is a picture, not text\. Use analyze_image/);
+      assert.ok(picture.result.length < 200, 'no bytes in the answer');
+    }
+    assert.match((await readOne('shot.png', { start_line: 3, num_lines: 1 })).result, /is a picture/, 'a window is refused too');
+    assert.match((await readOne('pack.bin')).result, /not a text file/);
+    const mixed = await read(['ok.txt', 'shot.png']);
+    assert.match(mixed.result, /fixture content[\s\S]*shot\.png is a picture/);
+    assert.deepEqual(mixed.extra?.batchRead, { succeeded: 1, failed: 1, omitted: 0 });
+    // UTF-16 text (what Windows PowerShell writes) and text with a late NUL still read.
+    fs.writeFileSync(path.join(workspace, 'utf16.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('hello there', 'utf16le')]));
+    assert.equal((await readOne('utf16.txt')).error, false);
+    fs.writeFileSync(path.join(workspace, 'late.log'), `${'log line\n'.repeat(1000)}\0`);
+    assert.equal((await readOne('late.log')).error, false);
+    fs.writeFileSync(path.join(workspace, 'empty.txt'), '');
+    assert.equal((await readOne('empty.txt')).error, false);
+
     // search/grep accept one file as the path, not only a directory.
     fs.mkdirSync(path.join(workspace, 'dist'));
     fs.writeFileSync(path.join(workspace, 'dist', 'one.js'), 'first\nneedle here\n');

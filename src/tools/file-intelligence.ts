@@ -835,10 +835,25 @@ function dedupeReadWindows(windows: SuggestedReadWindow[]): SuggestedReadWindow[
   return result;
 }
 
+/**
+ * Throws when `content` was decoded from a file that is not text, so a picture
+ * or archive is refused instead of filling the context with its bytes. A NUL
+ * near the start is the sign, as in git. UTF-16 text also has them, in every
+ * other place.
+ */
+export function assertTextContent(displayPath: string, content: string): void {
+  const start = content.slice(0, 8000);
+  if (!start.includes('\0') || /^\uFFFD{0,2}(?:(?:[^\0]\0){4}|(?:\0[^\0]){4})/.test(start)) return;
+  throw new Error(/\.(?:png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?)$/i.test(displayPath)
+    ? `${displayPath} is a picture, not text. Use analyze_image (media_assets category) to see it.`
+    : `${displayPath} is not a text file, so it was not read.`);
+}
+
 export function summarizeFileForTool(displayPath: string, absPath: string, opts: { readCap?: number; query?: string } = {}): string {
   const stat = fs.statSync(absPath);
   if (stat.isDirectory()) return `${displayPath}/ [directory; batch_read only reads files]`;
   const content = fs.readFileSync(absPath, 'utf-8');
+  assertTextContent(displayPath, content);
   const info = buildFileIntelligence(displayPath, content, stat, opts);
   return formatFileIntelligence(info);
 }
