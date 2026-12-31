@@ -206,7 +206,7 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     if (focused) ([...root.querySelectorAll('button')].find((button) => named(button) === focused) || root.querySelector('button'))?.focus({ preventScroll: true });
   };
   const refresh = async () => {
-    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = error?.message || 'Could not read your computers.'; }
+    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = /^API 404/.test(error?.message) ? 'This Prometheus is too old for that. Update it first.' : plainError(error, 'Could not read your computers.'); }
     if (!stopped) draw();
   };
   const post = async (path, body = {}) => {

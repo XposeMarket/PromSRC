@@ -110,7 +110,7 @@ try {
   for (const cannot of [{ endpoint: '' }, { old: true }]) {
     Object.assign(state, cannot);
     await page.evaluate(async () => { window.went = []; const { renderMobileGatewaysPage } = await import('/src/mobile/mobile-gateways-page.js'); await renderMobileGatewaysPage(document.querySelector('#page'), { navigate: (to) => window.went.push(to) }); });
-    if (state.old) await list.getByRole('button', { name: 'Try again' }).waitFor(); else await row('Air').waitFor();
+    if (state.old) await list.getByText('This Prometheus is too old for that. Update it first.').waitFor(); else await row('Air').waitFor();
     await list.getByRole('button', { name: 'Add a computer' }).click();
     assert.equal(await list.getByRole('button', { name: 'Scan its code' }).count(), 1);
     await list.getByRole('button', { name: 'Type its code' }).click();
@@ -183,9 +183,18 @@ try {
   await open({});
   await pick('Start empty').click();
   await sheet.locator('[data-name]').fill('Notes');
-  await create.click();
+  // The keyboard closes under the finger: the sheet moves away, and the tap still counts for its button, once.
+  const at = await create.evaluate((button) => {
+    const layer = button.closest('.step-layer');
+    layer.style.setProperty('--step-keyboard', '300px');
+    button.closest('.step-sheet').querySelector('input').addEventListener('blur', () => layer.style.setProperty('--step-keyboard', '0px'), { once: true });
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+  });
+  const before = took('/api/projects').length;
+  await page.touchscreen.tap(...at);
   await sheet.waitFor({ state: 'detached' });
-  assert.deepEqual(took('/api/projects').at(-1), { name: 'Notes' });
+  assert.deepEqual(took('/api/projects').slice(before), [{ name: 'Notes' }]);
   // An older Prometheus cannot show its folders. A typed one works.
   state.old = true;
   await open({});

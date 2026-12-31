@@ -73,6 +73,17 @@ export function openStepSheet({ onClose } = {}) {
     const edge = event.shiftKey ? stops[0] : stops.at(-1);
     if (stops.length && (document.activeElement === edge || !sheet.contains(document.activeElement))) { event.preventDefault(); (event.shiftKey ? stops.at(-1) : stops[0]).focus(); }
   };
+  // The keyboard closes when a field loses focus, and the sheet moves under the finger. A tap still belongs to the button it began on.
+  let began = null;
+  layer.addEventListener('pointerdown', (event) => { began = { button: event.target.closest('button, summary'), x: event.clientX, y: event.clientY }; }, true);
+  layer.addEventListener('click', (event) => {
+    const { button, x, y } = began || {};
+    began = null;
+    if (!event.detail || !button?.isConnected || button.contains(event.target) || Math.hypot(event.clientX - x, event.clientY - y) > 12) return;
+    event.preventDefault();
+    event.stopPropagation();
+    button.click();
+  }, true);
   // Only a press that also began beside the sheet closes it, not a selection dragged out of a field.
   let outside = false;
   layer.addEventListener('pointerdown', (event) => { outside = event.target === layer; });
