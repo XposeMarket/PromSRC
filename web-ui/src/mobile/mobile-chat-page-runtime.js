@@ -337,9 +337,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     ...(targetProjectId ? [{ value: targetProjectId, label: targetProjectLabel || 'Current project', selected: true }] : []),
   ];
 
-  let targetPopover = null;
-  let closeTargetPopover = () => {};
-
   // Protected-entry "Add secret" host: stack it directly above the topmost
   // visible bottom control (context dock rows, else launcher, else composer)
   // so it never sits under the dock's invisible native <select> pickers.
@@ -923,215 +920,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // The unsaved-chat selectors are part of the starter surface only. Once
     // the first message has created a real session, remove the mounted dock
     // instead of waiting for a route re-render that may not happen yet.
-    closeTargetPopover?.();
     contextDock?.remove();
-    document.body.classList.remove('pm-mobile-context-popover-open');
-  }
-
-  // iOS can dispatch the delayed trusted click against the element that was
-  // underneath a fixed popover when the first touch was not consumed early
-  // enough. Keep a capture-phase guard on both the pointer and click paths so
-  // the Brain Cards never see a gesture that began inside this picker.
-  function installMobileContextPopoverGuard({ wrapper, scrim, trigger, optionSelector }) {
-    let shieldTimer = null;
-    const clearShield = () => {
-      if (shieldTimer) window.clearTimeout(shieldTimer);
-      shieldTimer = null;
-      document.removeEventListener('click', shieldClick, true);
-      document.removeEventListener('pointerup', shieldPointerUp, true);
-      document.removeEventListener('touchend', shieldTouchEnd, true);
-    };
-    const shieldClick = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      clearShield();
-    };
-    const shieldPointerUp = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const shieldTouchEnd = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const armShield = () => {
-      clearShield();
-      document.addEventListener('click', shieldClick, true);
-      document.addEventListener('pointerup', shieldPointerUp, true);
-      document.addEventListener('touchend', shieldTouchEnd, { capture: true, passive: false });
-      shieldTimer = window.setTimeout(clearShield, 900);
-    };
-    const eventPoint = (event) => {
-      const touch = event?.touches?.[0] || event?.changedTouches?.[0] || event;
-      const x = Number(touch?.clientX);
-      const y = Number(touch?.clientY);
-      return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-    };
-    const containsPoint = (element, point) => {
-      if (!element || !point) return false;
-      const rect = element.getBoundingClientRect();
-      return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-    };
-    const optionAtPoint = (event) => {
-      const point = eventPoint(event);
-      if (!point) return null;
-      return [...wrapper.querySelectorAll(optionSelector)].find((option) => containsPoint(option, point)) || null;
-    };
-    const interactiveAtPoint = (event) => {
-      const point = eventPoint(event);
-      if (!point) return null;
-      const selector = `${optionSelector}, input, textarea, select, button, a, [contenteditable="true"]`;
-      return [...wrapper.querySelectorAll(selector)].find((element) => containsPoint(element, point)) || null;
-    };
-    const eventPath = (event) => (typeof event.composedPath === 'function' ? event.composedPath() : []);
-    const eventIsInside = (event) => {
-      const node = event.target;
-      const path = eventPath(event);
-      return path.includes(wrapper)
-        || path.includes(trigger)
-        || wrapper.contains(node)
-        || trigger?.contains?.(node);
-    };
-    const popoverInputFocused = () => {
-      const active = document.activeElement;
-      return wrapper.contains(active)
-        && active?.matches?.('input, textarea, select, [contenteditable="true"]');
-    };
-    // Attachments are a higher visual and interaction layer than the
-    // new-chat selectors. If a selector is still mounted when the user taps
-    // the paperclip or an attachment action, close the selector but let the
-    // attachment event continue to its real handler.
-    const eventIsInHigherLayer = (event) => {
-      const node = event.target;
-      const path = eventPath(event);
-      const selectors = ['#pm-attach-btn', '#pm-attach-sheet', '#pm-camera-capture', '#pm-chat-voice-camera'];
-      return selectors.some((selector) => path.some((entry) => entry?.matches?.(selector)))
-        || selectors.some((selector) => node?.closest?.(selector));
-    };
-    const stopEvent = (event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    // A field that loses focus can resize the dialog under the finger. A tap still belongs to what it began on.
-    let pressed = null;
-    const onPointerDown = (event) => {
-      if (event.defaultPrevented) return;
-      pressed = eventIsInside(event) ? optionAtPoint(event) || wrapper : null;
-      if (pressed) return;
-      if (eventIsInHigherLayer(event)) {
-        closeTargetPopover();
-        return;
-      }
-      const point = eventPoint(event);
-      const option = optionAtPoint(event);
-      const interactive = interactiveAtPoint(event);
-      if (interactive && !option && interactive.matches?.('input, textarea, select, [contenteditable="true"]')) {
-        // WebKit can report the element behind a fixed translucent dialog as
-        // the touch target. Focus the visual input explicitly before shielding
-        // the underlying composer so the keyboard still opens on first tap.
-        try { interactive.focus({ preventScroll: true }); } catch { try { interactive.focus(); } catch {} }
-        stopEvent(event);
-        return;
-      }
-      if (option) {
-        // Some iOS/WebKit builds report the element underneath a fixed,
-        // translucent popover as the pointer target. Preventing that touch
-        // without activating the visual option kills the delayed click too,
-        // leaving the popover open but completely inert. Resolve the option
-        // from the touch coordinates and activate it on the first contact.
-        stopEvent(event);
-        try { pmHaptic?.(10); } catch {}
-        option.click();
-        return;
-      }
-      if (containsPoint(wrapper, point)) {
-        // The visual hit-test says the gesture is in the popover even if a
-        // mobile browser reported the underlying card as event.target.
-        stopEvent(event);
-        return;
-      }
-      if (!point && popoverInputFocused()) {
-        // iOS may emit a coordinate-less pointer during keyboard presentation
-        // against the element that was underneath the dialog. It is not an
-        // away tap; keep the focused field and its popover alive.
-        stopEvent(event);
-        return;
-      }
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    const onClick = (event) => {
-      // Only the click that ends that tap: a key press has no count.
-      const began = event.detail ? pressed : null;
-      pressed = null;
-      if (event.defaultPrevented || eventIsInside(event)) return;
-      if (began) {
-        stopEvent(event);
-        if (began !== wrapper) began.click();
-        return;
-      }
-      if (eventIsInHigherLayer(event)) {
-        closeTargetPopover();
-        return;
-      }
-      const option = optionAtPoint(event);
-      const interactive = interactiveAtPoint(event);
-      if (interactive && !option && interactive.matches?.('input, textarea, select, [contenteditable="true"]')) {
-        try { interactive.focus({ preventScroll: true }); } catch { try { interactive.focus(); } catch {} }
-        stopEvent(event);
-        return;
-      }
-      if (option) {
-        stopEvent(event);
-        armShield();
-        try { pmHaptic?.(10); } catch {}
-        option.click();
-        return;
-      }
-      const point = eventPoint(event);
-      if (containsPoint(wrapper, point)) {
-        stopEvent(event);
-        return;
-      }
-      if (!point && popoverInputFocused()) {
-        // Do not treat the keyboard's delayed, coordinate-less click as an
-        // away click while the dialog field still owns focus.
-        stopEvent(event);
-        return;
-      }
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    const onWrapperPointerDown = (event) => event.stopPropagation();
-    const onWrapperClick = (event) => event.stopPropagation();
-    const onScrimPointerDown = (event) => {
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    wrapper.addEventListener('pointerdown', onWrapperPointerDown);
-    wrapper.addEventListener('click', onWrapperClick);
-    scrim.addEventListener('pointerdown', onScrimPointerDown, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('touchstart', onPointerDown, { capture: true, passive: false });
-    document.addEventListener('click', onClick, true);
-    return {
-      armShield,
-      cleanup() {
-        clearShield();
-        wrapper.removeEventListener('pointerdown', onWrapperPointerDown);
-        wrapper.removeEventListener('click', onWrapperClick);
-        scrim.removeEventListener('pointerdown', onScrimPointerDown, true);
-        document.removeEventListener('pointerdown', onPointerDown, true);
-        document.removeEventListener('touchstart', onPointerDown, true);
-        document.removeEventListener('click', onClick, true);
-      },
-    };
   }
 
   const bindContextTrigger = (button, activate) => {
@@ -1625,9 +1414,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       return;
     }
     // The new-chat direction controls should not compete with the radial
-    // attachment control while it is open. Close any selector popover first,
-    // then hide the two selector rows until the attachment layer is dismissed.
-    closeTargetPopover?.();
+    // attachment control while it is open. Hide the two selector rows until the
+    // attachment layer is dismissed.
     contextDock?.classList.add('pm-attach-popover-open');
     attachSheet.dataset.pmAttachTarget = attachSheetTarget;
     document.body.classList.add('pm-chat-attachment-open');
@@ -3097,7 +2885,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const thread = Array.isArray(__pmChat.threads?.[requestedSession]) ? __pmChat.threads[requestedSession] : [];
     const newChatVoice = !thread.some((message) => ['user', 'ai', 'assistant'].includes(String(message?.role || '').toLowerCase()));
     const hideNewChatContext = enabled && newChatVoice;
-    if (hideNewChatContext) closeTargetPopover();
     contextDock?.classList.toggle('pm-chat-context-dock-voice-hidden', hideNewChatContext);
     contextDock?.setAttribute('aria-hidden', hideNewChatContext ? 'true' : 'false');
     form?.classList.toggle('is-voice-active', enabled);
@@ -8143,7 +7930,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     _mobileChatRendererInvoke('_flushMobileBackgroundWorkPersistence');
     backgroundAgentRenderScheduler.destroy();
     stopGatewayTargetUpdates?.();
-    closeTargetPopover?.();
     mobileCamera?.restorePairingScanner();
     chatSurfaceResizeObserver?.disconnect();
     body?.removeEventListener('scroll', updateScrollLatestButton);

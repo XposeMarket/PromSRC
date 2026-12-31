@@ -99,10 +99,6 @@ function assertContractFiles() {
   assert.doesNotMatch(gatewaysPage, /Aggregated read-only view/);
   assert.doesNotMatch(pages, /pm-mobile-gateway-pills/);
   assert.match(pages, /pm-chat-settings-connections/);
-  assert.match(pages, /installMobileContextPopoverGuard/);
-  assert.match(pages, /document\.addEventListener\('touchstart', onPointerDown, \{ capture: true, passive: false \}\)/);
-  assert.match(pages, /document\.addEventListener\('click', onClick, true\)/);
-  assert.match(pages, /pm-mobile-context-popover-open/);
   assert.match(pages, /requestedSession === MOBILE_CHAT_SESSION_ID \? `/, 'gateway selector must be limited to the new-chat draft');
   assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| view === targetView/, 'an existing chat must not change its computer');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');

@@ -14289,14 +14289,14 @@ body.pm-mobile-active.pm-mobile-overlay-open .pm-tabbar {
 body.pm-mobile-active.pm-mobile-overlay-open .pm-tabbar-haptic-gesture-surface {
   pointer-events: none !important;
 }
-/* The popover and keyboard layers own the lower viewport. The transparent
+/* The keyboard owns the lower viewport. The transparent
    native-switch sensor must yield with the visible tab bar or it can retain a
    pointer capture and make the next tab tap appear frozen. */
-body.pm-mobile-active:is(.pm-mobile-context-popover-open, .pm-keyboard-open) .pm-tabbar,
-body.pm-mobile-active:is(.pm-mobile-context-popover-open, .pm-keyboard-open) .pm-tabbar-haptic-gesture-surface {
+body.pm-mobile-active.pm-keyboard-open .pm-tabbar,
+body.pm-mobile-active.pm-keyboard-open .pm-tabbar-haptic-gesture-surface {
   pointer-events: none !important;
 }
-body.pm-mobile-active:is(.pm-mobile-context-popover-open, .pm-keyboard-open) .pm-tabbar-haptic-gesture-surface {
+body.pm-mobile-active.pm-keyboard-open .pm-tabbar-haptic-gesture-surface {
   visibility: hidden !important;
 }
 
@@ -16971,10 +16971,6 @@ body.pm-mobile-active:has(#pm-composer:is(.is-focused, .has-attachments)) .pm-ne
 .pm-new-chat-context-option-check { display: grid; place-items: center; color: var(--pm-green, #42d392); }
 .pm-new-chat-context-option-check svg { width: 18px; height: 18px; }
 .pm-new-chat-context-loading { padding: 10px; color: var(--pm-muted); font-size: 12px; }
-.pm-new-chat-context-dock.pm-context-popover-open { z-index: 10040; }
-.pm-new-chat-context-dock.pm-context-popover-open .pm-new-chat-context-popover,
-.pm-new-chat-context-dock.pm-context-popover-open .pm-new-chat-context-popover * { pointer-events: auto !important; }
-body.pm-mobile-context-popover-open .pm-chat-body { pointer-events: none !important; }
 
 body.pm-mobile-active .pm-page .pm-title,
 body.pm-mobile-active .pm-page .pm-detail-head h1 {
