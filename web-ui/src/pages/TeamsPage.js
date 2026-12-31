@@ -1,4 +1,5 @@
 import { renderContentReview } from '../components/ContentReview.js';
+import { remoteComputerCard, renderRemoteComputerDetails } from '../features/approvals/remote-computer-card.js';
 
 /**
  * TeamsPage.js — F3e Extract
@@ -180,7 +181,8 @@ function renderTeamInlineApprovalCard(input = {}) {
   const isDevSource = approval.approvalKind === 'dev_source_edit' || approval.toolName === 'request_dev_source_edit';
   const isFinalAction = approval.approvalKind === 'final_action' || approval.toolName === 'request_final_action_approval';
   const isOneShot = approval.oneShot === true || approval.approvalKind === 'elevated_command' || isDevSource || isFinalAction;
-  const technicalText = approval.command || approval.scopedAction || approval.action;
+  const remote = remoteComputerCard(approval);
+  const technicalText = remote ? '' : approval.command || approval.scopedAction || approval.action;
   const sourceFiles = Array.isArray(approval.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
   const sourceDirs = Array.isArray(approval.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
   const boundary = approval.commandBoundary || null;
@@ -190,7 +192,7 @@ function renderTeamInlineApprovalCard(input = {}) {
     <div class="chat-approval-head">
       <div>
         <div class="chat-approval-kicker">${pending ? 'Approval needed' : 'Approval result'}</div>
-        <div class="chat-approval-title">${escHtml(approval.title)}</div>
+        <div class="chat-approval-title">${escHtml(remote?.title || approval.title)}</div>
       </div>
       <div class="chat-approval-badges">
         <span class="chat-approval-status chat-approval-status-${escHtml(statusLabel)}">${escHtml(statusLabel)}</span>
@@ -199,6 +201,7 @@ function renderTeamInlineApprovalCard(input = {}) {
     </div>
     ${renderContentReview(approval)}
     ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
+    ${remote ? renderRemoteComputerDetails(remote) : ''}
     ${boundaryScope && boundaryScope !== 'workspace' ? `<div class="chat-approval-scope"><span>Boundary</span>${escHtml(boundaryScope.replace(/_/g, ' '))}${boundary?.reason ? `<br>${escHtml(String(boundary.reason))}` : ''}</div>` : ''}
     ${boundaryPaths.length ? `<div class="chat-approval-scope"><span>External paths</span>${boundaryPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
     ${sourceFiles.length ? `<div class="chat-approval-scope"><span>Files</span>${sourceFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}

@@ -27,7 +27,7 @@ if (!process.versions.electron) {
   console.log(JSON.stringify(report, null, 2));
   process.exitCode = runs.length === 2 && runs.every(r => r.status === 0) ? 0 : 1;
 } else {
-  const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
+  const { app, safeStorage } = require('electron');
   const profile = process.env.PR852_NATIVE_PROFILE;
   assert(profile && path.resolve(profile).startsWith(base + path.sep), 'fixture-only profile');
   app.setPath('userData', profile);
@@ -40,13 +40,6 @@ if (!process.versions.electron) {
   const checks = [];
   const pass = label => checks.push(label);
   const deadline = setTimeout(() => { console.error('Native test deadline exceeded'); app.exit(2); }, 45000);
-  async function renderer(window) {
-    for (let i = 0; i < 150; i++) {
-      if (await window.webContents.executeJavaScript('Boolean(window.promOwnerConsent)').catch(() => false)) return;
-      await new Promise(resolve => setTimeout(resolve, 40));
-    }
-    throw new Error('Consent preload unavailable');
-  }
   app.whenReady().then(async () => {
     assert.equal(app.isPackaged, false); pass('explicit development harness, not packaged app');
     assert.equal(safeStorage.isEncryptionAvailable(), true); pass('actual Electron safeStorage encryption available');
@@ -62,7 +55,7 @@ if (!process.versions.electron) {
       pass('actual OS-backed encrypt/decrypt roundtrip; ciphertext excludes plaintext');
       assert.throws(() => safeStorage.decryptString(Buffer.from('invalid synthetic ciphertext')));
       pass('invalid ciphertext rejected');
-      const { createOwnerConsent } = require(path.join(root, 'electron', 'owner-consent.js'));
+      const { createProtectedEntryLock } = require(path.join(root, 'electron', 'protected-entry-lock.js'));
       const owner = 'PR852_SYNTHETIC_OWNER_TOKEN_ONLY';
       const locks = []; let acceptLock = true;
       // No gateway, socket or live endpoint: only the transport boundary is stubbed.
@@ -74,42 +67,20 @@ if (!process.versions.electron) {
         if (locks.length) assert(lock.ts > locks.at(-1).ts);
         locks.push(lock); return { ok: acceptLock };
       };
-      const consent = createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken: owner, getGatewayUrl: () => 'https://native-fixture.invalid', getParent: () => null });
-      const request = { method: 'POST', path: '/api/connection-attempts/pr852-synthetic/connect', body: JSON.stringify({ secret: synthetic }), detail: 'PR852 isolated synthetic native regression; no real access' };
-      await assert.rejects(consent.request({ ...request, method: 'GET' }), /does not use owner approval/);
-      pass('unsupported method fails closed');
+      const withDesktopToolsPaused = createProtectedEntryLock({ app, ownerToken: owner, getGatewayUrl: () => 'https://native-fixture.invalid' });
+      let opened = 0;
+      const open = () => withDesktopToolsPaused(async () => { opened++; assert.equal(locks.at(-1).active, true); return 'typed'; });
       acceptLock = false;
-      await assert.rejects(consent.request(request), /could not lock/);
-      assert.equal(BrowserWindow.getAllWindows().length, 0);
-      pass('lock refusal prevents native window creation');
+      await assert.rejects(open(), /unavailable/); assert.equal(opened, 0); pass('a refused lock opens no form');
       acceptLock = true;
-      let pending = consent.request(request);
-      while (!consent.isOpen()) await new Promise(resolve => setTimeout(resolve, 10));
-      let window = BrowserWindow.getAllWindows()[0]; await renderer(window);
-      const prefs = window.webContents.getLastWebPreferences();
-      assert.equal(prefs.sandbox, true); assert.equal(prefs.contextIsolation, true); assert.equal(prefs.nodeIntegration, false); assert.equal(window.webContents.isDevToolsOpened(), false); assert.equal(window.webContents.isDevToolsFocused(), false);
-      pass('real BrowserWindow uses production preload and hardened preferences');
-      await assert.rejects(consent.request(request), /already open/); pass('concurrent approval rejected');
-      const stranger = new BrowserWindow({ show: false, webPreferences: { preload: path.join(root, 'electron', 'owner-consent-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
-      await stranger.loadURL('data:text/html,<title>PR852 unrelated sender</title>'); await renderer(stranger);
-      assert.deepEqual(await stranger.webContents.executeJavaScript('window.promOwnerConsent.submit("WRONG")'), { ok: false });
-      await stranger.webContents.executeJavaScript('window.promOwnerConsent.cancel()'); assert.equal(consent.isOpen(), true);
-      stranger.destroy(); pass('actual unrelated renderer IPC cannot submit or cancel active consent');
-      for (let i = 0; i < 2; i++) assert.deepEqual(await window.webContents.executeJavaScript('window.promOwnerConsent.submit("WRONG")'), { ok: false, retry: true });
-      // Third failure destroys the requesting renderer before its invoke response can arrive.
-      void window.webContents.executeJavaScript('window.promOwnerConsent.submit("WRONG")').catch(() => {});
-      assert.equal(await pending, null); assert.equal(consent.isOpen(), false);
-      pass('actual production IPC rejects three wrong codes and closes without consent');
-      pending = consent.request(request);
-      while (!consent.isOpen()) await new Promise(resolve => setTimeout(resolve, 10));
-      window = BrowserWindow.getAllWindows()[0]; await renderer(window);
-      void window.webContents.executeJavaScript('window.promOwnerConsent.cancel()').catch(() => {});
-      assert.equal(await pending, null); pass('actual production cancel IPC closes without consent');
+      const first = open();
+      await assert.rejects(open(), /already open/); pass('only one form at a time');
+      assert.equal(await first, 'typed'); assert.equal(locks.at(-1).active, false);
+      await assert.rejects(withDesktopToolsPaused(async () => { throw new Error('form failed'); }), /form failed/);
+      assert.equal(locks.at(-1).active, false); pass('desktop tools resume after a save and after a failure');
       app.commandLine.appendSwitch('remote-debugging-port', '0');
-      assert.equal(consent.supported(), false);
-      await assert.rejects(consent.request(request), /remote debugging/);
+      await assert.rejects(open(), /unavailable/);
       app.commandLine.removeSwitch('remote-debugging-port'); pass('remote debugging flag fails closed (no debug listener started)');
-      assert.equal(locks.at(-1).active, false); pass('signed monotonic synthetic lock/unlock requests verified');
     }
     fs.writeFileSync(path.join(profile, mode + '.json'), JSON.stringify({ electron: process.versions.electron, platform: process.platform, appIsPackaged: app.isPackaged, checks }, null, 2));
     clearTimeout(deadline); app.exit(0);
