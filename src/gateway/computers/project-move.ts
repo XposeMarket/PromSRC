@@ -869,8 +869,8 @@ async function carryFolders(old: string, fresh: string, root: string, was: Repo,
   for (const { name } of await otherFolders(from, path.join(root, was.path, '.git'))) {
     const ref = await branchOf(to, name);
     const id = was.refs[named(was.refs, ref)];
-    // On a branch that is another one now, all its files would look changed. On one that the project itself is on, both would write it.
-    if (!id || (repo.refs[named(repo.refs, ref)] === id && !named({ [repo.head.replace(/^ref: /, '')]: '' }, ref))) continue;
+    // On a branch that is another one now, or is written otherwise, all its files would look changed. On one that the project itself is on, both would write it.
+    if (!id || (repo.refs[ref] === id && !named({ [repo.head.replace(/^ref: /, '')]: '' }, ref))) continue;
     await git(path.join(fresh, repo.path), ['update-ref', '--no-deref', `worktrees/${name}/HEAD`, id]);
     detached.push({ repo: repo.path, name });
   }

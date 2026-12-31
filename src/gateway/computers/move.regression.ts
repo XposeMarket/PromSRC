@@ -343,6 +343,13 @@ async function folders(): Promise<void> {
     git(side, 'checkout', '-q', '--orphan', 'Fresh'); git(w2, 'checkout', '-q', '-b', 'fresh');
     await stays('branch_taken');
     git(side, 'checkout', '-q', '-f', 'side'); git(w2, 'checkout', '-q', 'inner'); git(w2, 'branch', '-qD', 'fresh');
+    // Only written otherwise there. Git finds it by its exact name once it packs them.
+    const at = git(side, 'rev-parse', 'HEAD');
+    git(w2, 'branch', '-m', 'side', 'between'); git(w2, 'branch', '-m', 'between', 'Side');
+    assert.ok((await go(w2, w1)).detached.includes(side));
+    git(w1, 'pack-refs', '--all');
+    assert.equal(git(side, 'rev-parse', 'HEAD'), at);
+    git(w1, 'branch', '-m', 'Side', 'between'); git(w1, 'branch', '-m', 'between', 'side'); git(side, 'checkout', '-q', 'side'); await go(w1, w2);
   }
   // Told by the name it has now.
   git(w2, 'checkout', '-q', 'side'); assert.ok((await go(w2, w1)).detached.includes(side));
