@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TOOL_BLOCKS } from '../gateway/prompt-context';
 
 import {
   DEFAULT_RUN_YIELD_MS,
@@ -313,6 +314,24 @@ async function main(): Promise<void> {
   const sortedIdentity = (call: { name: string; args: Record<string, unknown> }) =>
     `${call.name}:${JSON.stringify(Object.keys(call.args).sort().map((key) => [key, call.args[key]]))}`;
   assert.deepEqual([...findRepeatedToolCalls(polls, sortedIdentity)], [polls[2]]);
+
+  // The prompt promises that ordered steps can share a block. Hold the runtime to it:
+  // edit, test, start, page check and stop each run alone and in written order.
+  const chain = [
+    { name: 'workspace_edit', args: { action: 'patchset', edits: [] } },
+    { name: 'workspace_run', args: { action: 'run', command: 'npm test' } },
+    { name: 'workspace_run', args: { action: 'start', command: 'npm start' } },
+    { name: 'browser_session', args: { action: 'open', url: 'http://localhost:4173' } },
+    { name: 'workspace_run', args: { action: 'kill', runId: 'run-a' } },
+  ];
+  assert.deepEqual(partitionToolCallsForParallelExecution(chain), chain.map((call) => ({ parallel: false, calls: [call] })));
+  const rule = TOOL_BLOCKS.parallelism;
+  assert.match(rule, /run one at a time in the order you wrote them, and each sees the effects of the ones before it/);
+  assert.match(rule, /Start a new round only when you must read a result/);
+  assert.doesNotMatch(rule, /Keep dependent work serial/, 'reads as "use another round"');
+  assert.match(rule, /Never mark dependent or competing commands parallel_safe/);
+  assert.match(rule, /A wait needs its runId first/);
+  assert.match(rule, /Save write_note until you have seen the results it reports/);
 
   console.log('parallel tool call regression checks passed');
 }
