@@ -6341,8 +6341,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   box-shadow: 0 14px 34px rgba(0,0,0,.24);
   backdrop-filter: blur(20px) saturate(1.3);
   -webkit-backdrop-filter: blur(20px) saturate(1.3);
-  /* Fits its content, up to the space between the composer and the header
-     (140px keeps the pill and the scroll-to-latest button clear of it). */
+  /* Reserve 140px for the pill and jump button. */
   max-height: max(200px, calc(100dvh - var(--pm-composer-stack-base-bottom, 40vh) - var(--pm-queued-live-height, 0px) - max(env(safe-area-inset-top), 12px) - var(--pm-header-h) - 140px));
   overflow: auto;
   overscroll-behavior: contain;
