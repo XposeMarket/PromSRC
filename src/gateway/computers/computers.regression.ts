@@ -272,7 +272,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.ok(fs.existsSync(path.join(source, 'gone.txt')));
     const card = bench.cards.at(-1)!;
     assert.deepEqual([card.type, card.detail, card.summary], ['chat', `${node} job.js`, 'Check it']);
-    assert.deepEqual([card.title, card.note], ['Use Mac in this chat?', 'For 8 hours, with your full access there']);
+    assert.deepEqual([card.title, card.note], ['Let this chat use Mac?', 'For 8 hours, with your full access there']);
     assert.match(card.facts[0], /^Covers: More commands on Mac and files sent there, without asking again/);
     assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}`));
     assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);

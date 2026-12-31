@@ -635,7 +635,7 @@ export class ComputerHome {
       detail: code,
       facts: [
         `System: ${descriptor.osVersion || descriptor.platform}, ${descriptor.arch}`,
-        'Approvals: Each chat, schedule and agent still asks before it can run anything there',
+        'Approvals: One yes covers all your app chats until revoked. Channel chats, schedules, agents and screen access ask separately',
         'Access: Same as the person signed in there, not sandboxed',
         'Updates: Prometheus keeps its program there up to date from this computer',
       ],
@@ -1239,7 +1239,7 @@ export class ComputerHome {
     }
     const card = this.ask({
       type: !whole ? 'job' : caller.own ? 'chats' : 'chat', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
-      note: whole ? (caller.own ? 'All your app chats, until you turn it off' : `This chat for up to ${ACCESS_MS / 3_600_000} hours`) : `One request from ${caller.label}`,
+      note: whole ? (caller.own ? 'All your app chats, until you turn it off' : `For ${ACCESS_MS / 3_600_000} hours, with your full access there`) : `One request from ${caller.label}`,
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
     if (whole && caller.own) {
@@ -1599,7 +1599,7 @@ export class ComputerHome {
         op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
           ...(caller.kind === 'chat' ? this.chatFacts(caller, device) : []), trust,
-          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
+          `This command: ${sends[0].toUpperCase()}${sends.slice(1)} and stops after ${duration(maxRuntimeMs)}`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
