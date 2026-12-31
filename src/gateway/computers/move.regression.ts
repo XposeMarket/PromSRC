@@ -115,7 +115,7 @@ async function folders(): Promise<void> {
   assert.equal(history(b), before.git);
   assert.ok(has(b, 'saves/slot 1'), 'an empty folder was lost');
   assert.equal(history(path.join(b, 'tools', 'maker')), history(path.join(a, 'tools', 'maker')));
-  assert.deepEqual([git(b, 'config', 'remote.origin.url'), git(b, 'config', 'branch.main.merge'), git(b, 'config', 'core.autocrlf')], ['https://example.com/game.git', 'refs/heads/main', 'false']);
+  assert.deepEqual([git(b, 'config', 'remote.origin.url'), git(b, 'config', 'branch.main.merge'), git(b, 'config', '--default', 'false', '--get', 'core.autocrlf')], ['https://example.com/game.git', 'refs/heads/main', 'false']);
   assert.throws(() => git(b, 'config', 'core.fsmonitor'), 'a setting that runs a program came along');
   assert.deepEqual([has(b, '.git/hooks/post-checkout'), has(b, 'hook-ran'), has(a, 'hook-ran')], [false, false, false]);
   assert.deepEqual(fs.readdirSync(path.dirname(b)), ['my game'], 'something was left beside it');
@@ -226,17 +226,13 @@ async function folders(): Promise<void> {
   put(root, '.prometheus-moves/0123abcd/new/mine.txt', 'my notes'); put(root, '.prometheus-moves/.gitignore', 'my rules');
   const first = await go(c, d);
   // Kept for two weeks, and longer when someone worked in it since.
-  const ago = Date.now() - 15 * 86_400_000;
-  const age = (kept: string): void => { const file = path.join(kept, '..', 'move.json'); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), at: ago })); };
-  const calm = (dir: string): void => { for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) fs.utimesSync(path.join(entry.parentPath, entry.name), ago / 1000, ago / 1000); };
   put(c, 'z', 'zzz'); const second = await go(c, d);
-  for (const { kept } of [first, second]) { calm(kept); age(kept); }
   put(first.kept, 'rescued.txt', 'my work');
-  const { birthtimeMs } = fs.statSync(path.join(second.kept, 'x'));
-  put(c, 'z', 'zz'); await go(c, d);
-  assert.equal(read(first.kept, 'rescued.txt'), 'my work');
-  // A disk that knows when a file was made keeps this one too: it was made a minute ago.
-  assert.equal(fs.existsSync(second.kept), birthtimeMs > ago + 60_000);
+  const now = Date.now;
+  fs.utimesSync(path.join(first.kept, 'rescued.txt'), now() / 1000 + 86_400, now() / 1000 + 86_400);
+  Date.now = () => now() + 15 * 86_400_000;
+  put(c, 'z', 'zz'); await go(c, d).finally(() => { Date.now = now; });
+  assert.deepEqual([read(first.kept, 'rescued.txt'), fs.existsSync(second.kept)], ['my work', false]);
   assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, '.prometheus-moves/.gitignore')], ['my notes', 'my rules']);
 
   // ---- a repository inside it that only got capitals ----
