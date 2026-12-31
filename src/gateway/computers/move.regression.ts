@@ -104,7 +104,9 @@ async function folders(): Promise<void> {
   // ---- a new folder there is the same project, without what must stay ----
   const before = { files: all(a), git: history(a), index: fs.readFileSync(path.join(a, '.git', 'index')) };
   const state = (await survey(mine, a))!;
-  assert.deepEqual([history(a), fs.readFileSync(path.join(a, '.git', 'index')).equals(before.index)], [before.git, true], 'looking changed the repository');
+  // The index first: asking Git for the history can refresh it.
+  assert.ok(fs.readFileSync(path.join(a, '.git', 'index')).equals(before.index), 'looking changed the index');
+  assert.equal(history(a), before.git, 'looking changed the repository');
   assert.deepEqual(state.left.filter((item) => item.reason !== 'the sign-in in this address').map((item) => item.path).sort(), ['.env', 'node_modules']);
   await go(a, b);
   const { '.env': secret, ...rest } = before.files;
