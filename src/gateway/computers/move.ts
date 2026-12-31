@@ -19,7 +19,7 @@ import { megabytes, type ComputerHome } from './home';
 import { sameSpot, takeMoveLock, within, type MoveLock, type Spot } from './move-lock';
 import { realPlace } from './place-files';
 import { HashCache, type Index, type Left } from './project-index';
-import { haveOf, holds, pack, survey, toWire, unpack, type Have, type WireState } from './project-move';
+import { OTHER_FOLDER, haveOf, holds, pack, survey, toWire, unpack, type Have, type WireState } from './project-move';
 import { bringBack, copyToComputer, type OnConflict, type Wire } from './project-sync';
 import { ComputerError, sha256 } from './protocol';
 import type { Caller } from './workflows';
@@ -32,7 +32,7 @@ type Side = {
   survey: () => Promise<{ folder: string; state: WireState | null }>;
   /** Puts what the other side misses into this folder on Home. */
   pack: (have: Have, seal: string, into: string) => Promise<void>;
-  unpack: (from: string, expect: string | null) => Promise<{ kept: string }>;
+  unpack: (from: string, expect: string | null) => Promise<{ kept: string; detached: string[] }>;
 };
 export type MoveInput = { caller: Caller; sessionId: string; computer: string; project: string; folder: string; toFolder: string; exclude?: string[]; onConflict?: OnConflict; signal?: AbortSignal };
 
@@ -247,12 +247,14 @@ function there(wire: Wire, id: string, folder: string, exclude: string[], check:
       await copyToComputer(wire, { id, name: 'A project on its way', root: from, index }, { onConflict: 'home', allowDeletes: true, check });
       const done = await op('move.unpack', { id, folder: root, expect });
       await drop();
-      return { kept: String(done.kept || '') };
+      return { kept: String(done.kept || ''), detached: (Array.isArray(done.detached) ? done.detached : []).map(String) };
     },
   };
 }
 
 type Result = { fresh: boolean; sent: number; state: WireState; kept: string;
+  /** Other working folders there that are no longer on their branch. */
+  detached: string[];
   /** Every earlier version there, and what is only in it. */
   older: WireState['kept'];
   /** The folder there had the chosen files, or the same, so nothing was sent. */
@@ -272,9 +274,11 @@ function differing(a: WireState, b: WireState): string {
 type Names = { from: string; to: string; folder: string; both: boolean };
 async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?: string; prefer: 'stop' | 'from' | 'to'; parcel: string; check: () => void; alone: () => void; names: Names; sending: (sent: string, agreed?: Agreed) => void }): Promise<Result> {
   const { source, goal, check, names } = input;
-  const result = { fresh: true, sent: 0, kept: '', older: [] as WireState['kept'] };
+  const result = { fresh: true, sent: 0, kept: '', detached: [] as string[], older: [] as WireState['kept'] };
   let arrived = '';
   let agreed = input.base;
+  // An empty folder is sent once. Then there can be something in it there that never travels.
+  const emptied = new Set<string>();
   // Each round looks at both folders again, so what is called moved was there a moment ago, whole.
   for (let round = 0; ; round += 1) {
     check();
@@ -283,14 +287,14 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     const { state: known } = await goal.survey();
     if (!round) result.fresh = !known;
     result.older = known?.kept || [];
-    // An empty folder is no reason to go on for ever: it can hold something here that never travels.
-    if (known && holds(known, state) && (round || state.empty.every((dir) => known.empty.includes(dir)))) {
+    if (known && holds(known, state) && state.empty.every((dir) => known.empty.includes(dir) || emptied.has(dir))) {
       // Looking there took a while: what was saved here meanwhile goes along too.
       const { state: last } = await source.survey();
       if (last?.seal === state.seal && holds(known, last) && last.empty.every((dir) => state.empty.includes(dir))) {
         // What is saved there from now on is work in the project. But it must still be that folder.
-        if ((await goal.survey()).state?.id !== known.id) throw new ComputerError('changed', `The folder ${names.folder} on ${names.to} was moved or replaced just now, so the project is still on ${names.from}. Try again.`);
-        return { ...result, state, used: result.sent ? '' : 'same', left: state };
+        const { state: end } = await goal.survey();
+        if (end?.id !== known.id) throw new ComputerError('changed', `The folder ${names.folder} on ${names.to} was moved or replaced just now, so the project is still on ${names.from}. Try again.`);
+        return { ...result, older: end.kept, state, used: result.sent ? '' : 'same', left: state };
       }
       if (round === ROUNDS) throw new ComputerError('changed', `Files in the project kept changing on ${names.from} during the move, so the project is still there. Stop what writes to it, then try again.`);
       arrived = sentAs(state);
@@ -306,6 +310,7 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     if (round === ROUNDS) throw new ComputerError('changed', `Files in the project kept changing on ${names.from} during the move, so the project is still there. Stop what writes to it, then try again; what was copied is used.`);
     const into = path.join(input.parcel, String(round));
     await source.pack(haveOf(known), state.seal, into);
+    for (const dir of state.empty) emptied.add(dir);
     check();
     input.alone();
     for (const name of await fs.promises.readdir(into)) result.sent += (await fs.promises.stat(path.join(into, name))).size;
@@ -313,6 +318,7 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     input.sending(arrived, agreed);
     const done = await goal.unpack(into, known?.seal ?? null);
     result.kept ||= done.kept;
+    result.detached.push(...done.detached);
     await fs.promises.rm(into, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* removed at the end */ });
   }
 }
@@ -336,7 +342,9 @@ function report({ project, name, from, to, nameOf, result, inside }: { project: 
   const others = project.sessions.filter((session) => Boolean(getSessionExternalAgent(session.id)?.agentId)).length;
   const secret = reasons(state.left, 'may hold secrets');
   const made = reasons(state.left, 'not copied');
-  const rest = state.left.filter((item) => !['may hold secrets', 'not copied', 'left out as asked'].includes(item.reason)).map((item) => `${item.path} (${item.reason})`);
+  // Not when the version there was chosen: then these are that computer's own.
+  const folders = result.used === 'chosen' ? [] : reasons(state.left, OTHER_FOLDER);
+  const rest = state.left.filter((item) => !['may hold secrets', 'not copied', 'left out as asked', OTHER_FOLDER].includes(item.reason)).map((item) => `${item.path} (${item.reason})`);
   const how = result.used === 'chosen' ? `It goes on with the version there, as chosen. The changes made on ${nameOf(from.computer)} stay in its folder.`
       : result.used === 'same' ? 'The folder there already held exactly this.'
         : `${result.fresh ? 'Everything was copied' : 'Only what changed was copied'} (${megabytes(result.sent)}) and compared: ${plural(state.files.length, 'file')}${state.repos.length ? `, with the Git history, branches, stashes and unfinished changes${state.repos.length > 1 ? ` of ${state.repos.length} repositories` : ''}` : ''}.`;
@@ -347,6 +355,8 @@ function report({ project, name, from, to, nameOf, result, inside }: { project: 
     secret.length ? `Stayed behind, because they may hold passwords or keys: ${some(secret, 12)}. Tell the owner to put them there; do not copy or read them yourself.` : '',
     made.length ? `Not copied, because each computer makes its own: ${some(made, 8)}. Install the project's packages there before you run it, if they are missing.` : '',
     rest.length ? `Also not copied: ${some(rest, 12)}.` : '',
+    folders.length ? `${plural(folders.length, 'other working folder')} of its Git repository (git worktree) stayed on ${nameOf(from.computer)}: ${some(folders, 6)}. All branches went along. What is not committed in them did not, and neither did commits on no branch. Work done in them from now on counts as a change on that computer when the project moves again.` : '',
+    result.detached.length ? `These other working folders on ${nameOf(to.computer)} kept their files and commit, but are on no branch now, because their branch changed or the project is on it: ${some(result.detached, 6)}.` : '',
     result.kept ? `The folder as it was there before is kept in ${result.kept}.` : '',
     ...result.older.filter((item) => item.only.length).map((item) => `Only in ${item.folder}, and not in the project now: ${some(item.only, 8)}. Tell the owner.`),
     result.older.length > 2 ? `${result.older.length} earlier versions of the folder are kept in ${result.older[0].folder.replace(/[\\/][^\\/]+[\\/]old$/, '')}. Nothing deletes them by itself; ask the owner whether the older ones can go.` : '',

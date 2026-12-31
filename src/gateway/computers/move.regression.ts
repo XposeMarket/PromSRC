@@ -257,8 +257,8 @@ async function folders(): Promise<void> {
   // ---- links in what only this computer has ----
   const [k1, k2, shared] = ['links a', 'links b', 'shared'].map((name) => path.join(root, name));
   put(k1, 'code', '1'); put(shared, 'model.bin', 'big'); put(k2, 'code', '0');
-  const leaving = async (from: string, to: string): Promise<string> => {
-    const parcelTo = path.join(root, 'parcels', String(parcels += 1)), exclude = ['local'];
+  const leaving = async (from: string, to: string, exclude = ['local']): Promise<string> => {
+    const parcelTo = path.join(root, 'parcels', String(parcels += 1));
     const [one, two] = [(await survey(mine, from, exclude))!, (await survey(theirs, to, exclude))!];
     await pack(mine, from, { exclude, have: haveOf(toWire(two)), seal: one.seal, into: parcelTo });
     return (await unpack(theirs, to, { from: parcelTo, expect: two.seal, exclude })).kept;
@@ -268,15 +268,51 @@ async function folders(): Promise<void> {
   await leaving(k1, k2);
   assert.deepEqual([read(k2, 'code'), read(k2, 'local/prefs'), read(k2, 'local/models/model.bin'), read(k2, 'local/inner/own.txt'), read(shared, 'model.bin')], ['1', 'p', 'big', 'own', 'big']);
   assert.deepEqual((await survey(theirs, k2, ['local']))!.kept.map((item) => item.only), [[]]);
+  // What had no place is told until someone puts it back, whatever kind it is.
+  const [o1, o2, away] = ['only a', 'only b', 'conf/local'].map((name, i) => (i < 2 ? path.join(root, name) : name));
+  const onlyThere = async (): Promise<string[]> => (await survey(theirs, o2, [away]))!.kept[0].only;
+  put(o1, 'conf', 'a file now'); put(o2, 'conf/local/deep/own.txt', 'own'); fs.symlinkSync(shared, path.join(o2, 'conf', 'local', 'models'), 'junction');
+  const displaced = await leaving(o1, o2, [away]);
+  assert.deepEqual(await onlyThere(), [away]);
+  fs.rmSync(path.join(o2, 'conf')); put(o2, 'conf/local/deep/own.txt', 'own');
+  assert.deepEqual(await onlyThere(), [away], 'the link in it is not back yet');
+  fs.symlinkSync(shared, path.join(o2, 'conf', 'local', 'models'), 'junction'); put(o2, 'conf/local/more', 'since then');
+  assert.deepEqual(await onlyThere(), []);
+  put(o2, 'conf/local/deep/own.txt', 'new');
+  assert.deepEqual([await onlyThere(), read(displaced, 'conf/local/deep/own.txt')], [[away], 'own']);
 
   // ---- a name for its own folder that an earlier move had ----
   const [h1, h2] = ['had a', 'had b'].map((name) => path.join(root, name)); put(h1, 'f', 'new'); put(h2, 'f', 'only old');
   const hadKept = await leaving(h1, h2);
-  const randomBytes = crypto.randomBytes; let ids = 0;
-  (crypto as any).randomBytes = (size: number) => (size === 4 && (ids += 1) <= 3 ? Buffer.from(path.basename(path.dirname(hadKept)), 'hex') : randomBytes(size));
-  try { await go(h1, path.join(root, 'had c')); } finally { (crypto as any).randomBytes = randomBytes; }
-  assert.ok(ids > 3, 'the name was never offered');
+  const { randomBytes } = crypto, { mkdir } = fs.promises; let taken = 0;
+  (crypto as any).randomBytes = (size: number) => (size === 4 && taken < 3 ? Buffer.from(path.basename(path.dirname(hadKept)), 'hex') : randomBytes(size));
+  (fs.promises as any).mkdir = async (dir: string, options?: any) => { try { return await mkdir(dir, options); } catch (error: any) { if (error.code === 'EEXIST' && dir === path.dirname(hadKept)) taken += 1; throw error; } };
+  try { await go(h1, path.join(root, 'had c')); } finally { (crypto as any).randomBytes = randomBytes; (fs.promises as any).mkdir = mkdir; }
+  assert.equal(taken, 3, 'the name was never offered');
   assert.deepEqual([read(hadKept, 'f'), (await survey(theirs, h2, ['local']))!.kept.length], ['only old', 1]);
+
+  // ---- other working folders of its Git repository stay, and go on with it when it comes back ----
+  const [w1, w2, side, busy] = ['tree a', 'tree b', 'tree side', 'tree busy'].map((name) => path.join(root, name));
+  const inner = path.join(w1, '.trees', 'inner');
+  small(w1); for (const [name, at] of [['side', side], ['busy', busy], ['inner', inner]]) git(w1, 'worktree', 'add', '-q', '-b', name, at);
+  put(side, 'x', 'staged'); git(side, 'add', 'x'); put(side, 'new', 'not added'); put(inner, 'x', 'inner work');
+  const { OTHER_FOLDER } = await import('./project-move');
+  assert.deepEqual((await survey(mine, w1))!.left.filter((item) => item.reason === OTHER_FOLDER).map((item) => item.path).sort(), ['.trees/inner', side, busy].sort());
+  await go(w1, w2);
+  assert.deepEqual([git(w2, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), has(w2, '.trees/inner'), has(w2, '.git/worktrees')], ['busy\ninner\nmain\nside', false, false]);
+  // There one branch goes on, and the project ends up on another one that a folder here is on.
+  const was = git(busy, 'rev-parse', 'HEAD');
+  git(w2, 'checkout', '-q', 'busy'); put(w2, 'x', 'done there'); git(w2, 'commit', '-qam', 'there'); git(w2, 'checkout', '-q', 'inner');
+  // Work in one of them does not stop while the project comes back.
+  let late = 0;
+  const returned: any = await go(w2, w1, { check: () => { put(side, 'late', `late ${late += 1}`); git(side, 'add', 'late'); } });
+  assert.deepEqual(returned.detached.sort(), [busy, inner].sort());
+  assert.deepEqual([git(side, 'symbolic-ref', 'HEAD'), git(side, 'status', '--porcelain'), git(side, 'show', ':late'), git(side, 'show', ':x')], ['refs/heads/side', 'A  late\nM  x\n?? new', `late ${late}`, 'staged']);
+  assert.deepEqual([git(busy, 'rev-parse', 'HEAD'), git(busy, 'status', '--porcelain'), git(w1, 'log', '-1', '--format=%s', 'busy')], [was, '', 'there']);
+  assert.deepEqual([read(inner, 'x'), git(inner, 'status', '--porcelain'), git(w1, 'symbolic-ref', 'HEAD')], ['inner work', 'M x', 'refs/heads/inner']);
+  git(side, 'commit', '-qm', 'goes on');
+  assert.equal(git(w1, 'log', '-1', '--format=%s', 'side'), 'goes on');
+  assert.equal(git(w1, 'fsck', '--connectivity-only', '--no-dangling'), '');
 
   // ---- a repository inside it that only got capitals ----
   const [n1, n2] = [path.join(root, 'nest a'), path.join(root, 'nest b')];
@@ -375,10 +411,11 @@ async function folders(): Promise<void> {
   git(c, 'merge', '--abort');
   const linked = path.join(root, 'linked'); git(c, 'worktree', 'add', '-q', linked);
   await refused(survey(mine, linked), 'linked_repo');
-  // The other working folder would lose its repository.
-  await refused(survey(mine, c), 'worktrees');
+  // One of another project inside this one has its history somewhere else.
+  const around = path.join(root, 'around'); put(around, 'a', 'a'); git(c, 'worktree', 'add', '-q', path.join(around, 'in'));
+  await refused(survey(mine, around), 'linked_repo');
   fs.rmSync(linked, { recursive: true, force: true });
-  assert.ok(await survey(mine, c), 'one that is gone still counted');
+  assert.deepEqual((await survey(mine, c))!.left.map((item) => item.path), [path.join(around, 'in')], 'one that is gone still counted');
   // A shallow clone stays one, a project without Git needs none, and an empty folder is nothing.
   const shallow = path.join(root, 'shallow'); execFileSync('git', ['clone', '-q', '--depth', '1', `file://${c.replace(/\\/g, '/')}`, shallow], { stdio: 'pipe' });
   await go(shallow, path.join(root, 'shallow there'));
@@ -614,6 +651,13 @@ async function chats(): Promise<void> {
     const fetched = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
     assert.equal(fetched.error, false, fetched.result);
     assert.equal(read(there, name), 'large'); }
+  // An empty folder as well, although both sides were the same.
+  assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+  { let looks = 0;
+    requests.ask = async function (kind: string, ...rest: any[]) { const seenThere = await send.call(this, kind, ...rest); if (kind === 'move.survey' && (looks += 1) === 1) fs.mkdirSync(path.join(here, 'sessions')); return seenThere; };
+    const emptied = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
+    assert.equal(emptied.error, false, emptied.result);
+    assert.ok(has(there, 'sessions')); }
 
   // ---- what has no place in the new folder is told, also when the answer of the first try was lost ----
   assert.equal((await move('chat_game', { computer: 'main' })).error, false);
@@ -625,6 +669,16 @@ async function chats(): Promise<void> {
   assert.equal(read(where, 'conf/.env'), 'only there');
   assert.match(retold.result, /earlier versions of the folder are kept in .+\.prometheus-moves\. Nothing deletes them by itself/);
   fs.rmSync(path.join(there, 'conf')); fs.rmSync(path.join(there, 'late.txt'));
+  // Put back, or changed again, while the last look is here: the answer says what is so at the end.
+  for (const [text, told] of [['only there', false], ['another', true]] as const) {
+    assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+    let looks = 0;
+    requests.ask = async function (kind: string, ...rest: any[]) { const seenThere = await send.call(this, kind, ...rest); if (kind === 'move.survey' && (looks += 1) === 1) put(there, 'conf/.env', text); return seenThere; };
+    const end = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
+    assert.equal(end.error, false, end.result);
+    assert.equal(/not in the project now: conf\/\.env/.test(end.result), told, end.result);
+  }
+  fs.rmSync(path.join(there, 'conf'), { recursive: true });
   assert.equal((await move('chat_game', { computer: 'main' })).error, false);
 
   // ---- nothing that can go along: said before anything is done ----
