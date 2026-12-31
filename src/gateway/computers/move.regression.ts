@@ -89,7 +89,7 @@ async function folders(): Promise<void> {
   game(a);
   let parcels = 0;
   /** Everything from one folder to the other. `spoil` changes the package on its way. */
-  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; behind: string[]; names: string[]; bytes: number }> => {
+  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; only: string[]; names: string[]; bytes: number }> => {
     const into = path.join(root, 'parcels', String(parcels += 1));
     const state = (await survey(mine, from))!;
     const there = await survey(theirs, to);
@@ -97,8 +97,9 @@ async function folders(): Promise<void> {
     options.spoil?.(into);
     const bytes = names.reduce((sum, name) => sum + fs.statSync(path.join(into, name)).size, 0);
     const done = await unpack(theirs, to, { from: into, expect: there?.seal ?? null, check: options.check });
-    assert.equal((await survey(theirs, to))!.digest, state.digest);
-    return { ...done, names, bytes };
+    const now = (await survey(theirs, to))!;
+    assert.equal(now.digest, state.digest);
+    return { ...done, only: now.kept[0]?.only || [], names, bytes };
   };
 
   // ---- a new folder there is the same project, without what must stay ----
@@ -140,7 +141,7 @@ async function folders(): Promise<void> {
   const back = await go(b, a);
   watcher?.close();
   assert.ok(Math.abs(fs.statSync(path.join(a, 'art/hero.png')).mtimeMs - time) < 3, 'a file that did not change looks new');
-  assert.deepEqual(back.behind, []);
+  assert.deepEqual(back.only, []);
   assert.equal(git(back.kept, 'show', ':win.txt'), 'staged only', 'what was only staged is gone');
   assert.ok(back.bytes < 60_000, `everything was sent again: ${back.bytes} bytes`);
   assert.deepEqual([all(a), history(a)], [{ ...all(b), '.env': secret }, history(b)]);
@@ -196,6 +197,12 @@ async function folders(): Promise<void> {
     }
   }
   assert.ok(steps > (quick ? 0 : 40), `only ${steps} steps were tried`);
+  // Renamed while it is looked at: that is not a folder to count on.
+  again();
+  { const real = io.rename, away = path.join(root, 'd renamed');
+    io.rename = async (one: string, two: string) => { if (two.includes('hashes') && fs.existsSync(d)) fs.renameSync(d, away); return real(one, two); };
+    await assert.rejects(survey(theirs, d)).finally(() => { io.rename = real; });
+    fs.renameSync(away, d); }
   // Every way back fails as well: the next look still puts it right.
   again();
   { const real = io.rename; io.rename = async (from: string, to: string) => { if (from.endsWith('new') || to === d) throw Object.assign(new Error('disk error'), { code: 'EIO' }); return real(from, to); };
@@ -227,13 +234,13 @@ async function folders(): Promise<void> {
   again();
   put(root, '.prometheus-moves/0123abcd/new/mine.txt', 'my notes'); put(root, '.prometheus-moves/.gitignore', 'my rules');
   const first = await go(c, d);
-  // Kept for two weeks, and longer when someone worked in it since.
+  // Nothing removes a kept folder by itself, however old it is.
   put(c, 'z', 'zzz'); const second = await go(c, d);
-  put(first.kept, 'rescued.txt', 'my work');
   const now = Date.now;
-  Date.now = () => now() + 15 * 86_400_000;
+  Date.now = () => now() + 400 * 86_400_000;
   put(c, 'z', 'zz'); const last = await go(c, d).finally(() => { Date.now = now; });
-  assert.deepEqual([read(first.kept, 'rescued.txt'), fs.existsSync(second.kept), fs.existsSync(last.kept)], ['my work', false, true]);
+  assert.deepEqual((await survey(theirs, d))!.kept, [last, second, first].map(({ kept }) => ({ folder: kept, only: [] })));
+  assert.equal(read(first.kept, 'x'), 'old x');
   assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, '.prometheus-moves/.gitignore')], ['my notes', 'my rules']);
 
   // ---- a local version of what Git has stays in use, and what has no place is told ----
@@ -245,7 +252,7 @@ async function folders(): Promise<void> {
   put(l1, 'new.key', 'committed later'); put(l1, 'gone.key', 'committed later'); git(l1, 'add', '-Af'); git(l1, 'commit', '-qm', 'more keys'); fs.rmSync(path.join(l1, 'gone.key'));
   const told = await go(l1, l2);
   assert.deepEqual([...['quiet.key', 'seen.key', 'new.key'].map((name) => read(l2, name)), has(l2, 'gone.key')], ['local 1', 'local 2', 'local 3', false]);
-  assert.deepEqual([told.behind, read(told.kept, 'gone.key'), read(told.kept, 'new.key')], [['gone.key'], 'local 4', 'local 3']);
+  assert.deepEqual([told.only, read(told.kept, 'gone.key'), read(told.kept, 'new.key')], [['gone.key'], 'local 4', 'local 3']);
 
   // ---- a repository inside it that only got capitals ----
   const [n1, n2] = [path.join(root, 'nest a'), path.join(root, 'nest b')];
@@ -304,7 +311,10 @@ async function folders(): Promise<void> {
   for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual([...seen(d), heavy()], [...old, true]); }
   // The new one is there, and what is too much to copy is not in it yet.
   again(); die(unpacking, "to.endsWith('node_modules')");
-  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual([...seen(d), heavy()], [...wanted, true]); }
+  for (let i = 0; i < 2; i += 1) {
+    const { kept } = (await survey(theirs, d))!;
+    assert.deepEqual([...seen(d), heavy(), kept.map((item) => item.only)], [...wanted, true, [['node_modules']]], 'what is only in the kept folder is not told');
+  }
   // The new one is there, and only the word of it is missing. What is saved in it now stays.
   again(); die(unpacking, "to.endsWith('move.json')&&fs.existsSync(d)&&fs.existsSync(require('path').join(to,'..','old'))");
   assert.deepEqual(seen(d), wanted);
@@ -449,7 +459,7 @@ async function chats(): Promise<void> {
   const chosen = await move('chat_game', { computer: 'Studio', on_conflict: 'home' });
   assert.equal(chosen.error, false, chosen.result);
   assert.equal(read(there, 'src/game.js'), 'here\n');
-  const [, kept] = /kept for 14 days in (.+)\.\n/.exec(chosen.result)!;
+  const [, kept] = /as it was there before is kept in (.+)\.\n/.exec(chosen.result)!;
   assert.equal(read(kept, 'src/game.js'), 'there\n', 'the other version was lost');
   // Only the folder it left has something new. That can be newer work or another thing: the owner says.
   put(here, 'src/game.js', 'newer here\n');
@@ -555,6 +565,31 @@ async function chats(): Promise<void> {
   for (const folder of [person, path.join(root, 'program', 'x'), path.parse(root).root]) assert.match((await move('chat_game', { computer: 'Studio', to_folder: folder })).result, /failed/);
   const bare = createProject('No folder'); attachSessionToProject(bare.id, chat('chat_bare'));
   assert.match((await move('chat_bare', { computer: 'Studio' })).result, /has no folder linked/);
+
+  // ---- saved here while the last look is there: that goes along too ----
+  put(here, 'late.txt', 'before');
+  { let looks = 0;
+    requests.ask = async function (kind: string, ...rest: any[]) { const seenThere = await send.call(this, kind, ...rest); if (kind === 'move.survey' && (looks += 1) === 3) put(here, 'late.txt', 'saved late'); return seenThere; };
+    const late = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
+    assert.equal(late.error, false, late.result);
+    assert.equal(read(there, 'late.txt'), 'saved late'); }
+
+  // ---- what has no place in the new folder is told, also when the answer of the first try was lost ----
+  assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+  put(there, 'conf/.env', 'only there'); put(here, 'conf', 'a file now');
+  requests.ask = async function (kind: string, ...rest: any[]) { const answered = await send.call(this, kind, ...rest); if (kind === 'move.unpack') throw new Error('the line dropped'); return answered; };
+  assert.match((await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; })).result, /the line dropped/);
+  const retold = await move('chat_game', { computer: 'Studio' });
+  const [, where] = /Only in (.+), and not in the project now: conf\/\.env\. Tell the owner/.exec(retold.result) || assert.fail(retold.result);
+  assert.equal(read(where, 'conf/.env'), 'only there');
+  assert.match(retold.result, /earlier versions of the folder are kept in .+\.prometheus-moves\. Nothing deletes them by itself/);
+  fs.rmSync(path.join(there, 'conf')); fs.rmSync(path.join(there, 'late.txt'));
+  assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+
+  // ---- nothing that can go along: said before anything is done ----
+  const hollow = path.join(workspace, 'hollow'); put(hollow, '.env', 'x');
+  assert.match((await move('chat_other', { project: 'hollow', computer: 'Studio' })).result, /empty\): There is nothing in the project folder .+ that can go along, only \.env/);
+  assert.equal(has(person, 'prometheus-projects/hollow'), false);
 
   // ---- files that keep changing during the move, and a line that drops: it stays where it was ----
   put(here, 'a-change.txt', '0');

@@ -46,20 +46,26 @@ function hold(): (() => void) | null {
 }
 
 export type MoveLock = {
-  /** The folder that is being filled. Null right before the project gets it. */
-  reserve: (spot: Spot | null) => void;
+  /** From here on no other project gets this folder. */
+  reserve: (spot: Spot) => void;
+  /** The move itself gives it to its project. For others it stays reserved until the lock goes. */
+  settle: <T>(work: () => T) => T;
   release: () => void;
 };
+let settling = false;
 export function takeMoveLock(): MoveLock {
   const free = hold();
   if (!free) throw new ComputerError('busy', 'Another move is going on right now. Try again when it is done.');
-  const reserve = (spot: Spot | null): void => { if (spot) fs.writeFileSync(place('moving.json'), JSON.stringify(spot)); else fs.rmSync(place('moving.json'), { force: true }); };
-  return { reserve, release: () => { try { reserve(null); } finally { free(); } } };
+  return {
+    reserve: (spot) => fs.writeFileSync(place('moving.json'), JSON.stringify(spot)),
+    settle: (work) => { settling = true; try { return work(); } finally { settling = false; } },
+    release: () => { try { fs.rmSync(place('moving.json'), { force: true }); } finally { free(); } },
+  };
 }
 
 /** Asked before a project gets a folder. */
 export function mustNotBeMoving(folder: string | Spot | undefined): void {
-  if (!folder) return;
+  if (!folder || settling) return;
   let moving: Spot;
   try { moving = JSON.parse(fs.readFileSync(place('moving.json'), 'utf8')); } catch { return; }
   const wanted = typeof folder === 'string' ? { computer: '', folder } : folder;

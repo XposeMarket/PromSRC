@@ -8,8 +8,8 @@
  *
  * Git's data travels as objects and names, never as files of .git: a hook or a
  * setting from another computer must not start to run here. An older folder is
- * never changed: it is set aside in one step, checked once more, and kept for a
- * while. The new one appears only when nothing is left to do, and from then on it
+ * never changed: it is set aside in one step, checked once more, and kept until
+ * the owner has it deleted. The new one appears only when nothing is left to do, and from then on it
  * is the owner's: nothing takes it back or removes it.
  */
 import { spawn } from 'child_process';
@@ -17,16 +17,16 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { readJson, writeJson } from './json-file';
-import { HashCache, PROJECT_LIMITS, type Entry, type Index, type Left } from './project-index';
+import { HashCache, PROJECT_LIMITS, pinRoot, sameRoot, type Entry, type Index, type Left } from './project-index';
 import { ComputerError, canonicalJson, sha256 } from './protocol';
 import { nameKey, noting, protectedPath } from './safe-files';
 import { pathProblem } from './snapshot';
 
 const PART_BYTES = 1024 ** 3;
 const SPARE_BYTES = 2 * 1024 ** 3;
-const KEPT_DAYS = 14;
 /** Local files are copied while nobody can reach the folder, so not more than this. */
 const COPY_BYTES = 200 * 1024 ** 2;
+/** Many small files, which take long to copy. */
 const SPARE = /(^|\/)(node_modules|\.venv|__pycache__|\.cache|\.next)$/i;
 const HEX = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -72,6 +72,8 @@ export type State = { files: Index; repos: Repo[]; left: Left; digest: string; b
   modes: string | null;
   /** Folders with nothing in them. */
   empty: string[];
+  /** Earlier versions of this folder, newest first. Nothing removes them but the owner. */
+  kept: Kept[];
   /** This program's own folders. */
   own: string[] };
 /** The same without what only matters inside one computer. */
@@ -82,10 +84,12 @@ type Content = { sha256: string; size: number; part: number; at: number };
 type Package = { v: 1; state: WireState; contents: Content[]; packs: string[] };
 type Check = () => void;
 type Scratch = { dir: string; count: number };
-/** What only the older folder has. `spare`: programs make it again. */
-type Local = { name: string; to: string; spare: boolean };
-/** `heavy`: too much to copy, so it moves over when the new folder is in its place. `print`: the older folder as it was set aside. */
-type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; heavy: Local[]; print: string };
+/** What only the older folder has. */
+type Local = { name: string; to: string };
+/** `heavy`: too much to copy, so it moves over when the new folder is in its place. `behind`: has no place there. */
+type Note = { v: 1; root: string; pid: number; at: number; phase: 'building' | 'aside' | 'done'; heavy: Local[]; behind: string[] };
+/** A folder set aside by a move, and what is only in there. */
+export type Kept = { folder: string; only: string[] };
 
 /** Null when it is not there. Any other failure is one: a file that cannot be read is not a file that is gone. */
 const ifThere = <T>(work: Promise<T>): Promise<T | null> => work.catch((error) => { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error; });
@@ -338,7 +342,7 @@ async function surveyWith(root: string, cache: HashCache, exclude: string[], scr
   }
   await cache.save(known);
   const [digest, modes] = [digestOf(files, repos), process.platform === 'win32' ? null : modesOf(files)];
-  return { files, repos, left, empty, own, digest, modes, seal: sha256(`${digest} ${modes ?? ''}`), bytes };
+  return { files, repos, left, empty, own, kept: [], digest, modes, seal: sha256(`${digest} ${modes ?? ''}`), bytes };
 }
 
 async function withScratch<T>(dir: string, work: (scratch: Scratch) => Promise<T>): Promise<T> {
@@ -365,7 +369,12 @@ export function survey(shop: Workshop, root: string, exclude: unknown = []): Pro
   return inTurn(root, async () => {
     await recover(root);
     if (!(await ifThere(fs.promises.readdir(root)))?.length) return null;
-    return withScratch(shop.temp, (scratch) => surveyWith(root, cacheFor(shop, root), cleanExclude(exclude), scratch));
+    const pinned = await pinRoot(root);
+    const state = await withScratch(shop.temp, (scratch) => surveyWith(root, cacheFor(shop, root), cleanExclude(exclude), scratch));
+    state.kept = await keptOf(root);
+    // It can be renamed or replaced while it is looked at.
+    await sameRoot(pinned);
+    return state;
   });
 }
 const rows = (files: Index): WireState['files'] => [...files].map(([name, { size, sha256: hash, exec }]) => ({ path: name, size, sha256: hash, exec }));
@@ -668,9 +677,9 @@ async function build(shop: Workshop, dir: string, wanted: Wanted, from: string, 
 
 /**
  * `expect` is the seal of what the folder there must still hold, or null when there must be nothing.
- * Answers where the older folder is kept, and what of it has no place in the new one.
+ * Answers where the older folder is kept. A survey says what is only in there.
  */
-export function unpack(shop: Workshop, root: string, input: { from: string; expect: string | null; exclude?: unknown; check?: Check }): Promise<{ kept: string; behind: string[] }> {
+export function unpack(shop: Workshop, root: string, input: { from: string; expect: string | null; exclude?: unknown; check?: Check }): Promise<{ kept: string }> {
   const check = input.check || (() => { /* nothing ends it early */ });
   return inTurn(root, async () => {
     await recover(root);
@@ -688,8 +697,7 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
     const stamp = crypto.randomBytes(4).toString('hex');
     const work = path.join(yardOf(root), stamp);
     const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
-    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', heavy: [], print: '' };
-    let behind: string[] = [];
+    const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', heavy: [], behind: [] };
     try {
       await fs.promises.mkdir(work, { recursive: true });
       await fs.promises.writeFile(path.join(yardOf(root), '.gitignore'), IGNORE, { flag: 'wx' }).catch((error) => { if (error?.code !== 'EEXIST') throw error; });
@@ -708,21 +716,16 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
         if (was.seal !== input.expect) throw changed();
         const locals = await localsOf(old, was, wanted);
         note.heavy = locals.heavy;
-        note.print = await imprint(old, note.heavy);
+        note.behind = [...locals.behind, ...await copyLocals(old, fresh, locals.over, locals.copy)];
         await save(work, note);
-        behind = [...locals.behind, ...await copyLocals(old, fresh, locals.over, locals.copy)];
       }
       await expose(root, work);
     } catch (error) { throw await giveBack(root, work, note, error); }
 
-    // It is done. Nothing after this can make it fail any more.
-    for (const item of note.heavy) if (!await bringOver(old, root, item).catch(() => false)) behind.push(item.name);
-    try {
-      if (!now) await tidy(root, work);
-      else await save(work, { ...note, phase: 'done' });
-      for (const item of await notes(root)) if (item.note.phase === 'done' && Date.now() - item.note.at > KEPT_DAYS * 86_400_000 && await untouched(item.work, item.note)) await remove(item.work);
-    } catch { /* the next move tidies up */ }
-    return { kept: now ? old : '', behind };
+    // It is done. Nothing after this can make it fail any more, and what is not done is told by every survey.
+    for (const item of note.heavy) await bringOver(old, root, item).catch(() => { /* it stays in the kept folder */ });
+    await (now ? save(work, { ...note, phase: 'done' }) : tidy(root, work)).catch(() => { /* the next look does it */ });
+    return { kept: now ? old : '' };
   });
 }
 
@@ -768,12 +771,12 @@ async function localsOf(old: string, was: State, wanted: Wanted): Promise<{ over
     const stat = await ifThere(fs.promises.lstat(path.join(old, ...name.split('/'))));
     if (!stat) continue;
     const [before, after] = moved.find(([start]) => name.startsWith(start)) || ['', ''];
-    const item = { name, to: after + name.slice(before.length), spare: SPARE.test(name) };
+    const item = { name, to: after + name.slice(before.length) };
     // Git has a version of it, and this computer its own: that one stays in use here.
     if (fromGit.has(nameKey(name))) { if (stat.isFile()) result.over.push(item); else result.behind.push(name); }
     // The project has it no more. It is not brought back, and not kept secret either.
     else if (missing.has(nameKey(name))) result.behind.push(name);
-    else if (item.spare || (stat.isDirectory() ? await weigh(path.join(old, ...name.split('/'))) : stat.size) > COPY_BYTES) result.heavy.push(item);
+    else if (!stat.isSymbolicLink() && (SPARE.test(name) || (stat.isDirectory() ? await weigh(path.join(old, ...name.split('/'))) : stat.size) > COPY_BYTES)) result.heavy.push(item);
     else result.copy.push(item);
   }
   return result;
@@ -800,9 +803,11 @@ async function copyLocals(old: string, fresh: string, over: Local[], copy: Local
     if (!await isFree(fresh, item.to)) { behind.push(item.name); continue; }
     await fs.promises.mkdir(path.dirname(to), { recursive: true });
     try { await fs.promises.cp(path.join(old, ...item.name.split('/')), to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE }); } catch (error: any) {
-      // Windows lets only some accounts make links.
-      if (error?.code !== 'EPERM' || !(await fs.promises.lstat(path.join(old, ...item.name.split('/')))).isSymbolicLink()) throw error;
-      behind.push(item.name);
+      // Windows lets only some accounts make links, and everyone make junctions.
+      const from = path.join(old, ...item.name.split('/'));
+      if (error?.code !== 'EPERM' || !(await fs.promises.lstat(from)).isSymbolicLink()) throw error;
+      const folder = await fs.promises.stat(from).then((stat) => stat.isDirectory(), () => false);
+      if (!folder || !await fs.promises.symlink(await fs.promises.realpath(from), to, 'junction').then(() => true, () => false)) behind.push(item.name);
     }
   }
   return behind;
@@ -819,28 +824,17 @@ async function bringOver(old: string, root: string, item: Local): Promise<boolea
   return true;
 }
 
-/** Every file in a kept folder with its size and time, but for what moved out of it. */
-async function imprint(old: string, heavy: Local[]): Promise<string> {
-  const out = new Set(heavy.map((item) => item.name));
-  const rows: string[] = [];
-  const stack = [''];
-  while (stack.length) {
-    const dir = stack.pop()!;
-    for (const entry of await fs.promises.readdir(path.join(old, dir), { withFileTypes: true })) {
-      const name = inside(dir, entry.name);
-      if (out.has(name)) continue;
-      if (entry.isDirectory()) { stack.push(name); rows.push(name); continue; }
-      const stat = await fs.promises.lstat(path.join(old, name));
-      rows.push(`${name}\0${stat.size}\0${stat.mtimeMs}`);
-    }
+/** What is only in the folders that were set aside here. */
+async function keptOf(root: string): Promise<Kept[]> {
+  const kept: Array<Kept & { at: number }> = [];
+  for (const { work, note } of await notes(root)) {
+    const folder = path.join(work, 'old');
+    if (nameKey(note.root) !== nameKey(root) || !await exists(folder)) continue;
+    const only: string[] = [];
+    for (const name of [...note.behind, ...note.heavy.map((item) => item.name)]) if (await exists(path.join(folder, ...name.split('/')))) only.push(name);
+    kept.push({ folder, only, at: note.at });
   }
-  return sha256(rows.sort().join('\n'));
-}
-/** A kept folder goes only when it is exactly what was set aside, and nothing in it is the only one of its kind. */
-async function untouched(work: string, note: Note): Promise<boolean> {
-  const old = path.join(work, 'old');
-  for (const item of note.heavy) if (!item.spare && await exists(path.join(old, ...item.name.split('/')))) return false;
-  return Boolean(note.print) && await imprint(old, note.heavy) === note.print;
+  return kept.sort((a, b) => b.at - a.at).map(({ folder, only }) => ({ folder, only }));
 }
 
 /** Only for a move that has nothing to keep. */
@@ -858,7 +852,7 @@ async function notes(root: string): Promise<Array<{ work: string; note: Note }>>
   for (const name of await ifThere(fs.promises.readdir(yardOf(root))) || []) {
     const work = path.join(yardOf(root), name);
     const note = /^[0-9a-f]{8}$/.test(name) ? await readJson<Note>(path.join(work, 'move.json')) : null;
-    if (note?.v === 1 && Array.isArray(note.heavy)) found.push({ work, note });
+    if (note?.v === 1 && Array.isArray(note.heavy) && Array.isArray(note.behind)) found.push({ work, note });
   }
   return found;
 }
