@@ -56,10 +56,10 @@ const picks = new Function('views', `let targetView = 'home', targetAt = 'home#'
   const chatTargetOf = (id) => views.find((view) => view.gatewayId === id)?.to || { gatewayId: id.split('#')[0], computer: id.split('#')[1] || '' };
   const setAgentChoice = none, setActiveGatewayId = none, setMobileActiveGatewayTarget = none, syncHarnessComputer = none, rememberChatContext = none, renderChatTargetChip = none, renderChatProjectChip = none;
   const loadGatewayViews = () => views, newChatView = () => 'home', gatewayDisplayName = (view) => view?.name || '', onGatewayCatalogChanged = (run) => { changed = run; };
-  const mobileGatewayFetch = async () => ({ projects: [{ id: 'web', name: 'Website' }, { id: 'neon', name: 'Neon', place: { computer: 'pc', name: 'Studio' } }] });
+  const mobileGatewayFetch = async () => window.answers?.shift() || ({ projects: [{ id: 'web', name: 'Website' }, { id: 'neon', name: 'Neon', place: { computer: 'pc', name: 'Studio' } }] });
   ${pieces}
   const settled = () => new Promise((done) => setTimeout(done, 5));
-  return { chooseView, chooseViewOf, load: loadNativeProjectPickerOptions, settled, changed: () => changed(), pickProject: (id) => { targetProjectId = id; }, now: () => [targetView, targetProjectId, nativeProjectPickerOptions.slice(2).map((option) => option.label)] };`)(views);
+  return { answer: (...answers) => { window.answers = answers; }, chooseView, chooseViewOf, load: loadNativeProjectPickerOptions, settled, changed: () => changed(), pickProject: (id) => { targetProjectId = id; }, now: () => [targetView, targetProjectId, nativeProjectPickerOptions.slice(2).map((option) => option.label)] };`)(views);
 await picks.load();
 assert.deepEqual(picks.now(), ['home', '', ['Website']]);
 picks.chooseView('home#lap'); await picks.settled();
@@ -75,8 +75,12 @@ assert.deepEqual(picks.now(), ['home', '', ['Website']]);
 views.push({ gatewayId: 'studio', name: 'Studio', to: { gatewayId: 'home', computer: 'pc' } });
 picks.chooseView('studio'); picks.pickProject('neon'); picks.changed(); await picks.settled();
 assert.deepEqual(picks.now(), ['studio', 'neon', ['Neon']], 'nothing changed, so nothing is let go');
-delete views.at(-1).to; picks.changed();
-assert.deepEqual(picks.now().slice(0, 2), ['studio', '']);
+// The answer of the place before comes last, and is not used.
+let late; picks.answer(new Promise((done) => { late = done; }), { projects: [{ id: 'own', name: 'Its own' }] });
+void picks.load();
+delete views.at(-1).to; picks.changed(); await picks.settled();
+late({ projects: [{ id: 'web', name: 'Website' }] }); await picks.settled();
+assert.deepEqual(picks.now(), ['studio', '', ['Its own']]);
 // A tap counts for the button it began on, once, and never for a key press after it.
 {
   const events = {}, tapped = [], node = (extra) => ({ addEventListener() {}, contains: () => false, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), ...extra });
