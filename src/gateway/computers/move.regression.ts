@@ -89,7 +89,7 @@ async function folders(): Promise<void> {
   game(a);
   let parcels = 0;
   /** Everything from one folder to the other. `spoil` changes the package on its way. */
-  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; only: string[]; names: string[]; bytes: number }> => {
+  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; only: string[]; detached: string[]; names: string[]; bytes: number }> => {
     const into = path.join(root, 'parcels', String(parcels += 1));
     const state = (await survey(mine, from))!;
     const there = await survey(theirs, to);
@@ -99,7 +99,7 @@ async function folders(): Promise<void> {
     const done = await unpack(theirs, to, { from: into, expect: there?.seal ?? null, check: options.check });
     const now = (await survey(theirs, to))!;
     assert.equal(now.digest, state.digest);
-    return { ...done, only: now.kept[0]?.only || [], names, bytes };
+    return { ...done, only: now.kept[0]?.only || [], detached: now.kept[0]?.detached || [], names, bytes };
   };
 
   // ---- a new folder there is the same project, without what must stay ----
@@ -172,7 +172,7 @@ async function folders(): Promise<void> {
   fs.cpSync(d, base, { recursive: true });
   const seen = (dir: string): unknown[] => [all(dir), history(dir)];
   /** What is too much to copy is in one of the two folders, always. */
-  const heavy = (): boolean => has(d, 'node_modules/m/index.js') || (fs.existsSync(yard) && fs.readdirSync(yard).some((name) => has(yard, `${name}/old/node_modules/m/index.js`)));
+  const heavy = (): boolean => has(d, 'node_modules/m/index.js') || (fs.existsSync(yard) && fs.readdirSync(moves).some((name) => has(moves, `${name}/old/node_modules/m/index.js`)));
   const again = (): void => { for (const dir of [d, yard]) fs.rmSync(dir, { recursive: true, force: true }); fs.cpSync(base, d, { recursive: true }); };
   const [old, wanted] = [seen(base), [{ ...all(c), '.env': all(d)['.env'] }, history(c)]];
   const io = fs.promises as any;
@@ -239,7 +239,7 @@ async function folders(): Promise<void> {
   const now = Date.now;
   Date.now = () => now() + 400 * 86_400_000;
   put(c, 'z', 'zz'); const last = await go(c, d).finally(() => { Date.now = now; });
-  assert.deepEqual((await survey(theirs, d))!.kept, [last, second, first].map(({ kept }) => ({ folder: kept, only: [] })));
+  assert.deepEqual((await survey(theirs, d))!.kept, [last, second, first].map(({ kept }) => ({ folder: kept, only: [], detached: [] })));
   assert.equal(read(first.kept, 'x'), 'old x');
   assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, '.prometheus-moves/.gitignore')], ['my notes', 'my rules']);
 
@@ -304,15 +304,53 @@ async function folders(): Promise<void> {
   const was = git(busy, 'rev-parse', 'HEAD');
   git(w2, 'checkout', '-q', 'busy'); put(w2, 'x', 'done there'); git(w2, 'commit', '-qam', 'there'); git(w2, 'checkout', '-q', 'inner');
   // Work in one of them does not stop while the project comes back.
-  let late = 0;
-  const returned: any = await go(w2, w1, { check: () => { put(side, 'late', `late ${late += 1}`); git(side, 'add', 'late'); } });
+  const lfs = (dir: string, data: string): string => { const id = crypto.createHash('sha256').update(data).digest('hex'); put(dir, `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`, data); return `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`; };
+  // Newer versions of Git can write a relative path there.
+  const kept2 = path.resolve(git(busy, 'rev-parse', '--absolute-git-dir'));
+  put(kept2, 'gitdir', `${path.relative(kept2, path.join(busy, '.git')).replace(/\\/g, '/')}\n`);
+  let late = 0, large = '';
+  const returned = await go(w2, w1, { check: () => { put(side, 'late', `late ${late += 1}`); git(side, 'add', 'late'); large = lfs(w1, `large ${late}`); } });
+  // Told by every look after it, so a lost answer hides nothing.
   assert.deepEqual(returned.detached.sort(), [busy, inner].sort());
+  assert.equal(read(w1, large), `large ${late}`);
   assert.deepEqual([git(side, 'symbolic-ref', 'HEAD'), git(side, 'status', '--porcelain'), git(side, 'show', ':late'), git(side, 'show', ':x')], ['refs/heads/side', 'A  late\nM  x\n?? new', `late ${late}`, 'staged']);
   assert.deepEqual([git(busy, 'rev-parse', 'HEAD'), git(busy, 'status', '--porcelain'), git(w1, 'log', '-1', '--format=%s', 'busy')], [was, '', 'there']);
   assert.deepEqual([read(inner, 'x'), git(inner, 'status', '--porcelain'), git(w1, 'symbolic-ref', 'HEAD')], ['inner work', 'M x', 'refs/heads/inner']);
   git(side, 'commit', '-qm', 'goes on');
   assert.equal(git(w1, 'log', '-1', '--format=%s', 'side'), 'goes on');
   assert.equal(git(w1, 'fsck', '--connectivity-only', '--no-dangling'), '');
+  git(busy, 'checkout', '-q', 'busy');
+  assert.deepEqual((await survey(theirs, w1))!.kept[0].detached, [inner], 'one that is on a branch again');
+
+  // ---- one that cannot go on with what comes stops it, and everything stays ----
+  const stays = async (code: string): Promise<void> => { const now = [history(w1), history(side), read(inner, 'x')]; await refused(go(w2, w1), code); assert.deepEqual([history(w1), history(side), read(inner, 'x')], now); };
+  await go(w1, w2);
+  put(side, 'x', 'side x'); git(side, 'commit', '-qam', 'side x'); await go(w1, w2);
+  assert.throws(() => git(side, 'rebase', 'busy'));
+  put(w2, 'keep', 'newer there');
+  await stays('unfinished');
+  git(side, 'rebase', '--abort');
+  git(side, 'checkout', '-q', '--orphan', 'topic'); git(w2, 'branch', 'topic');
+  await stays('branch_taken');
+  git(side, 'checkout', '-q', '-f', 'side');
+  put(w2, '.trees/inner/ordinary', 'a file');
+  await stays('folder_taken');
+  fs.rmSync(path.join(w2, '.trees'), { recursive: true });
+  await go(w2, w1);
+  assert.deepEqual([read(w1, 'keep'), read(inner, 'x'), git(side, 'symbolic-ref', 'HEAD')], ['newer there', 'inner work', 'refs/heads/side']);
+  // Removed while the new one was built: Git does not know it any more.
+  const [r1, r2, gone] = ['removed a', 'removed b', 'removed side'].map((name) => path.join(root, name));
+  small(r1); git(r1, 'worktree', 'add', '-q', '-b', 'topic', gone); await go(r1, r2); put(r2, 'x', 'back');
+  const moves = path.join(root, '.prometheus-moves');
+  await go(r2, r1, { check: () => { if (has(gone, '.git') && fs.readdirSync(moves).some((name) => has(moves, `${name}/new/.git/worktrees`))) git(r1, 'worktree', 'remove', '--force', gone); } });
+  assert.equal(has(gone, '.git'), false);
+  git(r1, 'switch', '-q', 'topic');
+  // The project was put somewhere else, with a link in its old place.
+  const [m1, m2, m3] = ['link old', 'link new', 'link there'].map((name) => path.join(root, name));
+  small(m1); git(m1, 'worktree', 'add', '-q', '-b', 'topic', path.join(m1, 'in')); fs.renameSync(m1, m2); fs.symlinkSync(m2, m1, 'junction');
+  assert.deepEqual((await survey(mine, m2))!.left.filter((item) => item.reason === OTHER_FOLDER).map((item) => item.path), ['in']);
+  await go(m2, m3); put(m3, 'x', 'back'); await go(m3, m2);
+  assert.deepEqual([read(m2, 'x'), git(path.join(m2, 'in'), 'status', '--porcelain', '--branch')], ['back', '## topic']);
 
   // ---- a repository inside it that only got capitals ----
   const [n1, n2] = [path.join(root, 'nest a'), path.join(root, 'nest b')];
@@ -325,7 +363,6 @@ async function folders(): Promise<void> {
 
   // ---- large files Git LFS keeps ----
   const [e1, e2] = [path.join(root, 'lfs a'), path.join(root, 'lfs b')];
-  const lfs = (dir: string, data: string): string => { const id = crypto.createHash('sha256').update(data).digest('hex'); put(dir, `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`, data); return `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`; };
   small(e1); const one = lfs(e1, 'large one');
   await go(e1, e2);
   assert.equal(read(e2, one), 'large one');
