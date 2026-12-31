@@ -34,7 +34,7 @@ export const LIMITS = {
 } as const;
 
 /** What a computer can do beyond plain jobs. Home asks for nothing a computer did not name. */
-export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1', 'away/1', 'input/1', 'ports/1', 'place/1', 'chats/1', 'move/1'] as const;
+export const FEATURES = ['projects/1', 'jobs/2', 'update/1', 'control/1', 'away/1', 'input/1', 'ports/1', 'place/1', 'chats/1', 'move/1', 'make/1'] as const;
 
 /** What Home says it understands, in its first message. Without a name here, the program does what an older Home expects. */
 export const HOME_FEATURES = ['output/1'] as const;

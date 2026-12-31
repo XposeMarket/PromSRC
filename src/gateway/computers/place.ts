@@ -230,6 +230,15 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
+/** A new empty folder over there, named after the project it is for. */
+export async function newPlace(computer: string, name: string): Promise<ProjectPlace> {
+  if (!computersEnabled()) throw new ComputerError('disabled', 'Using other computers is turned off.');
+  const home = await getComputerHome();
+  const device = home.find(computer);
+  const called = name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-').slice(0, 60).replace(/^[. ]+|[. ]+$/g, '') || 'project';
+  return { computer: device.id, folder: await home.makePlace(device.id, `~/prometheus-projects/${called}`) };
+}
+
 /** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */
 export async function refusedChat(sessionId: string): Promise<string> {
   const caller = callerFor(sessionId);

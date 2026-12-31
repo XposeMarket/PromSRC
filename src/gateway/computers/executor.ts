@@ -19,7 +19,7 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
-import { PlaceFiles, chatsFolder, folderToBe, foldersIn, openFolder } from './place-files';
+import { PlaceFiles, chatsFolder, folderToBe, foldersIn, makeFolder, openFolder } from './place-files';
 import { pack, survey, toWire, unpack } from './project-move';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
@@ -617,6 +617,7 @@ export class Executor {
       case 'place.look': return this.places.look(params.folder);
       case 'place.halt': this.places.halt(seq, String(params.chat || '')); return {};
       case 'place.folders': return foldersIn(params.folder);
+      case 'place.make': alive(); return { folder: await makeFolder(params.folder, this.options.dir) };
       case 'place.file': alive(); return this.places.perform(params, seq, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
       case 'move.survey': { const folder = await folderToBe(params.folder, this.options.dir); const state = await survey(this.workshop, folder, params.exclude); return { folder, state: state && toWire(state) }; }
       case 'move.pack': {

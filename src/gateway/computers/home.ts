@@ -1395,6 +1395,12 @@ export class ComputerHome {
 
   /** For the owner's own pages: checks a folder, or shows the folders in one. */
   async checkPlace(computer: string, folder: string): Promise<PlaceLook> { return this.placeOn(computer).connection.requests.ask('place.look', { folder }, { timeoutMs: 15_000 }); }
+  /** A new empty folder for a project. */
+  async makePlace(computer: string, folder: string): Promise<string> {
+    const { device, connection } = this.placeOn(computer);
+    if (!device.descriptor.features?.includes('make/1')) throw new ComputerError('old_program', `${device.name} runs an older version of the Prometheus program. It updates itself when it is not busy. Try again in a few minutes.`);
+    return String((await connection.requests.ask('place.make', { folder }, { timeoutMs: 15_000 })).folder);
+  }
   async foldersOn(computer: string, folder: string): Promise<object> { return this.placeOn(computer).connection.requests.ask('place.folders', { folder }, { timeoutMs: 15_000 }); }
 
   /** What is kept there. Names and counts only, so it needs no approval. A computer that just fell asleep still counts as online, so this does not wait long. */

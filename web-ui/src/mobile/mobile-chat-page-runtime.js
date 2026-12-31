@@ -38,6 +38,7 @@ import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
 import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
 import { setAgentChoice } from '../chat/external-agent-ui.js';
+import { openNewProjectSheet } from '../chat/new-project-sheet.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
 import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, syncHarnessComputer } from '../chat/external-agent-sidebar.js';
 import { attachNativePicker, projectPickerOptions } from './mobile-native-picker.js';
@@ -1210,7 +1211,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       }
       if (selected === '__pm_new_project__') {
         nativeProjectPicker?.refresh();
-        openNewProjectPopover();
+        openNewProject();
         return;
       }
       if (selected === targetProjectId) {
@@ -1281,130 +1282,20 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     requestAnimationFrame(measureAndAnchor);
   }
 
-  function openNewProjectPopover() {
-    if (!projectChip || !contextDock) return;
-    closeTargetPopover();
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover pm-new-project-popover';
-    wrapper.dataset.popoverType = 'new-project';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-modal', 'true');
-    wrapper.setAttribute('aria-label', 'New project');
-    wrapper.innerHTML = `
-      <div class="pm-new-chat-context-popover-title">New project</div>
-      <form class="pm-new-project-form">
-        <label class="pm-new-project-label" for="pm-new-project-name">Project name</label>
-        <input id="pm-new-project-name" class="pm-new-project-input" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-        ${window.__pmProjectFolder?.html('pm', window.__pmMobileNewChatComputer ? { computer: window.__pmMobileNewChatComputer, folder: '', name: targetChip?.textContent } : '') || ''}
-        <div class="pm-new-project-error" role="alert" hidden></div>
-        <div class="pm-new-project-actions">
-          <button type="button" class="pm-new-project-button pm-new-project-cancel" data-project-create-action="cancel">Cancel</button>
-          <button type="button" class="pm-new-project-button pm-new-project-confirm" data-project-create-action="confirm">Create</button>
-        </div>
-      </form>`;
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close new project dialog');
-    // Beside its scrim, not in the dock: the dock lies under the scrim, which then took every tap meant for a list or menu in here.
-    document.body.append(scrim, wrapper);
-    const popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: projectChip,
-      optionSelector: '[data-project-create-action]',
-    });
-    contextDock.classList.add('pm-context-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.body.classList.add('pm-new-project-dialog-open');
-    targetPopover = wrapper;
-    syncNewProjectPopoverToKeyboard(false, Number(window.visualViewport?.height || window.innerHeight || 0), Number(window.innerHeight || 0));
-    projectChip.setAttribute('aria-expanded', 'true');
-    const nameInput = wrapper.querySelector('#pm-new-project-name');
-    const errorEl = wrapper.querySelector('.pm-new-project-error');
-    const confirmButton = wrapper.querySelector('.pm-new-project-confirm');
-    const formEl = wrapper.querySelector('.pm-new-project-form');
-    window.__pmProjectFolder?.wire(wrapper);
-    let submitting = false;
-    const close = () => {
-      popoverGuard.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock.classList.remove('pm-context-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.body.classList.remove('pm-new-project-dialog-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      projectChip.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    closeTargetPopover = close;
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      close();
-    };
-    document.addEventListener('keydown', onEscape, true);
-    const setError = (message = '') => {
-      if (!errorEl) return;
-      errorEl.textContent = message;
-      errorEl.hidden = !message;
-    };
-    const cancel = () => {
-      popoverGuard.armShield();
-      close();
-    };
-    const submit = async (event) => {
-      event?.preventDefault?.();
-      if (submitting) return;
-      const name = String(nameInput?.value || '').trim();
-      if (!name) {
-        setError('Enter a project name.');
-        nameInput?.focus?.();
-        return;
-      }
-      popoverGuard.armShield();
-      submitting = true;
-      if (confirmButton) confirmButton.disabled = true;
-      setError('');
-      try {
-        const created = await createMobileProject(name, window.__pmProjectFolder?.read(wrapper));
-        const project = created?.project || created;
-        const projectId = String(project?.id || '').trim();
-        if (!projectId) throw new Error('Prometheus did not return the new project.');
+  function openNewProject() {
+    openNewProjectSheet({
+      request: mobileGatewayFetch, computer: window.__pmMobileNewChatComputer || '', hereName: gatewayDisplayName(getGateway(chatTargetOf(targetView).gatewayId) || currentGateway),
+      onCreated: (project) => {
         invalidateMobileDrawerSessions();
         try { window.__pmMobileProjectsChanged?.(project); } catch {}
-        close();
-        if (!chooseViewOf(project)) { pmToast(`${project.name || name} was made on ${project.place?.name || 'another computer'}.`); return; }
-        targetProjectId = projectId;
-        targetProjectLabel = String(project?.name || name).trim() || name;
+        if (!chooseViewOf(project)) { pmToast(`${project.name} was made on ${project.place?.name || 'another computer'}.`); return; }
+        targetProjectId = String(project.id);
+        targetProjectLabel = String(project.name || '').trim();
         rememberChatContext();
         renderChatProjectChip();
         void loadNativeProjectPickerOptions();
-      } catch (error) {
-        submitting = false;
-        if (confirmButton) confirmButton.disabled = false;
-        setError(String(error?.message || error || 'Could not create project.'));
-      }
-    };
-    scrim.addEventListener('click', cancel);
-    wrapper.querySelector('.pm-new-project-cancel')?.addEventListener('click', (event) => {
-      if (event?.isTrusted) {
-        try { pmHaptic?.(10); } catch {}
-      }
-      cancel();
+      },
     });
-    formEl?.addEventListener('submit', submit);
-    confirmButton?.addEventListener('click', (event) => {
-      if (event?.isTrusted) {
-        try { pmHaptic?.(10); } catch {}
-      }
-      void submit(event);
-    });
-    setTimeout(() => {
-      if (document.contains(nameInput)) nameInput.focus({ preventScroll: true });
-    }, 80);
   }
 
   _pmRefreshSlashChrome(page, input);

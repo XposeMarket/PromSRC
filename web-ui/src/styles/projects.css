@@ -256,49 +256,6 @@ body.projects-edit-mode .project-card-delete-btn { display: flex; }
 .project-session-time { display: none; }
 
 /* New-project directory scoping flow. */
-.project-setup-modal {
-  display: none;
-  position: fixed;
-  inset: 0;
-  z-index: 1001;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(0, 0, 0, .56);
-}
-.project-setup-modal.open { display: flex; }
-.project-setup-dialog {
-  width: min(440px, 100%);
-  padding: 28px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--panel);
-  box-shadow: var(--shadow-lg);
-}
-.project-setup-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 15px;
-  place-items: center;
-  border: 1px solid var(--flame-border);
-  border-radius: 12px;
-  background: var(--flame-glow);
-  color: var(--brand);
-}
-.project-setup-icon-warning { color: var(--yellow); }
-.project-setup-icon img { width: 34px; height: 34px; object-fit: contain; }
-.project-setup-dialog h2 { margin: 0 0 9px; font-size: 18px; color: var(--text); }
-.project-setup-dialog p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
-.project-setup-path { display: block; box-sizing: border-box; width: 100%; margin: 14px 0 0; padding: 9px 10px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: 11px var(--t-font-ui); }
-.project-setup-path:focus { outline: none; border-color: var(--brand); }
-.project-setup-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
-.project-setup-primary,
-.project-setup-secondary,
-.project-setup-back { border-radius: 8px; padding: 9px 13px; font: 700 12px var(--t-font-ui); cursor: pointer; }
-.project-setup-primary { border: 1px solid var(--brand); background: var(--brand); color: #fff; }
-.project-setup-secondary { border: 1px solid var(--line); background: transparent; color: var(--text); }
-.project-setup-back { margin-top: 12px; padding: 0; border: 0; background: transparent; color: var(--muted); }
 .project-setup-back:hover { color: var(--text); text-decoration: underline; }
 .project-session-item.active-session {
   background: color-mix(in srgb, var(--flame-glow) 55%, var(--panel) 45%);
@@ -852,20 +809,6 @@ body.in-project-session #session-approvals-section { display: none !important; }
   font-weight: 800;
   letter-spacing: 0.02em;
 }
-
-/* ─── New Project modal ─────────────────────────────────────────── */
-
-#new-project-modal {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: rgba(10,20,40,0.35);
-  z-index: 9999;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
-}
-#new-project-modal.open { display: flex; }
 
 /* Inline project rows use the regular chat footprint; only their children
    receive the tree guide, with no extra project panel. */

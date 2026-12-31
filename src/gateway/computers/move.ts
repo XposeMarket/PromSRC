@@ -34,7 +34,9 @@ type Side = {
   pack: (have: Have, seal: string, into: string) => Promise<void>;
   unpack: (from: string, expect: string | null) => Promise<{ kept: string }>;
 };
-export type MoveInput = { caller: Caller; sessionId: string; computer: string; project: string; folder: string; toFolder: string; exclude?: string[]; onConflict?: OnConflict; signal?: AbortSignal };
+export type MoveInput = { caller: Caller; sessionId: string; computer: string; project: string; folder: string; toFolder: string; exclude?: string[]; onConflict?: OnConflict; signal?: AbortSignal;
+  /** Says what it is doing, for a page that waits. */
+  step?: (text: string) => void };
 
 const some = (names: string[], most: number): string => `${names.slice(0, most).join(', ')}${names.length > most ? ` and ${names.length - most} more` : ''}`;
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -104,16 +106,30 @@ function mustBeQuiet(home: ComputerHome, project: Project | null, spots: Spot[],
   }
 }
 
-export async function moveProject(home: ComputerHome, input: MoveInput): Promise<string> {
+async function underLock<T>(input: MoveInput, work: (temp: string, lock: MoveLock) => Promise<T>): Promise<T> {
   if (input.caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can move a project.');
   const temp = path.join(getConfig().getConfigDir(), 'computers', 'moves');
   await fs.promises.mkdir(temp, { recursive: true });
   const lock = takeMoveLock();
-  try { return await moveOne(home, input, temp, lock); } finally { lock.release(); }
+  try { return await work(temp, lock); } finally { lock.release(); }
 }
 
-async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock: MoveLock): Promise<string> {
-  const { caller, sessionId, signal } = input;
+/** Moves it, and says in words for the chat what happened. */
+export const moveProject = async (home: ComputerHome, input: MoveInput): Promise<string> => report(await moveIt(home, input));
+/** Moves it, and returns what happened. */
+export const moveIt = (home: ComputerHome, input: MoveInput): Promise<Moved> => underLock(input, (temp, lock) => moveOne(home, input, temp, lock));
+
+/** What would go along and what would stay, for the owner to see first. Changes nothing. */
+export const planMove = (home: ComputerHome, input: MoveInput): Promise<{ from: Spot; wantedFolder: string; state: WireState }> => underLock(input, async (temp) => {
+  const plan = prepare(home, input);
+  const { state } = await reach(home, input, plan, temp)(plan.from, (side) => side.survey());
+  if (!state) throw new ComputerError('empty', `There is nothing in ${plan.from.folder}.`);
+  return { from: plan.from, wantedFolder: plan.wantedFolder, state };
+});
+
+/** Which project goes from where to where. Throws when that cannot be. */
+function prepare(home: ComputerHome, input: MoveInput) {
+  const { sessionId } = input;
   // Not the folder of this chat, which is the project itself when it is in one.
   const workspace = getConfig().getWorkspacePath();
   if (!input.computer) throw new ComputerError('bad_request', 'Name the computer the project goes to in "computer". This main computer is "main".');
@@ -146,11 +162,12 @@ async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock:
   const exclude = before?.exclude ?? project?.copies?.find((copy) => copy.digest)?.exclude ?? input.exclude ?? last?.exclude ?? [];
   if (input.exclude && JSON.stringify([...input.exclude].sort()) !== JSON.stringify([...exclude].sort())) throw new ComputerError('bad_request', `This project was moved before with ${exclude.length ? `these left out: ${exclude.join(', ')}` : 'nothing left out'}. Leave "exclude" out.`);
   mustBeQuiet(home, project, [from], sessionId);
+  return { project, name, from, target, nameOf, last, before, wantedFolder, exclude };
+}
 
-  const parcel = path.join(temp, `parcel-${crypto.randomBytes(6).toString('hex')}`);
-  // The other computer can be quiet for long while it reads or writes a big project.
-  const sign = setInterval(() => noteToolProgress(sessionId), 20_000);
-  const at = (spot: Spot, work: (side: Side, check: () => void) => Promise<string>): Promise<string> => {
+/** Work in a folder on whichever computer it is, under the owner's yes for that one. */
+const reach = (home: ComputerHome, { caller, signal }: MoveInput, { project, name, from, target, nameOf, exclude }: ReturnType<typeof prepare>, temp: string) =>
+  <T>(spot: Spot, work: (side: Side, check: () => void) => Promise<T>): Promise<T> => {
     const id = `moving-${sha256(`${project?.id || from.folder}\0${spot.computer}`).slice(0, 24)}`;
     if (!spot.computer) {
       const check = (): void => { if (signal?.aborted) throw new ComputerError('cancelled', 'Cancelled.'); };
@@ -158,6 +175,15 @@ async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock:
     }
     return home.withPlace({ caller, computer: spot.computer, folder: spot.folder, what: `Move ${name} from ${nameOf(from.computer)} to ${nameOf(target?.id || '')}`, signal }, ({ wire, check }) => work(there(wire, id, spot.folder, exclude, check, temp), check));
   };
+
+async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock: MoveLock): Promise<Moved> {
+  const { sessionId } = input;
+  const plan = prepare(home, input);
+  const { project, name, from, target, nameOf, last, before, wantedFolder, exclude } = plan;
+  const at = reach(home, input, plan, temp);
+  const parcel = path.join(temp, `parcel-${crypto.randomBytes(6).toString('hex')}`);
+  // The other computer can be quiet for long while it reads or writes a big project.
+  const sign = setInterval(() => noteToolProgress(sessionId), 20_000);
   try {
     return await at(from, (source, checkSource) => at({ computer: target?.id || '', folder: wantedFolder }, async (goal, checkGoal) => {
       const check = (): void => { checkSource(); checkGoal(); };
@@ -172,7 +198,7 @@ async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock:
       // From here on no other project can get that folder.
       lock.reserve(to);
       alone();
-      const result = await transfer({ source, goal, base: before && { digest: before.digest, seal: before.seal || '' }, sent: last && sameSpot(last, to) ? last.sent : undefined, prefer: choice(input.onConflict, from, to), parcel, check, alone, names: { from: nameOf(from.computer), to: nameOf(to.computer), folder: to.folder, both: Boolean(from.computer && to.computer) },
+      const result = await transfer({ step: input.step || (() => {}), source, goal, base: before && { digest: before.digest, seal: before.seal || '' }, sent: last && sameSpot(last, to) ? last.sent : undefined, prefer: choice(input.onConflict, from, to), parcel, check, alone, names: { from: nameOf(from.computer), to: nameOf(to.computer), folder: to.folder, both: Boolean(from.computer && to.computer) },
         // What both agreed on last stays the measure until this is there.
         sending: (sent, agreed) => { if (project) updateProject(project.id, { copies: [...(getProject(project.id)?.copies || []).filter((item) => item.computer !== to.computer), { ...to, digest: agreed?.digest || '', seal: agreed?.seal, sent, exclude, at: Date.now() }] }); } });
 
@@ -189,7 +215,7 @@ async function moveOne(home: ComputerHome, input: MoveInput, temp: string, lock:
       const moved = found || lock.settle(() => createProject(name, place));
       const copies: ProjectCopy[] = [...(found?.copies || []).filter((copy) => copy.computer !== to.computer && copy.computer !== from.computer), { ...from, digest: result.left.digest, seal: result.left.seal, exclude, at: Date.now() }];
       lock.settle(() => updateProject(moved.id, { workspacePath: place, copies }));
-      return report({ project: moved, name, from, to, nameOf, result, inside: findProjectBySessionId(sessionId)?.id === moved.id });
+      return { project: moved, name, from, to, nameOf, result, inside: findProjectBySessionId(sessionId)?.id === moved.id };
     }));
   } finally {
     clearInterval(sign);
@@ -270,7 +296,7 @@ function differing(a: WireState, b: WireState): string {
 }
 
 type Names = { from: string; to: string; folder: string; both: boolean };
-async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?: string; prefer: 'stop' | 'from' | 'to'; parcel: string; check: () => void; alone: () => void; names: Names; sending: (sent: string, agreed?: Agreed) => void }): Promise<Result> {
+async function transfer(input: { step: (text: string) => void; source: Side; goal: Side; base?: Agreed; sent?: string; prefer: 'stop' | 'from' | 'to'; parcel: string; check: () => void; alone: () => void; names: Names; sending: (sent: string, agreed?: Agreed) => void }): Promise<Result> {
   const { source, goal, check, names } = input;
   const result = { fresh: true, sent: 0, kept: '', older: [] as WireState['kept'] };
   let arrived = '';
@@ -280,6 +306,7 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
   // Each round looks at both folders again, so what is called moved was there a moment ago, whole.
   for (let round = 0; ; round += 1) {
     check();
+    input.step(round ? 'Checking the copy' : 'Looking at both folders');
     const { state } = await source.survey();
     if (!state || (!state.files.length && !state.repos.length)) throw new ComputerError('empty', `There is nothing in the project folder on ${names.from} that can go along${state?.left.length ? `, only ${some(state.left.map((item) => `${item.path} (${item.reason})`), 5)}` : ''}. The project was not moved.`);
     const { state: known } = await goal.survey();
@@ -303,10 +330,11 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     if (!round && known && !holds(known, state) && known.seal !== input.base?.seal && !arrivedAs(known, input.sent)) {
       if (!input.base && !input.sent) throw new ComputerError('exists', `There is already a folder ${names.folder} on ${names.to} with other files in it. Nothing was changed. Choose another one with "to_folder".`);
       if (input.prefer === 'to') return { ...result, state: known, used: 'chosen', left: state };
-      if (input.prefer === 'stop') throw new ComputerError('conflict', conflict(state, known, state.digest === input.base?.digest, names));
+      if (input.prefer === 'stop') throw Object.assign(new ComputerError('conflict', conflict(state, known, state.digest === input.base?.digest, names)), { differs: differing(state, known) });
     }
     if (round === ROUNDS) throw new ComputerError('changed', `Files in the project kept changing on ${names.from} during the move, so the project is still there. Stop what writes to it, then try again; what was copied is used.`);
     const into = path.join(input.parcel, String(round));
+    input.step('Packing the files');
     await source.pack(haveOf(known), state.seal, into);
     for (const dir of state.empty) emptied.add(dir);
     check();
@@ -314,6 +342,7 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     for (const name of await fs.promises.readdir(into)) result.sent += (await fs.promises.stat(path.join(into, name))).size;
     arrived = sentAs(state);
     input.sending(arrived, agreed);
+    input.step(`Copying ${megabytes(result.sent)}`);
     const done = await goal.unpack(into, known?.seal ?? null);
     result.kept ||= done.kept;
     await fs.promises.rm(into, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* removed at the end */ });
@@ -333,16 +362,25 @@ function conflict(state: WireState, known: WireState, onlyThere: boolean, names:
 
 const reasons = (left: Left, reason: string): string[] => left.filter((item) => item.reason === reason).map((item) => item.path.replace(/\/$/, ''));
 
-function report({ project, name, from, to, nameOf, result, inside }: { project: Project; name: string; from: Spot; to: Spot; nameOf: (id: string) => string; result: Result; inside: boolean }): string {
+export type Moved = { project: Project; name: string; from: Spot; to: Spot; nameOf: (id: string) => string; result: Result; inside: boolean };
+
+/** What does not go along, by why. */
+export const staying = ({ left }: WireState) => ({
+  secret: reasons(left, 'may hold secrets'), made: reasons(left, 'not copied'), folders: reasons(left, OTHER_FOLDER),
+  rest: left.filter((item) => !['may hold secrets', 'not copied', 'left out as asked', OTHER_FOLDER].includes(item.reason)).map((item) => `${item.path} (${item.reason})`),
+});
+export const detachedIn = (result: Result): string[] => [...new Set(result.older.flatMap((item) => item.detached))];
+/** Chats of other agents work only on the main computer. */
+export const chatsOfOthers = (project: Project): number => project.sessions.filter((session) => Boolean(getSessionExternalAgent(session.id)?.agentId)).length;
+
+function report({ project, name, from, to, nameOf, result, inside }: Moved): string {
   const { state } = result;
   const chats = project.sessions.length;
-  const others = project.sessions.filter((session) => Boolean(getSessionExternalAgent(session.id)?.agentId)).length;
-  const secret = reasons(state.left, 'may hold secrets');
-  const made = reasons(state.left, 'not copied');
+  const others = chatsOfOthers(project);
+  const { secret, made, rest, ...left } = staying(state);
   // Not when the version there was chosen: then these are that computer's own.
-  const folders = result.used === 'chosen' ? [] : reasons(state.left, OTHER_FOLDER);
-  const detached = [...new Set(result.older.flatMap((item) => item.detached))];
-  const rest = state.left.filter((item) => !['may hold secrets', 'not copied', 'left out as asked', OTHER_FOLDER].includes(item.reason)).map((item) => `${item.path} (${item.reason})`);
+  const folders = result.used === 'chosen' ? [] : left.folders;
+  const detached = detachedIn(result);
   const how = result.used === 'chosen' ? `It goes on with the version there, as chosen. The changes made on ${nameOf(from.computer)} stay in its folder.`
       : result.used === 'same' ? 'The folder there already held exactly this.'
         : `${result.fresh ? 'Everything was copied' : 'Only what changed was copied'} (${megabytes(result.sent)}) and compared: ${plural(state.files.length, 'file')}${state.repos.length ? `, with the Git history, branches, stashes and unfinished changes${state.repos.length > 1 ? ` of ${state.repos.length} repositories` : ''}` : ''}.`;

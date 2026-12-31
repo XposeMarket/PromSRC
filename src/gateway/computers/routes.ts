@@ -9,7 +9,9 @@ import { getConfig } from '../../config/config';
 import { ownerSurfaceState } from '../routes/secure-access.router';
 import { ComputerError } from './protocol';
 import { executorBundle, getComputerHome, homeEndpoint, joinLines, requestOwnerApproval, turnOffComputers } from './runtime';
-import { chatsLivingOn, projectsLivingOn } from './place';
+import { chatsLivingOn, newPlace, projectsLivingOn } from './place';
+import { foldersIn } from './place-files';
+import { lookBeforeMove, moveFor, startMove } from './move-page';
 import { pairings, readCode, startPairing, stopPairing } from './pair';
 import { approveComputerRequest, getPendingRequest } from '../pairing/pairing-store';
 import { joinHome, leaveHome, prepareSelf, selfState, startSelf } from './self';
@@ -76,7 +78,7 @@ router.get('/api/computers', route(async (req) => {
   return {
     ...base, homeName: home.name, invites: home.openJoins(),
     computers: home.list().map(({ id, name, online, paused, chats, note, lastSeenAt, descriptor, health, blockedBy, running, outOfReach, screen }) => ({
-      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, chats, host: descriptor.host || '', holdsProjects: descriptor.features?.includes('place/1') === true, holdsChats: Boolean(descriptor.chats), projects: projectsLivingOn([id]).map((project) => project.name), note: note || '', lastSeenAt, health,
+      id, name, online, screen: screen ? { by: screen.label, since: screen.since } : null, paused: paused === true, chats, host: descriptor.host || '', holdsProjects: descriptor.features?.includes('place/1') === true, holdsChats: Boolean(descriptor.chats), projects: projectsLivingOn([id]).map((project) => project.name), lives: projectsLivingOn([id]).map((project) => ({ id: project.id, name: project.name, folder: project.place!.folder })), note: note || '', lastSeenAt, health,
       system: { os: descriptor.osVersion, arch: descriptor.arch, cpus: descriptor.cpus, memoryGb: descriptor.memoryGb, gpu: descriptor.gpu || [] },
       keepsProjects: descriptor.features?.includes('projects/1') === true,
       blockedBy: blockedBy ? { id: blockedBy.id, command: blockedBy.command.slice(0, 200) } : null,
@@ -84,8 +86,8 @@ router.get('/api/computers', route(async (req) => {
       ports: ports.filter((item) => item.deviceId === id).map(({ id: port, port: there, local }) => ({ id: port, port: there, url: `http://127.0.0.1:${local}` })),
       running: running.map((job) => ({ id: job.id, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, progress: job.progress || '', startedAt: job.approvedAt || job.createdAt })),
     })),
-    workflows: home.workflows.list().map(({ grant, uses, lastUsedAt, recent }) => ({ id: grant.id, kind: grant.kind, who: grant.callerLabel, computer: grant.deviceName, project: grant.projectLabel, commands: grant.commands, maxMinutes: grant.maxMinutes, approvedAt: grant.approvedAt, uses, lastUsedAt: lastUsedAt || 0, recent: recent.slice(0, 5) })),
-    jobs: home.recentJobs(12).map((job) => ({ id: job.id, computer: job.deviceName, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, result: job.receipt?.state || (job.notRun ? 'not run' : ''), reason: job.notRun || job.receipt?.detail || '', at: job.createdAt })),
+    workflows: home.workflows.list().map(({ grant, uses, lastUsedAt, recent }) => ({ id: grant.id, kind: grant.kind, who: grant.callerLabel, computerId: grant.deviceId, computer: grant.deviceName, project: grant.projectLabel, commands: grant.commands, maxMinutes: grant.maxMinutes, approvedAt: grant.approvedAt, uses, lastUsedAt: lastUsedAt || 0, recent: recent.slice(0, 5) })),
+    jobs: home.recentJobs(40).map((job) => ({ id: job.id, computerId: job.deviceId, computer: job.deviceName, title: job.purpose || job.command.slice(0, 120), project: job.project?.label || '', by: job.caller?.kind === 'chat' ? '' : job.caller?.label || '', state: job.state, result: job.receipt?.state || (job.notRun ? 'not run' : ''), reason: job.notRun || job.receipt?.detail || '', at: job.createdAt })),
   };
 }));
 
@@ -175,11 +177,31 @@ router.post('/api/computers/self/start', route(async (req, res) => {
   return withOwner(req, res, { title: 'Run work for that Home here?', summary: `Starts the program that works for ${home}, now and each time you sign in.`, detail: home, facts: ['Work its owner approves runs as the person signed in here. It is not sandboxed.'] }, async () => ({ self: await startSelf() }), new AbortController().signal);
 }));
 
-/** For choosing the folder of a project that lives there. Names of folders only, and only for the owner. */
+const mustBeOwner = (req: Request, otherwise: string): void => { if (!['desktop', 'paired_device'].includes(ownerSurface(req).surface)) throw new ComputerError('owner_only', otherwise); };
+
+// Moving a project with a button. The chat does the same with computer_ops move_project.
+router.post('/api/computers/moves/plan', route(async (req) => {
+  mustBeOwner(req, 'Only the owner can move a project. Do it in the desktop app or on a phone that may give owner approvals.');
+  return { plan: await lookBeforeMove(await getComputerHome(), text(req.body?.projectId), text(req.body?.computer), text(req.body?.folder, 1_000)) };
+}));
+router.post('/api/computers/moves', route(async (req) => {
+  mustBeOwner(req, 'Only the owner can move a project. Do it in the desktop app or on a phone that may give owner approvals.');
+  const keep = req.body?.keep === 'from' || req.body?.keep === 'to' ? req.body.keep : undefined;
+  return { move: startMove(await getComputerHome(), text(req.body?.projectId), text(req.body?.computer), { keep, folder: text(req.body?.folder, 1_000) }) };
+}));
+router.get('/api/computers/moves/:projectId', route(async (req) => ({ move: moveFor(String(req.params.projectId)) })));
+
+/** For choosing the folder of a project, there or on this computer ("this"). Names of folders only, and only for the owner. */
 router.get('/api/computers/:id/folders', route(async (req) => {
-  if (!['desktop', 'paired_device'].includes(ownerSurface(req).surface)) throw new ComputerError('owner_only', 'Only the owner can look for a folder there. Type its full path instead.');
+  mustBeOwner(req, 'Only the owner can look for a folder there. Type its full path instead.');
+  if (req.params.id === 'this') return foldersIn(text(req.query.path, 1_000));
   const home = await getComputerHome();
   return home.foldersOn(home.find(String(req.params.id)).id, text(req.query.path, 1_000));
+}));
+/** An empty folder for a new project there. */
+router.post('/api/computers/:id/new-folder', route(async (req) => {
+  mustBeOwner(req, 'Only the owner can make a folder there. Do it in the desktop app or on a phone that may give owner approvals.');
+  return newPlace(String(req.params.id), text(req.body?.name, 120));
 }));
 router.post('/api/computers/:id/screen/stop', route(async (req) => { const home = await getComputerHome(); home.endControl(home.find(String(req.params.id)).id); return {}; }));
 router.post('/api/computers/:id/remove', route(async (req) => { await (await getComputerHome()).remove(String(req.params.id)); return {}; }));

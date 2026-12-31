@@ -1188,15 +1188,12 @@ window.openChatMoveToProjectPicker = function openChatMoveToProjectPicker(id) {
         }
       }));
       box.querySelector('[data-move-new]')?.addEventListener('click', () => {
-        const form = window.__pmProjectFolder?.mountMoveNewProjectForm;
-        if (!form) return;
-        box.innerHTML = '<div class="pm-move-project-title">New project</div><div class="pm-move-project-body"></div>';
-        form(box.querySelector('.pm-move-project-body'), {
-          prefix: 'chat-move',
-          onCancel: renderList,
-          create: async ({ name, workspacePath }) => {
-            const project = await _chatProjectsRequest('/api/projects', 'POST', { name, ...(workspacePath ? { workspacePath } : {}) });
+        close();
+        window.__promProjectSheets?.openNewProject({
+          create: async (wanted) => {
+            const project = await _chatProjectsRequest('/api/projects', 'POST', wanted);
             await moveTo(project?.id);
+            return project;
           },
         });
       });
