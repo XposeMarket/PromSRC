@@ -49,9 +49,15 @@ async function main(): Promise<void> {
     assert.match(mixed.result, /fixture content[\s\S]*shot\.png is a picture/);
     assert.deepEqual(mixed.extra?.batchRead, { succeeded: 1, failed: 1, omitted: 0 });
     // UTF-16 text (what Windows PowerShell writes) and text with a late NUL still read.
-    fs.writeFileSync(path.join(workspace, 'utf16.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('hello there', 'utf16le')]));
-    assert.equal((await readOne('utf16.txt')).error, false);
-    fs.writeFileSync(path.join(workspace, 'late.log'), `${'log line\n'.repeat(1000)}\0`);
+    for (const text of ['hello there', 'A\r\n', '日本語です\r\n']) {
+      fs.writeFileSync(path.join(workspace, 'utf16.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+      assert.equal((await readOne('utf16.txt')).error, false, text);
+      assert.equal((await readOne('utf16.txt', { start_line: 1, num_lines: 1 })).error, false, text);
+      assert.deepEqual((await read(['utf16.txt'])).extra?.batchRead, { succeeded: 1, failed: 0, omitted: 0 });
+      const summary = await executeTool('workspace_read', { action: 'batch_read', paths: ['utf16.txt'], mode: 'summary' }, workspace, {}, 'batch-status-test');
+      assert.deepEqual(summary.extra?.batchRead, { succeeded: 1, failed: 0, omitted: 0 }, text);
+    }
+    fs.writeFileSync(path.join(workspace, 'late.log'), `${'a\r\n'.repeat(3000)}\0`);
     assert.equal((await readOne('late.log')).error, false);
     fs.writeFileSync(path.join(workspace, 'empty.txt'), '');
     assert.equal((await readOne('empty.txt')).error, false);

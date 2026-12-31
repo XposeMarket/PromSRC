@@ -9,7 +9,7 @@ import { getActiveAllowedWorkspaces, hasActiveWorkspaceScope } from './../../too
 import { isCanonicalPathInsideSync } from './../../tools/workspace-boundary';
 import { findPathSuggestions } from './workspace-path-recovery';
 import { createWorkspaceSnapshot, sealSnapshot, toSnapshotRef } from './../../workspace-history';
-import { assertTextContent, formatPhysicalLineWindow, formatSyntaxValidationResult, resolvePositiveLineArg, resolveResultCharBudget, validateFileSyntax } from './../../tools/file-intelligence';
+import { formatPhysicalLineWindow, formatSyntaxValidationResult, resolvePositiveLineArg, resolveResultCharBudget, validateFileSyntax } from './../../tools/file-intelligence';
 import { applyLineEndingTolerantFindReplace, splitLinesEolSafe } from './../dev-source-patchset';
 import { normalizeWorkspaceAliasPath } from './../scheduled-output-guard';
 import { getBrowserSessionInfo } from './../browser-tools';
@@ -211,7 +211,6 @@ export function createWorkspaceHelpers(ctx: WorkspaceHelperContext) {
     return String(output ?? '');
   }
 	  function renderNumberedRead(displayPath: string, allLines: string[], argsObj: any, defaultCap = FILE_TOOL_DEFAULT_READ_LINES): string {
-    assertTextContent(displayPath, allLines.slice(0, 8000).join('\n'));
     const exactLine = resolvePositiveLineArg(argsObj.line ?? argsObj.line_number ?? argsObj.lineNumber ?? argsObj.physical_line);
     if (exactLine != null) {
       const renderedLine = formatPhysicalLineWindow(displayPath, allLines, {

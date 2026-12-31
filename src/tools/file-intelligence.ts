@@ -836,14 +836,13 @@ function dedupeReadWindows(windows: SuggestedReadWindow[]): SuggestedReadWindow[
 }
 
 /**
- * Throws when `content` was decoded from a file that is not text, so a picture
- * or archive is refused instead of filling the context with its bytes. A NUL
- * near the start is the sign, as in git. UTF-16 text also has them, in every
- * other place.
+ * The text of a file. Throws when it is not text, so a picture or archive is
+ * refused instead of filling the context with its bytes. A NUL near the start
+ * is the sign, as in git. UTF-16 text has them too, and is known by its marker.
  */
-export function assertTextContent(displayPath: string, content: string): void {
-  const start = content.slice(0, 8000);
-  if (!start.includes('\0') || /^\uFFFD{0,2}(?:(?:[^\0]\0){4}|(?:\0[^\0]){4})/.test(start)) return;
+export function decodeTextFile(displayPath: string, bytes: Buffer): string {
+  const utf16 = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+  if (utf16 || !bytes.subarray(0, 8000).includes(0)) return bytes.toString('utf-8');
   throw new Error(/\.(?:png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?)$/i.test(displayPath)
     ? `${displayPath} is a picture, not text. Use analyze_image (media_assets category) to see it.`
     : `${displayPath} is not a text file, so it was not read.`);
@@ -852,8 +851,7 @@ export function assertTextContent(displayPath: string, content: string): void {
 export function summarizeFileForTool(displayPath: string, absPath: string, opts: { readCap?: number; query?: string } = {}): string {
   const stat = fs.statSync(absPath);
   if (stat.isDirectory()) return `${displayPath}/ [directory; batch_read only reads files]`;
-  const content = fs.readFileSync(absPath, 'utf-8');
-  assertTextContent(displayPath, content);
+  const content = decodeTextFile(displayPath, fs.readFileSync(absPath));
   const info = buildFileIntelligence(displayPath, content, stat, opts);
   return formatFileIntelligence(info);
 }
