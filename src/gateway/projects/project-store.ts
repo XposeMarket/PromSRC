@@ -76,6 +76,13 @@ export interface ProjectExternalImportBinding {
 /** A real folder on another computer the owner joined. */
 export interface ProjectPlace { computer: string; folder: string }
 
+/** An earlier folder of a project that moved. It stays as it was then, and is brought up to date when the project comes back. */
+export interface ProjectCopy { computer: string; folder: string;
+  /** What it held then. When it holds something else now, someone worked there. */
+  digest: string; exclude: string[]; at: number;
+  /** What was on its way there. A lost connection can hide that it arrived. */
+  sent?: string }
+
 export interface Project {
   id: string;
   name: string;
@@ -83,6 +90,8 @@ export interface Project {
   workspacePath?: string;
   /** Set when the project lives on another computer. It then has no folder here. */
   place?: ProjectPlace;
+  /** Empty `computer` is this one. */
+  copies?: ProjectCopy[];
   /** The user's project instructions. Injected in full; the model never edits them. */
   instructions: string;
   /** Legacy field, kept for old clients. Folded into the notes by the v2 cleanup. */
@@ -808,13 +817,14 @@ export function findProjectByExternalImportDedupeKey(dedupeKey: string): Project
 
 export function updateProject(
   id: string,
-  updates: Partial<Pick<Project, 'name' | 'instructions' | 'memorySnapshot' | 'pinnedAt'>> & { workspacePath?: string | ProjectPlace }
+  updates: Partial<Pick<Project, 'name' | 'instructions' | 'memorySnapshot' | 'pinnedAt' | 'copies'>> & { workspacePath?: string | ProjectPlace }
 ): Project | null {
   const project = loadProjectFromDisk(id);
   if (!project) return null;
 
   if (updates.name !== undefined) project.name = updates.name;
   if (updates.workspacePath !== undefined) linkTo(project, updates.workspacePath);
+  if (updates.copies !== undefined) project.copies = updates.copies;
   if (updates.instructions !== undefined) project.instructions = updates.instructions;
   if (updates.memorySnapshot !== undefined) project.memorySnapshot = updates.memorySnapshot;
   if (updates.pinnedAt !== undefined) project.pinnedAt = updates.pinnedAt ? Number(updates.pinnedAt) : undefined;

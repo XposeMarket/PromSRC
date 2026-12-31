@@ -52,6 +52,7 @@
     { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "fixtures": ["web-ui/src/mobile/chat/composer/placement.js"], "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
     { "name": "Other computers during a restart: handed over once, nothing lost, repeated or blocked", "run": "npx tsx src/gateway/computers/handover.regression.ts", "seconds": 60 },
     { "name": "A project that lives on another computer: its chats read, change and run there, one yes for all chats, never here instead", "run": "npx tsx src/gateway/computers/place.regression.ts", "seconds": 30 },
+    { "name": "A project moves to another computer and back: files, Git, chats, conflicts, a failure or crash at any step", "run": "npx tsx src/gateway/computers/move.regression.ts", "seconds": 90 },
     { "name": "A port of another computer opened here: whole transfers, slow readers, lost connections and who may", "run": "npx tsx src/gateway/computers/ports.regression.ts", "seconds": 15 },
     { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "fixtures": ["web-ui/src/pages/chat/browser/control.js"], "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },

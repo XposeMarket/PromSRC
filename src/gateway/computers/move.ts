@@ -1,0 +1,265 @@
+/**
+ * Moves a project to another computer, or back, so that its work goes on there.
+ * The files, the Git history, unfinished changes and all chats go along. The
+ * folder it leaves stays as it was, and is brought up to date when it comes back.
+ *
+ * The project is only called moved when the folder there was built, compared with
+ * what was sent, and nothing changed here meanwhile. Until then nothing is different.
+ */
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { getConfig } from '../../config/config';
+import { noteToolProgress } from '../chat/main-chat-execution-owner';
+import { listLiveRuntimes } from '../live-runtime-registry';
+import { getProcessSupervisor } from '../process/supervisor';
+import { createProject, findProjectByFolder, findProjectBySessionId, getProject, listProjects, resolveAllowedProjectDirectory, updateProject, usableProjectFolder, type Project, type ProjectCopy } from '../projects/project-store';
+import { getSessionExternalAgent } from '../session';
+import { megabytes, type ComputerHome } from './home';
+import { realPlace } from './place-files';
+import { HashCache, type Index, type Left } from './project-index';
+import { haveOf, pack, survey, toWire, unpack, type Have, type WireState } from './project-move';
+import { bringBack, copyToComputer, type OnConflict, type Wire } from './project-sync';
+import { ComputerError, sha256 } from './protocol';
+import type { Caller } from './workflows';
+
+const LONG_MS = 60 * 60_000;
+/** While the project is written to all the time, it cannot be moved whole. */
+const ROUNDS = 3;
+
+type Spot = { computer: string; folder: string };
+type Side = {
+  survey: () => Promise<{ folder: string; state: WireState | null }>;
+  /** Puts what the other side misses into this folder on Home. */
+  pack: (have: Have, digest: string, into: string) => Promise<void>;
+  unpack: (from: string, expect: string | null) => Promise<{ kept: string }>;
+};
+export type MoveInput = { caller: Caller; sessionId: string; workspace: string; computer: string; project: string; folder: string; toFolder: string; exclude?: string[]; onConflict?: OnConflict; signal?: AbortSignal };
+
+const spelled = (value: string): string => { const plain = value.replace(/[\\/]+/g, '/').replace(/\/$/, ''); return /^[a-z]:|^[\\/]{2}/i.test(value) ? plain.toLowerCase() : plain; };
+const sameSpot = (a: Spot, b: Spot): boolean => a.computer === b.computer && spelled(a.folder) === spelled(b.folder);
+const within = (dir: string, name: string): boolean => spelled(name) === spelled(dir) || spelled(name).startsWith(`${spelled(dir)}/`);
+const some = (names: string[], most: number): string => `${names.slice(0, most).join(', ')}${names.length > most ? ` and ${names.length - most} more` : ''}`;
+const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
+const lastName = (folder: string): string => folder.split(/[\\/]/).filter(Boolean).pop() || 'project';
+
+/** What a project is called, by its id, name or folder. Null for a folder that is no project yet. */
+function wantedProject(input: MoveInput): { project: Project | null; folder: string } {
+  const { project: wanted, sessionId, workspace } = input;
+  const given = input.folder ? resolveAllowedProjectDirectory(path.resolve(workspace, input.folder)) : '';
+  if (!wanted) {
+    const own = findProjectBySessionId(sessionId);
+    if (own || !given) { if (own) return { project: own, folder: given }; throw new ComputerError('no_project', 'This chat is in no project. Name the project, or its folder, in "project".'); }
+    return { project: findProjectByFolder(given), folder: given };
+  }
+  const all = listProjects();
+  const byId = all.find((project) => project.id === wanted);
+  const named = byId ? [byId] : all.filter((project) => project.name.trim().toLowerCase() === wanted.toLowerCase());
+  if (named.length > 1) throw new ComputerError('several', `More than one project is called "${wanted}". Use an id: ${named.map((project) => project.id).join(', ')}.`);
+  if (named.length) return { project: named[0], folder: given };
+  const folder = path.resolve(workspace, wanted);
+  if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new ComputerError('no_project', `There is no project or folder called "${wanted}". Projects: ${some(all.map((project) => project.name), 20) || 'none yet'}.`);
+  const allowed = resolveAllowedProjectDirectory(folder);
+  return { project: findProjectByFolder(allowed), folder: allowed };
+}
+
+/** Work that goes on in the folder while it is moved would be split over two computers. */
+function mustBeQuiet(home: ComputerHome, project: Project | null, spots: Spot[], sessionId: string): void {
+  const chats = new Map((project?.sessions || []).map((session) => [session.id, session.title]));
+  const busy = listLiveRuntimes().filter((run) => run.sessionId && run.sessionId !== sessionId && chats.has(run.sessionId) && (run.status || 'running') === 'running');
+  if (busy.length) throw new ComputerError('busy', `Another chat of this project is working now: ${some([...new Set(busy.map((run) => `"${chats.get(run.sessionId!)}"`))], 5)}. Wait until it is done, or stop it, then move the project.`);
+  for (const spot of spots) {
+    const running = spot.computer
+      ? (home.list().find((device) => device.id === spot.computer)?.running || []).filter((job) => job.place && within(spot.folder, job.place)).map((job) => `${job.command.slice(0, 80)} (${job.id})`)
+      : getProcessSupervisor().list(200).filter((run) => run.state === 'running' && within(spot.folder, run.cwd)).map((run) => `${String(run.command).slice(0, 80)} (${run.runId})`);
+    if (running.length) throw new ComputerError('busy', `Something still runs in the project folder: ${some(running, 5)}. Stop it with workspace_run action "kill", then move the project.`);
+  }
+}
+
+export async function moveProject(home: ComputerHome, input: MoveInput): Promise<string> {
+  const { caller, sessionId, signal } = input;
+  if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', 'Only a chat with the owner can move a project.');
+  if (!input.computer) throw new ComputerError('bad_request', 'Name the computer the project goes to in "computer". This main computer is "main".');
+  if (input.onConflict && !['stop', 'home', 'computer'].includes(input.onConflict)) throw new ComputerError('bad_request', 'on_conflict must be stop, home or computer.');
+  const target = /^(main|home|here|this|this (computer|pc|mac))$/i.test(input.computer) || input.computer.toLowerCase() === home.name.toLowerCase() ? null : home.find(input.computer);
+  if (target && !target.descriptor.features?.includes('move/1')) throw oldProgram(target.name);
+
+  const { project, folder } = wantedProject(input);
+  const linked = project?.place || (project?.workspacePath ? { computer: '', folder: project.workspacePath } : null);
+  if (project && folder && linked && !sameSpot(linked, { computer: '', folder })) throw new ComputerError('bad_request', `${project.name} already has the folder ${linked.folder}. Leave "folder" out.`);
+  const from: Spot | null = linked || (folder ? { computer: '', folder } : null);
+  if (!from) throw new ComputerError('no_folder', `${project!.name} has no folder linked, so there are no files to move. Say in "folder" which folder holds them, for example games/my-game.`);
+  const name = project?.name || lastName(from.folder);
+  const nameOf = (id: string): string => (id ? home.deviceName(id) : 'this main computer');
+  if (from.computer === (target?.id || '')) throw new ComputerError('already_there', `${name} is already on ${nameOf(from.computer)}, in ${from.folder}.`);
+  if (!from.computer) {
+    if (project && !folder && !usableProjectFolder(project)) throw new ComputerError('no_folder', `Prometheus may not use ${from.folder} now, or it is gone. Allow access again in the project's folder field.`);
+    if (within(from.folder, input.workspace)) throw new ComputerError('bad_folder', 'That is the whole workspace. Name the folder of one project in it.');
+  } else if (!home.find(from.computer).descriptor.features?.includes('move/1')) throw oldProgram(nameOf(from.computer));
+
+  // Without a digest nothing is known to have arrived there yet.
+  const last = project?.copies?.find((copy) => copy.computer === (target?.id || ''));
+  const before = last?.digest ? last : undefined;
+  const wantedFolder = input.toFolder || before?.folder || (target ? `~/prometheus-projects/${lastName(from.folder)}` : path.join(input.workspace, lastName(from.folder)));
+  // Compared by what it held, so what is left out must stay the same.
+  const exclude = before?.exclude ?? project?.copies?.find((copy) => copy.digest)?.exclude ?? input.exclude ?? [];
+  if (input.exclude && JSON.stringify([...input.exclude].sort()) !== JSON.stringify([...exclude].sort())) throw new ComputerError('bad_request', `This project was moved before with ${exclude.length ? `these left out: ${exclude.join(', ')}` : 'nothing left out'}. Leave "exclude" out.`);
+  mustBeQuiet(home, project, [from], sessionId);
+
+  const temp = path.join(getConfig().getConfigDir(), 'computers', 'moves');
+  const parcel = path.join(temp, `parcel-${crypto.randomBytes(6).toString('hex')}`);
+  await fs.promises.mkdir(temp, { recursive: true });
+  // The other computer can be quiet for long while it reads or writes a big project.
+  const sign = setInterval(() => noteToolProgress(sessionId), 20_000);
+  const at = (spot: Spot, work: (side: Side, check: () => void) => Promise<string>): Promise<string> => {
+    const id = `moving-${sha256(`${project?.id || spelled(from.folder)}\0${spot.computer}`).slice(0, 24)}`;
+    if (!spot.computer) return work(here(temp, spot.folder, exclude), () => { if (signal?.aborted) throw new ComputerError('cancelled', 'Cancelled.'); });
+    return home.withPlace({ caller, computer: spot.computer, folder: spot.folder, what: `Move ${name} from ${nameOf(from.computer)} to ${nameOf(target?.id || '')}`, signal }, ({ wire, check }) => work(there(wire, id, spot.folder, exclude, check, temp), check));
+  };
+  try {
+    return await at(from, (source, checkSource) => at({ computer: target?.id || '', folder: wantedFolder }, async (goal, checkGoal) => {
+      const check = (): void => { checkSource(); checkGoal(); };
+      const seen = await goal.survey();
+      const to: Spot = { computer: target?.id || '', folder: seen.folder };
+      if (input.toFolder && before && !sameSpot(before, to)) throw new ComputerError('bad_request', `${name} was in ${before.folder} there before. Leave "to_folder" out to go on in that folder.`);
+      mustBeQuiet(home, project, [from, to], sessionId);
+      const note = (copy: { digest: string; sent?: string }): void => { if (project) updateProject(project.id, { copies: [...(getProject(project.id)?.copies || []).filter((item) => item.computer !== to.computer), { ...to, ...copy, exclude, at: Date.now() }] }); };
+      const result = await transfer({ source, goal, there: seen.state, base: before?.digest, sent: last && sameSpot(last, to) ? last.sent : undefined, prefer: choice(input.onConflict, from, to), parcel, check, names: { from: nameOf(from.computer), to: nameOf(to.computer), folder: to.folder },
+        sending: (digest, held) => note({ digest: held, sent: digest }),
+        // Whatever comes next, that folder now is a known copy.
+        arrived: (digest) => note({ digest }) });
+
+      check();
+      mustBeQuiet(home, project, [from, to], sessionId);
+      const now = project && getProject(project.id);
+      if (project && !now) throw new ComputerError('not_found', `The project ${name} was deleted meanwhile. The copy in ${to.folder} stays.`);
+      const spot = now?.place || (now?.workspacePath ? { computer: '', folder: now.workspacePath } : null);
+      if (now && spot && !sameSpot(spot, from)) throw new ComputerError('changed', `${name} got another folder meanwhile, so it was not moved. The copy in ${to.folder} stays.`);
+      const place = to.computer ? to : to.folder;
+      const moved = now || createProject(name, place);
+      const copies: ProjectCopy[] = [...(now?.copies || []).filter((copy) => copy.computer !== to.computer && copy.computer !== from.computer), { ...from, digest: result.left, exclude, at: Date.now() }];
+      updateProject(moved.id, { workspacePath: place, copies });
+      return report({ project: moved, name, from, to, nameOf, result, inside: findProjectBySessionId(sessionId)?.id === moved.id });
+    }));
+  } finally {
+    clearInterval(sign);
+    await fs.promises.rm(parcel, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* only temporary */ });
+  }
+}
+
+const oldProgram = (name: string): ComputerError => new ComputerError('old_program', `${name} runs an older version of the Prometheus program that cannot move projects yet. It updates itself when it is online and not busy. Try again in a few minutes.`);
+/** Whose version counts when both changed. */
+function choice(wanted: OnConflict | undefined, from: Spot, to: Spot): 'stop' | 'from' | 'to' {
+  if (!wanted || wanted === 'stop') return 'stop';
+  if (from.computer && to.computer) throw new ComputerError('bad_request', 'on_conflict means this main computer or the other one, and this move is between two others. Move the project to "main" first.');
+  return (wanted === 'home') === !from.computer ? 'from' : 'to';
+}
+
+function here(temp: string, folder: string, exclude: string[]): Side {
+  const shop = { temp };
+  let root = folder;
+  return {
+    survey: async () => {
+      root = resolveAllowedProjectDirectory(await realPlace(path.resolve(folder)));
+      const state = await survey(shop, root, exclude);
+      return { folder: root, state: state && toWire(state) };
+    },
+    pack: async (have, digest, into) => { await pack(shop, root, { exclude, have, digest, into }); },
+    unpack: (from, expect) => unpack(shop, root, { from, expect, exclude }),
+  };
+}
+
+function there(wire: Wire, id: string, folder: string, exclude: string[], check: () => void, temp: string): Side {
+  const op = (kind: string, params: object): Promise<any> => wire.op(kind, { exclude, ...params }, { timeoutMs: LONG_MS, check });
+  const drop = (): Promise<unknown> => wire.op('project.forget', { id }, { timeoutMs: 60_000 }).catch(() => { /* the next move uses that place again */ });
+  let root = folder;
+  return {
+    survey: async () => { const seen = await op('move.survey', { folder }); root = String(seen.folder); return { folder: root, state: seen.state }; },
+    pack: async (have, digest, into) => {
+      try {
+        const { files } = await op('move.pack', { id, folder: root, have, digest });
+        const names = (Array.isArray(files) ? files : []).map(String);
+        await fs.promises.mkdir(into, { recursive: true });
+        const got = await bringBack(wire, { id }, names, { dir: into, check });
+        if (got.left.length || got.saved.length !== names.length) throw new ComputerError('incomplete', 'Not everything arrived. Try again.');
+      } finally { await drop(); }
+    },
+    unpack: async (from, expect) => {
+      const cache = new HashCache(path.join(temp, `${path.basename(from)}.json`));
+      const index: Index = new Map();
+      for (const name of await fs.promises.readdir(from)) index.set(name, (await cache.entry(from, name))!);
+      await copyToComputer(wire, { id, name: 'A project on its way', root: from, index }, { onConflict: 'home', allowDeletes: true, check });
+      const done = await op('move.unpack', { id, folder: root, expect });
+      await drop();
+      return { kept: String(done.kept || '') };
+    },
+  };
+}
+
+type Result = { fresh: boolean; sent: number; state: WireState; kept: string;
+  /** The folder there had the newer or chosen files, so nothing was sent. */
+  used: '' | 'newer' | 'chosen' | 'same';
+  /** What the folder it leaves holds. */
+  left: string };
+
+function differing(a: WireState, b: WireState): string {
+  const theirs = new Map(b.files.map((file) => [file.path, file.sha256]));
+  const names = [...a.files.filter((file) => theirs.get(file.path) !== file.sha256).map((file) => file.path)];
+  const mine = new Set(a.files.map((file) => file.path));
+  names.push(...b.files.filter((file) => !mine.has(file.path)).map((file) => file.path));
+  return names.length ? some(names.sort(), 12) : 'only the Git history: branches, commits, stashes or staged changes';
+}
+
+async function transfer(input: { source: Side; goal: Side; there: WireState | null; base?: string; sent?: string; prefer: 'stop' | 'from' | 'to'; parcel: string; check: () => void; names: { from: string; to: string; folder: string }; sending: (digest: string, held: string) => void; arrived: (digest: string) => void }): Promise<Result> {
+  const { source, goal, check, names } = input;
+  let { there: known } = input;
+  const result = { fresh: !known, sent: 0, kept: '' };
+  for (let round = 0; ; round += 1) {
+    check();
+    const { state } = await source.survey();
+    if (!state) throw new ComputerError('empty', `There are no files in the project folder on ${names.from}.`);
+    if (known?.digest === state.digest) return { ...result, state, used: round ? '' : 'same', left: state.digest };
+    if (known && !round && known.digest !== input.base && known.digest !== input.sent) {
+      if (!input.base) throw new ComputerError('exists', `There is already a folder ${names.folder} on ${names.to} with other files in it. Nothing was changed. Choose another one with "to_folder".`);
+      if (state.digest === input.base) return { ...result, state: known, used: 'newer', left: state.digest };
+      if (input.prefer === 'to') return { ...result, state: known, used: 'chosen', left: state.digest };
+      if (input.prefer === 'stop') throw new ComputerError('conflict', `The project changed on both computers since it was moved, so nothing was changed. These differ: ${differing(state, known)}. Ask the owner which version to go on with, then repeat with on_conflict "home" (the one on this main computer) or "computer" (the other one). The one that is not chosen is kept.`);
+    }
+    if (round === ROUNDS) throw new ComputerError('changed', `Files in the project kept changing on ${names.from} during the move, so the project is still there. Stop what writes to it, then try again; what was copied is used.`);
+    const into = path.join(input.parcel, String(round));
+    await source.pack(haveOf(known), state.digest, into);
+    check();
+    for (const name of await fs.promises.readdir(into)) result.sent += (await fs.promises.stat(path.join(into, name))).size;
+    input.sending(state.digest, known?.digest ?? '');
+    const done = await goal.unpack(into, known?.digest ?? null);
+    result.kept ||= done.kept;
+    input.arrived(state.digest);
+    known = state;
+    await fs.promises.rm(into, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* removed at the end */ });
+  }
+}
+
+const reasons = (left: Left, reason: string): string[] => left.filter((item) => item.reason === reason).map((item) => item.path.replace(/\/$/, ''));
+
+function report({ project, name, from, to, nameOf, result, inside }: { project: Project; name: string; from: Spot; to: Spot; nameOf: (id: string) => string; result: Result; inside: boolean }): string {
+  const { state } = result;
+  const chats = project.sessions.length;
+  const others = project.sessions.filter((session) => Boolean(getSessionExternalAgent(session.id)?.agentId)).length;
+  const secret = reasons(state.left, 'may hold secrets');
+  const made = reasons(state.left, 'not copied');
+  const rest = state.left.filter((item) => !['may hold secrets', 'not copied', 'left out as asked'].includes(item.reason)).map((item) => `${item.path} (${item.reason})`);
+  const how = result.used === 'newer' ? `The folder there had newer files, and nothing had changed on ${nameOf(from.computer)}, so it goes on with those.`
+    : result.used === 'chosen' ? `It goes on with the version there, as chosen. The changes made on ${nameOf(from.computer)} stay in its folder.`
+      : result.used === 'same' ? 'The folder there already held exactly this.'
+        : `${result.fresh ? 'Everything was copied' : 'Only what changed was copied'} (${megabytes(result.sent)}) and compared: ${plural(state.files.length, 'file')}${state.repos.length ? `, with the Git history, branches, stashes and unfinished changes${state.repos.length > 1 ? ` of ${state.repos.length} repositories` : ''}` : ''}.`;
+  return [
+    `${name} now lives on ${nameOf(to.computer)}, in ${to.folder} (project_id ${project.id}). ${how}`,
+    `Its ${plural(chats, 'chat')} went along and work${chats === 1 ? 's' : ''} there from the next step.${inside ? ` This chat is one of them: from now on its file tools and commands work in ${to.folder}${to.computer ? ` on ${nameOf(to.computer)}, so write commands for that computer` : ' on this main computer'}.` : ' To go on there, open one of its chats, or start one with prometheus_thread_ops and this project_id.'}`,
+    others && to.computer ? `${plural(others, 'chat')} of other agents, such as Codex, can be read but not continued while the project is not on the main computer.` : '',
+    secret.length ? `Stayed behind, because they may hold passwords or keys: ${some(secret, 12)}. Tell the owner to put them there; do not copy or read them yourself.` : '',
+    made.length ? `Not copied, because each computer makes its own: ${some(made, 8)}. Install the project's packages there before you run it, if they are missing.` : '',
+    rest.length ? `Also not copied: ${some(rest, 12)}.` : '',
+    result.kept ? `What was replaced there is kept for 14 days in ${result.kept}.` : '',
+    `The folder ${from.folder} on ${nameOf(from.computer)} stays as it is, as an older copy. Do not work in it; moving the project back brings it up to date. Schedules and agents that name that folder still use the older copy.`,
+  ].filter(Boolean).join('\n');
+}

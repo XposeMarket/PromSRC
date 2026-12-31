@@ -21,7 +21,8 @@ import { writeJson } from './json-file';
 import { Pipes, PortDesk, isPort, pipeId, type OpenPort } from './ports';
 import { HashCache, indexDigest, indexProject, pinRoot, sameRoot, type Left, type Root } from './project-index';
 import { SeenOutput } from './output';
-import { bringBack, copyToComputer, type BringResult, type CopyResult, type OnConflict } from './project-sync';
+import { bringBack, copyToComputer, type BringResult, type CopyResult, type OnConflict, type Wire } from './project-sync';
+import { isParcel } from './projects';
 import { Requests } from './requests';
 import { captureSnapshot, pathProblem, validateFiles, writeFiles, type Snapshot } from './snapshot';
 import { Workflows, type ActiveIds, type Caller, type Operation, type SavedWorkflow, type Workflow } from './workflows';
@@ -1357,6 +1358,16 @@ export class ComputerHome {
 
   /** One step in the folder of a project that lives there: its files, a search, or what a chat should know first. */
   async inPlace(input: { caller: Caller; computer: string; folder: string; kind: 'file' | 'look'; params?: object; what: string; signal?: AbortSignal }): Promise<any> {
+    return this.withPlace(input, async ({ wire, check }) => {
+      const answer = await wire.op(`place.${input.kind}`, { ...input.params, folder: input.folder, chat: input.caller.chatId }, { check });
+      // What was read goes nowhere once the yes is over.
+      check();
+      return answer;
+    });
+  }
+
+  /** Steps in a folder there under one yes, which `check` asks again before each of them. */
+  async withPlace<T>(input: { caller: Caller; computer: string; folder: string; what: string; signal?: AbortSignal }, work: (there: { wire: Wire; check: () => void }) => Promise<T>): Promise<T> {
     const { caller, folder } = input;
     if (caller.kind !== 'chat') throw new ComputerError('main_chat_only', PLACE_CHATS_ONLY);
     const { device } = this.placeOn(input.computer);
@@ -1368,12 +1379,7 @@ export class ComputerHome {
       if (!permit) throw new ComputerError('not_approved', 'It was not approved, so nothing was read or changed there.');
       const stop = (): void => this.haltPlaces(device, caller.chatId);
       item.abort.signal.addEventListener('abort', stop, { once: true });
-      try {
-        const answer = await this.placeOn(device.id).connection.requests.ask(`place.${input.kind}`, { ...input.params, folder, chat: caller.chatId }, { check: permit.check });
-        // What was read goes nowhere once the yes is over.
-        permit.check();
-        return answer;
-      } finally { item.abort.signal.removeEventListener('abort', stop); }
+      try { return await work({ wire: this.placeOn(device.id).connection.requests.forComputer(), check: permit.check }); } finally { item.abort.signal.removeEventListener('abort', stop); }
     } finally { item.done(); }
   }
 
@@ -1397,7 +1403,7 @@ export class ComputerHome {
     const connection = this.online(device.id);
     if (!connection || !device.descriptor.features?.includes('projects/1')) return [];
     const { projects } = await connection.requests.ask('project.list', {}, { timeoutMs: 4_000 });
-    return (Array.isArray(projects) ? projects.slice(0, 200) : []).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
+    return (Array.isArray(projects) ? projects.slice(0, 200) : []).filter((item: any) => !isParcel(String(item?.id))).map((item: any) => ({ id: clip(item?.id, 80), label: this.projects[String(item?.id)]?.label || clip(item?.name, 120), usedAt: Number(item?.usedAt) || 0, files: Number(item?.files) || 0 }));
   }
 
   // ---- a port of that computer, opened here --------------------------------

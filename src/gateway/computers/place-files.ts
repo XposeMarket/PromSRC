@@ -42,6 +42,31 @@ export async function openFolder(wanted: unknown, own: string): Promise<string> 
   if (given === chatsFolder()) await fs.promises.mkdir(given, { recursive: true });
   const folder = await fs.promises.realpath(given).catch(() => '');
   if (!folder || !(await fs.promises.stat(folder)).isDirectory()) throw new ComputerError('no_folder', `There is no folder ${given} on that computer.`);
+  return allowedFolder(folder, own);
+}
+
+/** The same for a folder that may not be there yet. */
+export async function folderToBe(wanted: unknown, own: string): Promise<string> {
+  const folder = await realPlace(String(wanted || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()));
+  if (await fs.promises.stat(folder).then((stat) => !stat.isDirectory(), () => false)) throw new ComputerError('bad_folder', `${folder} is a file, not a folder.`);
+  return allowedFolder(folder, own);
+}
+
+/** Where a path really leads, also when its last parts do not exist yet. */
+export async function realPlace(given: string): Promise<string> {
+  if (!path.isAbsolute(given)) throw new ComputerError('bad_folder', 'Give the full path of the folder.');
+  const rest: string[] = [];
+  for (let known = path.resolve(given); ; known = path.dirname(known)) {
+    const real = await fs.promises.realpath(known).catch(() => '');
+    const problem = rest.map(pathProblem).find(Boolean);
+    if (problem) throw new ComputerError('unsafe_path', `The folder name ${problem}.`);
+    if (real) return path.join(real, ...rest);
+    if (path.dirname(known) === known) throw new ComputerError('no_folder', `There is no ${known} on that computer.`);
+    rest.unshift(path.basename(known));
+  }
+}
+
+async function allowedFolder(folder: string, own: string): Promise<string> {
   if (path.parse(folder).root === folder) throw new ComputerError('bad_folder', 'A whole disk cannot be a project. Choose a folder inside it.');
   const system = process.platform === 'win32'
     ? [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData]

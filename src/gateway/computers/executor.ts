@@ -19,7 +19,8 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
-import { PlaceFiles, chatsFolder, foldersIn, openFolder } from './place-files';
+import { PlaceFiles, chatsFolder, folderToBe, foldersIn, openFolder } from './place-files';
+import { pack, survey, toWire, unpack } from './project-move';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
@@ -134,6 +135,7 @@ export class Executor {
   /** Commands and messages are shown in a terminal, so control characters are removed. */
   private log(line: string): void { (this.options.log || console.log)(line.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')); }
   private file(...parts: string[]): string { return path.join(this.options.dir, ...parts); }
+  private get workshop(): { temp: string } { return { temp: this.file('moves') }; }
   private jobDir(jobId: string): string { return this.file('jobs', jobId); }
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
@@ -616,6 +618,15 @@ export class Executor {
       case 'place.halt': this.places.halt(seq, String(params.chat || '')); return {};
       case 'place.folders': return foldersIn(params.folder);
       case 'place.file': alive(); return this.places.perform(params, seq, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
+      case 'move.survey': { const folder = await folderToBe(params.folder, this.options.dir); const state = await survey(this.workshop, folder, params.exclude); return { folder, state: state && toWire(state) }; }
+      case 'move.pack': {
+        const folder = await openFolder(params.folder, this.options.dir);
+        return { files: await pack(this.workshop, folder, { exclude: params.exclude, have: params.have, digest: String(params.digest), into: await this.projects.parcel(String(params.id), true), check: alive }) };
+      }
+      case 'move.unpack': {
+        const folder = await folderToBe(params.folder, this.options.dir);
+        return unpack(this.workshop, folder, { from: await this.projects.parcel(String(params.id)), expect: params.expect === null ? null : String(params.expect), exclude: params.exclude, check: () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); } });
+      }
       case 'job.input': alive(); return this.input(params);
       case 'port.open': return this.openPort(params, alive);
       default:
