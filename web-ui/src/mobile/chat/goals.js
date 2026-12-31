@@ -9,57 +9,24 @@ import { __pmChat, _readMobileLastGoalSession, _rememberMobileLastGoalSession, _
 import { _mobileMainPlanState, _renderMobileMainPlanDock, _syncMobileRuntimePillPair } from './renderer-bridge.js';
 
 function _mobileGoalTimestampMs(value) {
-  if (value === null || value === undefined || value === '') return 0;
-  const numeric = Number(value);
-  if (Number.isFinite(numeric) && numeric > 0) return numeric;
-  const parsed = Date.parse(String(value));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-function _mobileGoalStartedAtMs(goal) {
-  return _mobileGoalTimestampMs(goal?.createdAt || goal?.created_at || goal?.startedAt);
-}
-
-function _mobileGoalPauseStartedAtMs(goal) {
-  return _mobileGoalTimestampMs(goal?.pauseStartedAt || goal?.pause_started_at);
-}
-
-function _mobileGoalPausedMs(goal) {
-  const value = Number(goal?.pausedMs || goal?.paused_ms);
-  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-}
-
-function _mobileGoalFinishedAtMs(goal) {
-  return _mobileGoalTimestampMs(goal?.completedAt || goal?.failedAt || goal?.blockedAt || goal?.updatedAt);
+  const ms = Number(value) || Date.parse(String(value));
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
 function _mobileGoalElapsedMs(goal) {
-  const startedAt = _mobileGoalStartedAtMs(goal);
-  if (!startedAt) return 0;
-  const status = String(goal?.status || 'active');
-  if (status === 'paused' || status === 'restarting') {
-    const pausedMs = _mobileGoalPausedMs(goal);
-    const pauseStartedAt = _mobileGoalPauseStartedAtMs(goal);
-    const totalPausedMs = pauseStartedAt ? pausedMs + Math.max(0, Date.now() - pauseStartedAt) : pausedMs;
-    const endAt = (_mobileGoalFinishedAtMs(goal) || Date.now()) - totalPausedMs;
-    return Math.max(0, endAt - startedAt);
-  }
-  if (['completed', 'done', 'failed', 'blocked', 'cleared'].includes(status)) {
-    const endedAt = _mobileGoalFinishedAtMs(goal) || Date.now();
-    return Math.max(0, endedAt - startedAt - _mobileGoalPausedMs(goal));
-  }
-  return Math.max(0, Date.now() - startedAt - _mobileGoalPausedMs(goal));
+  const start = _mobileGoalTimestampMs(goal?.createdAt || goal?.created_at || goal?.startedAt);
+  if (!start) return 0;
+  const now = Date.now();
+  const paused = ['paused', 'restarting'].includes(goal.status);
+  const ended = paused || ['completed', 'done', 'failed', 'blocked', 'cleared'].includes(goal.status);
+  const end = ended ? _mobileGoalTimestampMs(goal.completedAt || goal.failedAt || goal.blockedAt || goal.updatedAt) || now : now;
+  const pause = paused && _mobileGoalTimestampMs(goal.pauseStartedAt || goal.pause_started_at);
+  const ms = Number(goal.pausedMs || goal.paused_ms);
+  return Math.max(0, end - start - (Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0) - (pause ? Math.max(0, now - pause) : 0));
 }
 
-export function _formatMobileGoalElapsed(ms) {
-  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
+import { _formatMobileWorkDuration } from './messages/work-timer.js';
+export function _formatMobileGoalElapsed(ms) { return _formatMobileWorkDuration(ms); }
 
 function _mobileGoalStatusLabel(status) {
   const value = String(status || 'active').toLowerCase();
@@ -123,6 +90,14 @@ function _renderMobileGoalPlans(goal) {
   </div>`;
 }
 
+// The objective can be a whole handoff prompt: start with two lines of it.
+function _renderMobileOriginalGoal(sid, goal) {
+  const text = String(goal.goal || 'Untitled goal');
+  if (text.length <= 90 && !text.includes('\n')) return `<div><strong>Original goal</strong><span>${escapeHtml(text)}</span></div>`;
+  const open = __pmChat.goalOriginalOpen === sid;
+  return `<div><strong>Original goal</strong><button type="button" class="pm-mobile-goal-original" data-mobile-goal-original aria-expanded="${open}"><span>${escapeHtml(text)}</span><b>${open ? 'Show less' : 'Show all'}</b></button></div>`;
+}
+
 function _setMobileSessionGoal(sessionId, goal) {
   const sid = String(sessionId || '').trim();
   if (!sid) return;
@@ -177,17 +152,11 @@ async function _mobileGoalAction(sessionId, action) {
   if (!sid || !name) return;
   try { pmHaptic?.(12); } catch {}
   const body = {};
-  if (name === 'pause') {
-    const reason = window.prompt?.('Pause reason (optional)', '') || '';
-    if (reason.trim()) body.text = reason.trim();
-  } else if (name === 'done') {
-    const note = window.prompt?.('Completion note (optional)', '') || '';
-    if (note.trim()) body.text = note.trim();
-  } else if (name === 'clear') {
-    const ok = window.confirm?.('Clear and archive this goal?') ?? true;
-    if (!ok) return;
-    const note = window.prompt?.('Archive note (optional)', '') || '';
-    if (note.trim()) body.text = note.trim();
+  const promptLabel = { pause: 'Pause reason', done: 'Completion note', clear: 'Archive note' }[name];
+  if (promptLabel) {
+    if (name === 'clear' && window.confirm?.('Clear and archive this goal?') === false) return;
+    const note = window.prompt?.(`${promptLabel} (optional)`, '')?.trim();
+    if (note) body.text = note;
   } else if (name === 'revise') {
     const current = _getMobileGoalForSession(sid);
     const goal = window.prompt?.('Revise goal', current?.goal || '') || '';
@@ -241,6 +210,7 @@ export function _renderMobileGoalPill(target, sessionId = '', options = {}) {
   target.hidden = false;
   target.setAttribute('data-status', status);
   target.dataset.expanded = expanded ? 'true' : 'false';
+  const scrollTop = target.querySelector('.pm-mobile-goal-details')?.scrollTop || 0;
   target.innerHTML = `
     <button type="button" class="pm-mobile-goal-pill" data-mobile-goal-toggle="${escapeHtml(sid)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="Toggle goal progress">
       <span class="pm-mobile-goal-pill-icon" aria-hidden="true"></span>
@@ -251,22 +221,27 @@ export function _renderMobileGoalPill(target, sessionId = '', options = {}) {
     ${expanded ? `
       <div class="pm-mobile-goal-details">
         <div><strong>Turns</strong><span>${escapeHtml(String(Number(goal.turnsUsed || 0)))}</span></div>
-        <div><strong>Original goal</strong><span>${escapeHtml(goal.goal || 'Untitled goal')}</span></div>
+        ${_renderMobileOriginalGoal(sid, goal)}
         <div><strong>Last judge reprompt</strong><span>${escapeHtml(judgeReprompt || 'No judge reprompt yet.')}</span></div>
         ${_renderMobileGoalDiagnostics(goal)}
         ${_renderMobileGoalPlans(goal)}
         <div class="pm-mobile-goal-actions">
-          ${isActive ? `<button type="button" data-mobile-goal-action="pause">Pause</button>` : ''}
-          ${canResume ? `<button type="button" data-mobile-goal-action="resume">Resume</button>` : ''}
-          <button type="button" data-mobile-goal-action="status">Status</button>
-          <button type="button" data-mobile-goal-action="revise">Revise</button>
-          ${status !== 'done' ? `<button type="button" data-mobile-goal-action="done">Done</button>` : ''}
-          <button type="button" data-mobile-goal-action="clear">Clear</button>
+          ${[isActive && 'Pause', canResume && 'Resume', 'Status', 'Revise', 'Done', 'Clear'].filter(Boolean).map(label => `<button type="button" data-mobile-goal-action="${label.toLowerCase()}">${label}</button>`).join('')}
         </div>
       </div>
     ` : ''}`;
+  if (expanded && scrollTop) target.querySelector('.pm-mobile-goal-details').scrollTop = scrollTop;
+  target.querySelector('[data-mobile-goal-original]')?.addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    __pmChat.goalOriginalOpen = open ? sid : '';
+    button.setAttribute('aria-expanded', String(open));
+    button.querySelector('b').textContent = open ? 'Show less' : 'Show all';
+    try { window.__pmMobileGoalChanged?.({ sessionId: sid, event: 'details_toggled' }); } catch {}
+  });
   target.querySelector('[data-mobile-goal-toggle]')?.addEventListener('click', () => {
     try { pmHaptic?.(12); } catch {}
+    __pmChat.goalOriginalOpen = '';
     __pmChat.goalDetailsOpen[sid] = !__pmChat.goalDetailsOpen[sid];
     if (__pmChat.goalDetailsOpen[sid]) {
       const planState = _mobileMainPlanState(sid);
