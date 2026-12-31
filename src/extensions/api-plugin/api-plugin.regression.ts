@@ -264,6 +264,12 @@ async function main(): Promise<void> {
   // Not connected yet: the tool exists but cannot run, and api_request lists nothing.
   const generic0 = generic.resolveGenericApiRequestCall('api_request', { connector: 'deepgram', path: '/v1/projects' });
   assert.equal(generic0?.name, tool);
+  for (const wait_ms of [9000, 25001, 'ten']) {
+    assert.match(String(generic.resolveGenericApiRequestCall('api_request', { connector: 'deepgram', path: '/v1/projects', wait_ms })?.error), /only works on a fal or GitHub GET/, 'other connectors would ignore the wait');
+  }
+  const githubCall = (extra: object) => generic.resolveGenericApiRequestCall('api_request', { connector: 'github', path: '/repos/o/r/pulls/1', wait_ms: '9000', ...extra });
+  assert.equal(githubCall({})?.error, undefined);
+  assert.match(String(githubCall({ method: 'POST' })?.error), /Nothing was requested/);
   assert.deepEqual(generic.listApiRequestConnectors(), []);
   assert.equal((await getExtensionRuntimeRegistry().executeTool(tool, { path: '/v1/projects' })).error, true);
 

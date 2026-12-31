@@ -89,8 +89,9 @@ export function resolveGenericApiRequestCall(name: string, rawArgs: unknown): { 
     args.path = merged.path;
     delete args.query;
   }
-  if (args.wait_ms !== undefined && String(args.method || 'GET').trim().toUpperCase() !== 'GET') {
-    return { name, args, error: 'wait_ms only works on a GET. Nothing was requested; repeat this call without it.' };
+  // The fal and GitHub tools check the value themselves; other connectors would silently ignore it.
+  if (args.wait_ms !== undefined && ((connector !== 'fal' && connector !== 'github') || String(args.method || 'GET').trim().toUpperCase() !== 'GET')) {
+    return { name, args, error: 'wait_ms only works on a fal or GitHub GET. Nothing was requested; repeat this call without it.' };
   }
   return { name: target, args };
 }
