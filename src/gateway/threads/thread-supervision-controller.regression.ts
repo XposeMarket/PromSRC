@@ -62,6 +62,35 @@ try {
     assert.equal(supervisionApi.getThreadSupervision(initial.id)?.finalVerificationReason, terminal.finalVerificationReason);
   }
 
+  // The poll looks up a saved target without blocking the gateway on the chat
+  // folder, and a poll that is stopped while it waits does nothing more.
+  {
+    makeSession('owner_poll', 'Poll owner');
+    makeSession('target_poll', 'Poll target');
+    const watched = supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_poll', targetSessionId: 'target_poll', objective: 'Watch' });
+    const before = supervisionApi.getThreadSupervision(watched.id);
+    let reviews = 0;
+    const poller = new controllerApi.ActiveThreadSupervisionController({ runInteractiveTurn: async () => { reviews++; return { type: 'chat', text: '' }; } });
+    const stopped = poller.tick();
+    poller.stop();
+    await stopped;
+    assert.deepEqual(supervisionApi.getThreadSupervision(watched.id), before, 'a stopped poll wrote a supervision');
+    assert.equal(reviews, 0, 'a stopped poll started a review');
+
+    const running = runtimeApi.registerLiveRuntime({ kind: 'main_chat', label: 'Poll target', sessionId: 'target_poll' });
+    const sessionDir = path.dirname(sessionApi.getSessionPath('target_poll'));
+    const { mkdirSync, existsSync } = fs;
+    const blocking: string[] = [];
+    const watch = (call: string, target: unknown) => { if (String(target).startsWith(sessionDir)) blocking.push(`${call} ${target}`); };
+    (fs as any).mkdirSync = (...args: any[]) => { watch('mkdirSync', args[0]); return (mkdirSync as any)(...args); };
+    (fs as any).existsSync = (target: any) => { watch('existsSync', target); return existsSync(target); };
+    try { await poller.tick(); } finally { Object.assign(fs, { mkdirSync, existsSync }); }
+    assert.equal(supervisionApi.getThreadSupervision(watched.id)?.lastObservedRuntimeState, 'running', 'the poll did not observe the target');
+    assert.deepEqual(blocking, [], 'the poll blocked on the chat folder');
+    runtimeApi.finishLiveRuntime(running);
+    supervisionApi.updateThreadSupervision(watched.id, { status: 'cancelled' });
+  }
+
   makeSession('owner_restart', 'Restart owner');
   makeSession('target_restart', 'Restart target');
   let restarted = supervisionApi.createThreadSupervision({
@@ -619,7 +648,7 @@ try {
 } finally {
   const resolved = path.resolve(tempRoot);
   const tempBase = path.resolve(os.tmpdir());
-  if (resolved.startsWith(`${tempBase}${path.sep}`)) fs.rmSync(resolved, { recursive: true, force: true });
+  if (resolved.startsWith(`${tempBase}${path.sep}`)) await fs.promises.rm(resolved, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 }
 
