@@ -201,8 +201,9 @@ async function main(): Promise<void> {
 
   // ---- 2b. the real recovery handler leaves the task alone unless commanded ----
   const taskApi = await import('./task-store');
+  let lastTurn: any[] = [];
   router.initTaskRouter({
-    handleChat: async () => ({ type: 'text', text: 'Here is what happened.' }),
+    handleChat: async (...args: any[]) => { lastTurn = args; return { type: 'text', text: 'Here is what happened.' }; },
     telegramChannel: null,
     makeBroadcastForTask: () => () => {},
     cronScheduler: null,
@@ -224,6 +225,14 @@ async function main(): Promise<void> {
     assert.equal(live?.status, 'needs_assistance', `task state unchanged after: ${message.slice(0, 40)}`);
     assert.notEqual(live?.pauseReason, 'user_pause');
   }
+  // A picture attached to the reply reaches the model as an attachment, not as the execution mode.
+  const picture = { base64: 'AAAA', mimeType: 'image/png', name: 'screen.png' };
+  await router.handleTaskRecoveryMessage(task.id, 'What does this error mean?', { sourceSessionId: owner, source: 'task_panel', visionAttachments: [picture] });
+  assert.equal(lastTurn[7], undefined, 'the pictures were passed as the execution mode');
+  assert.deepEqual(lastTurn[9], [picture], 'the model never got the picture');
+  // The same from the main chat.
+  assert.ok(await router.tryHandleBlockedTaskFollowup(owner, `what does this picture mean for task ${task.id}`, [picture]));
+  assert.deepEqual(lastTurn[9], [picture], 'main chat dropped the picture');
   // The chat that started the task keeps its own messages.
   const startedHere = taskApi.loadTask(task.id)!;
   for (const message of ['ok', 'continue', 'Look at job 7f3a1c22-0b6e-4cfc-a8ac-2692b9c8db51 please', goalText]) {

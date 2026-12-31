@@ -234,9 +234,9 @@ async function generateTaskRecoveryReply(task: TaskRecord, userMessage: string, 
     undefined,
     buildTaskRecoveryCallerContext(liveTask, 'conversation'),
     executorRouting.modelOverride,
-    Array.isArray(visionAttachments) && visionAttachments.length > 0 ? visionAttachments : undefined,
-    getTaskRecoveryNoToolsFilter(),
     undefined,
+    getTaskRecoveryNoToolsFilter(),
+    Array.isArray(visionAttachments) && visionAttachments.length > 0 ? visionAttachments : undefined,
     undefined,
     executorRouting.providerOverride,
   );
@@ -1520,14 +1520,14 @@ export function isReplyToRecoveryTask(task: TaskRecord, sessionId: string, messa
   return task.status === 'awaiting_user_input' || classifyTaskControlCommand(message) !== null;
 }
 
-export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage: string): Promise<string | null> {
+export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage: string, visionAttachments?: any[]): Promise<string | null> {
   if (String(sessionId || '').startsWith('task_')) return null;
   const message = String(rawMessage || '').trim();
   if (!message) return null;
 
   const recoveryTask = findRecoveryTaskForReplySession(sessionId, message);
   if (recoveryTask && isReplyToRecoveryTask(recoveryTask, sessionId, message)) {
-    const recovery = await handleTaskRecoveryMessage(recoveryTask.id, message, { sourceSessionId: sessionId, source: 'chat' });
+    const recovery = await handleTaskRecoveryMessage(recoveryTask.id, message, { sourceSessionId: sessionId, source: 'chat', visionAttachments });
     if (recovery.handled) return recovery.reply;
   }
 
