@@ -130,9 +130,12 @@ async function apiRequestExecuteCheck(): Promise<void> {
     assert.match(log.result, /##\[error\]LAST LINE$/, 'the end of a job log must be kept');
     assert.match(log.result, /first \d+ chars of the log left out/);
     assert.doesNotMatch(log.result, /FIRST LINE/);
-    const other = await apiTool.execute({ path: '/repos/a/b/readme' }, {});
-    assert.match(other.result, /FIRST LINE/);
-    assert.match(other.result, /\[truncated \d+ chars\]$/);
+    assert.match((await apiTool.execute({ path: '/repos/a/b/actions/jobs/12/logs?x=1' }, {})).result, /LAST LINE$/);
+    for (const path of ['/repos/a/b/readme', '/repos/a/b/contents/actions/jobs/12/logs', '/repos/a/b/issues?labels=/actions/jobs/12/logs']) {
+      const other = await apiTool.execute({ path }, {});
+      assert.match(other.result, /FIRST LINE/, path);
+      assert.match(other.result, /\[truncated \d+ chars\]$/, path);
+    }
   } finally {
     github.isConnected = originalIsConnected;
     github.apiRequest = originalApiRequest;
