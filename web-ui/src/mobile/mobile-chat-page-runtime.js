@@ -1228,12 +1228,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   renderChatTargetChip();
   renderChatProjectChip();
   const loadNativeProjectPickerOptions = async () => {
-    const view = targetView, at = targetAt;
+    const view = targetView, at = targetAt, { computer } = chatTargetOf(view);
     try {
       const data = await mobileGatewayFetch('/api/projects');
-      if (mobilePageDisposed || at !== targetAt) return;
+      if (mobilePageDisposed || view !== targetView || at !== targetAt) return;
       // Each computer has only its own projects, this one too.
-      const { computer } = chatTargetOf(view);
       const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (project.place?.computer || '') === computer);
       nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId, projects.length ? '' : `No projects on ${gatewayDisplayName(loadGatewayViews().find((item) => item.gatewayId === view)) || 'this computer'} yet`);
     } catch {

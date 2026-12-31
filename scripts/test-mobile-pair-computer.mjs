@@ -81,6 +81,12 @@ void picks.load();
 delete views.at(-1).to; picks.changed(); await picks.settled();
 late({ projects: [{ id: 'web', name: 'Website' }] }); await picks.settled();
 assert.deepEqual(picks.now(), ['studio', '', ['Its own']]);
+// The same computer under another entry, because it was paired meanwhile.
+views.splice(1, views.length, { gatewayId: 'home#pc', name: 'Studio' }); picks.chooseView('home#pc'); await picks.settled();
+picks.answer(new Promise((done) => { late = done; })); void picks.load();
+views.splice(1, 1, { gatewayId: 'studio', name: 'Studio', to: { gatewayId: 'home', computer: 'pc' } }); picks.chooseView('studio'); await picks.settled();
+late({ projects: [{ id: 'web', name: 'Website' }] }); await picks.settled();
+assert.deepEqual(picks.now(), ['studio', '', ['Neon']]);
 // A tap counts for the button it began on, once, and never for a key press after it.
 {
   const events = {}, tapped = [], node = (extra) => ({ addEventListener() {}, contains: () => false, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), ...extra });
