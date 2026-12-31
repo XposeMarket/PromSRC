@@ -251,9 +251,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   const currentGateway = loadGatewayCatalog().find((entry) => isCurrentGateway(entry));
   // What the computer row of a new chat shows. Its chat is kept by the Prometheus that computer works for.
   let targetView = '';
+  let targetAt = '';
   const pickView = (view) => {
     targetView = view;
     const { gatewayId, computer } = chatTargetOf(view);
+    targetAt = `${gatewayId}#${computer}`;
     window.__pmMobileNewChatComputer = computer;
     return gatewayId;
   };
@@ -1062,10 +1064,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       closeTargetPopover();
     };
     const onClick = (event) => {
+      // Only the click that ends that tap: a key press has no count.
+      const began = event.detail ? pressed : null;
+      pressed = null;
       if (event.defaultPrevented || eventIsInside(event)) return;
-      if (pressed) {
+      if (began) {
         stopEvent(event);
-        if (pressed !== wrapper) pressed.click();
+        if (began !== wrapper) began.click();
         return;
       }
       if (eventIsInHigherLayer(event)) {
@@ -1245,8 +1250,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     nativeProjectPicker?.refresh();
   });
   const stopGatewayTargetUpdates = onGatewayCatalogChanged(() => {
-    // Its computer was removed or got another id.
-    if (targetView && requestedSession === MOBILE_CHAT_SESSION_ID && !loadGatewayViews().some((view) => view.gatewayId === targetView)) chooseView(newChatView());
+    // Its computer was removed, or its chats are kept somewhere else now.
+    if (targetView && requestedSession === MOBILE_CHAT_SESSION_ID) {
+      const known = loadGatewayViews().some((view) => view.gatewayId === targetView), { gatewayId, computer } = chatTargetOf(targetView);
+      if (!known || targetAt !== `${gatewayId}#${computer}`) chooseView(known ? targetView : newChatView());
+    }
     renderChatTargetChip();
     nativeTargetPicker?.refresh();
   });
