@@ -25,9 +25,9 @@ const has = (dir: string, name: string): boolean => fs.existsSync(path.join(dir,
 const git = (dir: string, ...args: string[]): string => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const refused = (work: Promise<unknown>, code: string): Promise<void> => assert.rejects(work, (error: any) => { assert.equal(error.code, code, `${error.code}: ${error.message}`); return true; });
 /** Everything Git says about a repository. */
-const history = (dir: string): string => [git(dir, 'status', '--porcelain=v1', '--branch'), git(dir, 'log', '--exclude=refs/prometheus/*', '--all', '--oneline', '--decorate=full'), git(dir, 'diff'), git(dir, 'diff', '--cached'), git(dir, 'stash', 'list', '--format=%H %gs'), git(dir, 'for-each-ref', '--exclude=refs/prometheus/', '--format=%(refname) %(objectname)')].join('\n--\n');
+const history = (dir: string): string => [git(dir, 'status', '--porcelain=v1', '--branch'), git(dir, 'ls-files', '-v'), git(dir, 'log', '--exclude=refs/prometheus/*', '--all', '--oneline', '--decorate=full'), git(dir, 'diff'), git(dir, 'diff', '--cached'), git(dir, 'stash', 'list', '--format=%H %gs'), git(dir, 'for-each-ref', '--exclude=refs/prometheus/', '--format=%(refname) %(objectname)')].join('\n--\n');
 /** Every file below, without what each computer keeps for itself. */
-const all = (dir: string): Record<string, string> => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).replace(/\\/g, '/')).filter((name) => !/(^|\/)(\.git|\.prometheus|node_modules)\//.test(name)).sort().map((name) => [name, crypto.createHash('sha1').update(fs.readFileSync(path.join(dir, name))).digest('hex')]));
+const all = (dir: string): Record<string, string> => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).replace(/\\/g, '/')).filter((name) => !/(^|\/)(\.git|\.prometheus[^/]*|node_modules)\//.test(name)).sort().map((name) => [name, crypto.createHash('sha1').update(fs.readFileSync(path.join(dir, name))).digest('hex')]));
 
 async function until<T>(what: string, check: () => T | Promise<T>, ms = 30_000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ;) {
@@ -38,6 +38,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 30_000):
   }
 }
 
+const quick = process.argv.includes('quick');
 /** A project with one of everything. */
 function game(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
@@ -71,6 +72,9 @@ function game(dir: string): void {
   put(dir, 'empty.txt', '');
   put(dir, '.env', 'KEY=secret-value');
   put(dir, 'node_modules/x/index.js', 'x');
+  put(dir, 'intent.txt', 'not added yet\n'); git(dir, 'add', '-N', 'intent.txt');
+  git(dir, 'update-index', '--assume-unchanged', 'win.txt'); git(dir, 'update-index', '--skip-worktree', '.gitignore');
+  fs.mkdirSync(path.join(dir, 'saves', 'slot 1'), { recursive: true });
   // A repository of its own inside.
   fs.mkdirSync(path.join(dir, 'tools', 'maker'), { recursive: true });
   git(path.join(dir, 'tools', 'maker'), 'init', '-q', '-b', 'main'); put(dir, 'tools/maker/a.txt', 'a'); git(path.join(dir, 'tools', 'maker'), 'add', '-A'); git(path.join(dir, 'tools', 'maker'), 'commit', '-qm', 'tool');
@@ -85,7 +89,7 @@ async function folders(): Promise<void> {
   game(a);
   let parcels = 0;
   /** Everything from one folder to the other. `spoil` changes the package on its way. */
-  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; names: string[]; bytes: number }> => {
+  const go = async (from: string, to: string, options: { spoil?: (dir: string) => void; check?: () => void } = {}): Promise<{ kept: string; behind: string[]; names: string[]; bytes: number }> => {
     const into = path.join(root, 'parcels', String(parcels += 1));
     const state = (await survey(mine, from))!;
     const there = await survey(theirs, to);
@@ -107,6 +111,7 @@ async function folders(): Promise<void> {
   assert.ok(secret);
   assert.deepEqual(all(b), rest);
   assert.equal(history(b), before.git);
+  assert.ok(has(b, 'saves/slot 1'), 'an empty folder was lost');
   assert.equal(history(path.join(b, 'tools', 'maker')), history(path.join(a, 'tools', 'maker')));
   assert.deepEqual([git(b, 'config', 'remote.origin.url'), git(b, 'config', 'branch.main.merge'), git(b, 'config', 'core.autocrlf')], ['https://example.com/game.git', 'refs/heads/main', 'false']);
   assert.throws(() => git(b, 'config', 'core.fsmonitor'), 'a setting that runs a program came along');
@@ -117,7 +122,7 @@ async function folders(): Promise<void> {
 
   // ---- only what changed goes back, and what it does not know there stays ----
   git(b, 'stash', 'drop', '-q');
-  git(b, 'add', '-A'); git(b, 'commit', '-qm', 'more there');
+  git(b, 'update-index', '--no-skip-worktree', '.gitignore'); git(b, 'add', '-A'); git(b, 'commit', '-qm', 'more there');
   git(b, 'branch', '-qD', 'feature/jump'); git(b, 'branch', 'feature'); git(b, 'checkout', '-q', '-b', 'next');
   fs.renameSync(path.join(b, 'old name.txt'), path.join(b, 'Old Name.txt'));
   put(b, 'src/game.js', 'let speed = 4;\n');
@@ -125,13 +130,21 @@ async function folders(): Promise<void> {
   fs.rmSync(path.join(b, 'empty.txt')); put(b, 'empty.txt/inside.md', 'now a folder');
   put(b, 'art/new.png', crypto.randomBytes(1_000));
   put(b, 'cert.pem', 'a key someone committed\nand replaced\n'); git(b, 'add', 'cert.pem'); git(b, 'commit', '-qm', 'cert');
+  // Only staged in the older folder, and a program that watches it.
+  put(a, 'win.txt', 'staged only\n'); git(a, 'update-index', '--no-assume-unchanged', 'win.txt'); git(a, 'add', 'win.txt'); put(a, 'win.txt', 'one\r\ntwo\r\n');
+  const watcher = process.platform === 'linux' ? null : fs.watch(a, { recursive: true }, () => {});
+  watcher?.on('error', () => {});
+  const time = Math.floor(fs.statSync(path.join(a, 'art/hero.png')).mtimeMs);
   const back = await go(b, a);
+  watcher?.close();
+  assert.ok(Math.abs(fs.statSync(path.join(a, 'art/hero.png')).mtimeMs - time) < 3, 'a file that did not change looks new');
+  assert.deepEqual(back.behind, []);
+  assert.equal(git(back.kept, 'show', ':win.txt'), 'staged only', 'what was only staged is gone');
   assert.ok(back.bytes < 60_000, `everything was sent again: ${back.bytes} bytes`);
   assert.deepEqual([all(a), history(a)], [{ ...all(b), '.env': secret }, history(b)]);
   assert.deepEqual([read(a, '.env'), read(a, 'node_modules/x/index.js'), git(a, 'config', 'remote.origin.url')], ['KEY=secret-value', 'x', 'https://someone:token123@example.com/game.git']);
   assert.equal(read(a, 'cert.pem'), 'a key someone committed\nand replaced\n');
-  assert.ok(back.kept && fs.readdirSync(path.join(back.kept, 'old')).some((name) => fs.readFileSync(path.join(back.kept, 'old', name), 'utf8') === 'let speed = 3;\n'), 'what was replaced was not kept');
-  assert.equal(git(a, 'status', '--porcelain').includes('.prometheus'), false);
+  assert.deepEqual([read(back.kept, 'src/game.js'), git(back.kept, 'stash', 'list').includes('faster')], ['let speed = 3;\n', true], 'the folder as it was is not kept whole');
   assert.ok(git(a, 'for-each-ref', '--format=%(refname)', 'refs/prometheus').includes('feature/jump'), 'commits only this side had can be thrown away');
   assert.ok(has(a, '.git/hooks/post-checkout') && !has(a, 'hook-ran'));
 
@@ -147,21 +160,25 @@ async function folders(): Promise<void> {
 
   // ---- one failure at every step: all of it, or exactly what was there ----
   const [c, d] = [path.join(root, 'c'), path.join(root, 'd')];
-  const small = (dir: string): void => { fs.mkdirSync(dir, { recursive: true }); git(dir, 'init', '-q', '-b', 'main'); git(dir, 'config', 'core.autocrlf', 'false'); put(dir, 'keep', 'same'); put(dir, 'x', 'old x'); put(dir, 'dir/y', 'old y'); put(dir, 'key.pem', 'old'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'one'); put(dir, 'x', 'stashed'); git(dir, 'stash', '-q'); };
+  const small = (dir: string): void => { fs.mkdirSync(dir, { recursive: true }); git(dir, 'init', '-q', '-b', 'main'); git(dir, 'config', 'core.autocrlf', 'false'); put(dir, '.gitignore', '.env\nnode_modules/\n'); put(dir, 'keep', 'same'); put(dir, 'x', 'old x'); put(dir, 'dir/y', 'old y'); put(dir, 'key.pem', 'old'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'one'); put(dir, 'x', 'stashed'); git(dir, 'stash', '-q'); };
   small(c);
   await go(c, d);
   git(c, 'checkout', '-q', '-b', 'two'); put(c, 'x', 'new x'); fs.rmSync(path.join(c, 'dir'), { recursive: true }); put(c, 'dir', 'file now'); put(c, 'key.pem', 'new'); put(c, 'z', 'z'); git(c, 'add', '-A'); git(c, 'commit', '-qm', 'two'); git(c, 'stash', 'drop', '-q'); put(c, 'z', 'zz');
-  const base = path.join(root, 'd as it was');
+  put(d, '.env', 'only here'); put(d, 'node_modules/m/index.js', 'only here too');
+  const base = path.join(root, 'd as it was'), yard = path.join(root, '.prometheus-moves');
   fs.cpSync(d, base, { recursive: true });
-  const [old, wanted] = [[all(base), history(base)], [all(c), history(c)]];
+  const seen = (dir: string): unknown[] => [all(dir), history(dir), has(dir, 'node_modules/m/index.js')];
+  const again = (): void => { for (const dir of [d, yard]) fs.rmSync(dir, { recursive: true, force: true }); fs.cpSync(base, d, { recursive: true }); };
+  const [old, wanted] = [seen(base), [{ ...all(c), '.env': all(d)['.env'] }, history(c), true]];
   const io = fs.promises as any;
   let steps = 0;
   const into = path.join(root, 'parcels', 'steps');
   const [from, there] = [(await survey(mine, c))!, (await survey(theirs, d))!];
   await pack(mine, c, { have: haveOf(toWire(there)), digest: from.digest, into });
-  for (const step of ['rename', 'link', 'copyFile', 'writeFile', 'mkdir', 'open']) {
-    for (let nth = 1, reached = true; reached; nth += 1) {
-      fs.rmSync(d, { recursive: true, force: true }); fs.cpSync(base, d, { recursive: true });
+  for (const step of ['rename', 'copyFile', 'writeFile', 'mkdir', 'open', 'readdir', 'rm', 'utimes', 'lstat']) {
+    // There are very many looks at files. Some of them stand for all.
+    for (let nth = 1, reached = true; reached && !(quick && nth > 1); nth += step === 'lstat' ? 9 : 1) {
+      again();
       const real = io[step];
       let calls = 0;
       reached = false;
@@ -169,23 +186,84 @@ async function folders(): Promise<void> {
       let failed = false;
       try { await unpack(theirs, d, { from: into, expect: there.digest }); } catch { failed = true; } finally { io[step] = real; }
       if (reached) steps += 1;
-      // The next look finishes undoing what one error alone could not.
+      // The next look finishes what one error alone could not.
       await survey(theirs, d);
-      const now = [all(d), history(d)];
-      assert.deepEqual(now, failed ? old : wanted, `${step} ${nth}: half of it stayed`);
+      assert.deepEqual(seen(d), failed ? old : wanted, `${step} ${nth}: half of it stayed`);
     }
   }
-  assert.ok(steps > 40, `only ${steps} steps were tried`);
+  assert.ok(steps > (quick ? 0 : 40), `only ${steps} steps were tried`);
+  // Every way back fails as well: the next look still puts it right.
+  again();
+  { const real = io.rename; io.rename = async (from: string, to: string) => { if (from.endsWith('new') || to === d) throw Object.assign(new Error('disk error'), { code: 'EIO' }); return real(from, to); };
+    await assert.rejects(unpack(theirs, d, { from: into, expect: there.digest }), /disk error[\s\S]*for the moment; the next move puts it back/).finally(() => { io.rename = real; }); }
+  assert.equal(fs.existsSync(d), false);
+  await survey(theirs, d);
+  assert.deepEqual(seen(d), old);
+
+  // ---- what is saved in the very last moment counts, and is never lost ----
+  again();
+  { const real = io.rename; io.rename = async (from: string, to: string) => { if (from === d) { put(d, 'x', 'saved just now'); git(d, 'add', 'x'); put(d, 'x', 'old x'); git(d, 'branch', 'made-just-now'); git(d, 'update-ref', 'refs/stash', 'HEAD', '-m', 'stash made just now', '--create-reflog'); } return real(from, to); };
+    await refused(unpack(theirs, d, { from: into, expect: there.digest }), 'changed').finally(() => { io.rename = real; }); }
+  assert.deepEqual([git(d, 'show', ':x'), git(d, 'branch', '--list', 'made-just-now').trim(), git(d, 'stash', 'list').includes('made just now'), read(d, '.env')], ['saved just now', 'made-just-now', true, 'only here']);
+
+  // ---- a file that cannot be read is not left out quietly ----
+  { const real = io.lstat; io.lstat = async (name: string, ...rest: any[]) => { if (name === path.join(c, 'keep')) throw Object.assign(new Error('disk error'), { code: 'EIO' }); return real(name, ...rest); };
+    await assert.rejects(survey(mine, c), /disk error/).finally(() => { io.lstat = real; }); }
+
+  // ---- a folder of someone else beside it, also with a name like ours ----
+  again();
+  put(root, '.prometheus-moves/0123abcd/new/mine.txt', 'my notes'); put(root, 'd.arriving-0123abcd/mine.txt', 'my notes');
+  await go(c, d);
+  assert.deepEqual([read(root, '.prometheus-moves/0123abcd/new/mine.txt'), read(root, 'd.arriving-0123abcd/mine.txt')], ['my notes', 'my notes']);
+
+  // ---- large files Git LFS keeps ----
+  const [e1, e2] = [path.join(root, 'lfs a'), path.join(root, 'lfs b')];
+  const lfs = (dir: string, data: string): string => { const id = crypto.createHash('sha256').update(data).digest('hex'); put(dir, `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`, data); return `.git/lfs/objects/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`; };
+  small(e1); const first = lfs(e1, 'large one');
+  await go(e1, e2);
+  assert.equal(read(e2, first), 'large one');
+  put(e1, 'image.raw', 'large one'); const second = lfs(e1, 'large two');
+  await go(e1, e2);
+  assert.deepEqual([read(e2, 'image.raw'), read(e2, second)], ['large one', 'large two']);
+  const { holds } = await import('./project-move');
+  const third = lfs(e1, 'large three');
+  assert.equal(holds(toWire((await survey(theirs, e2))!), toWire((await survey(mine, e1))!)), false, 'a missing large file counted as there');
+  await go(e1, e2);
+  assert.equal(read(e2, third), 'large three');
+
+  // ---- only which files can be run changed ----
+  if (process.platform !== 'win32') {
+    fs.chmodSync(path.join(e1, 'keep'), 0o755);
+    assert.equal(holds(toWire((await survey(theirs, e2))!), toWire((await survey(mine, e1))!)), false);
+    await go(e1, e2);
+    assert.ok(fs.statSync(path.join(e2, 'keep')).mode & 0o100);
+  }
 
   // ---- the program dies halfway: the next look puts it back ----
-  fs.rmSync(d, { recursive: true, force: true }); fs.cpSync(base, d, { recursive: true });
-  const child = `const m=require(${JSON.stringify(path.join(__dirname, 'project-move.ts'))});const fs=require('fs');let n=0;const real=fs.promises.link;fs.promises.link=async(...a)=>{n+=1;if(n===2)process.exit(9);return real.apply(fs.promises,a)};m.unpack({temp:${JSON.stringify(theirs.temp)}},${JSON.stringify(d)},{from:${JSON.stringify(into)},expect:${JSON.stringify(there.digest)}}).then(()=>process.exit(0),(e)=>{console.error(e);process.exit(1)})`;
-  assert.throws(() => execFileSync(process.execPath, ['--import', 'tsx', '-e', child], { cwd: path.join(__dirname, '..', '..', '..'), stdio: 'pipe' }), (error: any) => error.status === 9 || assert.fail(String(error.stderr)));
-  assert.notDeepEqual(all(d), old[0], 'it died before it changed anything, so this proves nothing');
-  await survey(theirs, d);
-  assert.deepEqual([all(d), history(d)], old);
+  /** Dies right before the rename that fits, in `work`. */
+  const die = (work: string, when: string): void => {
+    const child = `const m=require(${JSON.stringify(path.join(__dirname, 'project-move.ts'))});const fs=require('fs');const real=fs.promises.rename;fs.promises.rename=async(from,to)=>{const d=${JSON.stringify(d)};if(${when})process.exit(9);return real(from,to)};const shop={temp:${JSON.stringify(theirs.temp)}};(${work}).then(()=>process.exit(0),(e)=>{console.error(e);process.exit(1)})`;
+    assert.throws(() => execFileSync(process.execPath, ['--import', 'tsx', '-e', child], { cwd: path.join(__dirname, '..', '..', '..'), stdio: 'pipe' }), (error: any) => error.status === 9 || assert.fail(String(error.stderr || 'it did not die')));
+  };
+  const unpacking = `m.unpack(shop,d0,{from:${JSON.stringify(into)},expect:${JSON.stringify(there.digest)}})`.replace('d0', () => JSON.stringify(d));
+  const looking = `m.survey(shop,${JSON.stringify(d)})`;
+  // The older folder is aside, the new one is not there yet; and the look that puts it back dies too.
+  again(); die(unpacking, 'to===d');
+  assert.equal(fs.existsSync(d), false);
+  die(looking, 'to===d'); die(looking, "from.includes('.prometheus-moves')&&to.endsWith('move.json')");
+  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual(seen(d), old); }
+  // The new one is there, without what only the older one had.
+  again(); die(unpacking, "to.endsWith('.env')");
+  assert.equal(has(d, '.env'), false);
+  die(looking, "to.endsWith('node_modules')");
+  for (let i = 0; i < 2; i += 1) { await survey(theirs, d); assert.deepEqual(seen(d), wanted); }
+  // It died, and someone made another folder with that name: neither is touched.
+  again(); die(unpacking, 'to===d'); put(d, 'other.txt', 'mine');
+  await survey(theirs, d).then(() => assert.fail('it chose one'), (error) => assert.equal(error.code, 'two_folders', error.message));
+  assert.equal(read(d, 'other.txt'), 'mine');
+  again();
   await go(c, d);
-  assert.deepEqual([all(d), history(d)], wanted);
+  assert.deepEqual(seen(d), wanted);
 
   // ---- a package that was altered, or asks for more than it may ----
   const alter = (change: (value: any) => void) => (dir: string): void => { const file = path.join(dir, 'project.json'); const value = JSON.parse(fs.readFileSync(file, 'utf8')); change(value); fs.writeFileSync(file, JSON.stringify(value)); };
@@ -199,7 +277,6 @@ async function folders(): Promise<void> {
   await assert.rejects(go(c, e, { spoil: (dir) => { const file = path.join(dir, 'git-0.pack'); const data = fs.readFileSync(file); data[data.length - 30] ^= 1; fs.writeFileSync(file, data); } }));
   await refused(go(c, e, { check: () => { throw Object.assign(new Error('no'), { code: 'ended' }); } }), 'ended');
   assert.equal(fs.existsSync(e), false, 'a refused package left a folder');
-  assert.deepEqual(fs.readdirSync(root).filter((name) => /arriving/.test(name)), []);
 
   // ---- what cannot be moved whole says why ----
   git(c, 'checkout', '-q', 'main', '-f'); put(c, 'x', 'one side'); git(c, 'commit', '-qam', 'side');
@@ -242,7 +319,9 @@ async function chats(): Promise<void> {
   getConfig().updateConfig({ ...(getConfig().getConfig() as any), workspace: { path: workspace }, computers: { enabled: true, endpoint } } as any);
   const answer = async (yes = true): Promise<any> => { const card = await until('a card', () => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer') as any); resolveApprovalDecision(yes ? { approvalId: card.id, decision: 'approved', ownerVerified: true } : { approvalId: card.id, decision: 'rejected' }); return card.remoteComputer; };
   const chat = (id: string): string => { addMessage(id, { role: 'user', content: 'hello', timestamp: Date.now() } as any); flushSession(id); return id; };
-  const tool = (session: string, name: string, args: object): Promise<any> => executeTool(name, args, workspace, {} as any, session);
+  const { workspaceNow } = require('./move') as typeof import('./move');
+  // As the chat pipeline does: a chat of a project has its folder as its workspace.
+  const tool = (session: string, name: string, args: object): Promise<any> => executeTool(name, args, workspaceNow(session), {} as any, session);
   const move = (session: string, args: object): Promise<any> => tool(session, 'computer_ops', { action: 'move_project', ...args });
   const home = await getComputerHome();
   const executor = new Executor({ dir: path.join(root, 'program'), log: () => {}, watchdog: { command: process.execPath, args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.exit())'] } });
@@ -311,19 +390,50 @@ async function chats(): Promise<void> {
   assert.equal(chosen.error, false, chosen.result);
   assert.equal(read(there, 'src/game.js'), 'here\n');
   const [, kept] = /kept for 14 days in (.+)\.\n/.exec(chosen.result)!;
-  assert.ok(fs.readdirSync(path.join(kept, 'old')).some((name) => read(path.join(kept, 'old'), name) === 'there\n'), 'the other version was lost');
-  // Only the folder it left has something new: that is what it goes on with.
+  assert.equal(read(kept, 'src/game.js'), 'there\n', 'the other version was lost');
+  // Only the folder it left has something new. That can be newer work or another thing: the owner says.
   put(here, 'src/game.js', 'newer here\n');
-  assert.match((await move('chat_game', { computer: 'main' })).result, /The folder there had newer files/);
-  assert.deepEqual([read(here, 'src/game.js'), read(there, 'src/game.js')], ['newer here\n', 'here\n']);
+  assert.match((await move('chat_game', { computer: 'main' })).result, /conflict\): The older folder .+ changed since the project left it/);
+  assert.deepEqual(getProject(project.id)!.place, { computer: id, folder: there });
+  assert.match((await move('chat_game', { computer: 'main', on_conflict: 'home' })).result, /goes on with the version there, as chosen/);
+  assert.deepEqual([read(here, 'src/game.js'), read(there, 'src/game.js'), workspaceNow('chat_game')], ['newer here\n', 'here\n', here]);
+  // The same turn goes on in the project, not in the workspace around it.
+  put(workspace, 'old name.txt', 'the wrong place\n');
+  assert.match((await tool('chat_game', 'workspace_read', { action: 'read', path: 'old name.txt' })).result, /moves/);
+
+  // ---- the owner chose, and the line dropped before anything was sent: it is still a conflict ----
+  put(there, 'src/game.js', 'there again\n');
+  const io = fs.promises as any, rename = io.rename;
+  const requests = Object.getPrototypeOf((home as any).placeOn(id).connection.requests), send = requests.ask;
+  requests.ask = async function (kind: string, ...rest: any[]) { if (kind === 'move.unpack') throw new Error('the line dropped'); return send.call(this, kind, ...rest); };
+  assert.match((await move('chat_game', { computer: 'Studio', on_conflict: 'home' }).finally(() => { requests.ask = send; })).result, /the line dropped/);
+  put(here, 'src/game.js', 'and newer here\n');
+  assert.match((await move('chat_game', { computer: 'Studio' })).result, /conflict\)/);
+  assert.equal(read(there, 'src/game.js'), 'there again\n');
+  // The folder there goes away right after it was filled: the project stays here.
+  requests.ask = async function (kind: string, ...rest: any[]) { const answer = await send.call(this, kind, ...rest); if (kind === 'move.unpack') fs.rmSync(there, { recursive: true, force: true }); return answer; };
+  assert.match((await move('chat_game', { computer: 'Studio', on_conflict: 'home' }).finally(() => { requests.ask = send; })).result, /Something else changed the folder/);
+  assert.equal(getProject(project.id)!.workspacePath, here);
+  assert.equal((await move('chat_game', { computer: 'Studio' })).error, false);
+
+  // ---- a folder belongs to one project ----
+  assert.match((await move('chat_other', { project: 'games/my game', computer: 'Studio' })).result, /My Game is already on Studio/, 'the folder it left became a second project');
+  const twin = path.join(workspace, 'twin'); put(twin, 'a.txt', 'a'); createProject('Twin', twin);
+  assert.match((await move('chat_other', { project: 'Twin', computer: 'Studio', to_folder: there })).result, /taken\): The folder .+ belongs to the project My Game/);
+  // The folder it left is gone altogether: coming back makes it again.
+  fs.renameSync(here, path.join(workspace, 'games', 'put aside'));
+  const whole = await move('chat_other', { project: 'my game', computer: 'main' });
+  assert.equal(whole.error, false, whole.result);
+  assert.deepEqual([all(here), history(here)], [all(there), history(there)]);
 
   // ---- a folder that is no project yet, a name that is taken, and what is no project ----
   const site = path.join(workspace, 'site'); put(site, 'index.html', '<h1>hi</h1>');
   put(person, 'prometheus-projects/site/other.txt', 'someone else');
   assert.match((await move('chat_other', { project: 'site', computer: 'Studio' })).result, /exists\): There is already a folder/);
-  assert.equal(listProjects().length, 1, 'a project was made for a move that did not happen');
+  assert.equal(listProjects().length, 2, 'a project was made for a move that did not happen');
   const other = path.join(person, 'prometheus-projects', 'site 2');
-  const second = await move('chat_other', { project: 'site', computer: 'Studio', to_folder: other });
+  const [second, twice] = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
+  assert.match(twice.result, /Another move is going on/);
   assert.equal(second.error, false, second.result);
   assert.deepEqual([read(other, 'index.html'), listProjects().find((item) => item.name === 'site')?.place?.folder], ['<h1>hi</h1>', other]);
   assert.match((await move('chat_other', { computer: 'Studio' })).result, /no_project/);
@@ -349,14 +459,14 @@ async function chats(): Promise<void> {
   await until('it to be back', () => home.list()[0].online && (executor as any).ready);
   const again = await move('chat_game', { computer: 'Studio' });
   assert.equal(again.error, false, again.result);
-  assert.deepEqual(all(there), (({ '.env': _, ...files }) => files)(all(here)));
+  assert.deepEqual(all(there), all(here));
 
   // It was all there when the line dropped, only the word of it was lost: that is no conflict later.
   assert.equal((await move('chat_game', { computer: 'main' })).error, false);
   put(here, 'src/game.js', 'sent just before\n');
-  const io = fs.promises as any, rename = io.rename;
-  io.rename = async (from: string, to: string) => { if (String(to).startsWith(there) && String(to).endsWith('done.json')) { (executor as any).ws.terminate(); await new Promise((resolve) => setTimeout(resolve, 100)); } return rename(from, to); };
-  assert.equal((await move('chat_game', { computer: 'Studio' }).finally(() => { io.rename = rename; })).error, true);
+  io.rename = async (from: string, to: string) => { if (to === there) { (executor as any).ws.terminate(); await new Promise((resolve) => setTimeout(resolve, 100)); } return rename(from, to); };
+  assert.equal((await move('chat_game', { computer: 'Studio' })).error, true);
+  await until('it to finish there', () => has(there, 'src/game.js')).finally(() => { io.rename = rename; });
   assert.deepEqual([read(there, 'src/game.js'), getProject(project.id)!.workspacePath], ['sent just before\n', here]);
   await until('it to be back', () => home.list()[0].online && (executor as any).ready);
   put(here, 'src/game.js', 'and changed after\n');
@@ -366,7 +476,7 @@ async function chats(): Promise<void> {
 
   // ---- a schedule or an agent cannot do it ----
   const { moveProject } = await import('./move');
-  await refused(moveProject(home, { caller: { kind: 'schedule', id: 'x', label: 'x', chatId: 'x' }, sessionId: 'x', workspace, computer: 'main', project: 'My Game', folder: '', toFolder: '' }), 'main_chat_only');
+  await refused(moveProject(home, { caller: { kind: 'schedule', id: 'x', label: 'x', chatId: 'x' }, sessionId: 'x', computer: 'main', project: 'My Game', folder: '', toFolder: '' }), 'main_chat_only');
 
   await executor.close();
   sockets.close();
@@ -376,9 +486,9 @@ async function chats(): Promise<void> {
 
 (async () => {
   try {
-    // "chats" alone runs the second half.
+    // "folders" or "chats" runs one half. "quick" fails only the first step of each kind.
     if (!process.argv.includes('chats')) { await folders(); console.log('folders ok'); }
-    await chats();
+    if (!process.argv.includes('folders')) await chats();
     console.log('PASS: a project moves to another computer and back, whole or not at all.');
   } finally { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }); } catch { /* the system cleans its temporary folder */ } }
   process.exit(0);

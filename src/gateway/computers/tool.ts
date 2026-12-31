@@ -193,7 +193,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
 
   if (action === 'move_project') {
     const word = (value: unknown): string => String(value ?? '').trim();
-    return moveProject(home, { caller, sessionId: ctx.sessionId, workspace: ctx.workspacePath, computer: word(args.computer), project: word(args.project), folder: word(args.folder), toFolder: word(args.to_folder), exclude: strings(args.exclude), onConflict: args.on_conflict as OnConflict, signal });
+    return moveProject(home, { caller, sessionId: ctx.sessionId, computer: word(args.computer), project: word(args.project), folder: word(args.folder), toFolder: word(args.to_folder), exclude: strings(args.exclude), onConflict: args.on_conflict as OnConflict, signal });
   }
 
   // From here on, only the owner's own chat. These change what others may do.
