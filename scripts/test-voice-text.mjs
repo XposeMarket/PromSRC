@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { cleanVoiceSpeechText as speak, cleanVoiceTranscriptText as transcript } from '../web-ui/src/shared/voice-text.js';
+import { readFileSync } from 'node:fs';
+
+for (const path of ['pages/chat/voice/agent-session.js', 'mobile/mobile-voice-realtime-runtime.js']) {
+  const source = readFileSync(new URL(`../web-ui/src/${path}`, import.meta.url), 'utf8');
+  assert.match(source.match(/const transcript = _?cleanVoice\w+Text\(/)?.[0] || '', /cleanVoiceTranscriptText/, `${path}: handoff must not use speech cleanup`);
+}
+const { cleanVoiceSpeechText: speak, cleanVoiceTranscriptText: transcript } = await import('../web-ui/src/shared/voice-text.js');
 
 const spanish = 'Está listo, mañana a las 9 — ¿vale?';
 for (const text of [spanish, '明日の会議を移動して', '你好', '한국어', 'مرحبا', 'Привет', '٩', 'don’t']) {
