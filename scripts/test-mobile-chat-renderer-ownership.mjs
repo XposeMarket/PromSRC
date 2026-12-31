@@ -210,6 +210,9 @@ const measurements = {
 // Writing cards media (Dec 11 2026, 434c5a566, landed from live in #1190): branch measured 311565
 // (+825). The writing fence now renders attached images/videos/files inside the draft card on mobile.
 // Retain ~0.1% allowance.
-assert(measurements.gzipBytes <= 311600, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+// feat/one-computer (Dec 30 2026): main measured 311536, branch 311714 (+178). A new chat picks the
+// computer it works on from one list, and starts there or not at all. Two popovers nothing opened
+// any more left with it. Retain ~0.03% allowance.
+assert(measurements.gzipBytes <= 311800, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');

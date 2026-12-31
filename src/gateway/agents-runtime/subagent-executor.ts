@@ -443,7 +443,9 @@ async function executeToolUntraced(name: string, args: any, workspacePath: strin
   }
   let result: ToolResult;
   try {
-    result = await executeToolRaw(name, args, workspacePath, deps, sessionId);
+    // A project that lives on another computer: its files and commands are over there.
+    const { executeInPlace } = require('../computers/place') as typeof import('../computers/place');
+    result = await executeInPlace(name, args, workspacePath, deps, sessionId) ?? await executeToolRaw(name, args, workspacePath, deps, sessionId);
   } catch (err: any) {
     for (const item of prepared) finalizeDevEditMutation(item, err);
     throw err;
@@ -474,6 +476,8 @@ async function executeToolUntraced(name: string, args: any, workspacePath: strin
       result = { ...result, error: true, result: `${result.result}\nDEV-EDIT LEDGER FINALIZATION FAILED: ${err?.message || err}` };
     }
   }
+  // Evidence is read from files here, and these are not here.
+  if (result.extra?.place) return result;
   const evidenceStartedAt = Date.now();
   // Approved source edits already have a durable before-image, after-image,
   // hashes, and unified patch in the dev-edit ledger. Reopening and hashing

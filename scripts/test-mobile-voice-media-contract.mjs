@@ -42,12 +42,12 @@ assert.match(css, /\.pm-attach-sheet \{[\s\S]{0,120}z-index: 10060/);
 assert.match(css, /body\.pm-mobile-context-popover-open \.pm-chat-body \{ pointer-events: none !important; \}/);
 assert.match(pages, /setActiveGatewayId\(pendingGatewayId\)/);
 assert.match(pages, /setMobileActiveGatewayTarget\(pendingGatewayId\)/);
-assert.match(pages, /targetPopover\?\.dataset\?\.popoverType === 'target'/);
-assert.match(pages, /targetPopover\?\.dataset\?\.popoverType === 'project'/);
+// Computer and project are picked with the phone's own list, tapped directly.
+assert.match(pages, /nativeTargetPicker = attachNativePicker\(targetChip,/);
+assert.match(pages, /nativeProjectPicker = attachNativePicker\(projectChip,/);
 assert.match(pages, /preserveComposerFocusOnPointer\(micBtn, 'dictation'\)/, 'chat dictation must preserve the focused composer without a focus-stealing haptic proxy');
 assert.match(pages, /const bindContextTrigger = \(button, activate\) =>/);
 assert.match(pages, /eventIsInHigherLayer/);
-assert.match(pages, /targetPopover\.dataset\?\.popoverType === 'target'/);
 assert.match(pages, /function dismissNewChatContextDock\(\)/);
 assert.match(pages, /dismissNewChatContextDock\(\);/);
 assert.match(css, /--pm-mobile-chrome-top-offset: 16px/);

@@ -19,6 +19,8 @@ import {
   blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
+import { PlaceFiles, chatsFolder, folderToBe, foldersIn, openFolder } from './place-files';
+import { pack, survey, toWire, unpack } from './project-move';
 import { Pipes, connectLocal, isPipeId, isPort } from './ports';
 import { ProjectStore, isProjectId, type Stamp } from './projects';
 import { collectChanges, validateFiles, writeFiles } from './snapshot';
@@ -97,6 +99,7 @@ export class Executor {
   private connectionId = '';
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly projects: ProjectStore;
+  private readonly places: PlaceFiles;
   private readonly control: Pick<Control, 'perform' | 'end' | 'shutDown' | 'active'>;
   private lastOp = 0;
   private working = 0;
@@ -125,12 +128,14 @@ export class Executor {
   constructor(private readonly options: ExecutorOptions) {
     this.leaseMs = Math.min(options.leaseMs ?? LEASE_MS, LEASE_MS);
     this.control = options.control || new Control(this.file('control'), (line) => this.log(line));
+    this.places = new PlaceFiles(options.dir);
     this.projects = new ProjectStore(options.projectsDir || this.file('projects'), (id, by) => [...this.jobs.values()].some((job) => (by === 'any' || !job.spec.light) && job.spec.project?.id === id));
   }
 
   /** Commands and messages are shown in a terminal, so control characters are removed. */
   private log(line: string): void { (this.options.log || console.log)(line.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')); }
   private file(...parts: string[]): string { return path.join(this.options.dir, ...parts); }
+  private get workshop(): { temp: string } { return { temp: this.file('moves') }; }
   private jobDir(jobId: string): string { return this.file('jobs', jobId); }
   get deviceId(): string { return this.identity ? deviceIdFor(this.identity.keys.publicKey) : ''; }
   get connected(): boolean { return this.ready; }
@@ -153,7 +158,7 @@ export class Executor {
     this.descriptor = {
       name: this.identity.name, host: os.hostname().replace(/\.local$/i, ''), platform: process.platform, osVersion: await osVersion(), arch: process.arch, shell: jobShell().shell,
       cpus: os.cpus().length, memoryGb: Math.round(os.totalmem() / 1073741824), tools: await detectTools(), instanceId: this.instanceId,
-      gpu: await detectGpu(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program, declined: this.options.declined,
+      gpu: await detectGpu(), chats: chatsFolder(), features: FEATURES.filter((name) => name !== 'update/1' || this.options.install), program: this.options.program, declined: this.options.declined,
     };
     await this.reconcileLedger();
     this.every(1_000, () => this.checkLease());
@@ -253,6 +258,7 @@ export class Executor {
     this.epoch = epoch;
     this.connectionId = transcript.connectionId;
     this.lastOp = 0;
+    this.places.reset();
     this.ready = true;
     this.retry = 0;
     this.heard = mono();
@@ -345,6 +351,7 @@ export class Executor {
     validateFiles(spec.files, LIMITS);
     if ((spec.light !== undefined && spec.light !== true) || (spec.interactive !== undefined && spec.interactive !== true) || (spec.awayMs !== undefined && !(Number.isSafeInteger(spec.awayMs) && spec.awayMs > 0 && spec.awayMs <= AWAY_MS))) throw new ComputerError('altered', 'The job type is invalid.');
     if (spec.project && (!isProjectId(spec.project.id) || !/^[a-f0-9]{64}$/.test(spec.project.revision) || spec.files.length)) throw new ComputerError('altered', 'The project is invalid.');
+    if (spec.folder !== undefined && (typeof spec.folder !== 'string' || spec.project || spec.files.length)) throw new ComputerError('altered', 'The folder is invalid.');
 
     let wake = (): void => {};
     const finished = new Promise<void>((resolve) => { wake = resolve; });
@@ -402,10 +409,10 @@ export class Executor {
   // ---- running -------------------------------------------------------------
 
   private async execute(job: ActiveJob): Promise<void> {
-    const { project } = job.spec;
-    const work = project ? await this.projects.enter(project.id, project.revision) : path.join(this.jobDir(job.spec.jobId), 'work');
+    const { project, folder } = job.spec;
+    const work = folder !== undefined ? await openFolder(folder, this.options.dir) : project ? await this.projects.enter(project.id, project.revision) : path.join(this.jobDir(job.spec.jobId), 'work');
     if (project) job.before = await this.projects.stamp(project.id);
-    else {
+    else if (folder === undefined) {
       await fs.promises.mkdir(work, { recursive: true, mode: 0o700 });
       await writeFiles(work, job.spec.files, job.blobs.done);
     }
@@ -532,7 +539,7 @@ export class Executor {
       }
       await fs.promises.mkdir(out, { recursive: true, mode: 0o700 });
       if (ran && job.spec.project) receipt.project = await this.projects.changes(job.spec.project.id, job.before || new Map());
-      else if (ran) {
+      else if (ran && job.spec.folder === undefined) {
         const found = await collectChanges(path.join(dir, 'work'), job.spec.files);
         for (const [hash, bytes] of found.data) await fs.promises.writeFile(path.join(out, hash), bytes);
         Object.assign(receipt, { changes: found.changes, deleted: found.deleted, notReturned: [...receipt.notReturned, ...found.notReturned] });
@@ -578,7 +585,7 @@ export class Executor {
       if (this.updating) throw new ComputerError('busy', 'It is updating itself. Try again in a minute.');
       const alive = (): void => { if (this.connectionId !== connectionId || this.ws !== ws || !this.ready) throw new ComputerError('stale', 'The request belongs to an earlier connection.'); };
       alive();
-      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!, alive) ?? {});
+      text = JSON.stringify(await this.perform(grant.kind, JSON.parse(params), ws!, alive, grant.seq) ?? {});
     } catch (error) {
       ok = false;
       text = JSON.stringify({ code: error instanceof ComputerError ? error.code : 'failed', message: (error instanceof Error ? error.message : String(error)).slice(0, 1_000) });
@@ -590,7 +597,7 @@ export class Executor {
     this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }
 
-  private async perform(kind: string, params: any, ws: WebSocket, alive: () => void): Promise<unknown> {
+  private async perform(kind: string, params: any, ws: WebSocket, alive: () => void, seq: number): Promise<unknown> {
     switch (kind) {
       case 'project.look': return this.projects.look(params);
       case 'project.prepare': return this.projects.prepare(params, alive);
@@ -606,6 +613,19 @@ export class Executor {
           if (!await this.sendBytes(data, blockTag(String(params.batch), item.sha256), ws)) throw new ComputerError('offline', 'The connection dropped.');
         }
         return {};
+      }
+      case 'place.look': return this.places.look(params.folder);
+      case 'place.halt': this.places.halt(seq, String(params.chat || '')); return {};
+      case 'place.folders': return foldersIn(params.folder);
+      case 'place.file': alive(); return this.places.perform(params, seq, () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); });
+      case 'move.survey': { const folder = await folderToBe(params.folder, this.options.dir); const state = await survey(this.workshop, folder, params.exclude); return { folder, state: state && toWire(state) }; }
+      case 'move.pack': {
+        const folder = await openFolder(params.folder, this.options.dir);
+        return { files: await pack(this.workshop, folder, { exclude: params.exclude, have: params.have, seal: String(params.seal), into: await this.projects.parcel(String(params.id), true), check: alive }) };
+      }
+      case 'move.unpack': {
+        const folder = await folderToBe(params.folder, this.options.dir);
+        return unpack(this.workshop, folder, { from: await this.projects.parcel(String(params.id)), expect: params.expect === null ? null : String(params.expect), exclude: params.exclude, check: () => { alive(); if (this.leaseExpired()) throw new ComputerError('stale', 'Home has not confirmed this connection lately.'); } });
       }
       case 'job.input': alive(); return this.input(params);
       case 'port.open': return this.openPort(params, alive);

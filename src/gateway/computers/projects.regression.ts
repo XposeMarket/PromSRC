@@ -1001,10 +1001,10 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.start();
     assert.deepEqual(bench.home.list(), [], 'a new Home knows a computer nobody added');
     await bench.add();
-    assert.deepEqual(told.at(-1), [{ name: 'PC', note: undefined }], 'it came with something the owner did not say');
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: undefined }], 'it came with something the owner did not say');
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /Say which computer: PC\./);
     await bench.home.setDevice('PC', { note: '  long renders,\nand games ' }, { chatId: 'chat' });
-    assert.deepEqual(told.at(-1), [{ name: 'PC', note: 'long renders, and games' }]);
+    assert.deepEqual(told.at(-1), [{ id: bench.home.list()[0].id, name: 'PC', note: 'long renders, and games' }]);
     await bench.restartHome();
     assert.equal(bench.home.list()[0].note, 'long renders, and games', 'a restart lost it');
     await assert.rejects(bench.home.submit({ chatId: 'chat', computer: '', command: 'echo no' } as any), /PC \(for: long renders, and games\)/);
@@ -1029,12 +1029,18 @@ const nobody: Workforce = { jobs: () => [], agents: () => [], task: () => null, 
 
 (async () => {
   const only = process.argv[2];
-  for (const [name, test] of tests) {
-    if (only && !name.includes(only)) continue;
+  const chosen = tests.filter(([name]) => !only || name.includes(only));
+  const run = async ([name, test]: (typeof tests)[number]): Promise<void> => {
     const at = Date.now();
     await test();
     console.log(`ok - ${name} (${Date.now() - at} ms)`);
-  }
+  };
+  // Replacing an fs function changes it for every case, so a case that does that runs alone.
+  const alone = chosen.filter(([, test]) => /\bpromises\.\w+ ?= ?[^=]/.test(String(test)));
+  for (const one of alone) await run(one);
+  // The others have their own Home, folders and ports, and mostly wait. The longest is near the end, so start there.
+  const left = chosen.filter((one) => !alone.includes(one));
+  await Promise.all([1, 2, 3].map(async () => { for (let next = left.pop(); next; next = left.pop()) await run(next); }));
   // A computer that was just removed may still be deleting its own files.
   await until('the test folders to be free', () => { try { fs.rmSync(root, { recursive: true, force: true }); return true; } catch { return false; } });
   process.exit(0);

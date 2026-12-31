@@ -18,8 +18,10 @@ import {
   setMobileActiveGatewayTarget,
   normalizeGatewayOrigin,
   clearPendingGatewayPair,
+  isCurrentGateway,
 } from './mobile-gateway-catalog.js';
 import { checkSessionDetailed, getAccount, mountLoginScreen } from '../auth/account.js';
+import { addScannedComputer } from './mobile-pair-computer.js';
 
 const PENDING_MANUAL_GATEWAY_ORIGIN_KEY = 'pm_mobile_pending_gateway_pair_origin_v1';
 
@@ -159,7 +161,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
     origin: targetOrigin,
   } : null;
   page.innerHTML = `
-    ${renderMobileHeader({ title: addMode ? 'Add gateway' : 'Pair phone', online: false, leftIcon: 'menu' })}
+    ${renderMobileHeader({ title: addMode ? 'Add computer' : 'Pair phone', online: false, leftIcon: 'menu' })}
     <div class="pm-body" style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:8px 20px calc(120px + env(safe-area-inset-bottom, 0px));">
       <div id="pm-pair-stage" style="max-width:360px;width:100%;">
         <div class="pm-voice-orb" style="width:min(38vw,140px);margin:8px auto 18px;" aria-hidden="true">
@@ -176,7 +178,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
           </svg>
         </div>
         <h2 id="pm-pair-title" style="margin:0 0 6px;font-size:22px;font-weight:800;letter-spacing:-.3px;">Connecting to Prometheus…</h2>
-        <p id="pm-pair-sub" style="margin:0 0 18px;color:var(--pm-muted);font-size:14px;line-height:1.5;">${addMode ? 'Adding a second Prometheus gateway to this app.' : 'Waiting for approval on your desktop.'}</p>
+        <p id="pm-pair-sub" style="margin:0 0 18px;color:var(--pm-muted);font-size:14px;line-height:1.5;">${addMode ? 'One moment.' : 'Waiting for approval on your desktop.'}</p>
         <div id="pm-pair-status" style="font-size:13px;color:var(--pm-text-soft);"></div>
         <div id="pm-pair-actions" style="margin-top:24px;display:flex;flex-direction:column;gap:8px;"></div>
       </div>
@@ -220,6 +222,30 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
     return;
   }
 
+  // Another computer usually joins this Prometheus. This one's own code only pairs this phone again, and a request that went out as a phone goes on as one.
+  if (addMode && pairingCode && getDeviceToken() && !isCurrentGateway({ origin: targetOrigin }) && !_loadPairRequestCache(pairingCode, targetOrigin)) {
+    const separate = await addScannedComputer({
+      code: pairingCode, address: targetOrigin, name: pairingPayload?.name || '',
+      navigate: (hash) => {
+        clearPendingGatewayPair();
+        _clearPendingManualGatewayOrigin();
+        // A typed code is in the address of this page, and would open this again.
+        if (new URL(window.location.href).searchParams.has('pair')) window.location.href = `${window.location.origin}/${hash}`;
+        else navigate(hash);
+      },
+      // The page can be drawn again while this waits. The new one goes on from there.
+      alive: () => titleEl.isConnected,
+      stage: ({ title, sub, buttons, waiting }) => {
+        setStage({
+          title, sub, status: waiting ? 'Waiting…' : '',
+          actions: buttons.map(([id, label], i) => `<button class="pm-btn ${i || waiting ? 'ghost' : 'primary'}" style="justify-content:center" data-pair-choice="${id}">${_escapeHtml(label)}</button>`).join(''),
+        });
+        return new Promise((resolve) => { for (const button of actions.querySelectorAll('[data-pair-choice]')) button.addEventListener('click', () => resolve(button.dataset.pairChoice), { once: true }); });
+      },
+    });
+    if (!separate) return;
+  }
+
   if (pairingCode) {
     await _ensureAccountBeforePairing(setStage);
   }
@@ -238,8 +264,8 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
 
   if (!pairingCode) {
     setStage({
-      title: addMode ? 'Add a gateway' : 'Pair this phone',
-      sub: 'On the target computer, open Settings → Pairing and scan its QR. If camera scanning is unavailable, enter the short-lived pair code here.',
+      title: addMode ? 'Add a computer' : 'Pair this phone',
+      sub: 'On the target computer, open Settings > Devices and scan its QR. If camera scanning is unavailable, enter the short-lived pair code here.',
       status: '',
       actions: `
         <form id="pm-pair-code-form" style="display:flex;flex-direction:column;gap:10px;">
@@ -295,7 +321,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
   if (!pairingCode) {
     setStage({
       title: 'Pair this phone',
-      sub: 'Open Prometheus on your desktop, go to Settings → Pairing, and scan the QR code that appears.',
+      sub: 'Open Prometheus on your desktop, go to Settings > Devices, and scan the QR code that appears.',
       status: '',
       actions: `<button class="pm-btn ghost" id="pm-pair-retry">I’ve already scanned</button>`,
     });

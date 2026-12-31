@@ -988,12 +988,18 @@ const tests: Array<[string, () => Promise<void> | void]> = [
 
 (async () => {
   const only = process.argv[2];
-  for (const [name, test] of tests) {
-    if (only && !name.includes(only)) continue;
+  const chosen = tests.filter(([name]) => !only || name.includes(only));
+  const run = async ([name, test]: (typeof tests)[number]): Promise<void> => {
     const started = Date.now();
     await test();
     console.log(`ok - ${name} (${Date.now() - started} ms)`);
-  }
+  };
+  // Replacing an fs function changes it for every case, so a case that does that runs alone.
+  const alone = chosen.filter(([, test]) => /\bpromises\.\w+ ?= ?[^=]/.test(String(test)));
+  for (const one of alone) await run(one);
+  // The others have their own Home, folders and ports, and mostly wait.
+  const left = chosen.filter((one) => !alone.includes(one));
+  await Promise.all([1, 2, 3].map(async () => { for (let next = left.shift(); next; next = left.shift()) await run(next); }));
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   process.exit(0);
 })().catch((error) => { console.error(error); process.exit(1); });

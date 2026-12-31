@@ -33,8 +33,12 @@ import {
   createPendingRequest, findRequestForChallengeClaim, getPendingRequest, listPendingRequests,
   approvePendingRequest, denyPendingRequest, consumePendingRequestToken,
   listPairedDevices, setDeviceEnabled, removeDevice, renameDevice,
-  verifyDeviceToken,
+  verifyDeviceToken, takeComputerJoin, type PairingHome,
 } from '../pairing/pairing-store';
+import { ComputerError, normalizeEndpoint } from '../computers/protocol';
+import { executorBundle } from '../computers/runtime';
+import { joinHome, selfState } from '../computers/self';
+import { computerName } from '../computers/tool-def';
 import { broadcastWS } from '../comms/broadcaster';
 import { requirePairingAdmin, evaluatePairingAdminRequest } from '../pairing/pairing-admin-auth';
 import { grantDeviceOwnerProvenance, revokeDeviceOwnerProvenance, deviceOwnerProvenance } from '../pairing/pairing-owner-provenance';
@@ -196,7 +200,7 @@ function _safeCatalogSession(session: any): Record<string, unknown> {
     ...(String(session?.projectId || '').trim() ? {
       projectId: String(session.projectId).trim().slice(0, 120),
       projectName: String(session?.projectName || '').replace(/\s+/g, ' ').trim().slice(0, 240) || undefined,
-    } : {}),
+    } : session?.computer?.id ? { computerName: computerName(String(session.computer.id)) } : {}),
     // Preserve only the compact, non-secret provenance needed by the mobile
     // sidebar to render a packaged source mark. Transcript content and source
     // filesystem details remain excluded from this cross-origin catalog.
@@ -286,7 +290,21 @@ function _publicRequest(r: any) {
     createdAt: r.createdAt,
     expiresAt: r.expiresAt,
     status: r.status,
+    ...(r.home ? { home: { name: r.home.name, address: String(r.home.endpoint).replace(/^https?:\/\//, '') } } : {}),
   };
+}
+
+/** What another Prometheus says about itself when it wants to use this computer. Shown to the owner, who decides. */
+function _claimingHome(raw: any): PairingHome {
+  const homeKey = String(raw?.homeKey || '');
+  if (!/^[A-Za-z0-9_-]{40,120}$/.test(homeKey)) throw new ComputerError('failed', 'That Prometheus did not send a valid key.');
+  return { endpoint: normalizeEndpoint(raw?.endpoint), homeKey, name: String(raw?.name || 'Another Prometheus').replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 60) };
+}
+
+/** Only who claimed the code hears how it went. */
+function _wrongDevice(req: any, r: any): boolean {
+  const presentedFingerprint = String(req.headers['x-pairing-device-fingerprint'] || '').slice(0, 120);
+  return Boolean(r.deviceFingerprint && presentedFingerprint !== r.deviceFingerprint);
 }
 
 function _base64UrlJson(value: unknown): string {
@@ -375,7 +393,7 @@ router.get('/api/pairing/certificate', (_req, res) => {
   fs.createReadStream(resolved).pipe(res);
 });
 
-router.post('/api/pairing/claim', (req, res) => {
+router.post('/api/pairing/claim', async (req, res) => {
   try {
     // The QR is a one-time challenge handle, not an account credential. The
     // target desktop's explicit Allow/Deny decision is the enrollment gate;
@@ -388,7 +406,13 @@ router.post('/api/pairing/claim', (req, res) => {
     if (!ch)               return res.status(404).json({ success: false, error: 'Challenge not found or expired.' });
     if (ch.expiresAt < Date.now()) return res.status(410).json({ success: false, error: 'QR code expired. Generate a new one.' });
 
+    const home = req.body?.home ? _claimingHome(req.body.home) : undefined;
+    if (home) {
+      if (!executorBundle()) return res.status(409).json({ success: false, error: 'That computer\'s Prometheus does not include this feature yet. Update it first.' });
+      if ((await selfState()).joined) return res.status(409).json({ success: false, error: 'That computer already works for a Prometheus. Stop that there first, in Settings > Computers.' });
+    }
     const claim = {
+      home,
       challengeId: ch.id,
       deviceName: String(req.body?.deviceName || 'Mobile device'),
       deviceFingerprint: String(req.body?.deviceFingerprint || ''),
@@ -415,8 +439,9 @@ router.post('/api/pairing/claim', (req, res) => {
 
     broadcastWS({ type: 'pairing_pending', requestId: r.id, deviceName: r.deviceName, createdAt: r.createdAt });
 
-    res.json({ success: true, requestId: r.id, expiresAt: r.expiresAt, gateway: getGatewayDescriptor() });
+    res.json({ success: true, requestId: r.id, expiresAt: r.expiresAt, ...(home ? { computer: true } : {}), gateway: getGatewayDescriptor() });
   } catch (err: any) {
+    if (err instanceof ComputerError) return res.status(400).json({ success: false, error: err.message });
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }
 });
@@ -438,6 +463,7 @@ router.get('/api/pairing/poll/:id', (req, res) => {
   if (!r.deviceFingerprint && (presentedUserAgent !== r.userAgent || presentedIpHint !== r.ipHint)) {
     return res.status(403).json({ success: false, status: 'wrong_device' });
   }
+  if (r.status === 'approved' && r.home) return res.json({ success: true, status: 'approved', deviceKey: r.deviceKey });
   if (r.status === 'approved') {
     const token = consumePendingRequestToken(id);
     if (token) {
@@ -456,6 +482,32 @@ router.get('/api/pairing/poll/:id', (req, res) => {
   res.json({ success: true, status: 'pending' });
 });
 
+// ── another Prometheus: the join its approval allows, once ────────────────
+router.post('/api/pairing/join/:id', async (req, res) => {
+  const id = String(req.params.id || '');
+  const r = getPendingRequest(id);
+  if (!r?.home || _wrongDevice(req, r)) return res.status(404).json({ success: false, error: 'Request not found.' });
+  const program = executorBundle();
+  const home = program && takeComputerJoin(id);
+  if (!home) return res.status(409).json({ success: false, error: 'This approval was not given or is used up. Show a new code and try again.' });
+  try {
+    // Where it joins is what the owner saw and approved, never what this request says.
+    res.json({ success: true, self: await joinHome({ endpoint: home.endpoint, homeKey: home.homeKey, joinId: String(req.body?.joinId || '') }, program!.text) });
+  } catch (err: any) {
+    if (!(err instanceof ComputerError)) console.warn('[pairing] joining failed:', err);
+    res.status(409).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+/** It changed its mind before the owner here answered. */
+router.post('/api/pairing/withdraw/:id', (req, res) => {
+  const id = String(req.params.id || '');
+  const r = getPendingRequest(id);
+  if (!r?.home || _wrongDevice(req, r)) return res.status(404).json({ success: false, error: 'Request not found.' });
+  if (denyPendingRequest(id)) broadcastWS({ type: 'pairing_denied', requestId: id });
+  res.json({ success: true });
+});
+
 // ── desktop: list pending claims ─────────────────────────────────────────
 router.get('/api/pairing/pending', requirePairingAdmin, (_req, res) => {
   res.json({ success: true, requests: listPendingRequests().map(_publicRequest) });
@@ -470,6 +522,8 @@ router.post('/api/pairing/approve', requirePairingAdmin, (req, res) => {
   if (req.body?.pairingScope === 'desktop-live-v1' && !desktopLive) {
     return res.status(403).json({ success: false, error: 'Desktop access was requested but cannot be granted by this pairing screen. The request is still pending.' });
   }
+  // Letting another Prometheus use this computer is more than pairing a phone: the owner approves that itself.
+  if (getPendingRequest(id)?.home) return res.status(409).json({ success: false, code: 'computer', error: 'This is not a phone. Allow it in Settings > Devices.' });
   const result = approvePendingRequest(id, name, desktopLive);
   if (!result) return res.status(404).json({ success: false, error: 'Request not found or already resolved.' });
   broadcastWS({ type: 'pairing_approved', requestId: result.request.id, deviceId: result.device.id });

@@ -1596,9 +1596,7 @@ details.msg-stage--bg > summary.msg-stage-title:hover { color: var(--text); }
   z-index: 1;
 }
 
-/* Desktop new-chat stack: welcome content, recessed project shelf, composer.
-   The selector is a sibling of the composer so its popover can clear the Brain
-   cards while its tucked lower edge remains beneath the composer surface. */
+/* Desktop new chat: welcome content, composer, and under it the project and the computer. */
 body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages {
   position: relative;
   z-index: 0;
@@ -1606,25 +1604,9 @@ body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages {
 body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
   display: flex;
   position: relative;
-  inset: auto;
   flex: 0 0 auto;
-  width: calc(var(--chat-content-max-width) - 12px);
-  max-width: calc(100% - 72px);
-  margin: 0 auto -18px;
   box-sizing: border-box;
-  min-height: 52px;
-  padding: 6px 8px 24px;
   overflow: visible;
-  border: 1px solid var(--composer-border);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--composer-bg) 88%, #000 12%);
-  box-shadow: 0 -8px 24px rgba(0,0,0,0.16), inset 0 1px 0 rgba(255,255,255,0.12);
-  backdrop-filter: blur(16px) saturate(1.15);
-  -webkit-backdrop-filter: blur(16px) saturate(1.15);
-  z-index: 1;
-}
-body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view > .chat-new-context-dock {
-  z-index: 1;
 }
 /* #chat-view twice keeps the weight of the :has() this replaced, so the welcome
    composer still outranks `#chat-view.chat-empty > .chat-input-area { z-index: 10 }`. */
@@ -1694,13 +1676,9 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-new-context-value small {
-  color: var(--muted);
-  font-size: 9px;
-  font-weight: 650;
-  line-height: 1.2;
-}
 .chat-new-context-chevron svg { width: 14px; height: 14px; }
+.chat-new-context-dot { color: var(--muted); font-size: 11px; }
+.chat-new-context-option-copy small { display: block; color: var(--muted); font-size: 10px; line-height: 1.3; }
 .chat-new-context-popover {
   position: absolute;
   right: 0;

@@ -349,7 +349,7 @@ export async function handleChatUntraced(
   // priority over the global config path. Project sessions are an explicit user
   // binding, so they remain authoritative for interactive chat as well. Ordinary
   // sessions still follow the current launcher/config to avoid stale workspaces.
-  const workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
+  let workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
     ? sessionWorkspace
     : configuredWorkspace);
   const workContextConfig = (getConfig().getConfig() as any)?.work_context || {};
@@ -2295,6 +2295,11 @@ export async function handleChatUntraced(
       : null;
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
+      // The project of this chat moved: the rest of this turn works where it is now.
+      if (toolName === 'computer_ops' && toolArgs?.action === 'move_project' && !toolResult.error && sessionProject) {
+        workspacePath = (require('../../../computers/move') as typeof import('../../../computers/move')).workspaceNow(sessionId);
+        setWorkspace(sessionId, workspacePath);
+      }
       if (toolName === 'gateway_restart' && !toolResult.error) {
         if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
         else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;

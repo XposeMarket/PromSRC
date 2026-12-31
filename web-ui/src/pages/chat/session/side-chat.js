@@ -2,7 +2,7 @@
 import { sendsChat } from '../../../features/chat/composer-keys.js';
 import { api } from '../../../api.js';
 import { dispatchDesktopChatLifecycle } from '../../../features/chat/lifecycle.js';
-import { escHtml } from '../../../utils.js';
+import { escHtml, showToast } from '../../../utils.js';
 import { formatModelWithReasoning } from '../../../model-display.js';
 import { backgroundAgentRecordToMessage, resolveBackgroundAgentIdentity } from '../../../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory } from '../../../features/chat/core/desktop-background-agent-work.js';
@@ -27,6 +27,8 @@ import {
   renderUnifiedDesktopLiveMessageHtml, renderVisibleChatHistoryHtml,
 } from '../messages/history-view.js';
 import { sendChat } from '../composer/send.js';
+import { startDesktopNewChat } from './new-chat-context.js';
+import { restoreDesktopComposerAfterFailedSend } from './session-switch.js';
 import { backgroundAgentEventsToLiveTraceEntries } from '../background-agents/lanes.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
@@ -211,24 +213,32 @@ function closeSideChatSplit() {
   dispatchDesktopChatLifecycle('side-chat-state', { open: false, sessionId });
 }
 
+/** With `from`, the chat this one comes from, it must arrive: that also decides where it works. */
 export async function syncSessionHistoryToServerById(sessionId, history = [], options = {}) {
   const sid = String(sessionId || '').trim();
   if (!sid) return;
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         history: historyForServer(history),
         resetCompaction: options.resetCompaction === true,
+        from: options.from,
       }),
     });
+    if (options.from && !response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Prometheus did not save it.');
   } catch (err) {
+    if (options.from) throw err;
     console.warn('[ChatPage] failed to sync side chat history:', err);
   }
 }
 
 export async function createSideChat(options = {}) {
+  // What was typed goes back to the chat it was typed in, also when another one is open by then.
+  const typedIn = window.activeChatSessionId;
+  const giveBack = (sessionId) => { if (options.typed) restoreDesktopComposerAfterFailedSend(sessionId, options.typed); return null; };
+  if (!(await startDesktopNewChat())) return giveBack(typedIn);
   ensureActiveChatSessionExists();
   const parentSessionId = String(window.activeChatSessionId || '').trim();
   const parent = getChatSessionById(parentSessionId);
@@ -250,7 +260,17 @@ export async function createSideChat(options = {}) {
     canvasProjectLink: normalizeCanvasProjectLink(parent.canvasProjectLink),
     sideChat: true,
     parentSessionId,
+    computerName: parent.computerName || '',
   };
+  try {
+    await syncSessionHistoryToServerById(id, side.history, {
+      // A chat nothing was said in yet is not saved, and has no place of its own.
+      resetCompaction: true, from: parent.history?.length || parent.computerName || parent.projectId ? parentSessionId : '',
+    });
+  } catch (error) {
+    showToast('Could not start a side chat', error?.message || String(error), 'error');
+    return giveBack(parentSessionId);
+  }
   window.chatSessions.unshift(side);
   window.sideChatLinks = [
     {
@@ -267,7 +287,6 @@ export async function createSideChat(options = {}) {
   ];
   saveChatSessions();
   saveSideChatLinks();
-  await syncSessionHistoryToServerById(id, side.history, { resetCompaction: true });
   showSideChatSplit(id);
   if (initialText) {
     setTimeout(() => sendSideChatMessage(initialText), 0);
@@ -275,13 +294,13 @@ export async function createSideChat(options = {}) {
   return side;
 }
 
-export function openOrCreateSideChat(initialText = '') {
+export async function openOrCreateSideChat(initialText = '', typed = '') {
   const existing = getSideChatLinksForParent()[0];
   if (existing && !initialText) {
     showSideChatSplit(existing.id);
     return getChatSessionById(existing.id);
   }
-  return createSideChat({ initialText });
+  return createSideChat({ initialText, typed });
 }
 
 function sideChatFromMessage(originalIndex, ev) {

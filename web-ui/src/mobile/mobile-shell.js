@@ -2633,7 +2633,7 @@ function _agentChatsShown(rows) {
   return new Set(rows.filter(s => s.gatewayId === active).map(s => s.targetSessionId));
 }
 function _noChatsText() {
-  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chat has used this computer yet.' : 'No chats yet.';
+  return isMobileGatewayCatalogEnabled() && filterGatewayEntries().some(entry => entry.computers) ? 'No chats on this computer yet.' : 'No chats yet.';
 }
 
 function _renderDrawerProjects() {
@@ -2753,7 +2753,9 @@ function _drawerRowMeta(status, time) {
 function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
-  const computer = project.gatewayLabel ? ` · ${escapeHtml(project.gatewayLabel)}` : '';
+  // The computer it lives on, or the Prometheus it comes from when several are shown.
+  const from = project.place?.name || project.gatewayLabel;
+  const computer = from ? ` · ${escapeHtml(from)}` : '';
   const isOpen = _drawerExpandedProjectIds.has(id);
   const isPinned = _isProjectPinned(project);
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
@@ -2788,7 +2790,7 @@ function _sessionButtonHtml(session, options = {}) {
   const time = timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : '';
   return `
     <button class="pm-session-row${state.stateClass}${activeClass}${importedClass}${options.projectChild ? ' pm-project-chat-row' : ''}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(session?.computerName ? `${title} · ${session.computerName}` : title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
       ${roomRoster ? `<span class="pm-session-subline"><span class="pm-session-gateway">${escapeHtml(roomRoster)}</span></span>` : ''}
     </button>
   `;
@@ -2808,7 +2810,7 @@ function _searchResultButtonHtml(session, query) {
   const isActive = _isActiveDrawerSession(session?.id);
   const activeClass = isActive ? ' is-active-session' : '';
   const ariaCurrent = isActive ? ' aria-current="page"' : '';
-  const projectLabel = session?.projectName ? escapeHtml(session.projectName) : '';
+  const projectLabel = escapeHtml(session?.projectName || session?.computerName || '');
   // Origin channel is intentionally not shown in search results either.
   return `
     <button class="pm-session-row pm-search-result-row${state.stateClass}${activeClass}${importedClass}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
@@ -3181,7 +3183,7 @@ async function _openProjectSettingsSheet(project) {
   const scope = _currentProjectScope();
   const fields = await loadProjectFields();
   if (!fields || scope !== _currentProjectScope()) return;
-  const { projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } = fields;
+  const { projectFolderFieldHtml, projectFolderValue, wireProjectFolderField, readProjectFolder } = fields;
   _closeSessionSheetImmediate();
   var scrim = document.createElement('div');
   scrim.id = 'pm-sess-sheet-scrim';
@@ -3201,7 +3203,7 @@ async function _openProjectSettingsSheet(project) {
       '<form class="pm-move-new-project pm-project-settings-form" novalidate>' +
         '<label class="pm-project-folder-label" for="pm-project-instructions">Instructions</label>' +
         '<textarea id="pm-project-instructions" class="pm-project-folder-input pm-project-instructions-input" rows="6" placeholder="Rules every chat in this project follows. Prometheus never edits these.">' + escapeHtml(project.instructions || '') + '</textarea>' +
-        projectFolderFieldHtml('pm-settings', project.workspacePath || '') +
+        projectFolderFieldHtml('pm-settings', projectFolderValue(project)) +
         '<div class="pm-move-new-project-error" role="alert" hidden></div>' +
         '<div class="pm-move-new-project-actions">' +
           '<button type="button" class="pm-move-btn" data-settings-cancel>Cancel</button>' +

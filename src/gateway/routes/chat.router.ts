@@ -137,6 +137,7 @@ import { persistentTurnActive } from '../chat/persistent-turn';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../session';
+import { refusedTurn } from '../computers/place';
 import { captureSpokenRoute } from '../voice/work-route';
 import { bindExternalAgentForRequest } from '../external-agents/turn-runner';
 import { isExternalAgentId } from '../external-agents/types';
@@ -627,7 +628,8 @@ function extractPatchTargetPaths(patchText: string): string[] {
 function extractTouchedFilesFromToolResult(result: any, workspacePath: string): string[] {
   const toolName = String(result?.name || result?.toolName || '').trim();
   if (!isTurnFileMutationTool(toolName)) return [];
-  if (result?.error === true) return [];
+  // Done on another computer. A file here with the same name is not what changed.
+  if (result?.error === true || result?.extra?.place) return [];
   const args = result?.args && typeof result.args === 'object' ? result.args : {};
   const candidates: any[] = [];
   for (const source of [result?.extra, result?.data, result]) {
@@ -2196,6 +2198,8 @@ router.post('/api/chat', async (req, res) => {
       return;
     }
     agentRequest = requestedAgent && (requestedAgent.id === 'prometheus' || isExternalAgentId(requestedAgent.id)) ? { ...requestedAgent, id: requestedAgent.id } : null;
+    const refused = await refusedTurn(resolvedSessionId, agentRequest?.id);
+    if (refused) { res.status(409).json({ success: false, ...refused, sessionId: resolvedSessionId }); return; }
     const bound = bindExternalAgentForRequest(resolvedSessionId, agentRequest, { dryRun: true });
     if (!bound.ok) {
       res.status(bound.status).json({ success: false, code: bound.code, error: bound.error, sessionId: resolvedSessionId });

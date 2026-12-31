@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFile } from 'child_process';
 import { isGatewayHandoffPidAlive } from '../runtime/gateway-handoff-protocol';
 
 /**
@@ -21,23 +21,32 @@ export function isOwnerGeneration(value: unknown): value is OwnerGeneration {
     && Number.isSafeInteger(g.pid) && g.pid > 0 && Number.isSafeInteger(g.start) && g.start > 0;
 }
 
-// OS start time of a live PID. A synchronous probe, so answers are cached
-// briefly; an unavailable answer stays uncertain (never treated as dead).
+// OS start time of a live PID. Starting the probe process can take seconds on a
+// busy PC, so it never runs on the main thread: this returns the last known
+// answer and refreshes it in the background. Callers poll, and an unavailable
+// answer stays uncertain (never treated as dead).
 const probes = new Map<number, { at: number; start?: number }>();
+const probing = new Set<number>();
 function probeProcessStart(pid: number): number | undefined {
   const cached = probes.get(pid);
-  if (cached && Date.now() - cached.at < 60_000) return cached.start;
-  let start: number | undefined;
-  try {
-    const options = { encoding: 'utf8' as const, timeout: 1200, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] as ['ignore', 'pipe', 'ignore'] };
-    const value = process.platform === 'win32'
-      ? Number(execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-Command', `[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`], options))
-      : Date.parse(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { ...options, env: { ...process.env, LC_ALL: 'C' } }).trim());
-    if (Number.isFinite(value) && value > 0) start = value;
-  } catch { /* identity unavailable */ }
-  probes.set(pid, { at: Date.now(), start });
-  return start;
+  if (!probing.has(pid) && !(cached && Date.now() - cached.at < 60_000)) {
+    probing.add(pid);
+    const options = { encoding: 'utf8' as const, timeout: 10_000, windowsHide: true };
+    const settle = (error: unknown, stdout = ''): void => {
+      const value = error ? NaN : process.platform === 'win32' ? Number(stdout) : Date.parse(stdout.trim());
+      probes.set(pid, { at: Date.now(), start: Number.isFinite(value) && value > 0 ? value : undefined });
+      probing.delete(pid);
+    };
+    try {
+      if (process.platform === 'win32') {
+        execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+          ['-NoProfile', '-NonInteractive', '-Command', `[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`], options, settle);
+      } else {
+        execFile('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { ...options, env: { ...process.env, LC_ALL: 'C' } }, settle);
+      }
+    } catch (error) { settle(error); }
+  }
+  return cached?.start;
 }
 export const ownerHooks = {
   probe: probeProcessStart,

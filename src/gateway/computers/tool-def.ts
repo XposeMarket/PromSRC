@@ -19,8 +19,11 @@ const COMPUTER_OPS_TOOL = {
       + 'Start with "list" to see which are online, their system, shell, free memory and what the owner wants each for. Write commands for that computer\'s shell, not this one\'s. '
       + 'For a real project use "run" with project: its folder is kept there between runs, only changed files are sent each time, and installed packages stay. Files a run makes stay there until you name them in bring_back or use "bring". '
       + 'Without project each run gets a new empty folder with only the files in folder. '
-      + 'Edit project files on this computer, not over there. Work belongs on this computer unless the owner, a project\'s instructions or what a computer is for says otherwise; always name the computer. If it is off, say so; never run the work somewhere else unless the owner agrees. '
-      + 'The first use in a chat shows the owner an approval card and waits; after a yes the chat may go on for up to 8 hours. Schedules and agents ask for each run unless the owner approved that workflow ("allow"). '
+      + 'Edit such a project on this computer, not over there. '
+      + 'A project can also LIVE on another computer, in a real folder there: its chats work in that folder directly. "list" shows them. A chat can work there without a project too. To see how work there is doing, continue one of those chats or start a new one, use prometheus_thread_ops (list and list_projects with computer, read, send, create with computer, and workspace for a project folder); the reply comes back to this chat. '
+      + 'When the owner wants to go on with a project on another computer, or have it back here, use "move_project": it takes all files, the Git history, unfinished changes and all its chats along, and the project lives there from then on. '
+      + 'Work belongs on this computer unless the owner, a project or what a computer is for says otherwise; always name the computer. If it is off, say so; never run the work somewhere else unless the owner agrees. '
+      + 'The first use shows the owner an approval card and waits; after a yes the owner\'s chats may use that computer until it is turned off. Schedules and agents ask for each run unless the owner approved that workflow ("allow"). '
       + 'If the connection drops, a running job goes on there for a while and reports by itself: follow it with status, never start it again. '
       + 'If a job ends as unknown, do not repeat it: tell the owner what may have happened.',
     parameters: {
@@ -29,13 +32,13 @@ const COMPUTER_OPS_TOOL = {
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'run', 'input', 'status', 'cancel', 'open_port', 'close_port', 'copy', 'bring', 'end', 'allow', 'disallow', 'settings', 'forget', 'add', 'remove', 'clear'],
-          description: 'list computers, computers waiting to join, projects and approved workflows; run a command; input types into a job started with interactive true; status or cancel of a job; open_port makes a server that runs there answer on this computer too, close_port ends that; copy a project there without running anything; bring files back; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; settings to pause, resume or rename a computer, or note what the owner wants it for; forget deletes the copy of a project there; add a computer (returns a line to paste there); remove a computer; clear a job whose ending is unknown after the owner checked it.',
+          enum: ['list', 'run', 'input', 'status', 'cancel', 'open_port', 'close_port', 'copy', 'bring', 'move_project', 'end', 'allow', 'disallow', 'settings', 'forget', 'add', 'remove', 'clear'],
+          description: 'list computers, computers waiting to join, projects and approved workflows; run a command; input types into a job started with interactive true; status or cancel of a job; open_port makes a server that runs there answer on this computer too, close_port ends that; copy a project there without running anything; bring files back; move_project moves a whole project so that work goes on there; end this chat\'s use of a computer; allow asks the owner to approve one schedule or agent for one project there; disallow removes that; settings to pause, resume or rename a computer, turn off its use by chats, or note what the owner wants it for; forget deletes the copy of a project there; add a computer that does not run Prometheus (returns a line to paste there; one that does is added by its owner with its pairing code, in Settings > Computers or on the phone); remove a computer; clear a job whose ending is unknown after the owner checked it.',
         },
-        computer: text('Name or id from list. Needed for all work there. For add: optional name to give it.'),
+        computer: text('Name or id from list. Needed for all work there. For move_project: where the project goes; "main" is this main computer. For add: optional name to give it.'),
         command: text('For run: the exact command, in that computer\'s shell.'),
         purpose: text('For run: one short sentence for the owner saying what this does and why.'),
-        project: text('Workspace folder of the project, for example games/my-game. The command starts in that folder there.'),
+        project: text('Workspace folder of the project, for example games/my-game. The command starts in that folder there. For move_project: its name, id or folder; leave out for the project of this chat.'),
         bring_back: list('For run with project: files or folders to bring back when it ends, for example dist or shots/end.png. They go to computer-jobs/<job>/files.'),
         light: { type: 'boolean', description: `For run: true for a local server or quick check that may run beside others. Heavy work runs one at a time; at most ${LIMITS.jobs} jobs in all.` },
         interactive: { type: 'boolean', description: 'For run: true for a command that asks questions or takes typed commands, such as a REPL. Answer it with action input. It has no real terminal, so full-screen programs do not work.' },
@@ -45,11 +48,12 @@ const COMPUTER_OPS_TOOL = {
         wait_for_turn_minutes: { type: 'number', description: 'For run: wait this long if the computer is busy. Default 0, max 30 in a chat, 240 for schedules and agents.' },
         paths: list('For bring: files or folders in the project there. For run with folder: only send these.'),
         into_project: { type: 'boolean', description: 'For bring: put the files into the project here. A file changed here since is never replaced; both versions are kept.' },
-        on_conflict: { type: 'string', enum: ['stop', 'home', 'computer'], description: 'When a file changed on both computers. stop (default) copies nothing and names them. computer is only for "copy".' },
+        on_conflict: { type: 'string', enum: ['stop', 'home', 'computer'], description: 'When a file changed on both computers. stop (default) copies nothing and names them. computer is only for "copy" and "move_project". For move_project: home goes on with the version on this main computer, computer with the other one. Ask the owner which.' },
         allow_deletes: { type: 'boolean', description: 'Allow a copy that removes many files there. Deleted files go to that project\'s trash folder.' },
         include: list('For project: ignored files or folders to send too, such as art kept out of git. Remembered.'),
         exclude: list('For project: folders to leave out. Remembered.'),
-        folder: text('For run without project: folder here whose saved files are sent.'),
+        folder: text('For run without project: folder here whose saved files are sent. For move_project: the folder with the files, when the project has none linked yet.'),
+        to_folder: text('For move_project: full path of the folder it gets. Leave out for the folder it had there before, or a new one.'),
         executable: list('For run with folder: files that must be executable, when this computer cannot tell.'),
         max_minutes: { type: 'number', description: `Stop after this long. Default 10, max ${LIMITS.maxMinutes}.` },
         job_id: text('For input, status, cancel and clear.'),
@@ -59,6 +63,7 @@ const COMPUTER_OPS_TOOL = {
         commands: list('For allow: the only commands it may run. Leave out for any command in that project folder.'),
         workflow_id: text('For disallow.'),
         paused: { type: 'boolean', description: 'For settings: true stops all work there until it is set to false.' },
+        allow_chats: { type: 'boolean', description: 'For settings: false ends the use of that computer by all chats until the owner allows it again.' },
         note: text('For settings: what the owner wants this computer for, in their own words. Only what they said. An empty text clears it.'),
         name: text('For settings: a new name.'),
       },
@@ -111,7 +116,12 @@ export const computerScreenTool = (): typeof COMPUTER_SCREEN_TOOL => COMPUTER_SC
  */
 let known = '';
 let online = (): string => '';
-export function setKnownComputers(computers: Array<{ name: string; note?: string }>, now: () => string): void {
+const names = new Map<string, string>();
+/** For people and models, also while the feature is off or that computer was removed. */
+export const computerName = (id: string): string => names.get(id) || 'another computer';
+export function setKnownComputers(computers: Array<{ id: string; name: string; note?: string }>, now: () => string): void {
+  names.clear();
+  for (const { id, name } of computers) names.set(id, name);
   known = computers.map(({ name, note }) => (note ? `${JSON.stringify(name)} for ${JSON.stringify(note)}` : JSON.stringify(name))).join('; ');
   online = now;
 }
