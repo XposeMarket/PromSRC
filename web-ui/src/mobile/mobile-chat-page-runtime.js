@@ -1012,9 +1012,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       event.preventDefault();
       event.stopImmediatePropagation();
     };
+    // A field that loses focus can resize the dialog under the finger. A tap still belongs to what it began on.
+    let pressed = null;
     const onPointerDown = (event) => {
       if (event.defaultPrevented) return;
-      if (eventIsInside(event)) return;
+      pressed = eventIsInside(event) ? optionAtPoint(event) || wrapper : null;
+      if (pressed) return;
       if (eventIsInHigherLayer(event)) {
         closeTargetPopover();
         return;
@@ -1060,6 +1063,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     };
     const onClick = (event) => {
       if (event.defaultPrevented || eventIsInside(event)) return;
+      if (pressed) {
+        stopEvent(event);
+        if (pressed !== wrapper) pressed.click();
+        return;
+      }
       if (eventIsInHigherLayer(event)) {
         closeTargetPopover();
         return;
@@ -1135,6 +1143,31 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     button.addEventListener('click', run);
     try { attachMobileButtonHaptic(button, run); } catch {}
   };
+  /** Another computer for the new chat. Projects belong to one computer. */
+  const chooseView = (view) => {
+    pendingGatewayId = pickView(view);
+    setAgentChoice('prometheus');
+    setActiveGatewayId(pendingGatewayId);
+    setMobileActiveGatewayTarget(pendingGatewayId);
+    targetProjectId = '';
+    targetProjectLabel = '';
+    nativeProjectPickerOptions = projectPickerOptions();
+    syncHarnessComputer();
+    void loadNativeProjectPickerOptions();
+    rememberChatContext();
+    renderChatTargetChip();
+    renderChatProjectChip();
+    nativeTargetPicker?.refresh();
+    nativeProjectPicker?.refresh();
+  };
+  /** The computer a project is on. False when this list does not have it yet. */
+  const chooseViewOf = (project) => {
+    const { gatewayId, computer } = chatTargetOf(targetView), there = project.place?.computer || '';
+    if (there === computer) return true;
+    const view = loadGatewayViews().find((item) => { const to = chatTargetOf(item.gatewayId); return to.gatewayId === gatewayId && to.computer === there; });
+    if (view) chooseView(view.gatewayId);
+    return Boolean(view);
+  };
   // The direction choices use directly tapped native selects on mobile.
   nativeTargetPicker = attachNativePicker(targetChip, {
     label: 'Computer',
@@ -1150,21 +1183,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         nativeTargetPicker?.refresh();
         return;
       }
-      pendingGatewayId = pickView(view);
-      setAgentChoice('prometheus');
-      setActiveGatewayId(pendingGatewayId);
-      setMobileActiveGatewayTarget(pendingGatewayId);
-      // Projects belong to one computer.
-      targetProjectId = '';
-      targetProjectLabel = '';
-      nativeProjectPickerOptions = projectPickerOptions();
-      syncHarnessComputer();
-      void loadNativeProjectPickerOptions();
-      rememberChatContext();
-      renderChatTargetChip();
-      renderChatProjectChip();
-      nativeTargetPicker?.refresh();
-      nativeProjectPicker?.refresh();
+      chooseView(view);
     },
   });
   nativeProjectPicker = attachNativePicker(projectChip, {
@@ -1211,7 +1230,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       // Each computer has only its own projects, this one too.
       const { computer } = chatTargetOf(view);
       const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (project.place?.computer || '') === computer);
-      nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId);
+      nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId, projects.length ? '' : `No projects on ${gatewayDisplayName(loadGatewayViews().find((item) => item.gatewayId === view)) || 'this computer'} yet`);
     } catch {
       // Keep the remembered selection and project creation available offline.
     }
@@ -1227,7 +1246,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   });
   const stopGatewayTargetUpdates = onGatewayCatalogChanged(() => {
     // Its computer was removed or got another id.
-    if (targetView && !loadGatewayViews().some((view) => view.gatewayId === targetView)) pickView(newChatView());
+    if (targetView && requestedSession === MOBILE_CHAT_SESSION_ID && !loadGatewayViews().some((view) => view.gatewayId === targetView)) chooseView(newChatView());
     renderChatTargetChip();
     nativeTargetPicker?.refresh();
   });
@@ -1347,19 +1366,15 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         const project = created?.project || created;
         const projectId = String(project?.id || '').trim();
         if (!projectId) throw new Error('Prometheus did not return the new project.');
+        invalidateMobileDrawerSessions();
+        try { window.__pmMobileProjectsChanged?.(project); } catch {}
+        close();
+        if (!chooseViewOf(project)) { pmToast(`${project.name || name} was made on ${project.place?.name || 'another computer'}.`); return; }
         targetProjectId = projectId;
         targetProjectLabel = String(project?.name || name).trim() || name;
         rememberChatContext();
         renderChatProjectChip();
-        invalidateMobileDrawerSessions();
-        try { window.__pmMobileProjectsChanged?.(project); } catch {}
-        nativeProjectPickerOptions = [
-          { value: '', label: 'Chat', selected: !targetProjectId },
-          { value: projectId, label: targetProjectLabel, selected: true },
-          ...nativeProjectPickerOptions.filter((option) => option.value && option.value !== projectId),
-        ];
-        nativeProjectPicker?.refresh();
-        close();
+        void loadNativeProjectPickerOptions();
       } catch (error) {
         submitting = false;
         if (confirmButton) confirmButton.disabled = false;
