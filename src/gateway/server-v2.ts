@@ -1089,7 +1089,7 @@ startupMark('routers initialized');
 // reached by an unpaired phone. Desktop administration is independently gated
 // inside pairingRouter and never accepts a paired-device credential.
 app.use('/', pairingRouter);
-// PR821 I1: HMAC-authenticated owner-approval lock from Electron main (no gateway credential).
+// HMAC-authenticated protected-entry lock from Electron main (no gateway credential).
 app.use('/', ownerConsentRouter);
 // The joining computer has no account here; each connection proves its own key (see computers/home.ts).
 app.use('/', computersRouter);

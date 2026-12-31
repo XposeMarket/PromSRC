@@ -2,7 +2,7 @@
 // phone's Computers page: a row for each computer, and a page for the one you open.
 import { buttonHtml as button, esc as escaped, iconButtonHtml as iconButton, listHtml as list, rowHtml as row, switchHtml as toggle } from '../../components/step-sheet.js';
 import { shortProjectPath } from '../../components/project-rail-card.js';
-import { sendApproval } from '../approvals/owner-approval.js';
+import { api } from '../../api.js';
 
 const STATES = {
   awaiting_approval: 'Waiting for your approval', waiting: 'Waiting for its turn', copying: 'Copying files', sending: 'Starting', running: 'Running', returning: 'Bringing files back',
@@ -132,7 +132,7 @@ export function renderComputers(state, extra = {}) {
     error ? note(`${error} This is what was last known.`, true) : '', data.problem ? note(data.problem, true) : '',
     busy.length ? head('Working now') + list(busy) : '',
     data.self?.joined ? head('Works for another Prometheus') + list([
-      row({ icon: 'computer', title: data.self.home.replace(/^https?:\/\//, ''), tone: data.self.running ? 'on' : 'off', sub: data.self.running ? 'Connected. New chats start there.' : 'Not connected', end: !(data.self.running && data.self.background) ? button(data.self.running ? 'Start at sign-in' : 'Start', act('start')) : '' }),
+      row({ icon: 'computer', title: data.self.home.replace(/^https?:\/\//, ''), tone: data.self.running ? 'on' : 'off', sub: data.self.running ? 'Connected. You can still start and continue chats here.' : 'Not connected', end: !(data.self.running && data.self.background) ? button(data.self.running ? 'Start at sign-in' : 'Start', act('start')) : '' }),
       row({ title: 'Stop working for it', danger: true, go: act('leave') }),
     ]) : '',
     extra.after || '',
@@ -214,7 +214,7 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     const answer = await request(path, { method: 'POST', body: JSON.stringify({ ...body, sessionId }), timeoutMs: 90000 });
     if (answer?.self?.warning) toast(answer.self.warning, true);
     if (!answer?.approvalId) return;
-    try { await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`); } catch (error) {
+    try { await api(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`, { method: 'POST', body: '{}' }); } catch (error) {
       if (error?.code !== 'OWNER_APPROVAL_REQUIRED') throw error;
       toast('Waiting for your approval in the desktop app or on a phone that may give owner approvals.');
     }
@@ -257,7 +257,7 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     'close-port': ({ id }) => post(`/api/computers/ports/${encodeURIComponent(id)}/close`),
     'stop-screen': ({ id }) => post(`/api/computers/${encodeURIComponent(id)}/screen/stop`),
     'remove-workflow': ({ id }) => post(`/api/computers/workflows/${encodeURIComponent(id)}/remove`),
-    start: () => post('/api/computers/self/start'),
+    start: () => confirm('Work for that Prometheus here, now and each time you sign in? Work its owner approves runs as the person signed in here. It is not sandboxed.') && post('/api/computers/self/start'),
     leave: () => confirm('Stop working for that Prometheus? Work running here for it ends now.') && post('/api/computers/self/leave'),
     copy: async ({ text }) => { await navigator.clipboard.writeText(text); toast('Copied.'); },
   };

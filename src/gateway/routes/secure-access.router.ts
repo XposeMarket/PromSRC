@@ -10,7 +10,6 @@ function pairedEntryOk(req: Pick<Request, 'headers'>, verify: EntryProof): boole
 const ENTRY_SUBMIT = /^\/api\/secure-access\/requests\/[^/]+\/submit\/?$/;
 import { Router, type Request } from 'express';
 import { SECURE_ACCESS_OWNER_COOKIE, secureAccessOwnerToken, pairedDeviceOwnerProofTrusted } from '../../security/secure-access-owner';
-import { OWNER_CONSENT_HEADER, verifyConsent } from '../../security/secure-access-consent';
 import { AccessError } from '../../security/secure-access';
 import { protectedPluginStorageAvailable } from '../../security/plugin-credential-state';
 import { getSecureAccess, secureAccessCredentials, secureAccessStatus, prepareProtectedLogin, submitProtectedLogin, cancelProtectedLogin } from '../../security/secure-access-runtime';
@@ -29,33 +28,23 @@ export function secureInputTransportAllowed(req: Pick<Request, 'headers' | 'sock
   } catch { return false; }
 }
 /**
- * Owner proof (F3) + per-action human consent (I1). Origin, loopback and gateway
- * auth are NOT owner proof: a model terminal curl satisfies all three.
- *  - Owner-proof routes accept the Electron owner window's HttpOnly `prom_sa_owner`
- *    cookie, or a paired-device token whose owner provenance was recorded through
- *    native desktop consent (see pairing-owner-provenance.ts).
- *  - Consent routes (secret entry, regrant, replace, delete, sign-in approval)
- *    additionally need, from the desktop window, a single-use X-Prom-Owner-Consent
- *    header that only Electron main mints after the human completes the native,
- *    capture-protected approval window. The cookie authenticates a window; the
- *    header proves a human approved this exact request (method, path, body hash).
- *    A paired phone with provenance is accepted on its own: desktop automation
- *    tools cannot operate a separate physical device.
+ * Owner proof (F3). Origin, loopback and gateway auth are NOT owner proof: a model
+ * terminal curl satisfies all three. Owner routes accept the Electron owner window's
+ * HttpOnly `prom_sa_owner` cookie, or a paired-device token the owner allowed to
+ * approve in the desktop app (see pairing-owner-provenance.ts). The click in that
+ * window or on that phone is the approval; there is no second prompt.
  */
 export type OwnerProof = {
   ownerToken: () => string;
   /** Paired-device owner proof is possible on this install (Electron-managed, consent key present). */
   deviceTrusted: () => boolean;
-  /** Token is valid, enabled AND carries native-consent owner provenance. */
+  /** Token is valid, enabled AND carries owner provenance. */
   verifyDevice: (token: string) => boolean;
-  /** Consumes a single-use consent header bound to this exact request. */
-  verifyConsent?: (req: any) => boolean;
 };
 const defaultOwnerProof: OwnerProof = {
   ownerToken: secureAccessOwnerToken,
   deviceTrusted: pairedDeviceOwnerProofTrusted,
   verifyDevice: token => { try { return require('../pairing/pairing-owner-provenance').deviceHasOwnerProvenance(token); } catch { return false; } },
-  verifyConsent: req => verifyConsent(req.headers[OWNER_CONSENT_HEADER], req.method, String(req.originalUrl || '').split('?')[0], req.rawBody).ok,
 };
 function readCookie(header: unknown, name: string): string {
   for (const part of String(Array.isArray(header) ? header.join(';') : header || '').split(';')) {
@@ -78,8 +67,6 @@ export function ownerProofOk(req: Pick<Request, 'headers'>, proof: OwnerProof): 
 }
 /** Safe-direction actions only (abort, revoke): never need proof, so every surface has a visible reverse path. */
 const OWNER_EXEMPT = /^\/api\/secure-access\/(requests\/[^/]+\/cancel|credentials\/[^/]+\/login\/cancel|credentials\/[^/]+\/revoke)\/?$/;
-/** Human-consent actions: secret entry, regrant, replace, delete, sign-in approval. */
-const CONSENT_REQUIRED = /^\/api\/secure-access\/(requests\/[^/]+\/submit|credentials\/[^/]+\/(grants|replace|delete|login\/submit))\/?$/;
 export function ownerSurfaceState(req: Pick<Request, 'headers'>, proof: OwnerProof = defaultOwnerProof) {
   const desktop = ownerCookieOk(req, proof);
   const device = !desktop && ownerDeviceOk(req, proof);
@@ -95,15 +82,13 @@ export function requireProtectedOwner(req: any, res: any, next: () => void, proo
   res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
   if (!secureInputTransportAllowed(req)) { res.status(403).json({ success: false, error: 'SECURE_ORIGIN_REQUIRED' }); return; }
   if (!storageAvailable() && !String(req.path).endsWith('/delete')) { res.status(409).json({ success: false, error: 'PROTECTED_STORAGE_REQUIRED' }); return; }
-  if (ownerDeviceOk(req, proof)) { next(); return; }
-  if (!ownerCookieOk(req, proof)) { res.status(403).json({ success: false, error: 'OWNER_SURFACE_REQUIRED' }); return; }
-  if (!proof.verifyConsent?.(req)) { res.status(403).json({ success: false, error: 'OWNER_CONSENT_REQUIRED' }); return; }
+  if (!ownerProofOk(req, proof)) { res.status(403).json({ success: false, error: 'OWNER_SURFACE_REQUIRED' }); return; }
   next();
 }
 
-/** An owner's phone, or the desktop window plus its native approval of this exact request. */
+/** Sent by an owner's phone or the desktop window. */
 export function ownerApprovedRequest(req: any, proof: OwnerProof = defaultOwnerProof): boolean {
-  return secureInputTransportAllowed(req) && (ownerDeviceOk(req, proof) || (ownerCookieOk(req, proof) && proof.verifyConsent?.(req) === true));
+  return secureInputTransportAllowed(req) && ownerProofOk(req, proof);
 }
 
 export function createSecureAccessRouter(runtime: typeof defaultRuntime = defaultRuntime, proof: OwnerProof = defaultOwnerProof, entryProof: EntryProof = defaultEntryProof,
@@ -121,9 +106,6 @@ router.use('/api/secure-access', (req, res, next) => {
     const entry = req.method === 'POST' && ENTRY_SUBMIT.test(routePath) && pairedEntryOk(req, entryProof);
     res.locals.pairedEntryOnly = entry && !device;
     if (!device && !cookie && !entry) { res.status(403).json({ error: 'OWNER_SURFACE_REQUIRED', message: 'Approve this in the Prometheus desktop app or on a phone paired with it.' }); return; }
-    if (cookie && CONSENT_REQUIRED.test(routePath) && !(proof.verifyConsent ? proof.verifyConsent(req) : false)) {
-      res.status(403).json({ error: 'OWNER_CONSENT_REQUIRED', message: 'Confirm this in the Prometheus owner approval window.' }); return;
-    }
   }
   if (req.method !== 'GET') {
     const key = req.socket.remoteAddress || 'unknown'; const now = Date.now();
@@ -134,26 +116,10 @@ router.use('/api/secure-access', (req, res, next) => {
   }
   next();
 });
-// Read-only text for the native owner window, bound to one case id + version.
-router.get('/api/secure-access/brain/preview', (req, res) => {
-  const url = new URL(String(req.originalUrl || ''), 'http://local');
-  const keys = [...url.searchParams.keys()].sort().join();
-  if (url.pathname !== '/api/secure-access/brain/preview' || !ownerProofOk(req, proof) || !['', 'id,version'].includes(keys)) {
-    res.status(403).json({ error: 'OWNER_SURFACE_REQUIRED' }); return;
-  }
-  try {
-    const gateway = require('../brain-learning/gateway');
-    const svc = learning ? learning() : gateway.service();
-    res.json(keys ? gateway.preview(svc, url.searchParams.get('id'), url.searchParams.get('version')) : gateway.preview(svc));
-  } catch { res.status(409).json({ error: 'REVIEW_UNAVAILABLE_OR_CHANGED' }); }
-});
 // Exact route, no aliases or request-supplied scope. GET needs owner provenance too.
 router.all('/api/secure-access/brain', (req, res) => {
   if (req.originalUrl !== '/api/secure-access/brain' || !ownerProofOk(req, proof) || !['GET', 'POST'].includes(req.method)) {
     res.status(403).json({ error: 'OWNER_SURFACE_REQUIRED' }); return;
-  }
-  if (req.method === 'POST' && !ownerDeviceOk(req, proof) && !proof.verifyConsent?.(req)) {
-    res.status(403).json({ error: 'OWNER_CONSENT_REQUIRED' }); return;
   }
   try {
     const gateway = require('../brain-learning/gateway');

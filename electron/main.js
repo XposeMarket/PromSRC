@@ -5520,30 +5520,8 @@ function relayTeachEvent(event, channel, payload = {}) {
   }
 }
 
-// PR821 I1: per-action human consent. The owner cookie authenticates the window;
-// this native, capture-protected approval proves a human approved this request.
-const ownerConsent = require('./owner-consent').createOwnerConsent({
-  BrowserWindow, app, ipcMain, ownerToken: SECURE_ACCESS_OWNER_TOKEN,
-  getGatewayUrl: () => GATEWAY_URL, getParent: () => mainWindow,
-  log: (line) => { try { writeGatewayLog(line); } catch {} },
-});
-require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,ownerConsent,handleTrustedMain});
-// Renderer passes the exact JSON body string it will send; the header binds its SHA-256.
-handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
-  const method = String(payload?.method || 'POST').toUpperCase();
-  const routePath = String(payload?.path || '');
-  const body = typeof payload?.body === 'string' ? payload.body : '';
-  if (Buffer.byteLength(body, 'utf8') > 32 * 1024) throw new Error('Approval request is too large.');
-  // Pairing uses its separate native IPC. Do not expand this bridge to other owner operations.
-  if (!routePath.startsWith('/api/secure-access/') && !require('./plugin-owner-transport').pluginOwnerRoute(method, routePath)) throw new Error('This action does not use owner approval.');
-  // request() also requires an exact native consent action before opening any window.
-  // Brain decisions: the native window derives its text from the signed body and a
-  // version-bound gateway preview, so renderer-supplied detail is not forwarded.
-  const detail = routePath === '/api/secure-access/brain' ? '' : String(payload?.detail || '');
-  const header = await ownerConsent.request({ method, path: routePath, body, detail });
-  return header ? { approved: true, header } : { approved: false };
-});
-handleTrustedMain('owner-consent:status', () => ({ supported: ownerConsent.supported() }));
+const withDesktopToolsPaused = require('./protected-entry-lock').createProtectedEntryLock({ app, ownerToken: SECURE_ACCESS_OWNER_TOKEN, getGatewayUrl: () => GATEWAY_URL });
+require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,withDesktopToolsPaused,handleTrustedMain});
 
 handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
   const method = String(payload?.method || 'GET').trim().toUpperCase();
@@ -5566,18 +5544,11 @@ handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
   if (body && Buffer.byteLength(body, 'utf8') > 64 * 1024) {
     throw new Error('Pairing administration request is too large.');
   }
-  // Allowing a paired phone to approve protected access needs native owner consent (PR821 I2).
-  let consentHeader = '';
-  if (method === 'POST' && /^\/api\/pairing\/devices\/[^/]+\/owner-approval$/.test(parsed.pathname)) {
-    consentHeader = await ownerConsent.request({ method, path: parsed.pathname, body: body || '', detail: 'The phone can then save, change and approve protected access without this computer.' });
-    if (!consentHeader) throw new Error('Owner approval was cancelled.');
-  }
   const response = await fetch(parsed.href, {
     method,
     headers: {
       'Content-Type': 'application/json',
       'X-Prometheus-Pairing-Admin': PAIRING_ADMIN_TOKEN,
-      ...(consentHeader ? { 'X-Prom-Owner-Consent': consentHeader } : {}),
     },
     body: method === 'GET' || method === 'HEAD' ? undefined : body,
   });
