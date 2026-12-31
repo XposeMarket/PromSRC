@@ -1,25 +1,42 @@
-import { renderTaskTool, rememberTaskTools } from './task-detail-render.js';
-const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
-import { renderToolActivityIcon } from '../chat/optional/tool-activity-runtime.js';
+import { rememberTaskTools } from './task-detail-render.js';
+import { loadToolActivityFeature, renderToolActivityEntry } from '../chat/optional/tool-activity-runtime.js';
 import { sendsChat } from '../chat/composer-keys.js';
+const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const drafts = new Map();
 const gateway = () => JSON.stringify([window.__pmMobileActiveGatewayId,window.__pmMobileActiveGatewayOrigin]);
-export function taskTurnRows(rows,phone,markdown) {
+export function taskTurnRows(rows,phone,markdown,taskId='',live=true) {
   const tools = new Map(), items = [];
   for (const row of rows) {
-    if (row.kind === 'tool' && row.call) tools.set(row.call,items.length);
-    if (['result','error'].includes(row.kind) && tools.has(row.call)) {
-      const owner = items[tools.get(row.call)];
-      owner.result = row.text; owner.error = row.kind === 'error'; tools.delete(row.call); continue;
+    if (row.kind === 'restart') tools.clear();
+    if (row.kind === 'result' || row.kind === 'error') {
+      const owner = row.call ? tools.get(row.call) : items.at(-1);
+      // Older journals omit IDs. Never attach an anonymous result to a keyed call.
+      if (owner?.kind === 'tool' && owner.call === row.call && !owner.outcome) {
+        owner.outcome = row; tools.delete(row.call); continue;
+      }
+      if (row.kind === 'result' && row.text === 'Tool completed') continue;
     }
-    items.push({...row});
+    const item = {...row};
+    if (row.kind === 'tool' && row.call) tools.set(row.call,item);
+    items.push(item);
   }
   return items.map((row,i) => {
     const text = esc(row.text);
     switch (row.kind) {
       case 'steer': case 'request': return `<div class="turn-user ${phone?'pm-msg from-user':'msg user'}"><div class="${phone?'pm-bubble':'msg-body'}">${text}</div></div>`;
       case 'summary': return `<details class="turn-summary" data-task-tool="summary:${i}"><summary>Thought summary</summary>${text}</details>`;
-      case 'tool': return renderTaskTool({name:row.text,result:row.result,error:row.error},esc,'',`turn:${row.id ?? i}`).replace(/<summary[^>]*>/, tag => tag + renderToolActivityIcon({action:row.text},esc));
+      case 'tool': {
+        const result = row.outcome;
+        const activity = {
+          action:row.text, callId:`task:${taskId}:${row.id ?? i}`,
+          kind:result ? 'result' : 'operation', ok:result?.kind !== 'error',
+          status:live ? 'running' : 'unknown',
+          publicResult:/^Tool (completed|failed)$/.test(result?.text) ? '' : result?.text,
+        };
+        const start = phone ? '<div class="pm-trace-tool-rows pm-trace-tool-body"><div class="pm-live-trace">' : '<div class="live-turn-tool-body"><div class="live-turn-trace">';
+        return (items[i-1]?.kind === 'tool' ? '' : start) + renderToolActivityEntry({activity},esc)
+          + (items[i+1]?.kind === 'tool' ? '' : '</div></div>');
+      }
       case 'answer': case 'commentary': return `<div class="turn-answer markdown-body pm-task-markdown">${markdown(String(row.text))}</div>`;
       case 'restart':case 'progress':case 'error':case 'result':return `<div class="turn-event is-${row.kind}">${text}</div>`;
       default:return '';
@@ -143,11 +160,15 @@ export function mountTurn(root,api,markdown,phone=false) {
           expanded.push(...next.rows); page.next = next.next;
         }
         if (!visible()) return;
+        if (expanded.some(row => row.kind === 'tool')) await loadToolActivityFeature();
+        if (!visible()) return;
         const restore = rememberTaskTools(thread), top = thread.scrollTop;
         const focused = thread.contains(document.activeElement) && document.activeElement.closest('details')?.dataset.taskTool;
         const follow = !append && rows.length && thread.scrollHeight - thread.clientHeight - top < 12;
         rows = expanded;
-        thread.innerHTML = taskTurnRows(rows,phone,markdown); restore();
+        thread.innerHTML = taskTurnRows(rows,phone,markdown,id,host.dataset.live === 'true' && !page.next);
+        thread.querySelectorAll('details[data-activity-key]').forEach(el => { el.dataset.taskTool = el.dataset.activityKey; });
+        restore();
         if (focused) thread.querySelector(`[data-task-tool="${CSS.escape(focused)}"] summary`)?.focus({preventScroll:true});
         thread.scrollTop = follow ? thread.scrollHeight : top;
         cursor = page.next; revision = page.revision;

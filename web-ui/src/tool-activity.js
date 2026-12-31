@@ -843,6 +843,7 @@ function activityText(activity = {}) {
     const duration = durationLabel(activity.durationMs);
     return duration ? `${label} · ${duration}` : label;
   }
+  if (activity.status === 'unknown') return titleCase(activity.action);
   if (activity.status === 'preparing') return description.preparing;
   return description.running;
 }
@@ -1553,6 +1554,7 @@ function readableActivityDetail(activity, esc) {
     add('File', args.file_path || args.path || args.video_path || args.image_path);
     add('Instructions', args.prompt || args.question);
   }
+  add('Result', activity.publicResult);
   return fields.length || body ? `<div class="tool-activity-inline-detail tool-activity-readable-detail">${fields.length ? `<div class="tool-activity-detail-fields">${fields.join('')}</div>` : ''}${body}</div>` : '';
 }
 
@@ -1564,7 +1566,7 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     : (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const liveMcp = activity.action?.startsWith('mcp__') && !activity.resultAttached && activity.kind !== 'result' && activity.progress;
   const label = String(activityText(activity) || entry.text) + (liveMcp ? ` · ${activity.progress}` : '');
-  const toolIconHtml = renderToolActivityIcon(activity, esc);
+  const toolIconHtml = renderToolActivityIcon(activity.family ? activity : { ...describeTool(activity.action, activity.args || {}), ...activity }, esc);
   // The badge and disclosure must describe the same rows. Markup edits are
   // expanded for readability, so counting the raw one-line replacement here
   // would produce +1/−1 beside a visibly multi-line diff.
@@ -1580,7 +1582,7 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     ? (activity.ok === false ? 'failed' : 'succeeded')
     : (activity.resultAttached ? (activity.ok === false ? 'failed' : 'succeeded') : activity.status || 'running');
   const statusLabel = state === 'failed' ? 'Failed' : state === 'succeeded' ? 'Completed' : state === 'preparing' ? 'Preparing' : 'Running';
-  const statusIcon = state === 'failed' ? '×' : state === 'succeeded' ? '' : '·';
+  const statusIcon = state === 'failed' ? '×' : state === 'unknown' || state === 'succeeded' ? '' : '·';
   const statusIconHtml = statusIcon
     ? `<span class="tool-activity-status-icon" data-status="${esc(state)}" role="img" aria-label="${esc(statusLabel)}">${statusIcon}</span>`
     : '';

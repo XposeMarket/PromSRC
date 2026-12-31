@@ -16,6 +16,14 @@ const many=project([row('user','start'),{...row('assistant','end'),liveTraceEntr
 const first=turnPage(many);assert.equal(first?.rows.length,50);assert(first?.next);assert.equal(turnPage(many,first.next)?.rows[0].text,'public 49');assert.equal(turnPage(view,first.next),null);
 assert.equal(turnPage(view,'bogus'),null);
 const bg=projectTaskTurn({id:'task',originalAssignment:'work',prompt:'NEVER',journal:[{type:'reasoning',content:'NEVER'},{type:'status_push',content:'Task steer from task_panel: change'}],finalSummary:'complete'},history);assert.deepEqual(bg.rows.map(r=>r.kind),['request','steer','answer']);assert(!JSON.stringify(bg).includes('NEVER'));
+const replay = projectTaskTurn({id:'worker',journal:[
+  {type:'tool_call',content:'workspace_read(NEVER)'},{type:'tool_call',content:'workspace_run(NEVER)'},
+  {type:'tool_result',content:'workspace_run: NEVER [ERROR]'},{type:'tool_result',content:'workspace_read: NEVER'},
+]},[]).rows;
+assert(replay[0].call && replay[0].call !== replay[1].call);
+assert.equal(replay[0].call,replay[3].call);assert.equal(replay[1].call,replay[2].call);
+assert.equal(replay[2].kind,'error');assert(!JSON.stringify(replay).includes('NEVER'));
+
 console.log('PASS bounded public projection, private exclusions, sibling, missing, restart, stale page, journal');
 
 const long = project([row('user','a'.repeat(15000)),row('assistant','ok')]);
