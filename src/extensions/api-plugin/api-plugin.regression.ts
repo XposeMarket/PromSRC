@@ -141,7 +141,18 @@ async function main(): Promise<void> {
   assert.equal(polls, 2);
   assert.equal((await read(100, 'POST')).error, true);
   assert.equal((await read(25001)).error, true);
+  assert.equal((await read('ten' as unknown as number)).error, true);
   assert.equal(polls, 2, 'invalid waits issue no requests');
+  // Some models send numbers as text.
+  polls = 0;
+  assert.match((await read('9000' as unknown as number)).result, /COMPLETED/);
+  assert.equal(polls, 2, 'a wait sent as text still waits');
+  // A GET that cannot be waited on is read once and says so.
+  polls = 0;
+  const once = await runtime.executeApiPluginRequest(queue, 'fal-good-key-1', { path: '/other', wait_ms: 9000 }, { fetchImpl, lookup });
+  assert.equal(once.error, false, once.result);
+  assert.match(once.result, /IN_PROGRESS[\s\S]*wait_ms ignored/);
+  assert.equal(polls, 1);
   responder = () => json(200, { status: 'IN_QUEUE' });
   assert.match((await read(50)).result, /deadline reached \(last observed in_queue\)/);
   const cancel = new AbortController();

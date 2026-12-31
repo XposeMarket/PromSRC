@@ -6,7 +6,7 @@
  * the key's host pin all apply to the real tool exactly as if it were called
  * directly. Nothing here sees a credential.
  */
-import { jobWaitParameter, jobStatusPath } from './remote-job-wait.js';
+import { jobWaitParameter } from './remote-job-wait.js';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extension-bootstrap.js';
 import { CONNECTOR_ACCOUNT_PROPERTY, getExtensionRuntimeRegistry } from '../runtime-registry.js';
 import { API_REQUEST_METHODS, validateConnectorApiPath } from './api-spec.js';
@@ -89,8 +89,8 @@ export function resolveGenericApiRequestCall(name: string, rawArgs: unknown): { 
     args.path = merged.path;
     delete args.query;
   }
-  if (args.wait_ms !== undefined && !jobStatusPath(connector, String(args.method || 'GET').trim().toUpperCase(), String(args.path || '').trim())) {
-    return { name, args, error: 'wait_ms is supported only for fal and GitHub job status GET paths.' };
+  if (args.wait_ms !== undefined && String(args.method || 'GET').trim().toUpperCase() !== 'GET') {
+    return { name, args, error: 'wait_ms only works on a GET. Nothing was requested; repeat this call without it.' };
   }
   return { name: target, args };
 }
