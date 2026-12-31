@@ -10,7 +10,7 @@ try {
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   const home = 'https://phone.example';
-  const pageHtml = '<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/src/styles/mobile.css"><body class="pm-mobile"><div id="page" class="pm-page"></div>';
+  const pageHtml = '<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/src/styles/mobile.css"><body class="pm-mobile-active"><div id="page" class="pm-page"></div>';
   await page.route('**/*', async r => {
     const u = new URL(r.request().url());
     if (u.origin !== home) return r.fulfill({json:{}});
@@ -19,7 +19,7 @@ try {
       const file = `web-ui${u.pathname}`;
       if (fs.existsSync(file)) return r.fulfill({path:file, contentType:file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':undefined});
     }
-    return r.fulfill({json:{}});
+    return r.fulfill({json:u.pathname === '/api/computers' ? {enabled:false,computers:[]} : {}});
   });
   const mount = async () => page.evaluate(async () => {
     const c = window.catalog = await import('/src/mobile/mobile-gateway-catalog.js');
@@ -30,6 +30,8 @@ try {
     c.updateGatewayStatus('legacy:test',{status:'online',lastError:''}); c.updateGatewayStatus('home',{status:'offline',lastError:''});
   });
   await page.goto(home); await mount();
+  const open = (name) => page.locator('button.step-main').filter({hasText:name}).tap();
+  await open('Office PC');
   const rename = page.getByRole('button',{name:'Rename Office PC'});
   await rename.tap();
   const dialog = page.getByRole('dialog'), input = dialog.locator('input');
@@ -50,9 +52,9 @@ try {
   await dialog.getByText('Save',{exact:true}).tap(); await page.getByRole('heading',{name:'Studio PC'}).waitFor();
   await page.reload();
   assert.deepEqual(await page.evaluate(async()=>{const c=await import('/src/mobile/mobile-gateway-catalog.js'), g=c.getGateway('stable'); return [g.name,c.gatewayDisplayName(g)];}),['Office PC','Studio PC']);
-  await mount(); await page.getByRole('button',{name:'Rename Studio PC'}).tap(); await input.fill('Not saved'); await dialog.getByText('Cancel',{exact:true}).tap();
+  await mount(); await open('Studio PC'); await page.getByRole('button',{name:'Rename Studio PC'}).tap(); await input.fill('Not saved'); await dialog.getByText('Cancel',{exact:true}).tap();
   assert.equal(await page.getByRole('heading',{name:'Studio PC'}).count(),1);
   await page.evaluate(()=>{catalog.forgetGateway('legacy:test');catalog.upsertGateway({gatewayId:'legacy:test',origin:'https://office.example',name:'Office PC'});});
-  assert.equal(await page.getByRole('heading',{name:'Office PC'}).count(),1);
+  await page.locator('.step-title, .pm-title').filter({hasText:/^Office PC$/}).first().waitFor();
   assert.deepEqual(errors,[]); console.log('PASS: real mobile connections page in WebKit: caret, center/dock, backdrop, draft through migration, failed/retried Save, reload, Cancel and Forget.');
 } finally { await browser.close(); }

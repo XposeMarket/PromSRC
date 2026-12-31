@@ -779,6 +779,33 @@ async function chats(): Promise<void> {
   assert.equal(after.error, false, after.result);
   assert.equal(read(there, 'src/game.js'), 'and changed after\n');
 
+  // ---- with the button in the app: first what goes and stays, then the move, and a choice when both changed ----
+  const { lookBeforeMove, moveFor, startMove } = require('./move-page') as typeof import('./move-page');
+  const press = async (computer: string, keep?: 'from' | 'to') => { const going = startMove(home, project.id, computer, { keep, folder: '' }); assert.equal(startMove(home, project.id, computer, { folder: '' }), going, 'pressed twice, it moved twice'); return until('the move to end', () => { const now = moveFor(project.id)!; return now.state === 'running' ? null : now; }, 90_000); };
+  const untouched = [all(here), history(here), all(there), history(there)];
+  const wayBack = await lookBeforeMove(home, project.id, 'main', '') as any;
+  assert.deepEqual([wayBack.from, wayBack.folder, wayBack.git, wayBack.chats, wayBack.files > 5], [there, here, true, 2, true]);
+  assert.deepEqual([[all(here), history(here), all(there), history(there)], getProject(project.id)!.place], [untouched, { computer: id, folder: there }], 'looking changed something');
+  const returned = await press('main');
+  assert.deepEqual([returned.state, returned.done?.folder, returned.done?.from, getProject(project.id)!.workspacePath], ['done', here, there, here], returned.error);
+  put(here, '.env', 'KEY=again'); put(here, 'node_modules/x/index.js', 'x');
+  const { stays } = await lookBeforeMove(home, project.id, id, '') as any;
+  assert.ok(stays.secret.names.includes('.env') && stays.made.names.includes('node_modules'), JSON.stringify(stays));
+  put(here, 'src/game.js', 'page here\n'); put(there, 'src/game.js', 'page there\n');
+  const torn = await press(id);
+  assert.deepEqual([torn.state, torn.canChoose, /src\/game\.js/.test(torn.differs!), getProject(project.id)!.workspacePath], ['conflict', true, true, here], torn.error);
+  assert.equal((await press(id, 'to')).state, 'done');
+  assert.deepEqual([read(there, 'src/game.js'), read(here, 'src/game.js'), getProject(project.id)!.place], ['page there\n', 'page here\n', { computer: id, folder: there }]);
+  put(here, 'src/game.js', 'newer page here\n');
+  assert.equal((await press('main')).state, 'conflict');
+  const taken = await press('main', 'from');
+  assert.deepEqual([taken.state, read(here, 'src/game.js'), read(taken.done!.kept, 'src/game.js')], ['done', 'page there\n', 'newer page here\n']);
+  // It stands under the yes for the owner's chats, and never asks for that itself.
+  await home.setDevice(id, { chats: false }, { owner: true });
+  await refused(lookBeforeMove(home, project.id, id, ''), 'chats_off');
+  assert.throws(() => startMove(home, project.id, id, { folder: '' }), /Turn that on in Computers first/);
+  assert.equal(getApprovalQueue().listPending().length, 0);
+
   // ---- a schedule or an agent cannot do it ----
   const { moveProject } = await import('./move');
   await refused(moveProject(home, { caller: { kind: 'schedule', id: 'x', label: 'x', chatId: 'x' }, sessionId: 'x', computer: 'main', project: 'My Game', folder: '', toFolder: '' }), 'main_chat_only');

@@ -3270,9 +3270,7 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
   const target = _drawerTarget(sessionId);
   const scope = _currentProjectScope();
-  const [projects, fields] = await Promise.all([_loadDrawerProjects(target.request), loadProjectFields()]);
-  if (!fields) return;
-  const { mountMoveNewProjectForm } = fields;
+  const projects = await _loadDrawerProjects(target.request);
   if (scope !== _currentProjectScope()) return;
   if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 

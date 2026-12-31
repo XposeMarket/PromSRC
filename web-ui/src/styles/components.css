@@ -1775,7 +1775,6 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   background: color-mix(in srgb, var(--pm-orange) 18%, var(--panel-2));
   color: var(--pm-orange);
 }
-.chat-new-project-button:disabled { opacity: .55; cursor: default; }
 
 .chat-skill-trigger-pill {
   position: absolute;

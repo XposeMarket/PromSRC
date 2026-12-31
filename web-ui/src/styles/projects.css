@@ -256,7 +256,6 @@ body.projects-edit-mode .project-card-delete-btn { display: flex; }
 .project-session-time { display: none; }
 
 /* New-project directory scoping flow. */
-.project-setup-back:hover { color: var(--text); text-decoration: underline; }
 .project-session-item.active-session {
   background: color-mix(in srgb, var(--flame-glow) 55%, var(--panel) 45%);
   color: var(--text);

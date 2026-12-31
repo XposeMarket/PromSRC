@@ -1259,29 +1259,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     nativeTargetPicker?.refresh();
   });
 
-  function syncNewProjectPopoverToKeyboard(keyboardOpen = false, visualBottom = 0, layoutHeight = 0) {
-    const popover = targetPopover?.dataset?.popoverType === 'new-project' ? targetPopover : null;
-    if (!popover) return;
-    const open = keyboardOpen === true;
-    const visualHeight = Math.max(0, Number(window.visualViewport?.height || visualBottom || window.innerHeight || 0) - 16);
-    if (visualHeight) popover.style.setProperty('--pm-new-project-available-height', `${Math.round(visualHeight)}px`);
-    popover.classList.toggle('pm-new-project-keyboard-open', open);
-    if (!open) {
-      popover.style.removeProperty('--pm-new-project-keyboard-shift');
-      return;
-    }
-    const targetBottom = Math.max(0, Number(visualBottom || window.visualViewport?.height || window.innerHeight || 0) - 8);
-    const measureAndAnchor = () => {
-      if (targetPopover !== popover || !document.contains(popover)) return;
-      const rect = popover.getBoundingClientRect?.();
-      if (!rect || !rect.height) return;
-      const shift = targetBottom - Number(rect.bottom || 0);
-      const limit = Math.max(Number(layoutHeight || window.innerHeight || 0), targetBottom, rect.height) + 80;
-      popover.style.setProperty('--pm-new-project-keyboard-shift', `${Math.round(Math.max(-limit, Math.min(limit, shift)))}px`);
-    };
-    requestAnimationFrame(measureAndAnchor);
-  }
-
   function openNewProject() {
     openNewProjectSheet({
       request: mobileGatewayFetch, computer: window.__pmMobileNewChatComputer || '', hereName: gatewayDisplayName(getGateway(chatTargetOf(targetView).gatewayId) || currentGateway),
@@ -4859,7 +4836,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const baselineOffset = Math.max(0, Math.round(_pmKbBaselineHeight - (vv ? visualHeight : layoutHeight)));
     const composerFocused = document.activeElement === input
       || _isQuestionKeyboardTarget(document.activeElement)
-      || document.activeElement?.matches?.('#pm-new-project-name')
       || (sideSheet?.classList?.contains('open') && document.activeElement === sideInput);
     const keyboardViewportSettled = keyboardHeightOffset > 90 || baselineOffset > 90;
     // Ignore small Safari URL-bar deltas; a focused composer counts as keyboard-
@@ -4912,11 +4888,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (_pmKbApp.style.getPropertyValue('--pm-keyboard-offset') !== keyboardOffsetValue) {
       _pmKbApp.style.setProperty('--pm-keyboard-offset', keyboardOffsetValue);
     }
-    // A focused field is not proof that iOS has presented the keyboard yet.
-    // During that short focus-only window the new-project dialog must remain
-    // centered; switch to keyboard anchoring only after the viewport has
-    // actually contracted.
-    syncNewProjectPopoverToKeyboard(open && keyboardViewportSettled, visualBottom, layoutHeight);
     if (open) _revealQuestionInput(document.activeElement);
     // Do this on the actual nav node instead of depending on ancestor CSS.
     // Installed iOS PWAs may retain an older mobile stylesheet for one launch,
@@ -4993,9 +4964,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     chatComposerShiftAnimation = null;
     _pmKbApp.style.setProperty('--pm-keyboard-offset', '0px');
     _pmKbApp.classList.add('pm-keyboard-open');
-    // Keep the dialog centered during the focus hand-off. The first measured
-    // visualViewport/layout resize will move it to the keyboard edge.
-    syncNewProjectPopoverToKeyboard(false, Number(window.visualViewport?.height || window.innerHeight || 0), Number(window.innerHeight || 0));
     _pmKbTabbar?.style.setProperty('display', 'none', 'important');
     _pmKbSetComposerViewportStyles(8);
     // Pin aggressively through the keyboard's open animation so the shell never
@@ -5029,7 +4997,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     _pmKbClearComposerShift();
     _pmKbClearComposerViewportStyles();
     _pmKbTabbar?.style.removeProperty('display');
-    syncNewProjectPopoverToKeyboard(false);
     // iOS restores visualViewport and the fixed containing block over several
     // frames after blur. Re-anchor throughout that close animation, including
     // the retained multiline-text case where the composer stays tall.
@@ -5067,7 +5034,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   const _isKeyboardComposerTarget = (target) => target === input
     || target === sideInput
     || _isQuestionKeyboardTarget(target)
-    || target?.matches?.('#pm-composer-input, #pm-mobile-side-input, #pm-new-project-name');
+    || target?.matches?.('#pm-composer-input, #pm-mobile-side-input');
   const _onComposerFocusInKb = (event) => {
     if (_isKeyboardComposerTarget(event.target)) {
       _onComposerFocusKb();
