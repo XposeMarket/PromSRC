@@ -19,7 +19,7 @@ import path from 'path';
 import { readJson, writeJson } from './json-file';
 import { HashCache, PROJECT_LIMITS, pinRoot, sameRoot, type Entry, type Index, type Left } from './project-index';
 import { ComputerError, canonicalJson, sha256 } from './protocol';
-import { nameKey, noting, protectedPath } from './safe-files';
+import { hashFile, nameKey, noting, protectedPath } from './safe-files';
 import { pathProblem } from './snapshot';
 
 const PART_BYTES = 1024 ** 3;
@@ -72,6 +72,8 @@ export type State = { files: Index; repos: Repo[]; left: Left; digest: string; b
   modes: string | null;
   /** Folders with nothing in them. */
   empty: string[];
+  /** Which folder on the disk this was. Another one can have its name later. */
+  id: string;
   /** Earlier versions of this folder, newest first. Nothing removes them but the owner. */
   kept: Kept[];
   /** This program's own folders. */
@@ -342,7 +344,7 @@ async function surveyWith(root: string, cache: HashCache, exclude: string[], scr
   }
   await cache.save(known);
   const [digest, modes] = [digestOf(files, repos), process.platform === 'win32' ? null : modesOf(files)];
-  return { files, repos, left, empty, own, kept: [], digest, modes, seal: sha256(`${digest} ${modes ?? ''}`), bytes };
+  return { files, repos, left, empty, own, id: '', kept: [], digest, modes, seal: sha256(`${digest} ${modes ?? ''}`), bytes };
 }
 
 async function withScratch<T>(dir: string, work: (scratch: Scratch) => Promise<T>): Promise<T> {
@@ -371,6 +373,7 @@ export function survey(shop: Workshop, root: string, exclude: unknown = []): Pro
     if (!(await ifThere(fs.promises.readdir(root)))?.length) return null;
     const pinned = await pinRoot(root);
     const state = await withScratch(shop.temp, (scratch) => surveyWith(root, cacheFor(shop, root), cleanExclude(exclude), scratch));
+    state.id = pinned.id;
     state.kept = await keptOf(root);
     // It can be renamed or replaced while it is looked at.
     await sameRoot(pinned);
@@ -694,12 +697,11 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
     const lost = now?.repos.find((repo) => !wanted.repos.some(sameRepo(repo)));
     if (lost) throw new ComputerError('lost_history', `${lost.path || 'The project'} has a Git history there, but no longer on the computer it comes from. Nothing was replaced.`);
 
-    const stamp = crypto.randomBytes(4).toString('hex');
-    const work = path.join(yardOf(root), stamp);
+    const work = await ownPlace(yardOf(root));
+    const stamp = path.basename(work);
     const [old, fresh] = [path.join(work, 'old'), path.join(work, 'new')];
     const note: Note = { v: 1, root, pid: process.pid, at: Date.now(), phase: 'building', heavy: [], behind: [] };
     try {
-      await fs.promises.mkdir(work, { recursive: true });
       await fs.promises.writeFile(path.join(yardOf(root), '.gitignore'), IGNORE, { flag: 'wx' }).catch((error) => { if (error?.code !== 'EEXIST') throw error; });
       await save(work, note);
       let bytes = [...wanted.files.values()].reduce((sum, entry) => sum + entry.size, 0) + await weigh(input.from);
@@ -716,7 +718,7 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
         if (was.seal !== input.expect) throw changed();
         const locals = await localsOf(old, was, wanted);
         note.heavy = locals.heavy;
-        note.behind = [...locals.behind, ...await copyLocals(old, fresh, locals.over, locals.copy)];
+        note.behind = [...locals.behind, ...await copyLocals(root, old, fresh, locals.over, locals.copy)];
         await save(work, note);
       }
       await expose(root, work);
@@ -730,6 +732,18 @@ export function unpack(shop: Workshop, root: string, input: { from: string; expe
 }
 
 const IGNORE = '*\n';
+
+/** A folder nobody had before. One that is there can be an earlier version of some project. */
+async function ownPlace(yard: string): Promise<string> {
+  for (let attempt = 0; ; attempt += 1) {
+    const work = path.join(yard, crypto.randomBytes(4).toString('hex'));
+    await fs.promises.mkdir(yard, { recursive: true });
+    try { await fs.promises.mkdir(work); return work; } catch (error: any) {
+      // Taken; or another move just removed the empty yard.
+      if (!['EEXIST', 'ENOENT'].includes(error?.code) || attempt >= 20) throw error;
+    }
+  }
+}
 
 /** The new folder at its place. This is the last step of a move. */
 async function expose(root: string, work: string): Promise<void> {
@@ -791,7 +805,7 @@ async function isFree(root: string, name: string): Promise<boolean> {
 }
 
 /** Copies, so the older folder stays whole and the new one can be thrown away until it is in its place. Answers what has none. */
-async function copyLocals(old: string, fresh: string, over: Local[], copy: Local[]): Promise<string[]> {
+async function copyLocals(root: string, old: string, fresh: string, over: Local[], copy: Local[]): Promise<string[]> {
   const behind: string[] = [];
   for (const item of over) {
     const to = path.join(fresh, ...item.to.split('/'));
@@ -802,15 +816,30 @@ async function copyLocals(old: string, fresh: string, over: Local[], copy: Local
     const to = path.join(fresh, ...item.to.split('/'));
     if (!await isFree(fresh, item.to)) { behind.push(item.name); continue; }
     await fs.promises.mkdir(path.dirname(to), { recursive: true });
-    try { await fs.promises.cp(path.join(old, ...item.name.split('/')), to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE }); } catch (error: any) {
-      // Windows lets only some accounts make links, and everyone make junctions.
-      const from = path.join(old, ...item.name.split('/'));
-      if (error?.code !== 'EPERM' || !(await fs.promises.lstat(from)).isSymbolicLink()) throw error;
-      const folder = await fs.promises.stat(from).then((stat) => stat.isDirectory(), () => false);
-      if (!folder || !await fs.promises.symlink(await fs.promises.realpath(from), to, 'junction').then(() => true, () => false)) behind.push(item.name);
-    }
+    await copyOne(root, old, item.name, to, behind);
   }
   return behind;
+}
+
+/** One item with all in it. Links stay links; one that cannot be made goes to `behind`. */
+async function copyOne(root: string, old: string, name: string, to: string, behind: string[]): Promise<void> {
+  const from = path.join(old, ...name.split('/'));
+  const stat = await fs.promises.lstat(from);
+  if (stat.isDirectory()) {
+    await fs.promises.mkdir(to);
+    for (const entry of await fs.promises.readdir(from)) await copyOne(root, old, `${name}/${entry}`, path.join(to, entry), behind);
+  } else if (stat.isSymbolicLink()) {
+    const link = await fs.promises.readlink(from);
+    // Windows lets everyone make junctions to folders, and only some accounts other links. One into the project itself leads nowhere just now.
+    const target = path.resolve(path.dirname(path.join(root, ...name.split('/'))), link);
+    const within = path.relative(root, target);
+    const now = within === '' || (!within.startsWith('..') && !path.isAbsolute(within)) ? path.join(old, within) : target;
+    const junction = process.platform === 'win32' && await fs.promises.stat(now).then((found) => found.isDirectory(), () => false);
+    if (!await (junction ? fs.promises.symlink(target, to, 'junction') : fs.promises.symlink(link, to)).then(() => true, () => false)) behind.push(name);
+  } else if (stat.isFile()) {
+    await fs.promises.copyFile(from, to, fs.constants.COPYFILE_FICLONE);
+    await fs.promises.utimes(to, stat.atime, stat.mtime);
+  } else behind.push(name);
 }
 
 /** In one step, and never over something that is there. */
@@ -824,6 +853,14 @@ async function bringOver(old: string, root: string, item: Local): Promise<boolea
   return true;
 }
 
+/** Not in the project itself, or something else there. */
+async function onlyIn(folder: string, root: string, name: string): Promise<boolean> {
+  const [kept, used] = [path.join(folder, ...name.split('/')), path.join(root, ...name.split('/'))];
+  if (!await exists(kept)) return false;
+  const [one, two] = [await fs.promises.lstat(kept), await ifThere(fs.promises.lstat(used))];
+  return !(one.isFile() && two?.isFile() && one.size === two.size && (await hashFile(kept)).sha256 === (await hashFile(used)).sha256);
+}
+
 /** What is only in the folders that were set aside here. */
 async function keptOf(root: string): Promise<Kept[]> {
   const kept: Array<Kept & { at: number }> = [];
@@ -831,7 +868,7 @@ async function keptOf(root: string): Promise<Kept[]> {
     const folder = path.join(work, 'old');
     if (nameKey(note.root) !== nameKey(root) || !await exists(folder)) continue;
     const only: string[] = [];
-    for (const name of [...note.behind, ...note.heavy.map((item) => item.name)]) if (await exists(path.join(folder, ...name.split('/')))) only.push(name);
+    for (const name of [...note.behind, ...note.heavy.map((item) => item.name)]) if (await onlyIn(folder, root, name)) only.push(name);
     kept.push({ folder, only, at: note.at });
   }
   return kept.sort((a, b) => b.at - a.at).map(({ folder, only }) => ({ folder, only }));

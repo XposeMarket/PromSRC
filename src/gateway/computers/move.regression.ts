@@ -254,6 +254,30 @@ async function folders(): Promise<void> {
   assert.deepEqual([...['quiet.key', 'seen.key', 'new.key'].map((name) => read(l2, name)), has(l2, 'gone.key')], ['local 1', 'local 2', 'local 3', false]);
   assert.deepEqual([told.only, read(told.kept, 'gone.key'), read(told.kept, 'new.key')], [['gone.key'], 'local 4', 'local 3']);
 
+  // ---- links in what only this computer has ----
+  const [k1, k2, shared] = ['links a', 'links b', 'shared'].map((name) => path.join(root, name));
+  put(k1, 'code', '1'); put(shared, 'model.bin', 'big'); put(k2, 'code', '0');
+  const leaving = async (from: string, to: string): Promise<string> => {
+    const parcelTo = path.join(root, 'parcels', String(parcels += 1)), exclude = ['local'];
+    const [one, two] = [(await survey(mine, from, exclude))!, (await survey(theirs, to, exclude))!];
+    await pack(mine, from, { exclude, have: haveOf(toWire(two)), seal: one.seal, into: parcelTo });
+    return (await unpack(theirs, to, { from: parcelTo, expect: two.seal, exclude })).kept;
+  };
+  put(k2, 'local/prefs', 'p'); put(k2, 'local/deep/own.txt', 'own');
+  fs.symlinkSync(shared, path.join(k2, 'local', 'models'), 'junction'); fs.symlinkSync(path.join(k2, 'local', 'deep'), path.join(k2, 'local', 'inner'), 'junction');
+  await leaving(k1, k2);
+  assert.deepEqual([read(k2, 'code'), read(k2, 'local/prefs'), read(k2, 'local/models/model.bin'), read(k2, 'local/inner/own.txt'), read(shared, 'model.bin')], ['1', 'p', 'big', 'own', 'big']);
+  assert.deepEqual((await survey(theirs, k2, ['local']))!.kept.map((item) => item.only), [[]]);
+
+  // ---- a name for its own folder that an earlier move had ----
+  const [h1, h2] = ['had a', 'had b'].map((name) => path.join(root, name)); put(h1, 'f', 'new'); put(h2, 'f', 'only old');
+  const hadKept = await leaving(h1, h2);
+  const randomBytes = crypto.randomBytes; let ids = 0;
+  (crypto as any).randomBytes = (size: number) => (size === 4 && (ids += 1) <= 3 ? Buffer.from(path.basename(path.dirname(hadKept)), 'hex') : randomBytes(size));
+  try { await go(h1, path.join(root, 'had c')); } finally { (crypto as any).randomBytes = randomBytes; }
+  assert.ok(ids > 3, 'the name was never offered');
+  assert.deepEqual([read(hadKept, 'f'), (await survey(theirs, h2, ['local']))!.kept.length], ['only old', 1]);
+
   // ---- a repository inside it that only got capitals ----
   const [n1, n2] = [path.join(root, 'nest a'), path.join(root, 'nest b')];
   put(n1, 'readme', 'x'); small(path.join(n1, 'Library'));
@@ -573,6 +597,23 @@ async function chats(): Promise<void> {
     const late = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
     assert.equal(late.error, false, late.result);
     assert.equal(read(there, 'late.txt'), 'saved late'); }
+
+  // ---- and the folder there is still that folder at the very end ----
+  assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+  { let looks = 0; const aside = path.join(person, 'aside');
+    requests.ask = async function (kind: string, ...rest: any[]) { const seenThere = await send.call(this, kind, ...rest); if (kind === 'move.survey' && (looks += 1) === 2) { fs.renameSync(there, aside); put(there, 'x.txt', 'another project'); } return seenThere; };
+    const replaced = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
+    assert.match(replaced.result, /was moved or replaced just now/);
+    assert.equal(getProject(project.id)!.workspacePath, here);
+    fs.rmSync(there, { recursive: true }); fs.renameSync(aside, there); }
+  assert.equal((await move('chat_game', { computer: 'Studio' })).error, false);
+  // ---- a large file that Git LFS gets while the last look is there ----
+  assert.equal((await move('chat_game', { computer: 'main' })).error, false);
+  { let looks = 0; const id2 = crypto.createHash('sha256').update('large').digest('hex'), name = `.git/lfs/objects/${id2.slice(0, 2)}/${id2.slice(2, 4)}/${id2}`;
+    requests.ask = async function (kind: string, ...rest: any[]) { const seenThere = await send.call(this, kind, ...rest); if (kind === 'move.survey' && (looks += 1) === 2) put(here, name, 'large'); return seenThere; };
+    const fetched = await move('chat_game', { computer: 'Studio' }).finally(() => { requests.ask = send; });
+    assert.equal(fetched.error, false, fetched.result);
+    assert.equal(read(there, name), 'large'); }
 
   // ---- what has no place in the new folder is told, also when the answer of the first try was lost ----
   assert.equal((await move('chat_game', { computer: 'main' })).error, false);

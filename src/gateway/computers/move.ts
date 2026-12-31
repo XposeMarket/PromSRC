@@ -286,7 +286,12 @@ async function transfer(input: { source: Side; goal: Side; base?: Agreed; sent?:
     // An empty folder is no reason to go on for ever: it can hold something here that never travels.
     if (known && holds(known, state) && (round || state.empty.every((dir) => known.empty.includes(dir)))) {
       // Looking there took a while: what was saved here meanwhile goes along too.
-      if ((await source.survey()).state?.seal === state.seal) return { ...result, state, used: result.sent ? '' : 'same', left: state };
+      const { state: last } = await source.survey();
+      if (last?.seal === state.seal && holds(known, last) && last.empty.every((dir) => state.empty.includes(dir))) {
+        // What is saved there from now on is work in the project. But it must still be that folder.
+        if ((await goal.survey()).state?.id !== known.id) throw new ComputerError('changed', `The folder ${names.folder} on ${names.to} was moved or replaced just now, so the project is still on ${names.from}. Try again.`);
+        return { ...result, state, used: result.sent ? '' : 'same', left: state };
+      }
       if (round === ROUNDS) throw new ComputerError('changed', `Files in the project kept changing on ${names.from} during the move, so the project is still there. Stop what writes to it, then try again.`);
       arrived = sentAs(state);
       continue;
