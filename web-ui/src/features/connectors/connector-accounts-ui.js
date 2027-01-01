@@ -48,8 +48,8 @@ export function mountConnectorAccounts(host, opts) {
     const actions = el('div', { class: 'pa-acct-act' });
     if (!isDefault) {
       actions.append(
-        el('button', { type: 'button', class: 'pa-mini', text: 'Make default', onclick: () => act(`/${encodeURIComponent(acct.slug)}/default`, `Make ${acct.label} the default ${opts.name} account`) }),
-        el('button', { type: 'button', class: 'pa-mini danger', text: 'Remove', onclick: () => { if (window.confirm(`Remove ${acct.label} from ${opts.name}?`)) act(`/${encodeURIComponent(acct.slug)}/remove`, `Remove ${acct.label} from ${opts.name} and delete its saved credential`); } }),
+        el('button', { type: 'button', class: 'pa-mini', text: 'Make default', onclick: () => act(`/${encodeURIComponent(acct.slug)}/default`) }),
+        el('button', { type: 'button', class: 'pa-mini danger', text: 'Remove', onclick: () => { if (window.confirm(`Remove ${acct.label} from ${opts.name} and delete its saved credential?`)) act(`/${encodeURIComponent(acct.slug)}/remove`); } }),
       );
     }
     return el('div', { class: 'pa-acct' },
@@ -88,16 +88,16 @@ export function mountConnectorAccounts(host, opts) {
     return view;
   }
 
-  async function act(path, detail) {
+  async function act(path) {
     errLine.textContent = '';
-    try { const res = await postJson(opts.fetchJson, api(path), {}, detail); if (res?.success === false) throw new Error(res.error); await load(); }
+    try { const res = await postJson(opts.fetchJson, api(path)); if (res?.success === false) throw new Error(res.error); await load(); }
     catch (error) { errLine.textContent = `Could not update accounts: ${error?.message || error}`; }
   }
 
   async function addAccount() {
     errLine.textContent = '';
     try {
-      const res = await postJson(opts.fetchJson, api('/add'), {}, `Add another ${opts.name} account`);
+      const res = await postJson(opts.fetchJson, api('/add'));
       if (res?.success === false) throw new Error(res.error);
       view = res; render();
       await opts.startConnect();
@@ -133,7 +133,7 @@ export function mountConnectorAccounts(host, opts) {
       const clientId = idIn.value.trim(); const clientSecret = secretIn.value.trim();
       if (!clientId || !clientSecret) { msg.textContent = 'Enter both the client ID and secret.'; return; }
       try {
-        const res = await postJson(opts.fetchJson, `/api/protected-plugins/phone-signin/${encodeURIComponent(opts.connectorId)}`, { enabled: true, clientId, clientSecret }, `Save the ${opts.name} phone sign-in client`);
+        const res = await postJson(opts.fetchJson, `/api/protected-plugins/phone-signin/${encodeURIComponent(opts.connectorId)}`, { enabled: true, clientId, clientSecret });
         secretIn.value = '';
         if (res?.success === false || res?.error) throw new Error(res.error);
         await loadPhone();

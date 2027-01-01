@@ -27,7 +27,7 @@ t('card fails closed on owner/storage before creating inputs', () => {
   assert.ok(gate > 0 && gate < card.indexOf("el('input'"));
   assert.match(card, /PROTECTED_STORAGE_REQUIRED'\); return handle;/);
 });
-t('X card: owner-consent postJson, no callback/scopes/bearer fields', () => {
+t('X card: postJson, no callback/scopes/bearer fields', () => {
   assert.match(card, /postJson\(fetchJson, '\/api\/auth\/x-api\/credentials'/);
   assert.match(card, /'\/api\/auth\/x-api\/start'/);
   assert.doesNotMatch(card, /redirectUri|scopes|bearer/i);

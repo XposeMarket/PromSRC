@@ -2,7 +2,7 @@
 import { escapeHtml } from '../mobile-shell.js';
 import { pmToast } from '../mobile-feedback.js';
 import { formatMobileChatTime as _formatChatTime } from '../mobile-format.js';
-import { remoteComputerCard } from '../../features/approvals/owner-approval.js';
+import { remoteComputerCard } from '../../features/approvals/remote-computer-card.js';
 import {
   loadMobileProcessRuns, loadMobileProcessRunLog, rerunMobileProcessRun, killMobileProcessRun, submitMobileProcessInput,
 } from '../mobile-api.js';

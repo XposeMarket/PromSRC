@@ -1006,7 +1006,7 @@ async function startLegacyCanonicalConnection(id) {
 async function disconnectCanonicalConnection(connectionId, id) {
   if (!confirm('Disconnect this account and revoke the provider grant when supported?')) return;
   try {
-    await postJson(api, `/api/connections-v2/${encodeURIComponent(connectionId)}/disconnect`, {}, 'Disconnect account and clear its local credential');
+    await postJson(api, `/api/connections-v2/${encodeURIComponent(connectionId)}/disconnect`);
     await loadConnectionsState();
     if (getConnectorById(id)) openConnectorView(id);
     showToast('Disconnected', 'The local session was cleared and provider revocation was attempted.', 'success');
@@ -1499,8 +1499,8 @@ async function saveConnectorCredentials(id) {
   }
 
   try {
-    // Owner-consent bound; inputs are cleared whatever the outcome.
-    try { await postJson(protectedFetch, ENDPOINTS.CONNECTIONS_CREDENTIALS, body, `Save ${connector.name} credentials`); }
+    // Inputs are cleared whatever the outcome.
+    try { await postJson(protectedFetch, ENDPOINTS.CONNECTIONS_CREDENTIALS, body); }
     finally {
       info.fields.forEach((field) => { const inputEl = document.getElementById(`cred-input-${id}-${field.key}`); if (inputEl) inputEl.value = ''; });
       for (const key of Object.keys(body)) if (key !== 'id') body[key] = '';

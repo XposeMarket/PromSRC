@@ -35,7 +35,7 @@ export function requirePluginSetup(req: any, res: any, next: () => void, gates: 
   if (!secureInputTransportAllowed(req)) { res.status(403).json({ success: false, error: 'SECURE_ORIGIN_REQUIRED' }); return; }
   if (!gates.storageAvailable()) { res.status(409).json({ success: false, error: 'PROTECTED_STORAGE_REQUIRED' }); return; }
   if (gates.pairedDevice(req)) { next(); return; }
-  // Desktop retains exact-request native consent. General secure-access routes do not use this guard.
+  // General secure-access routes do not use this guard.
   gates.ownerGate(req, res, next);
 }
 
