@@ -2068,6 +2068,13 @@ export function sessionExists(id: string): boolean {
   return isSafeStorageId(sessionId) && fs.existsSync(getSessionPath(sessionId));
 }
 
+/** Whether a chat is saved on disk, without holding up the caller. False can also mean the disk could not answer. */
+export async function sessionFileExists(id: string): Promise<boolean> {
+  const sessionId = String(id || '').trim();
+  if (!isSafeStorageId(sessionId)) return false;
+  return fs.promises.lstat(path.join(SESSION_DIR, `${sessionId}.json`)).then((stat) => stat.isFile(), () => false);
+}
+
 /** A chat that is already in memory, or undefined. Never reads disk or fills the cache. */
 export function getLoadedSession(id: string): Session | undefined {
   return sessions.get(String(id || '').trim());
