@@ -3670,10 +3670,53 @@ async function resolveApproval(id, decision) {
   loadSessionApprovals();
 }
 
+function renderQuickSystemStats(stats, cpu, ram, gpu) {
+  const panel = document.getElementById('quick-system-stats');
+  if (!panel) return;
+  const system = stats.system;
+  const windows = system?.memory_basis === 'windows_available';
+  if (!windows && system?.memory_basis !== 'mac_vm' && system?.memory_basis !== 'mac_including_cache') {
+    panel.textContent = `CPU ${cpu} • RAM ${ram} • GPU ${gpu}`;
+    return;
+  }
+  const row = (label, value, hint) => {
+    const line = document.createElement('span');
+    const number = document.createElement('strong');
+    number.textContent = value;
+    line.append(label, number);
+    if (hint) line.title = hint;
+    return line;
+  };
+  const pressure = system.memory_pressure;
+  const level = pressure === 'normal' ? 'Normal' : pressure === 'warning' ? 'Warning' : pressure === 'critical' ? 'Critical' : 'Unavailable';
+  const status = row('Memory pressure', level, windows
+    ? 'Windows reports a warning when available physical memory is low. This is not based on a fixed RAM percentage.'
+    : 'macOS measures how easily it can meet memory demand.');
+  status.dataset.pressure = pressure || 'unknown';
+  const includesCache = system.memory_basis === 'mac_including_cache';
+  const amount = fmtMemoryGb(system.memory_used_gb, system.memory_total_gb);
+  const hint = windows ? 'Physical RAM in use. Windows counts reclaimable standby pages as available.'
+    : includesCache ? 'The macOS breakdown is unavailable. This total includes reclaimable cache.'
+    : 'Estimated app, wired and compressed memory, excluding reclaimable cache.';
+  const used = row(includesCache ? 'RAM incl. cache' : 'RAM in use', `${amount} · ${ram}`, hint);
+  const app = Number(system.app_rss_mb);
+  const rss = app > 0 ? app : Number(stats.gateway_process?.rss_mb);
+  const lines = [status, used];
+  if (rss > 0) lines.push(row(app > 0 ? 'Prom + helpers' : 'Gateway only', `${rss.toFixed(0)} MB RSS`, app > 0
+    ? 'Resident memory of Prom and its child processes, including running tools. Shared pages can count more than once.'
+    : 'Resident memory of the gateway process only, not the whole desktop app.'));
+  // The raw fast path identifies hardware but does not measure utilization.
+  const gpuReading = windows && stats.fastPath ? '--%' : gpu;
+  panel.replaceChildren(...lines, row(`CPU ${cpu}`, `GPU ${gpuReading}`));
+}
+
 let systemStatsFetchInFlight = false;
 let lastSystemStatsOkAt = 0;
 async function loadSystemStats() {
   if (systemStatsFetchInFlight) return;
+  // No OS probes on a three-second loop for a closed System popover.
+  const panel = document.getElementById('quick-system-stats');
+  if (panel?.hasAttribute('popover') && !panel.matches(':popover-open')) return;
   systemStatsFetchInFlight = true;
   try {
     const stats = await api('/api/system-stats', { timeoutMs: 10000 });
@@ -3684,7 +3727,7 @@ async function loadSystemStats() {
     const gpuAvailable = !!stats?.gpu?.available;
     lastSystemStatsOkAt = Date.now();
 
-    setText('quick-system-stats', `CPU ${fmtPercent(cpu)} • RAM ${fmtPercent(ram)} • GPU ${gpuAvailable ? fmtPercent(gpu) : '--%'}`);
+    renderQuickSystemStats(stats, fmtPercent(cpu), fmtPercent(ram), gpuAvailable ? fmtPercent(gpu) : '--%');
 
     setText('sys-cpu', fmtPercent(cpu));
     setText('sys-ram', fmtPercent(ram));
@@ -4535,6 +4578,9 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker && typeof refreshAll === 'function') refreshAll();
     if (!isRenderWorker && typeof updateQueuedPromptUI === 'function') updateQueuedPromptUI();
     if (!isRenderWorker) setInterval(checkStatus, 10000);
+    if (!isRenderWorker) document.getElementById('quick-system-stats')?.addEventListener('toggle', event => {
+      if (event.newState === 'open') loadSystemStats();
+    });
     if (!isRenderWorker) setInterval(() => {
       // Stats are only shown on screen; skip the 3s poll while hidden.
       if (document.visibilityState !== 'hidden') loadSystemStats();

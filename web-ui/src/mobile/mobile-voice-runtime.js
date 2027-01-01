@@ -1,9 +1,9 @@
 // Mobile Voice runtime entry. Realtime transport and camera code stay in the deferred Voice-owned implementation.
 import { createMobileVoiceRealtimeRuntime } from './mobile-voice-realtime-runtime.js';
 import { voiceInput } from '../voice/voice-input.js';
+import { cleanVoiceSpeechText as _cleanVoiceSpeechText, cleanVoiceTranscriptText as _cleanVoiceTranscriptText } from '../shared/voice-text.js';
 export function createMobileVoiceRuntime(context = {}) {
   const {
-    withoutFollowups,
     ICONS,
     MOBILE_CHAT_SESSION_ID,
     PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
@@ -2891,14 +2891,6 @@ export function createMobileVoiceRuntime(context = {}) {
     return `stt=${p.sttProvider || 'unknown'}; audio=${p.ttsProvider || 'unknown'}; realtime=${p.canRealtime ? 'yes' : 'no'}`;
   }
 
-  function _cleanVoiceSpeechText(text) {
-    const value = withoutFollowups(text)
-      .replace(/[^\x20-\x7E]/g, '')
-      .replace(/(^|\s)[!?.,;:()[\]{}"'`~@#$%^&*_+=|\\/<>-]+(?=\s|$)/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return /[A-Za-z0-9]/.test(value) ? value : '';
-  }
 
   function _normalizeVoiceEchoText(text) {
     const value = _cleanVoiceSpeechText(text).toLowerCase();
@@ -3885,6 +3877,7 @@ export function createMobileVoiceRuntime(context = {}) {
     _claimSubagentVoiceReplyOnce,
     _cleanMobileWakePhrase,
     _cleanVoiceSpeechText,
+    _cleanVoiceTranscriptText,
     _clearMobileCodexVoiceRoomWarmPool,
     _closeMobileCodexVoiceRoomConnection,
     _closeRealtimeSpeechConnection,
@@ -5336,6 +5329,7 @@ export function createMobileVoiceRuntime(context = {}) {
     _loadServerVoiceCatalog,
     _voiceProviderSummary,
     _cleanVoiceSpeechText,
+    _cleanVoiceTranscriptText,
     _normalizeVoiceEchoText,
     _isLikelyMobileVoiceSelfEcho,
     _voiceSpokenMilestone,
