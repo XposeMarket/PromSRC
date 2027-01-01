@@ -73,9 +73,12 @@ export function replyMessageKey(message) {
   // Its source thread still has only the request id and the row timestamp.
   const id = message?.messageId || message?.turnId || message?.id;
   if (id && !String(id).startsWith('mobile-request:')) return String(id);
+  // A synced copy of the same answer can carry another timestamp, so time only
+  // identifies rows that have no request.
   const request = message?._clientRequestId || message?.clientRequestId;
-  const time = message?.timestamp || message?.workStartedAt;
-  return request ? JSON.stringify([request, time, message.workflowPart]) : String(time || id || '');
+  return request
+    ? JSON.stringify([request, message.workflowGroupId || '', message.workflowPart || ''])
+    : String(message?.timestamp || message?.workStartedAt || id || '');
 }
 
 export function replyOwner(sessionId, message, gatewayId = '') {

@@ -1229,6 +1229,11 @@ function morphVisualDomNode(current, next) {
   const card = liveCardKey(current);
   if (card !== liveCardKey(next)) return null;
   if (card && current.isEqualNode(next)) return { reused: 1 };
+  // The markup holds an empty, hidden placeholder that reply-questions.js fills in.
+  // Copying it over the same live question would blank it.
+  if (current.matches?.('.pc-questions') && next.matches('.pc-questions')) {
+    return current.dataset.cardJson === next.dataset.cardJson ? { reused: 1 } : null;
+  }
   // Mobile previews acquire src after intersection. A fresh render only has
   // data-src; stripping the live src won't trigger the insertion observer again.
   if (next.matches?.('img[data-pm-preview][data-src]')) {
