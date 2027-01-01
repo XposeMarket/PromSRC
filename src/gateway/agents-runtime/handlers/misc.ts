@@ -11,7 +11,7 @@ import { getProcessSupervisor } from './../../process/supervisor';
 import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
-import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
+import { cancelProcessExitWakes, armExitWake as registerExitWake, canAutoWake, FOREGROUND_MS } from './../../process/exit-wake';
 import { onRuntimeSteerQueued } from './../../live-runtime-registry';
 import type { ProcessRunExit, ProcessRunRecord } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
@@ -42,11 +42,7 @@ export interface handleMiscToolContext extends ReturnType<typeof createWorkspace
 export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
  let { name, args, workspacePath, deps, sessionId, __dirname, resolveProjectRootForSourceAccess, isPromAllowedPath, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, maybeSpoolToolOutput, renderNumberedRead, buildTextNotFoundRecovery, buildPathNotFoundRecovery, renderDirectoryEntries, resolveAllowedWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, quoteArg, truncateText, walkFiles, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, collectCodeSymbols, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, analyzeRunCommandBoundary, maybeBlockShellTokenPolicy } = ctx;
  const wakeOnExit = args.wake_on_exit === true || args.wakeOnExit === true;
- const armExitWake = (runId: string): string => {
-   const { timer, created } = wakeChatOnProcessExit(sessionId, runId);
-   if (created) deps.broadcastWS?.({ type: 'timer_created', timer, sessionId });
-   return `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.`;
- };
+ const armExitWake = (runId: string) => registerExitWake(sessionId, runId, deps.broadcastWS);
  switch (name) {
 
       case 'declare_plan': {
@@ -1545,7 +1541,12 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true } }; }
           catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
         }
-        const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
+        const requested = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
+        const target = supervisor.get(runId)!;
+        const automatic = canAutoWake(sessionId, args) && target.sessionId === sessionId && target.owner !== 'user'
+          && !target.pty && !target.interactive && !target.stdinOpen && !target.waitingForInputHint
+          && !target.launcherExit && args.wait_for !== 'launcher' && requested >= 10_000;
+        const waitMs = automatic ? Math.min(requested, FOREGROUND_MS) : requested;
         const observation = await boundedProcessWait<ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> }>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
@@ -1573,6 +1574,10 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const interrupted = observation.kind === 'interrupted';
           const run = supervisor.get(runId);
           if (!run) return { name, args, result: `Process ${runId} is unavailable.`, error: true, extra: { runId, unavailable: true, waitMs } };
+          if (automatic && !interrupted && !run.waitingForInputHint && !run.launcherExit && !finished()) {
+            try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true, waitMs } }; }
+            catch { /* Return the ordinary wait result without promising a wake. */ }
+          }
           const tail = capCommandOutput(supervisor.logPage(runId), { maxChars: args.maxChars ?? args.max_chars, runId });
           return {
             name, args,

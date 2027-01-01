@@ -89,7 +89,7 @@ export interface MainChatTimerRunnerDeps {
 
 /** A command-exit wake was set by Prometheus, so it must not claim the user asked for it. */
 function timerRequestText(timer: MainChatTimer): string {
-  return timer.origin?.processRunId ? timer.instruction : `User asked earlier: ${timer.instruction}`;
+  return timer.origin?.processRunId || timer.origin?.githubChecks ? timer.instruction : `User asked earlier: ${timer.instruction}`;
 }
 
 interface SteeredTimer {
@@ -475,7 +475,7 @@ export class MainChatTimerRunner {
     const steer = this.steerActiveTurn;
     if (!steer) return false;
     // A command-exit wake only informs the turn, so a running goal turn reads it too.
-    if (timer.origin?.goalId && !timer.origin.processRunId) return false;
+    if (timer.origin?.goalId && !timer.origin.processRunId && !timer.origin.githubChecks) return false;
     if (timer.delivery?.telegram === true || timer.delivery?.voiceIfActive === true || timer.delivery?.voice_if_active === true) return false;
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 

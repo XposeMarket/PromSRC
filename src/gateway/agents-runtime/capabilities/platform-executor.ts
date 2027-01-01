@@ -1,6 +1,7 @@
 import { publicConnectionValue } from '../../../connections/serialize-public';
 import { getMCPManager } from '../../mcp-manager';
 import { mcpToolResult } from '../../mcp-tool-result';
+import { attachCheckWake, githubIdentity } from '../../timers/check-wake';
 import { buildConnectorStatus } from '../../tool-builder';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../../extensions/runtime-registry';
@@ -547,6 +548,16 @@ export const platformCapabilityExecutor: CapabilityExecutor = {
       }
       // Multi-account: optional `account` picks which connected account runs this call.
       let accountSlug = '';
+      const execute = async () => {
+        const watch = toolName.startsWith('connector_github_') && (toolName.endsWith('_merge_pr') || toolArgs.wake_on_checks === true || String(toolArgs.method).toUpperCase() === 'PUT');
+        let identity = '';
+        if (watch) {
+          try { identity = githubIdentity(accountSlug); } catch { /* A missing identity must not affect the write. */ }
+        }
+        const result = await registry.executeTool(toolName, toolArgs);
+        if (watch) attachCheckWake(sessionId, toolName, toolArgs, result, accountSlug, identity, deps.broadcastWS);
+        return result;
+      };
       if (toolArgs && typeof toolArgs === 'object' && 'account' in toolArgs) {
         const { account, ...rest } = toolArgs as Record<string, unknown>;
         toolArgs = rest;
@@ -559,11 +570,11 @@ export const platformCapabilityExecutor: CapabilityExecutor = {
         }
         if (accountSlug) {
           const { runWithConnectorAccounts } = await import('../../../connections/connector-accounts.js');
-          const connResult = await runWithConnectorAccounts([connectorId], accountSlug, () => registry.executeTool(toolName, toolArgs));
+          const connResult = await runWithConnectorAccounts([connectorId], accountSlug, execute);
           return { name: toolName, args: { ...toolArgs, account }, ...connResult };
         }
       }
-      const connResult = await registry.executeTool(toolName, toolArgs);
+      const connResult = await execute();
       return { name: toolName, args: toolArgs, ...connResult };
     }
 

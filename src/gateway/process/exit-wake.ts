@@ -12,6 +12,22 @@ import { createMainChatTimer } from '../timers/timer-create';
 import { isAutomatedSessionId, listMainChatTimers, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
 import type { ProcessRunRecord } from './types';
 
+import { getSessionExternalAgent } from '../session';
+
+export const FOREGROUND_MS = 15_000;
+
+export function canAutoWake(sessionId: string, args: Record<string, unknown>): boolean {
+  return !!sessionId && !isAutomatedSessionId(sessionId) && !/^heartbeat_/i.test(sessionId)
+    && args.wake_on_exit !== false && args.wakeOnExit !== false && !args.pty && !args.stdin
+    && !args.port && !args.elevated && !getSessionExternalAgent(sessionId);
+}
+
+export function armExitWake(sessionId: string, runId: string, broadcast?: (event: any) => void): string {
+  const { timer, created } = wakeChatOnProcessExit(sessionId, runId);
+  if (created) broadcast?.({ type: 'timer_created', timer, sessionId });
+  return `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.`;
+}
+
 const watched = new Map<string, () => void>();
 
 function pendingWakes(runId?: string): MainChatTimer[] {
@@ -21,7 +37,7 @@ function pendingWakes(runId?: string): MainChatTimer[] {
 }
 
 function commandName(run: ProcessRunRecord | null, runId: string): string {
-  const text = String(run?.title || run?.command || runId).replace(/\s+/g, ' ').trim();
+  const text = String(run?.title || runId).replace(/\s+/g, ' ').trim();
   return text.length > 100 ? `${text.slice(0, 99)}…` : text;
 }
 
@@ -44,7 +60,7 @@ function markDue(timerId: string, runId: string): void {
     dueAt: new Date().toISOString(),
     origin: { ...listMainChatTimers().find((timer) => timer.id === timerId)?.origin, processRunId: runId, processExited: true },
     label: `Command finished: ${commandName(run, runId)}`,
-    instruction: `The background command you asked to be woken for has finished [${outcome}]: ${commandName(run, runId)}. Read its output with workspace_run(action:"wait", runId:"${runId}"), then continue the work that was waiting on it.`,
+    instruction: `The background command you asked to be woken for has finished [${outcome}]. Read its output with workspace_run(action:"wait", runId:"${runId}"), then continue the work that was waiting on it.`,
   }, { onlyIfWaiting: true });
 }
 

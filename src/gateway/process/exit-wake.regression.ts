@@ -89,6 +89,53 @@ async function main(): Promise<void> {
     registry.finishLiveRuntime(runtimeId);
   }
 
+  // Long foreground work yields with a saved wake. Opting out keeps a plain run ID.
+  for (const auto of [true, false]) {
+    const session = `chat_auto_${auto}`;
+    const file = `auto_${auto}`;
+    const yielded = await run({ action: 'run', command: `node job.cjs ${file} 0`, yield_time_ms: 1000, ...(auto ? {} : { wake_on_exit: false }) }, session);
+    const id = String(yielded.extra?.runId);
+    release(file);
+    assert.equal(timersFor(session).length, auto ? 1 : 0, yielded.result);
+    if (auto) assert.match(yielded.result, /will wake/);
+    await run({ action: 'wait', runId: id }, session);
+    assert.ok(timersFor(session).every(t => t.status === 'cancelled'));
+  }
+
+  // Pinned merge receipts share one wake. No status text enters the timer.
+  {
+    const { attachCheckWake, observeChecks } = require('../timers/check-wake') as typeof import('../timers/check-wake');
+    const session = 'chat_checks';
+    const first = 'a'.repeat(40), second = 'b'.repeat(40);
+    const merge = (sha: string, optOut = false) => {
+      const receipt = { result: 'untrusted', error: false, extra: { mergedSha: sha } };
+      attachCheckWake(session, 'connector_github_api_request', { method: 'PUT', path: '/repos/o/r/pulls/1/merge', ...(optOut ? { wake_on_checks: false } : {}) }, receipt, '', 'fixture');
+      return receipt.result;
+    };
+    assert.equal(merge(first, true), 'untrusted');
+    assert.match(merge(first), /wake armed/);
+    merge(first);
+    merge(second);
+    assert.equal(timersFor(session).length, 1);
+    const [timer] = timersFor(session);
+    assert.deepEqual(timer.origin?.githubChecks.refs, [first, second]);
+    const now = Date.now();
+    await observeChecks(timer, async () => [], now);
+    const failed = async () => [{ id: 1, status: 'completed', conclusion: 'failure' }];
+    await observeChecks(timer, failed, now + 31_000);
+    assert.equal(store.getDueMainChatTimers().length, 0);
+    await observeChecks(timer, failed, now + 62_000);
+    const due = store.getDueMainChatTimers().find(t => t.id === timer.id)!;
+    assert.match(due.instruction, /settled/);
+    assert.doesNotMatch(due.instruction, /untrusted/);
+    store.cancelMainChatTimer(timer.id);
+    merge(first);
+    const next = timersFor(session).find(t => t.status === 'pending')!;
+    await observeChecks(next, async () => { store.cancelMainChatTimer(next.id); throw new Error(); });
+    assert.equal(store.getDueMainChatTimers().length, 0);
+    assert.equal(timersFor(session).find(t => t.id === next.id)?.status, 'cancelled');
+  }
+
   // 3. wake_on_exit: the wake is not due until the command exits, then runs one turn.
   const turns: string[] = [];
   const runner = new MainChatTimerRunner({

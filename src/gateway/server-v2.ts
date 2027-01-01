@@ -84,6 +84,7 @@ import { MainChatTimerRunner, timerChatSteerBody, timerChatSteerOptions, timerSt
 import { startGatewayRestartQueueRunner } from './runtime/gateway-restart-queue';
 import { startEventLoopLagLogger } from './runtime/gateway-slow-log';
 import { initSessionWake } from './session-wake';
+import { syncCheckWakes } from './timers/check-wake';
 import { syncProcessExitWakes } from './process/exit-wake';
 import { listLiveRuntimes as listLiveRuntimesForWake } from './live-runtime-registry';
 import { InternalWatchRunner } from './internal-watch/internal-watch-runner';
@@ -819,7 +820,7 @@ const mainChatTimerRunner = new MainChatTimerRunner({
   runInteractiveTurn: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, modelOverride, flags) =>
     runInteractiveTurn(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, undefined, modelOverride, flags),
   telegramChannel,
-  syncExitWakes: syncProcessExitWakes,
+  syncExitWakes: () => { syncProcessExitWakes(); syncCheckWakes(); },
   // A timer that fires while its chat has a turn running joins that turn as a
   // live steer instead of costing a second turn.
   steerActiveTurn: (request) => {
