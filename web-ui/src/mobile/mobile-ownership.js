@@ -67,7 +67,7 @@ export async function ownershipFlow(source, kind, subject, title, notify, deskto
     if (plan.source !== source || plan.destination !== b.gateway || plan.kind !== kind || plan.subject !== subject) throw Error('Preview changed.');
     const folder = preview.needsFolder ? await dialog('Use an existing folder', `Enter the authorized folder on ${gatewayDisplayName(dest)}. Working files will not be copied or overwritten.`, [['Review transfer', true]], 'Destination folder') : '';
     if (preview.needsFolder && !folder) return;
-    const confirmed = await dialog(title, `${gatewayDisplayName(owner)} → ${gatewayDisplayName(dest)}\n${dest.origin}\n\n${preview.chats} ${preview.chats === 1 ? 'chat' : 'chats'} · ${preview.records} records · ${(preview.bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB\n${folder || 'Destination workspace'}\n\nThe original becomes read-only. Jobs, permissions and credentials stay here. Compare this code on the receiving computer: ${plan.digest.slice(0, 12)}`, [['Transfer ownership', true]]);
+    const confirmed = await dialog(title, `${gatewayDisplayName(owner)} → ${gatewayDisplayName(dest)}\n${dest.origin}\n\n${preview.chats} ${preview.chats === 1 ? 'chat' : 'chats'} · ${preview.records} records · ${(preview.bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB\n${folder || 'Destination workspace'}\n\nThe original becomes read-only. Jobs, permissions and credentials stay here. Choose the model and work computer again there. Compare this code on the receiving computer: ${plan.digest.slice(0, 12)}`, [['Transfer ownership', true]]);
     if (!confirmed) return;
     notify(`Approve ${plan.digest.slice(0, 12)} on ${gatewayDisplayName(dest)}.`);
     await request(b.gateway, 'authorize', { plan, confirm: plan.digest, peerKey: a.publicKey, folder });
@@ -100,8 +100,17 @@ export async function ownershipFlow(source, kind, subject, title, notify, deskto
     const prepared = await to('prepare', { signature, needsFolder });
     status = await from('retire', { plan, signature: prepared.signature });
   }
-  const active = await to('activate', { signature: status.signature });
-  await from('ack', { plan, signature: active.signature });
+  let active;
+  try { active = await to('activate', { signature: status.signature }); }
+  catch (error) {
+    await dialog('Finish transfer', `${error.message}\n\nThe original is read-only. Reconnect ${name} and restore access to the approved folder, then choose Transfer ownership here again. It’s safe to retry.`, []);
+    return;
+  }
+  try { await from('ack', { plan, signature: active.signature }); }
+  catch {
+    await dialog('Transfer complete', `Open ${name} to continue. The original is read-only. Choose Transfer ownership here again when connected to confirm delivery.`, []);
+    return;
+  }
   localStorage.removeItem(key);
   notify(`Transferred to ${name}. The original is read-only.`);
 }

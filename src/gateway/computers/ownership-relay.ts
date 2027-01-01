@@ -6,7 +6,7 @@ import { within } from './move-lock';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { getGatewayIdentity } from '../gateway-identity';
 import { getLoadedSession, flushPendingSessionWrites, indexTransferredChats } from '../session';
-import { resolveAllowedProjectDirectory, listSessionProjectMembership } from '../projects/project-store';
+import { invalidateProjectMembershipIndex, resolveAllowedProjectDirectory, listSessionProjectMembership } from '../projects/project-store';
 import { resolveConfinedStoragePath } from '../storage/storage-paths';
 import { mobileQueueBlocksNewTurn } from '../routes/chat/mobile-queue';
 import { localRoots, quiescent, transferPreview } from './ownership-service';
@@ -178,7 +178,11 @@ export async function relay(action: string, body: any) {
     if (transferFor(p.kind, p.subject)?.id !== p.id || members.some(id => transferFor('chat', id)?.id !== p.id)) throw new Error('Destination not fenced');
     journal.acceptReceipt(p, 'retired', { stage() {}, inventory: () => stagedInventory(staging, manifest), activate() { install(staging, roots, p, manifest, folder); }, discard: release });
   }
-  if (transferFor(p.kind, p.subject)?.id === p.id) { finishInstall(roots, p, manifest); release(); }
+  if (transferFor(p.kind, p.subject)?.id === p.id) {
+    finishInstall(roots, p, manifest);
+    if (p.kind === 'project') invalidateProjectMembershipIndex();
+    release();
+  }
   spool.clear();
   indexTransferredChats(members);
   return receipt();

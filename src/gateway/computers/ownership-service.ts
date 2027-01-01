@@ -27,7 +27,7 @@ export function quiescent(members: string[]) {
   const ids = new Set(members);
   if (listLiveRuntimes().some(run => run.sessionId && ids.has(run.sessionId) && (run.status || 'running') === 'running') || members.some(sessionHasUnsavedChanges)) throw new Error('Finish outstanding turns and saves before transferring');
 }
-/** Private adapter for a pre-authorized, exclusively held destination store.
+/** Test-only adapter for a pre-authorized, exclusively held offline store. Never use with a running peer.
  * No route accepts roots, a peer identity, or a folder from an untrusted client. */
 export async function handoffToStore(plan: Handoff, peer: { gateway: string; roots: StoreRoots; approvedFolder?: string }, action: 'start' | 'resume' | 'cancel') {
   const roots = localRoots();

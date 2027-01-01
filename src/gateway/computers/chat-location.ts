@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import type { Response } from 'express';
+import { assertSafeStorageId } from '../storage/storage-paths';
 import { getGatewayIdentity } from '../gateway-identity';
 import { findProjectBySessionId } from '../projects/project-store';
 import { getLoadedSession, getSession, sessionExists } from '../session';
@@ -28,3 +30,11 @@ export function destinationChanged(id: string, expected?: unknown) {
     || (e.placementRevision !== undefined && e.placementRevision !== current.placementRevision);
 }
 export const changedLocation = { success: false, code: 'target_changed', error: 'The destination changed. Reopen the chat and verify its location before sending again.' };
+
+export function admitChatLocation(body: { sessionId?: unknown; expectedLocation?: unknown } | undefined, res: Response): string | undefined {
+  try {
+    const id = assertSafeStorageId(String(body?.sessionId || 'default'), 'session id');
+    if (!destinationChanged(id, body?.expectedLocation)) return id;
+    res.status(409).json(changedLocation);
+  } catch { res.status(400).json({ error: 'Could not verify chat destination.' }); }
+}

@@ -182,7 +182,7 @@ import { runBootMd } from '../boot';
 import { ensurePrometheusThreadOpsForSupervision, getAgentTeamScheduleTools } from '../tools/defs/agent-team-schedule';
 import { buildCisContextBlock } from '../business/cis-context-builder.js';
 import { buildProjectContextBlock, findProjectBySessionId, listProjects, resolveAllowedProjectDirectory } from '../projects/project-store.js';
-import { changedLocation, destinationChanged } from '../computers/chat-location';
+import { admitChatLocation, changedLocation, destinationChanged } from '../computers/chat-location';
 import { assertSafeStorageId, isStorageBoundaryError } from '../storage/storage-paths.js';
 import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../tasks/task-runner';
 import { formatBackgroundSpawnContinuity } from '../tasks/background-spawn-continuity';
@@ -2161,21 +2161,12 @@ registerPushRoutes(router);
 router.post('/api/chat/usage-pause', usagePauseHttp);
 router.post('/api/chat/manual-compact', manualCompactHttp);
 router.post('/api/chat', async (req, res) => {
-  try {
-    const sid = assertSafeStorageId(String(req.body?.sessionId || 'default'), 'session id');
-    if (destinationChanged(sid, req.body?.expectedLocation)) { res.status(409).json(changedLocation); return; }
-  } catch { res.status(400).json({ error: 'Could not verify chat destination.' }); return; }
+  const resolvedSessionId = admitChatLocation(req.body, res);
+  if (!resolvedSessionId) return;
   if (isCompactCommand(req.body?.message)) return manualCompactHttp(req, res);
-  if (manualCompactions.has(String(req.body?.sessionId || 'default'))) { res.status(409).json({ error: COMPACT_BUSY }); return; }
-  const { message, sessionId = 'default', attachments, attachmentPreviews } = req.body;
+  if (manualCompactions.has(resolvedSessionId)) { res.status(409).json({ error: COMPACT_BUSY }); return; }
+  const { message, attachments, attachmentPreviews } = req.body;
   if (!message || typeof message !== 'string') { res.status(400).json({ error: 'Message required' }); return; }
-  let resolvedSessionId: string;
-  try {
-    resolvedSessionId = assertSafeStorageId(String(sessionId || 'default'), 'session id');
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || 'Invalid session id.' });
-    return;
-  }
   let requestedWorkspace: string | undefined;
   if (req.body.workspacePath !== undefined) {
     try {

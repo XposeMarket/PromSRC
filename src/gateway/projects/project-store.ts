@@ -479,6 +479,11 @@ export function getProjectContextContent(projectId: string): string | null {
 // No watcher and no persisted index: any write that changes a project's sessions goes through saveProject.
 let sessionOwnerIndex: Map<string, string> | null = null;
 
+/** A verified transfer installs the project atomically outside saveProject. */
+export function invalidateProjectMembershipIndex(): void {
+  sessionOwnerIndex = null;
+}
+
 function ensureSessionOwnerIndex(): Map<string, string> {
   if (sessionOwnerIndex) return sessionOwnerIndex;
   const index = new Map<string, string>();

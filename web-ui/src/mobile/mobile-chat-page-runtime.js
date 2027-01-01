@@ -7168,7 +7168,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   async function sendMessage(text, options = {}) {
     const busySessionId = String(requestedSession || MOBILE_CHAT_SESSION_ID);
     const sendGatewayId = currentChatGateway()?.gatewayId;
-    if (locationState !== 'ready') { pmToast('Reconnect to verify the destination before sending.', 'info'); return false; }
+    if (locationState !== 'ready') { pmToast(busySessionId === MOBILE_CHAT_SESSION_ID ? 'Select an available computer before sending.' : 'Reconnect to verify the destination before sending.', 'info'); return false; }
     const placement = JSON.stringify([targetAt, targetProjectId, targetComputerName]);
     const localAlias = currentChatGateway()?.legacy && isCurrentGateway(currentChatGateway()) && !routedTarget;
     const expectedLocation = { ownerGatewayId: localAlias ? verifiedLocalOwner || undefined : sendGatewayId, projectId: targetProjectId, executionDeviceId: locationDeviceId || chatTargetOf(targetView).computer || '', placementRevision: locationRevision };

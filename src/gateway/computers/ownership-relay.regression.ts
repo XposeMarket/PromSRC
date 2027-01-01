@@ -35,6 +35,7 @@ async function worker(home: string) {
     try {
       if (action === 'seed') {
         const p = projects.createProject('Studio');
+        projects.updateProject(p.id, { instructions: 'Keep the studio inventory intact.' });
         sessions.addMessage('first_chat', { role: 'user', content: 'original', timestamp: Date.now() });
         sessions.flushSession('first_chat');
         projects.attachSessionToProject(p.id, 'first_chat');
@@ -47,8 +48,15 @@ async function worker(home: string) {
         fs.mkdirSync(raw, { recursive: true });
         fs.writeFileSync(path.join(raw, 'toolobs_test.txt'), Buffer.alloc(9 * 1024 * 1024, 65));
         process.send!({ value: p.id });
+      } else if (action === 'warm') {
+        projects.listProjects();
+        assert.equal(projects.findProjectBySessionId('first_chat'), null);
+        process.send!({ value: true });
       } else if (action === 'read') {
         const chat = sessions.getSession('first_chat');
+        assert.equal(projects.findProjectBySessionId(chat.id)?.id, body.subject);
+        assert.match(projects.buildProjectContextBlock(chat.id) || '', /Keep the studio inventory intact/);
+        assert.equal((await import('./chat-location')).sessionLocation(chat).projectId, body.subject);
         const store = (await import('../resources/resource-store')).getResourceStore(chat.workspace);
         const rows = store.listThreadResources('first_chat');
         const image = rows.find(r => r.title === 'example.png')!;
@@ -123,11 +131,12 @@ async function run() {
     await assert.rejects(a.send('cancel', { plan }), /Conflicting/);
     await a.stop(); await b.stop();
     b = boot('destination');
+    await b.send('warm');
     const active = await b.send('activate', { plan, signature: retired.signature });
     assert.equal(active.phase, 'active');
-    assert.equal(await b.send('read'), 'original');
+    assert.equal(await b.send('read', { subject }), 'original');
     await b.stop(); b = boot('destination');
-    assert.equal(await b.send('read'), 'original');
+    assert.equal(await b.send('read', { subject }), 'original');
     assert.ok(fs.readFileSync(path.join(root, 'destination/.prometheus/tool-observations/raw/first_chat/toolobs_test.txt')).equals(Buffer.alloc(9 * 1024 * 1024, 65)));
     a = boot('source');
     await assert.rejects(a.send('read'), /read-only/);
