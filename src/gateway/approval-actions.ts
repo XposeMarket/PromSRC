@@ -19,7 +19,7 @@ export interface ResolveApprovalDecisionInput {
   decision: 'approved' | 'rejected';
   resolvedBy?: string;
   grantScope?: CommandPermissionScope | '';
-  /** The request carried owner proof (owner phone, or the desktop's native approval window). */
+  /** The request carried owner proof (an owner's phone, or the desktop window). */
   ownerVerified?: boolean;
 }
 

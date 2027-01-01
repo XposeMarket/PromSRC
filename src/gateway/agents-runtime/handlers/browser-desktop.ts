@@ -76,9 +76,9 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
     return saved.ok ? `\nSaved screenshot to ${saved.relPath} (${saved.bytes} bytes).` : `\nCould not save the screenshot: ${saved.error}.`;
   };
   // PR821 I1 chokepoint (defense in depth behind evaluateHardToolDeny): no desktop
-  // screen read or input while the native owner-approval window is open.
+  // screen read or input while the owner types a key in the protected form.
   if (/^desktop_/.test(String(name)) && ownerConsentActive()) {
-    return { name, args, result: 'Desktop tools are paused while the owner approves a protected action. Wait for the owner, then continue.', error: true };
+    return { name, args, result: 'Desktop tools are paused while the owner types a key in a protected form. Wait for the owner, then continue.', error: true };
   }
   switch (name) {
       // Read-only Chrome inventory (Google account names + site cookie counts; no values)
