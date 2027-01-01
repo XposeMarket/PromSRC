@@ -13,7 +13,6 @@ const { PluginConnectionPlanResolver } = load('connections/plugin-plan-resolver.
 const { ConnectorOAuthConnectionAdapter } = load('connections/adapters/connector-oauth.js');
 const { nativeAppSetup } = load('connections/native-app-setup.js');
 const owner = load('gateway/routes/secure-access.router.js');
-const consent = load('security/secure-access-consent.js');
 const OWNER = 'd'.repeat(64), CANARY = 'synthetic-native-secret';
 let configured = false, launches = 0, saves = 0, authorized = false, expired = false;
 let providerPage, fixtureUrl, handoffSession, opens = 0;
@@ -28,8 +27,7 @@ const challenge = pairing.createPairingChallenge();
 const pending = pairing.createPendingRequest({challengeId:challenge.id,deviceName:'Fixture phone',deviceFingerprint:'fixture',userAgent:'test',ipHint:''});
 const phone = pairing.approvePendingRequest(pending.id);
 const setup = load('gateway/routes/plugin-setup-access.js');
-const proof = { ownerToken: () => OWNER, deviceTrusted: () => true, verifyDevice: v => v === 'fixture-phone', verifyConsent: req => consent.verifyConsent(req.headers[consent.OWNER_CONSENT_HEADER], req.method, req.originalUrl, req.rawBody).ok };
-consent.setConsentKeySourceForTests(() => OWNER);
+const proof = { ownerToken: () => OWNER, deviceTrusted: () => true, verifyDevice: v => v === 'fixture-phone' };
 const requireOwner = owner.requireProtectedOwner, surface = owner.ownerSurfaceState;
 owner.requireProtectedOwner = (req, res, next) => requireOwner(req, res, next, proof, () => true);
 owner.ownerSurfaceState = req => surface(req, proof);
@@ -56,7 +54,7 @@ app.get('/api/browser/login-frame',async(req,res)=>{try { assert.equal(req.query
 app.get('/api/browser/login-state',(req,res)=>res.json({success:true,url:providerPage.url(),editables:[]}));
 app.post('/api/browser/login-input',async(req,res)=>{assert.equal(req.body.sessionId,handoffSession);if(req.body.action==='click')await providerPage.mouse.click(req.body.x,req.body.y);res.json({success:true});});
 app.use('/src', express.static(path.resolve('web-ui/src')));
-app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/src/styles/mobile.css"><style>body{margin:0;font:15px system-ui;background:#111315;color:#eee;--panel:#232629;--text:#eee}header{padding:24px;border-bottom:1px solid #333}main{padding:24px}button{font:inherit;padding:12px}</style><header>Plugins</header><main><button id="connect">Connect X / Twitter</button></main><script type="module">import{openConnectFlow}from'/src/features/connectors/connect-flow.js';window.calls=[];window.prometheusOwnerConsent={request:a=>window.fixtureConsent(a)};async function api(p,o={}){window.calls.push(p);const r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...o.headers}});const v=await r.json();if(!r.ok)throw Error(v.error);return v}document.querySelector('#connect').onclick=()=>openConnectFlow(api,{serviceId:'x',kind:'connector'});</script>`));
+app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/src/styles/mobile.css"><style>body{margin:0;font:15px system-ui;background:#111315;color:#eee;--panel:#232629;--text:#eee}header{padding:24px;border-bottom:1px solid #333}main{padding:24px}button{font:inherit;padding:12px}</style><header>Plugins</header><main><button id="connect">Connect X / Twitter</button></main><script type="module">import{openConnectFlow}from'/src/features/connectors/connect-flow.js';window.calls=[];async function api(p,o={}){window.calls.push(p);const r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...o.headers}});const v=await r.json();if(!r.ok)throw Error(v.error);return v}document.querySelector('#connect').onclick=()=>openConnectFlow(api,{serviceId:'x',kind:'connector'});</script>`));
 (async () => { let server, browser; try {
   server = app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r)); const url = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
@@ -69,8 +67,7 @@ app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="vie
     if (name === 'desktop') await context.addCookies([{ name: 'prom_sa_owner', value: OWNER, url }]);
     else assert.equal(surface({headers:{'x-pairing-token':phone.deviceToken}},proof).canApprove,false);
     const page = await context.newPage(); page.setDefaultTimeout(8000);
-    await page.exposeFunction('fixtureConsent', a => ({ approved: true, header: consent.mintConsent(OWNER, a.method, a.path, consent.sha256Hex(a.body)) }));
-    await page.goto(url); if(name === 'mobile') await page.evaluate(()=>{delete window.prometheusOwnerConsent;}); const before = launches; await page.click('#connect'); await page.locator('input[type=password]').waitFor();
+    await page.goto(url); const before = launches; await page.click('#connect'); await page.locator('input[type=password]').waitFor();
     assert.equal(launches, before); assert.equal(await page.getByRole('button',{name:'Approve connection'}).count(),0);
     assert.equal(await page.getByRole('button',{name:'Open protected entry'}).count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);

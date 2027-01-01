@@ -18,8 +18,7 @@ import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
 import { clipMiddle, ending, plain } from './tool';
 import { computersEnabled } from './tool-def';
-import { getSession, getSessionComputer, getSessionExternalAgent, sessionExists, sessionsWithComputer, setSessionComputer } from '../session';
-import { newChatsStartAt } from './self';
+import { getSessionComputer, getSessionExternalAgent, sessionsWithComputer, setSessionComputer } from '../session';
 
 type Wanted = { tool: 'file'; action: string } | { tool: 'run'; action: string } | { tool: 'none' };
 const file = (action: string): Wanted => ({ tool: 'file', action });
@@ -230,17 +229,7 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
-/** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */
-export async function refusedChat(sessionId: string): Promise<string> {
-  const caller = callerFor(sessionId);
-  if (caller.kind !== 'chat' || !caller.own) return '';
-  return newChatsStartAt(sessionExists(sessionId) ? getSession(sessionId).createdAt : undefined);
-}
-
-/** Why a message cannot start a turn, or null: a chat that belongs to another Prometheus, or an agent that cannot work where the chat does. */
 export async function refusedTurn(sessionId: string, asked?: string): Promise<{ code: string; error: string } | null> {
-  const elsewhere = await refusedChat(sessionId);
-  if (elsewhere) return { code: 'works_for_home', error: elsewhere };
   const agent = getSessionExternalAgent(sessionId)?.agentId || asked;
   if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents, such as Codex, work only on the main computer. Start a chat with Prometheus for work on this one, or take this chat out of the project.' };
   return null;

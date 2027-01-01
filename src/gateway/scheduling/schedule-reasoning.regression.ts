@@ -61,8 +61,16 @@ async function main() {
   assert.equal(calls.at(-1)?.[6], 'xai/grok-4.6', 'model override reaches handleChat');
   assert.deepEqual(calls.at(-1)?.[10], { enabled: true, level: 'xhigh' }, 'reasoning reaches handleChat');
 
+  // The task keeps the job's model, so the task list names it and a resumed run uses it.
+  const { describeTaskRoute } = await import('../tasks/task-route');
+  const taskDir = path.join(root, '.prometheus', 'tasks');
+  const taskOf = (jobId: string) => fs.readdirSync(taskDir).filter((name) => /^[0-9a-f].*\.json$/.test(name))
+    .map((name) => JSON.parse(fs.readFileSync(path.join(taskDir, name), 'utf8'))).find((task) => task.scheduleId === jobId);
+  assert.deepEqual(describeTaskRoute(taskOf(grok.id)), { provider: 'xai', model: 'grok-4.6', reasoning_effort: 'xhigh', model_source: 'scheduled_job' });
+
   const plain = scheduler.createJob({ ...base, name: 'plain' });
   await scheduler.runJobNow(plain.id);
+  assert.equal(taskOf(plain.id).executorProvider, undefined, 'no job model -> the normal route');
   assert.equal(calls.at(-1)?.[10], undefined, 'no model -> the normal reasoning');
 
   assert.throws(() => scheduler.createJob({ ...base, name: 'bad', model: 'xai/grok-4.6', reasoningEffort: 'max' }), /supports these reasoning levels/);

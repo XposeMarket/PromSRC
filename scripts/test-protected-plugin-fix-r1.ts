@@ -94,23 +94,11 @@ try {
   assert.doesNotMatch(mobilePages, /\$\{ICONS\.send\}<span>Sending<\/span>/);
   assert.match(mobilePages, /card\.outerHTML = _renderMobileEmailComposerArtifact\(/);
 
-  // M1: native + web consent allowlists cover every destructive disconnect alias.
-  const nativeConsent = read('electron/owner-consent.js');
-  assert.match(nativeConsent, /protected-plugins\\\/x\\\/disconnect/);
-  assert.match(nativeConsent, /protected-plugins\\\/connection\\\/\[\^\/\]\+\\\/disconnect/);
-  assert.match(nativeConsent, /connections-v2\\\/\[\^\/\]\+\\\/disconnect/);
-  const consentCore = read('web-ui/src/features/secure-access/secure-access-core.js');
-  assert.match(consentCore, /connections-v2\\\/\[\^\/\]\+\\\/disconnect/);
-  assert.match(consentCore, /protected-plugins\\\/\(\?:x\|connection\\\/\[\^\/\]\+\)\\\/disconnect/);
-
-  // Steer: native raw-body parser covers connections-v2 so the consent body hash matches; desktop and mobile disconnects are consent-aware.
-  const appTs = read('src/gateway/core/app.ts');
-  assert(appTs.includes("'/api/protected-plugins', '/api/connections-v2', '/api/connections/disconnect', '/api/auth/x-api/disconnect'], express.json({ limit: '32kb', verify: keepRawBody })"), 'connections-v2 body is hashed from raw bytes');
+  // The desktop window's proof on every disconnect alias is covered by test-legacy-disconnect-owner.ts.
   const connPage = read('web-ui/src/pages/ConnectionsPage.js');
-  assert(connPage.includes('await postJson(api, `/api/connections-v2/${encodeURIComponent(connectionId)}/disconnect`'), 'desktop canonical disconnect uses consent-aware postJson');
+  assert(connPage.includes('await postJson(api, `/api/connections-v2/${encodeURIComponent(connectionId)}/disconnect`'), 'desktop canonical disconnect uses postJson');
   const mobPlugins = read('web-ui/src/mobile/mobile-plugins-page.js');
-  assert(mobPlugins.includes('postJsonConsent((p, o = {}) => mobileGatewayFetch'), 'mobile canonical disconnect uses consent-aware postJson');
-  assert(mobPlugins.includes("if (/OWNER_CONSENT_/.test(String(e?.message || e))) throw e;"), 'consent declines are not swallowed');
+  assert(mobPlugins.includes('postJson((p, o = {}) => mobileGatewayFetch'), 'mobile canonical disconnect uses postJson');
 
   console.log('PASS protected plugin fix R1: generic vault/config reads denied, bounded consumer, bind-failure orphan cleanup, fail-closed generation, redacted refs, owner-gated disconnect, no UI ref continue, mobile sibling entry host.');
 } finally {

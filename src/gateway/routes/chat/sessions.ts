@@ -30,9 +30,8 @@ import { buildNeedsYouItems } from '../../needs-you';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getLoadedSession, getSessionExternalAgent, sessionExists, setSessionComputer } from '../../session';
 import { isSafeStorageId } from '../../storage/storage-paths';
-import { chatPlace, refusedChat, workLike } from '../../computers/place';
+import { chatPlace, workLike } from '../../computers/place';
 import { ComputerError } from '../../computers/protocol';
-import { newChatsStartAt } from '../../computers/self';
 import { computerName } from '../../computers/tool-def';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata, visibleChatHistory, withoutVerifiedLegacyDeliveryCopies } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
@@ -394,8 +393,6 @@ router.post('/api/sessions/reorder', (req, res) => {
 router.post('/api/sessions', async (req, res) => {
   try {
     const id = String(req.body?.id || req.body?.sessionId || '').trim() || `prom_${crypto.randomUUID()}`;
-    const elsewhere = sessionExists(id) ? '' : await newChatsStartAt();
-    if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
     // Which computer a chat works on is chosen when it starts.
     const computer = String(req.body?.computer || '').trim();
     if (computer && sessionExists(id)) { res.status(409).json({ success: false, code: 'chat_exists', error: 'This chat already exists. Start a new one for another computer.' }); return; }
@@ -673,8 +670,6 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, async (req, re
       res.status(400).json({ success: false, error: 'Expected a history array.' });
       return;
     }
-    const elsewhere = getLoadedSession(id) || sessionExists(id) ? '' : await refusedChat(id);
-    if (elsewhere) { res.status(409).json({ success: false, code: 'works_for_home', error: elsewhere }); return; }
     // A side chat or a copy says which chat it comes from, and works where that one does from its first message on.
     const from = String(req.body.from || '').trim();
     if (from && !(isSafeStorageId(from) && (findProjectBySessionId(from) || getLoadedSession(from) || sessionExists(from)))) { res.status(409).json({ success: false, code: 'source_gone', error: 'The chat this comes from is no longer in Prometheus. Reload it, or start a new chat.' }); return; }
