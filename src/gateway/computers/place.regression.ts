@@ -423,6 +423,14 @@ async function chats(): Promise<void> {
   assert.equal(fs.readFileSync(path.join(workspace, 'shots', 'new', 'picture.png')).length, 6);
   assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/);
   assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { source: 'gone.png' })).result, /not_found/);
+  assert.equal((await fetchTo(path.join(workspace, 'not', 'here', `${'x'.repeat(300)}.png`))).error, true);
+  assert.ok(!fs.existsSync(path.join(workspace, 'not')));
+  // It goes away while the file is on its way: made again only when that was allowed.
+  const { Requests } = require('./requests') as typeof import('./requests');
+  const ask = Requests.prototype.ask;
+  fs.mkdirSync(path.join(workspace, 'not'));
+  Requests.prototype.ask = async function (kind: string, ...rest: any[]) { const got = await (ask as any).call(this, kind, ...rest); if (kind === 'place.file') fs.rmSync(path.join(workspace, 'not'), { recursive: true, force: true }); return got; } as any;
+  try { assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/); } finally { Requests.prototype.ask = ask; }
   assert.ok(!fs.existsSync(path.join(workspace, 'not')));
   fs.mkdirSync(path.join(root, 'elsewhere'));
   fs.symlinkSync(path.join(root, 'elsewhere'), path.join(workspace, 'link'), 'junction');

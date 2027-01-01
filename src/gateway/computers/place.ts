@@ -144,10 +144,17 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
   const folder = await folderInMain(String(args.destination));
   const target = path.join(folder, path.basename(String(args.destination)));
   const { data } = await step('get', { path: args.source });
-  await fs.promises.mkdir(folder, { recursive: true });
-  // A link that appeared while the file was on its way.
-  if (await fs.promises.realpath(folder) !== folder) throw new ComputerError('outside', 'That folder changed while the file was copied. Nothing was written.');
-  await fs.promises.writeFile(target, Buffer.from(String(data), 'base64'), { flag: args.overwrite === true ? 'w' : 'wx' }).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `${args.destination} already exists here.`) : error; });
+  const made = args.create_dirs === false ? undefined : await fs.promises.mkdir(folder, { recursive: true });
+  try {
+    // It can be gone, or a link, since the file was asked for.
+    const now = await fs.promises.realpath(folder).catch(() => { throw new ComputerError('no_folder', `There is no folder ${folder} here.`); });
+    if (now !== folder) throw new ComputerError('outside', 'That folder changed while the file was copied. Nothing was written.');
+    await fs.promises.writeFile(target, Buffer.from(String(data), 'base64'), { flag: args.overwrite === true ? 'w' : 'wx' }).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `${args.destination} already exists here.`) : error; });
+  } catch (error) {
+    // Only the folders made for it, and only while they are empty.
+    for (let dir = folder; made && under(made, dir); dir = path.dirname(dir)) if (!await fs.promises.rmdir(dir).then(() => true, () => false)) break;
+    throw error;
+  }
   return `Copied ${args.source} from the project to ${target} on the main computer.`;
 }
 
