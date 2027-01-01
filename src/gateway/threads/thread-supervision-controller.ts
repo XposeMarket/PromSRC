@@ -384,6 +384,8 @@ function buildVoiceSupervisorPrompt(record: ThreadSupervision): string {
   ].join('\n');
 }
 
+const elapsedLimitReason = (record: ThreadSupervision): string => `Active supervision reached its elapsed-time limit (${record.maxElapsedMs}ms).`;
+
 function isSessionBusy(sessionId: string): boolean {
   return listLiveRuntimes().some((runtime) => String(runtime.sessionId || '') === sessionId && runtime.status !== 'completed' && runtime.status !== 'aborted');
 }
@@ -515,6 +517,11 @@ export class ActiveThreadSupervisionController {
         if (observationFailures.has(item.id)) notifyThreadSupervision(item, this.deps.broadcast);
       }
       for (const record of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
+        // Reviews check the limit themselves. Without this, one that waits for a chat that never speaks again stays active for good.
+        if (!record.pendingReview && !record.reviewInFlight && now - record.createdAt >= record.maxElapsedMs && !isSessionBusy(record.targetSessionId)) {
+          this.stopForBudget(record, elapsedLimitReason(record));
+          continue;
+        }
         const review = this.maybeReview(record, now);
         // A persistent supervisor parks in supervision_wait until a later tick
         // observes the target, so awaiting it here would starve that observation.
@@ -540,6 +547,8 @@ export class ActiveThreadSupervisionController {
     });
     if (blocked) {
       this.publish(blocked, 'blocked');
+      // Releases a supervisor that is parked in supervision_wait.
+      signalThreadSupervisionUpdate(blocked);
       notifyThreadSupervision(blocked, this.deps.broadcast);
     }
   }
@@ -653,7 +662,7 @@ export class ActiveThreadSupervisionController {
     // A live worker owns the target turn. Preserve interim evidence, but wait
     // for its idle transition rather than creating a competing reviewer turn.
     if (record.pendingEvent.runtimeState === 'running') return;
-    if (now - record.createdAt >= record.maxElapsedMs) return this.stopForBudget(record, `Active supervision reached its elapsed-time limit (${record.maxElapsedMs}ms).`);
+    if (now - record.createdAt >= record.maxElapsedMs) return this.stopForBudget(record, elapsedLimitReason(record));
     if (record.reviewCount >= record.maxReviews) return this.stopForBudget(record, `Active supervision reached its review limit (${record.reviewCount}/${record.maxReviews}).`);
     if (record.consecutiveNoProgressCount >= record.maxConsecutiveNoProgress) return this.stopForBudget(record, `Active supervision stopped after ${record.consecutiveNoProgressCount} consecutive no-progress reviews.`);
     if (record.lastReviewAt && now - record.lastReviewAt < record.minReviewIntervalMs) return;
