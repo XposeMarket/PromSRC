@@ -543,14 +543,21 @@ async function chats(): Promise<void> {
   home.find(id).descriptor.chats = undefined;
   assert.match((await call('desktop', '/api/sessions', { id: 'prom_old', computer: id })).error, /older version/);
   home.find(id).descriptor.chats = folderThere;
-  // The Prometheus of a computer that works for another one starts no chats, and keeps the ones it has.
+  // Joining another installation neither redirects local chats nor disables them.
   fs.mkdirSync(path.join(root, 'self'), { recursive: true });
   fs.writeFileSync(path.join(root, 'self', 'identity.json'), JSON.stringify({ enrolled: true, homeKey: 'someone-else', endpoint: 'https://dell.example' }));
-  for (const [route, body] of [['/api/sessions', { id: 'prom_new' }], [`/api/projects/${local}/sessions`, {}], ['/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' }]] as const) assert.equal((await call('desktop', route, body)).code, 'works_for_home', route);
-  assert.deepEqual([session2.sessionExists('prom_fork'), await refusedTurn('chat_other')], [false, null], 'a chat from before does not go on');
+  assert.equal(await refusedTurn('prom_new'), null, 'first message before session creation');
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
+  assert.equal((await call('desktop', `/api/projects/${local}/sessions`, {})).status, 201);
+  assert.equal((await call('desktop', '/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' })).success, true);
+  for (const chatId of ['prom_new', 'prom_fork', 'chat_other']) {
+    assert.equal(session2.getSessionComputer(chatId), undefined, chatId);
+    assert.equal(await refusedTurn(chatId), null, chatId);
+  }
+  assert.equal((await refusedTurn('prom_lone', 'codex'))?.code, 'agent_not_there');
   assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other' })).status, 200);
   fs.rmSync(path.join(root, 'self', 'identity.json'));
-  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_after_leave' })).status, 200);
 
   // ---- a restart there keeps the yes; it is never done here instead ----
   await executor.close();

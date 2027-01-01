@@ -1,6 +1,6 @@
-// Regression for legacy POST /api/connections/disconnect: owner gate, exact-byte consent parser coverage,
-// X lifecycle tombstone fail-closed (no mutation after stop failure), and client consent allowlists.
-// Source checks here; runtime denial/approval/exact-body HTTP proof lives in scripts/test-protected-plugin-http.ts.
+// Regression for legacy POST /api/connections/disconnect: owner gate, small body limit,
+// X lifecycle tombstone fail-closed (no mutation after stop failure), and the desktop window's proof.
+// Source checks here; runtime denial/approval HTTP proof lives in scripts/test-protected-plugin-http.ts.
 import fs from 'fs';
 import path from 'path';
 
@@ -26,17 +26,18 @@ check('tombstone failure returns fixed-text 503 and returns before mutation', /^
 
 const app = read('src/gateway/core/app.ts');
 const rawLine = app.split('\n').find(l => l.includes("limit: '32kb'") && l.includes("'/api/connections-v2'")) || '';
-check('app.ts 32kb raw-body parser lists /api/connections/disconnect', rawLine.includes("'/api/connections/disconnect'"));
+check('app.ts 32kb parser lists /api/connections/disconnect', rawLine.includes("'/api/connections/disconnect'"));
 
-const consent = read('electron/owner-consent.js');
-check('native owner-consent allowlists legacy disconnect', consent.includes('/^\\/api\\/connections\\/disconnect$/'));
-
-const core = read('web-ui/src/features/secure-access/secure-access-core.js');
-check('web needsOwnerConsent allowlists legacy disconnect', core.includes('connections\\/disconnect'));
-
-const mobile = read('web-ui/src/mobile/mobile-plugins-page.js');
-check('mobile legacy followup uses consent-aware postJsonConsent', /postJsonConsent\([\s\S]{0,260}'\/api\/connections\/disconnect'/.test(mobile));
-check('mobile has no unguarded legacy fallback post', !/\bpost\('\/api\/connections\/disconnect'/.test(mobile));
+// Without the proof on a route, its button fails in the desktop app; on any other route it would leak.
+const { pluginOwnerRoute } = require('../electron/plugin-owner-transport.js');
+for (const route of [
+  '/api/connections/disconnect', '/api/connections/credentials', '/api/auth/x-api/disconnect', '/api/auth/x-api/credentials',
+  '/api/connections-v2/conn_1/disconnect', '/api/connection-attempts/a-1/connect', '/api/connection-attempts/a-1/prepare-input', '/api/connection-secure-input/s-1',
+  '/api/connector-accounts/gmail/add', '/api/connector-accounts/gmail/cancel-add', '/api/connector-accounts/gmail/work/default', '/api/connector-accounts/gmail/work/remove',
+  '/api/protected-plugins/request', '/api/protected-plugins/x/delete', '/api/protected-plugins/x/disconnect', '/api/protected-plugins/connection/stripe/delete',
+  '/api/protected-plugins/connection/stripe/disconnect', '/api/protected-plugins/phone-signin/gmail', '/api/approvals/ap-1/approve',
+]) check(`desktop window proves itself on POST ${route}`, pluginOwnerRoute('POST', route) && !pluginOwnerRoute('GET', route));
+for (const route of ['/api/settings', '/api/approvals/ap-1', '/api/approvals/ap-1/deny', '/api/connections/disconnect/x', '/x/api/connections/disconnect', '/api/pairing/devices/d/owner-approval']) check(`no proof is sent to ${route}`, !pluginOwnerRoute('POST', route));
 
 if (failures.length) {
   console.error(`FAILED: ${failures.join('; ')}`);

@@ -1,8 +1,8 @@
 /**
  * What the Computers page reads and changes. Mounted behind gateway sign-in.
  * Stopping, limiting and removing work at once. Anything that gives more needs
- * the owner: an owner's phone, or the desktop's own approval window, which the
- * page opens for the approval this returns.
+ * the owner: an owner's phone, or the desktop window, whose page answers the
+ * approval this returns.
  */
 import { Router, type Request, type Response } from 'express';
 import { getConfig } from '../../config/config';
@@ -154,7 +154,7 @@ router.post('/api/computers/self/allow', route(async (req, res) => {
   if (!asking?.home || asking.status !== 'pending') throw new ComputerError('not_found', 'That request has ended. Show a new code to try again.');
   const address = asking.home.endpoint.replace(/^https?:\/\//, '');
   return withOwner(req, res, {
-    title: `Let ${asking.home.name} use this computer?`, summary: 'Its owner\'s chats can then run commands and change files here. New chats start there, not in this Prometheus. Your chats here stay.', detail: address,
+    title: `Let ${asking.home.name} use this computer?`, summary: 'Its owner\'s chats can then run commands and change files here. You can still start and continue chats here.', detail: address,
     facts: ['Work runs as the person signed in here. It is not sandboxed.', 'Allow it only if you just entered this computer\'s code there.', 'You can stop this at any time in Settings > Computers.'],
   }, async () => {
     const { deviceKey } = await prepareSelf();

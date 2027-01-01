@@ -2,9 +2,8 @@
  * Paired-device owner provenance (PR821 I2 / review "history-sensitive" case).
  *
  * A paired device may approve protected access only when the owner explicitly
- * allowed it through the native desktop approval window (single-use consent
- * header minted by Electron main). The grant is stored in the vault's reserved
- * `secure.access.*` namespace, which generic config/MCP/model callers cannot
+ * allowed it in the desktop app (Electron's pairing authority). The grant is
+ * stored in the vault's reserved `secure.access.*` namespace, which generic config/MCP/model callers cannot
  * read or write (vault.ts reserved-key guard), and is bound to the device id and
  * the device token hash at grant time. Consequences:
  *  - devices minted through any other authority (gateway token, standalone
