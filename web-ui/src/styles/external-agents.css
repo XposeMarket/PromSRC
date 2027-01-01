@@ -296,7 +296,7 @@ textarea.pm-project-folder-input { resize: vertical; min-height: 96px; line-heig
 .pm-project-folder-row:hover, .pm-project-folder-row:focus-visible { background: color-mix(in srgb, var(--ea-line) 45%, transparent); outline: none; }
 .pm-project-folder-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-project-folder-row > small { color: var(--ea-muted); font-size: 11px; }
-.pm-msheet .pm-project-folder-row, .pm-new-project-popover .pm-project-folder-row { min-height: 44px; font-size: 15px; }
+.pm-msheet .pm-project-folder-row { min-height: 44px; font-size: 15px; }
 /* The project's own name comes first when there is little room. */
 .project-computer-tag { flex: 0 1000 auto; min-width: 0; margin-left: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; opacity: .65; }
 .pm-move-new-project { display: grid; gap: 6px; }
@@ -337,7 +337,6 @@ textarea.pm-project-folder-input { resize: vertical; min-height: 96px; line-heig
 .pm-msheet .pm-project-folder-input { font-size: 16px; } /* no iOS zoom on focus */
 .pm-msheet .pm-move-btn { min-height: 40px; }
 .pm-msheet .pm-move-new-row .pm-msheet-row-label { font-weight: 600; }
-.pm-new-project-popover .pm-project-folder, .chat-new-project-form .pm-project-folder { margin: 6px 0 4px; }
 
 /* Project folder field: explicit access for folders outside the workspace. */
 .pm-project-folder-access { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 9px; border: 1px solid var(--ea-line, rgba(127,127,127,.25)); border-radius: 9px; font-size: 11.5px; line-height: 1.35; color: var(--ea-muted); }

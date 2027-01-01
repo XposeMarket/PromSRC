@@ -215,7 +215,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
       title: 'Invalid or expired QR',
       sub: 'This pairing QR is not valid for Prometheus, or it has already expired. Generate a fresh QR on the target computer.',
       status: '',
-      actions: `<button class="pm-btn primary" id="pm-pair-newqr">Try again</button><button class="pm-btn ghost" id="pm-pair-back">Gateway Connections</button>`,
+      actions: `<button class="pm-btn primary" id="pm-pair-newqr">Try again</button><button class="pm-btn ghost" id="pm-pair-back">Computers</button>`,
     });
     page.querySelector('#pm-pair-newqr')?.addEventListener('click', () => { window.location.href = window.location.origin + `/${pairRoute}`; });
     page.querySelector('#pm-pair-back')?.addEventListener('click', () => navigate('#mobile/gateways'));
@@ -492,7 +492,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
           setTimeout(() => { if (!cancelled) navigate('#mobile/chat'); }, 450);
           return;
         }
-        setStage({ title: 'Gateway connected', sub: `${displayName} is now available as an independent target.`, status: '✅', actions: `<button class="pm-btn primary" id="pm-pair-done">View gateway connections</button>` });
+        setStage({ title: 'Gateway connected', sub: `${displayName} is now available as an independent target.`, status: '✅', actions: `<button class="pm-btn primary" id="pm-pair-done">View computers</button>` });
         page.querySelector('#pm-pair-done')?.addEventListener('click', () => navigate('#mobile/gateways'));
         return;
       }
@@ -503,7 +503,7 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
           title: 'Approval already completed',
           sub: 'This one-time pairing approval was already collected. Generate a fresh QR and start again.',
           status: '',
-          actions: `<button class="pm-btn primary" id="pm-pair-newqr">Start a fresh pairing</button><button class="pm-btn ghost" id="pm-pair-back">Gateway Connections</button>`,
+          actions: `<button class="pm-btn primary" id="pm-pair-newqr">Start a fresh pairing</button><button class="pm-btn ghost" id="pm-pair-back">Computers</button>`,
         });
         page.querySelector('#pm-pair-newqr')?.addEventListener('click', () => { window.location.href = window.location.origin + `/${pairRoute}`; });
         page.querySelector('#pm-pair-back')?.addEventListener('click', () => navigate('#mobile/gateways'));

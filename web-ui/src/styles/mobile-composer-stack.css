@@ -1089,7 +1089,7 @@ body.pm-mobile-active #pm-composer.has-pending-question .pm-mobile-question-popo
   body.pm-mobile-active .sa-add-secret-host-mobile .sa-add-secret-mobile {
     min-height: 36px;
   }
-  body.pm-mobile-active:has(.pm-new-chat-context-dock.pm-attach-popover-open, .pm-new-chat-context-dock.pm-context-popover-open) .sa-add-secret-host-mobile {
+  body.pm-mobile-active:has(.pm-new-chat-context-dock.pm-attach-popover-open) .sa-add-secret-host-mobile {
     visibility: hidden;
     pointer-events: none;
   }

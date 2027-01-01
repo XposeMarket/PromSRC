@@ -1775,63 +1775,6 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   background: color-mix(in srgb, var(--pm-orange) 18%, var(--panel-2));
   color: var(--pm-orange);
 }
-.chat-new-project-form {
-  display: grid;
-  gap: 8px;
-  padding: 2px 4px 4px;
-}
-.chat-new-project-label {
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 750;
-}
-.chat-new-project-input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 9px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  outline: none;
-  background: color-mix(in srgb, var(--panel-2) 86%, transparent);
-  color: var(--text);
-  font: inherit;
-  font-size: 11px;
-}
-.chat-new-project-input:focus {
-  border-color: color-mix(in srgb, var(--brand) 68%, var(--line-strong));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 18%, transparent);
-}
-.chat-new-project-error {
-  color: var(--err, #f87171);
-  font-size: 10px;
-  line-height: 1.35;
-}
-.chat-new-project-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-top: 2px;
-}
-.chat-new-project-button {
-  min-height: 28px;
-  padding: 5px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 750;
-  cursor: pointer;
-}
-.chat-new-project-button:hover { color: var(--text); background: var(--panel-2); }
-.chat-new-project-confirm {
-  border-color: var(--brand);
-  background: var(--brand);
-  color: #fff;
-}
-.chat-new-project-confirm:hover { background: color-mix(in srgb, var(--brand) 88%, #000); color: #fff; }
-.chat-new-project-button:disabled { opacity: .55; cursor: default; }
 
 .chat-skill-trigger-pill {
   position: absolute;
