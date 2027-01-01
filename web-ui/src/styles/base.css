@@ -283,14 +283,16 @@ body {
   font-variant-numeric: tabular-nums;
   width: min(260px, calc(100vw - 92px));
   border-color: var(--line);
-  box-shadow: 0 5px 18px rgba(0,0,0,.16);
+  box-shadow: var(--shadow-md);
+  padding: var(--pm-space-2, 8px) var(--pm-space-3, 12px);
+  border-radius: var(--pm-radius-card, 12px);
   white-space: normal;
 }
 #quick-system-stats > span {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
-  padding: 3px 0;
+  gap: var(--pm-space-3, 12px);
+  padding: var(--pm-space-1, 4px) 0;
   color: var(--muted);
 }
 #quick-system-stats strong { color: var(--text); font-weight: 500; text-align: right; }
@@ -298,8 +300,8 @@ body {
 #quick-system-stats [data-pressure] strong::before {
   content: '';
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--pressure-color, var(--muted));
   margin-right: 6px;
@@ -308,7 +310,7 @@ body {
 #quick-system-stats [data-pressure="normal"] { --pressure-color: var(--ok); }
 #quick-system-stats [data-pressure="warning"] { --pressure-color: var(--warn); }
 #quick-system-stats [data-pressure="critical"] { --pressure-color: var(--err); }
-#quick-system-stats > span:last-child { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+#quick-system-stats > span:last-child { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
 #quick-system-stats > span:last-child strong { color: inherit; font-weight: inherit; }
 @supports (top: anchor(bottom)) {
   #quick-system-stats { position-anchor: --system-trigger; top: calc(anchor(bottom) + 6px); right: anchor(right); }
