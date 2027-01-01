@@ -27,11 +27,11 @@ import { parentOwnedFileChanges } from '../features/chat/core/file-change-owners
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
-import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, mobileRecoveryRetryDelay, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
+import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, mobileRecoveryRetryDelay, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, resolveRecoverySteer, foldDuplicateLiveRows, uncoveredJournal, hasLiveContent, isAdoptedRunCurrent, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
 import { isMobileQuestionOnlyRow as isQuestionOnly } from './mobile-question-rows.js';
 import { isMobileDeliveryRow } from './mobile-thread-order.js';
-import { resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
-import { observeComposerPlacement, resolveMobileKeyboardComposerTop } from './chat/composer/placement.js';
+import { isKeyboardMeasured, rememberKeyboardInset, rememberSteadyKeyboardInset, rememberedKeyboardInset, resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
+import { observeComposerPlacement, placeAttachOrbit, resolveMobileKeyboardComposerTop, watchNativePickerReturn } from './chat/composer/placement.js';
 import { canRecoverMobileStreamingTurn } from './mobile-chat-recovery-state.js';
 import { createMobileChatCamera } from './mobile-chat-camera.js';
 import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
@@ -77,7 +77,7 @@ import {
 import { _rememberMobileSessionGoal, _renderMobileGoalPill } from './chat/goals.js';
 import { _dedupeMobileUserTurns, _mergeMobileUserTurnDetails, _mobileUserTurnsRepresentSameSend } from './chat/history/dedupe.js';
 import {
-  _clearMobileLiveRunForSession, _findLatestAssistantTurn, _findMobileCompletedTurn, _mergeMobileRichArtifacts,
+  _clearMobileLiveRunForSession, _findLatestAssistantTurn, _findMobileCompletedTurn, _mergeMobileAssistantTurnDetails, _mergeMobileRichArtifacts,
   _mergeMobileSessionThreadWithLocal, _mobileAssistantHasVisibleAnswer, _mobileHistoryHasCompletedTurnSince,
   _mobileHistoryHasProtectedLocalContinuity, _mobileHistoryPageIsPartial, _rememberMobileCompletedAssistantTurn,
 } from './chat/history/merge.js';
@@ -377,8 +377,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       && launcher.getAttribute('aria-hidden') !== 'true'
       && form.classList.contains('pm-composer-mode-hidden');
     const anchorEl = launcherVisible ? launcher : form;
-    const rect = anchorEl.getBoundingClientRect?.();
-    if (!rect || !rect.height) return;
+    const box = anchorEl.getBoundingClientRect?.();
+    if (!box || !box.height) return;
+    // The Related Skills pill hangs above the composer; clear it too.
+    const skillPill = launcherVisible ? null : form.querySelector('#pm-skill-trigger-pill:not([hidden])');
+    const rect = { top: box.top + Math.min(0, Number(skillPill?.offsetTop || 0)) };
     const keyboardOpen = _pmKbApp?.classList?.contains('pm-keyboard-open')
       || document.body?.classList?.contains('pm-keyboard-open');
     if (!keyboardOpen) {
@@ -1548,7 +1551,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   let attachmentPickerCleanup = null;
 
   function focusComposerAfterNativeUi({ releaseHold = '' } = {}) {
-    if (!composerModeOpen || !input?.isConnected) return;
+    if (!composerModeOpen || !input?.isConnected) { if (_pmKbPickerHold) _releaseComposerKeyboard(); return; }
     if (document.visibilityState !== 'visible') {
       const onVisible = () => {
         if (document.visibilityState !== 'visible') return;
@@ -1559,8 +1562,15 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       return;
     }
     requestAnimationFrame(() => {
-      if (!composerModeOpen || !input?.isConnected) return;
+      const held = _pmKbPickerHold;
+      _pmKbPickerHold = false;
+      if (!composerModeOpen || !input?.isConnected) { if (held) _releaseComposerKeyboard(); return; }
       try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
+      if (held) {
+        // iOS can keep the field focused under the picker, so no focusin fires.
+        if (document.activeElement === input) _onComposerFocusKb();
+        else _releaseComposerKeyboard();
+      }
       if (composerControlHold === releaseHold) clearComposerControlHold();
       updateComposerExpandedState();
     });
@@ -1580,26 +1590,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   function beginAttachmentPicker(sourceInput, { restoreFocus = false } = {}) {
     attachmentPickerCleanup?.();
     holdComposerOpenForControl('picker', { restoreFocus });
-    let timer = 0;
-    let fallbackTimer = 0;
-    const scheduleReturn = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(restoreComposerAfterAttachmentPicker, 350);
-    };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') scheduleReturn();
-    };
-    window.addEventListener('focus', scheduleReturn);
-    document.addEventListener('visibilitychange', onVisible);
-    sourceInput?.addEventListener('cancel', scheduleReturn);
-    fallbackTimer = setTimeout(restoreComposerAfterAttachmentPicker, 30000);
-    const cleanup = () => {
-      clearTimeout(timer);
-      clearTimeout(fallbackTimer);
-      window.removeEventListener('focus', scheduleReturn);
-      document.removeEventListener('visibilitychange', onVisible);
-      sourceInput?.removeEventListener('cancel', scheduleReturn);
-    };
+    // The picker closes the keyboard and the field gets it back afterwards. Keep
+    // the composer where it is instead of dropping it to the tab bar and back.
+    _pmKbPickerHold = !!restoreFocus && _pmKbFocusActive;
+    if (_pmKbPickerHold) _pmKbPlaceAtExpectedEdge();
+    const cleanup = watchNativePickerReturn(sourceInput, restoreComposerAfterAttachmentPicker);
     cleanup.restoreFocus = restoreFocus;
     attachmentPickerCleanup = cleanup;
     sourceInput?.click();
@@ -1790,32 +1785,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       attachSheet.style.setProperty('--pm-attach-origin-x', `${Math.round(anchorPageX - portal.left)}px`);
       attachSheet.style.setProperty('--pm-attach-origin-y', `${Math.round(anchorPageY - portal.top)}px`);
 
-      const viewportWidth = Math.max(160, Math.round(window.visualViewport?.width || window.innerWidth || 390));
-      // Keep the fan directly above the trigger, not above the composer card.
-      // Chips and multiline input must not increase the trigger-to-action gap.
-      const lowerOrbitY = -64;
-      const upperOrbitY = lowerOrbitY - 22;
-      // The main composer trigger is close to the left edge. A symmetric fan
-      // would put the left item outside the phone, so open into the available
-      // space. Mirror the same fan on the right edge and use a balanced fan in
-      // the middle of the viewport.
-      const nearLeft = anchorPageX < 118;
-      const nearRight = anchorPageX > viewportWidth - 118;
-      const orbit = nearLeft
-        ? { files: [24, upperOrbitY], camera: [91, lowerOrbitY] }
-        : nearRight
-          ? { files: [-91, lowerOrbitY], camera: [-24, upperOrbitY] }
-          : { files: [-45, upperOrbitY], camera: [45, lowerOrbitY] };
-      const setOrbit = (name, [x, y]) => {
-        const angle = Math.atan2(y, x) * 180 / Math.PI;
-        const length = Math.hypot(x, y);
-        attachSheet.style.setProperty(`--pm-attach-${name}-x`, `${x}px`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-y`, `${y}px`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-angle`, `${angle.toFixed(2)}deg`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-length`, `${length.toFixed(2)}px`);
-      };
-      setOrbit('files', orbit.files);
-      setOrbit('camera', orbit.camera);
+      placeAttachOrbit(attachSheet, anchorPageX, Math.max(160, Math.round(window.visualViewport?.width || window.innerWidth || 390)));
     };
 
     const reanchor = () => {
@@ -2322,6 +2292,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       startedAt: Number(startingRun.startedAt || remembered?.startedAt || 0) || 0,
     };
     const startingWasBusy = startingRun.busy === true || !!remembered;
+    let adoptedRun = null;
     const isCurrentRecoveryTarget = () => {
       if (!isMobileRecoveryOwner()) return false;
       const current = __pmChat.activeRuns?.[requestedSession] || {};
@@ -2329,6 +2300,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const currentClientRequestId = String(current.clientRequestId || currentRemembered.clientRequestId || '').trim();
       const currentRuntimeId = String(current.runtimeId || currentRemembered.runtimeId || '').trim();
       const currentStartedAt = Number(current.startedAt || currentRemembered.startedAt || 0) || 0;
+      if (adoptedRun) {
+        return isAdoptedRunCurrent(adoptedRun, {
+          clientRequestId: currentClientRequestId, runtimeId: currentRuntimeId, streamId: current.streamId || currentRemembered.streamId,
+        });
+      }
       if (!startingWasBusy && current.busy === true) return false;
       if (recoveryIdentity.clientRequestId && currentClientRequestId && recoveryIdentity.clientRequestId !== currentClientRequestId) return false;
       if (!recoveryIdentity.clientRequestId && recoveryIdentity.runtimeId && currentRuntimeId && recoveryIdentity.runtimeId !== currentRuntimeId) return false;
@@ -2427,43 +2403,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         || revivable(status, activeThread, latestAssistantTurn, recoveryClientRequestId);
       // Restore the non-enumerable source/continuation link (lost by cache
       // serialization) before any frame can target the frozen source.
-      const latestSteerIndex = [...activeThread].findLastIndex((turn) => turn?.role === 'user'
-        && String(turn.workflowPart || '') === 'interruption'
-        && /^chat_steer_/i.test(String(turn.workflowGroupId || '')));
-      let recoverySteerBoundary = null;
-      if (status?.active && latestSteerIndex >= 0) {
-        const steerUser = activeThread[latestSteerIndex];
-        const groupId = String(steerUser.workflowGroupId || '');
-        const source = [...activeThread.slice(0, latestSteerIndex)].reverse().find((turn) => turn?.role === 'ai'
-          && String(turn.workflowGroupId || '') === groupId
-          && String(turn.workflowPart || '') === 'before_interruption');
-        let continuation = activeThread.slice(latestSteerIndex + 1).find((turn) => turn?.role === 'ai'
-          && String(turn.workflowGroupId || '') === groupId
-          && String(turn.workflowPart || '') === 'interruption_response');
-        const hasCompletedReply = activeThread.slice(latestSteerIndex + 1).some((turn) => turn?.role === 'ai'
-          && turn.streaming !== true && _mobileAssistantHasVisibleAnswer(turn));
-        if (!continuation && !hasCompletedReply) {
-          continuation = {
-            role: 'ai', messageId: `${groupId}:continuation`, streaming: true,
-            timestamp: Number(steerUser.timestamp || Date.now()) || Date.now(),
-            workStartedAt: Number(steerUser.timestamp || Date.now()) || Date.now(),
-            body: { sender: 'Prometheus', text: '' }, content: '',
-            processEntries: [], liveTraceEntries: [], suppressWorkTimer: true,
-            workflowGroupId: groupId, workflowPart: 'interruption_response',
-            workflowLabel: 'Response after steer',
-            workflowBoundarySeq: steerUser.workflowBoundarySeq,
-            workflowStreamId: steerUser.workflowStreamId,
-            _clientRequestId: source?._clientRequestId || recoveryClientRequestId,
-          };
-          activeThread.splice(latestSteerIndex + 1, 0, continuation);
-        }
-        const steerRequestId = String(source?._clientRequestId || continuation?._clientRequestId || '').trim();
-        if (continuation && (!recoveryClientRequestId
-          || !steerRequestId || steerRequestId === recoveryClientRequestId)) {
-          if (source) _setMobileChatSteerContinuationTurn(source, continuation);
-          aiTurn = continuation;
-          recoverySteerBoundary = steerUser;
-        }
+      const recoverySteer = status?.active ? resolveRecoverySteer(activeThread, recoveryClientRequestId, {
+        streamId: status.stream?.streamId, startedAt: status.run?.startedAt,
+      }) : null;
+      const recoverySteerBoundary = recoverySteer?.steer || null;
+      if (recoverySteer) {
+        if (recoverySteer.source) _setMobileChatSteerContinuationTurn(recoverySteer.source, recoverySteer.reply);
+        aiTurn = recoverySteer.reply;
       }
       // A status reply proves the client reconnected.
       if (status?.active) _clearRecoveredMobileChatError(aiTurn || latestAssistantTurn);
@@ -2540,7 +2486,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         _saveMobileThreadCache(requestedSession, _activeMobileThread());
         return;
       }
+      // A "/goal resume" reply ends just as the Goal turn starts, so only the same
+      // stream, not timing, shows that a Goal turn is done.
+      const completedRunIsKnown = activeRunKind !== 'main_chat_goal'
+        || (!!status?.stream?.streamId && latestAssistantTurn?._streamId === status.stream.streamId);
       const staleActiveStatusAfterCompletedAnswer = status?.active === true
+        && completedRunIsKnown
         && latestAssistantTurn?.role === 'ai'
         && latestAssistantTurn.streaming !== true
         && _mobileAssistantHasVisibleAnswer(latestAssistantTurn)
@@ -2602,25 +2553,14 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         return;
       }
       if (status?.active) {
-        const serverRecoveryClientRequestId = String(
-          status?.run?.clientRequestId
-          || status?.activeRun?.clientRequestId
-          || recoveryClientRequestId
-          || '',
-        ).trim();
-        if (serverRecoveryClientRequestId) recoveryIdentity.clientRequestId = serverRecoveryClientRequestId;
-        _adoptMobileActiveRunState(requestedSession, {
+        // From here a newer turn is one that differs from this run.
+        adoptedRun = _adoptMobileActiveRunState(requestedSession, {
           run: status?.run || status?.activeRun || null,
           stream: status?.stream || null,
           fallback: remembered,
         });
         delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
         reviveFz(activeThread, aiTurn, recoveryClientRequestId);
-        let hasLocalLiveHistory = !!(aiTurn?.streaming && (
-          String(aiTurn.body?.text || aiTurn.content || '').trim()
-          || (Array.isArray(aiTurn.processEntries) && aiTurn.processEntries.length)
-          || (Array.isArray(aiTurn.liveTraceEntries) && aiTurn.liveTraceEntries.length)
-        ));
         // Reuse the request's existing empty placeholder before allocating one.
         if (!aiTurn || !aiTurn.streaming) aiTurn = reuseEmptyLive(activeThread, recoveryClientRequestId) || aiTurn;
         if (!aiTurn || !aiTurn.streaming) {
@@ -2642,10 +2582,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
             _clientRequestId: recoveryClientRequestId || undefined,
           };
           activeThread.push(aiTurn);
-          hasLocalLiveHistory = false;
         }
         aiTurn.streaming = true;
         collapseEmpty(activeThread, aiTurn);
+        foldDuplicateLiveRows(activeThread, aiTurn, _mergeMobileAssistantTurnDetails);
+        const hasLocalLiveHistory = hasLiveContent(aiTurn);
+        // A row first painted mid-run counted from that moment, not from the start.
+        if (!recoverySteerBoundary && runStartedAt > 0 && runStartedAt < Number(aiTurn.workStartedAt || 0)) aiTurn.workStartedAt = runStartedAt;
         if (activeRunSource === 'internal_watch') aiTurn.messageKind = 'internal_watch_review';
         const statusRuntimeId = String(status?.run?.id || status?.activeRun?.id || '').trim();
         const localRuntimeId = String(aiTurn.runtimeId || remembered?.runtimeId || '').trim();
@@ -2681,8 +2624,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           ...checkpointProcessLog,
           ..._filterMobileProcessEntriesForActiveRun(recoveredSessionProcessLog, aiTurn, status, remembered),
         ];
-        if (activeRunProcessLog.length) _mergeMobileProcessEntries(aiTurn, activeRunProcessLog);
-        _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
         const rememberedLastSeq = Math.max(
           Number(__pmChat.activeRuns?.[requestedSession]?.lastSeq || 0) || 0,
           Number(remembered?.lastSeq || 0) || 0,
@@ -2767,10 +2708,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
             startedAt: Number(replay?.stream?.startedAt || status?.run?.startedAt || remembered?.startedAt || aiTurn.workStartedAt || aiTurn.timestamp || 0),
             clientRequestId: aiTurn._clientRequestId,
           });
-          if (activeRunProcessLog.length) _mergeMobileProcessEntries(aiTurn, activeRunProcessLog);
-          _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
-        }
-        if (shouldResetForReplay && events.length && String(aiTurn.workflowPart || '') !== 'before_interruption') {
           // Live frames that landed during the replay fetch advanced the cursor
           // again, so every replayed frame looked like a duplicate and the row
           // kept only a few tail tools. The full replay owns the timeline from
@@ -2778,6 +2715,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           receipts?.clear?.(requestedSession);
           __pmChat.activeRuns[requestedSession] = { ...(__pmChat.activeRuns[requestedSession] || {}), lastSeq: 0, streamId: replayStreamId };
         }
+        _mergeMobileProcessEntries(aiTurn, uncoveredJournal(activeRunProcessLog, aiTurn, events));
+        _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
         let terminal = '';
         aiTurn._pmRecoveryReplay = true;
         beginMobileReplayRenderBatch();
@@ -3422,11 +3361,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // than relying on each feature to remember to request a remeasurement.
   const chatSurfaceResizeObserver = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
-      if (_pmKbFocusActive) { _pmKbScheduleComposerPositionRepair(true); _scheduleKeyboardOffset(); }
+      if (_pmKbFocusActive && !_pmKbViewportMode) _applyKeyboardOffset();
+      else if (_pmKbFocusActive) { _pmKbScheduleComposerPositionRepair(true); _scheduleKeyboardOffset(); }
       updateChatComposerSpace();
     })
     : null;
-  [form, connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack'), page?.querySelector?.('.pm-task-live-dock'), page?.querySelector?.('#pm-mobile-runtime-pills')]
+  [form, form?.querySelector?.('#pm-skill-trigger-pill'), connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack'), page?.querySelector?.('.pm-task-live-dock'), page?.querySelector?.('#pm-mobile-runtime-pills')]
     .filter(Boolean)
     .forEach((surface) => chatSurfaceResizeObserver?.observe(surface));
 
@@ -4733,6 +4673,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     Number(window.innerHeight || 0),
     Number(window.visualViewport?.height || 0),
   );
+  let _pmKbBaselineWidth = Number(window.innerWidth || 0);
+  // Keyboard height to place against until iOS reports the real one.
+  let _pmKbExpectedInset = 0;
+  let _pmKbAwaitingKeyboard = false;
+  let _pmKbPickerHold = false;
   let _pmKbRaf = 0;
   let _pmKbPinRaf = 0;
   let _pmKbPinUntil = 0;
@@ -4970,21 +4915,35 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       || _isQuestionKeyboardTarget(document.activeElement)
       || document.activeElement?.matches?.('#pm-new-project-name')
       || (sideSheet?.classList?.contains('open') && document.activeElement === sideInput);
-    const keyboardViewportSettled = keyboardHeightOffset > 90 || baselineOffset > 90;
+    const keyboardInset = Math.max(keyboardHeightOffset, baselineOffset);
+    const keyboardViewportSettled = isKeyboardMeasured({
+      inset: keyboardInset, expected: _pmKbExpectedInset, held: _pmKbPickerHold,
+      awaiting: _pmKbAwaitingKeyboard, sinceFocus: performance.now() - _pmKbFocusGraceUntil + 1600,
+    });
     // Ignore small Safari URL-bar deltas; a focused composer counts as keyboard-
     // active during the opening transition (iOS resize can lag the focus frame).
     // A stale viewport must not re-hide the tab bar once the field blurred.
     if (_pmKbFocusActive
       && !composerFocused
       && !keyboardViewportSettled
+      && !_pmKbPickerHold
       && performance.now() >= _pmKbFocusGraceUntil) {
       _pmKbFocusActive = false;
     }
     const open = _pmKbFocusActive && (
-      keyboardHeightOffset > 90
-      || baselineOffset > 90
+      keyboardInset > 90
+      || _pmKbPickerHold
       || performance.now() < _pmKbFocusGraceUntil
     );
+    rememberSteadyKeyboardInset(window.innerWidth, keyboardViewportSettled && composerFocused ? keyboardInset : 0);
+    if (keyboardViewportSettled && _pmKbFocusActive) {
+      _pmKbAwaitingKeyboard = false;
+      _pmKbExpectedInset = keyboardInset;
+    } else if (!open && _pmKbAwaitingKeyboard) {
+      // Focused, but no keyboard came (hardware keyboard, or iOS declined).
+      _pmKbAwaitingKeyboard = false;
+      rememberKeyboardInset(window.innerWidth, 0);
+    }
     // iOS has two incompatible fixed-position behaviors: some webviews anchor
     // fixed children to the layout viewport, while others already anchor them
     // to the visual viewport. Classify that behavior once after the keyboard
@@ -5001,7 +4960,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     } else {
       _pmKbApp.classList.add('pm-keyboard-open');
       if (keyboardViewportSettled && !_pmKbViewportMode) {
-        const composerBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || 0);
+        // Classify as if the composer still sat at the screen bottom.
+        const composerBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || 0) + _pmKbPlacedInset;
         _pmKbViewportMode = composerBottom > 0 && composerBottom <= visualBottom + 44 ? 'visual' : 'layout';
         if (_pmKbViewportMode === 'visual') {
           _pmKbVisualBottomAnchor = visualBottom;
@@ -5013,10 +4973,14 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         _pmKbVisualBottomAnchor = visualBottom;
         _pmKbVisualHeight = visualHeight;
       }
-      _pmKbSetComposerViewportStyles(_pmKbViewportMode === 'layout' ? keyboardHeightOffset + 4 : 4);
-      if (keyboardViewportSettled) _pmKbVerifyPlacement();
+      if (keyboardViewportSettled) {
+        _pmKbSetComposerViewportStyles(_pmKbViewportMode === 'layout' ? keyboardHeightOffset + 4 : 4);
+        _pmKbVerifyPlacement();
+      } else _pmKbPlaceAtExpectedEdge();
     }
-    const keyboardOffset = open && _pmKbViewportMode === 'layout' ? keyboardHeightOffset : 0;
+    const keyboardOffset = !open ? 0
+      : _pmKbViewportMode ? (_pmKbViewportMode === 'layout' ? keyboardHeightOffset : 0)
+        : _pmKbPlacedInset;
     const keyboardOffsetValue = `${keyboardOffset}px`;
     if (_pmKbApp.style.getPropertyValue('--pm-keyboard-offset') !== keyboardOffsetValue) {
       _pmKbApp.style.setProperty('--pm-keyboard-offset', keyboardOffsetValue);
@@ -5041,6 +5005,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (!open && !composerFocused) {
       _pmKbBaselineHeight = Math.max(_pmKbBaselineHeight, Number(window.innerHeight || 0), Number(vv?.height || 0));
     }
+  }
+  // Distance the composer is currently raised while no keyboard is reported.
+  let _pmKbPlacedInset = 0;
+  function _pmKbPlaceAtExpectedEdge() {
+    _pmKbViewportMode = '';
+    _pmKbVisualBottomAnchor = 0;
+    _pmKbVisualHeight = 0;
+    _pmKbTopCorrection = 0;
+    // A panned viewport moves the screen edge down by the pan.
+    _pmKbPlacedInset = sideSheet?.classList.contains('open') ? 0
+      : Math.max(0, _pmKbExpectedInset - Math.round(_pmKbBandTop(window.visualViewport)));
+    _pmKbSetComposerViewportStyles(_pmKbPlacedInset + 4);
   }
   function _scheduleKeyboardOffset() {
     if (_pmKbRaf) return;
@@ -5071,7 +5047,16 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }
     _scheduleKeyboardOffset();
   };
-  const _onWindowKeyboardResize = () => { _scheduleKeyboardOffset(); };
+  const _onWindowKeyboardResize = () => {
+    const width = Number(window.innerWidth || 0);
+    if (width !== _pmKbBaselineWidth) {
+      // Rotated: the old orientation's height would read as an open keyboard.
+      _pmKbBaselineWidth = width;
+      _pmKbBaselineHeight = Number(window.innerHeight || 0);
+      _pmKbExpectedInset = rememberedKeyboardInset(width, _pmKbBaselineHeight);
+    }
+    _scheduleKeyboardOffset();
+  };
   const _onWindowKeyboardScroll = () => {
     if (_pmKbFocusActive && _pmKbViewportMode) { _pmKbScheduleComposerPositionRepair(true); _pmKbSettleComposer(); }
   };
@@ -5085,6 +5070,14 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   body?.addEventListener('scroll', _onWindowKeyboardScroll, { passive: true });
   body?.addEventListener('touchend', _onWindowKeyboardScroll, { passive: true });
   const _onComposerFocusKb = () => {
+    // Go straight to where the keyboard will be, or stay put if that is unknown.
+    if (!_pmKbFocusActive) {
+      const layoutHeight = Math.max(Number(window.innerHeight || 0), Number(document.documentElement?.clientHeight || 0));
+      const restingBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || layoutHeight);
+      _pmKbExpectedInset = rememberedKeyboardInset(window.innerWidth, layoutHeight)
+        || Math.max(0, Math.round(layoutHeight - restingBottom - 4));
+    }
+    _pmKbAwaitingKeyboard = true;
     _pmKbFocusActive = true;
     _pmKbFocusGraceUntil = performance.now() + 1600;
     if (_pmKbFocusGraceTimer) window.clearTimeout(_pmKbFocusGraceTimer);
@@ -5094,8 +5087,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }, 1700);
     _pmKbBaselineHeight = Math.max(_pmKbBaselineHeight, Number(window.innerHeight || 0), Number(window.visualViewport?.height || 0));
     // Move the real composer before Safari finishes presenting the keyboard;
-    // the later viewport pass replaces the provisional 8px bottom edge with
-    // the measured visual-viewport edge.
+    // the later viewport pass replaces the expected edge with the measured one.
     // Cancel any transcript shift that was queued before focus. The composer
     // and keyboard must have one owner during this visual-viewport hand-off.
     chatComposerShiftAnimation?.cancel?.();
@@ -5106,12 +5098,10 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // visualViewport/layout resize will move it to the keyboard edge.
     syncNewProjectPopoverToKeyboard(false, Number(window.visualViewport?.height || window.innerHeight || 0), Number(window.innerHeight || 0));
     _pmKbTabbar?.style.setProperty('display', 'none', 'important');
-    _pmKbSetComposerViewportStyles(8);
+    _pmKbPlaceAtExpectedEdge();
+    _pmKbApp.style.setProperty('--pm-keyboard-offset', `${_pmKbPlacedInset}px`);
     // Pin aggressively through the keyboard's open animation so the shell never
     // ends up stuck above the keyboard waiting for a manual scroll.
-    _pmKbViewportMode = '';
-    _pmKbVisualBottomAnchor = 0;
-    _pmKbVisualHeight = 0;
     _startKbPinLoop(1200);
     _scheduleKeyboardOffset();
     // Safari can report the focused element before it settles the visual
@@ -5120,6 +5110,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     [120, 320, 700].forEach((delay) => setTimeout(_scheduleKeyboardOffset, delay));
   };
   const _releaseComposerKeyboard = () => {
+    _pmKbPickerHold = false;
+    _pmKbAwaitingKeyboard = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     if (_pmKbFocusGraceTimer) {
@@ -5153,6 +5145,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // still contracted. Let the viewport, not that transient blur, own the
     // release. A subsequent resize closes the state once the keyboard is gone.
     window.setTimeout(() => {
+      if (_pmKbPickerHold) return;
       const next = document.activeElement;
       const remainsInsideComposer = !!(next && (
         form?.contains?.(next)
@@ -5187,6 +5180,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (_isKeyboardComposerTarget(event.target)) _onComposerBlurKb();
   };
   const _resetKeyboardControllerForLifecycle = () => {
+    // A full-screen photo picker hides the page; its return handler takes over.
+    if (_pmKbPickerHold) return;
+    _pmKbAwaitingKeyboard = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     _pmKbPinUntil = 0;
@@ -5244,6 +5240,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     document.removeEventListener('visibilitychange', _onVisibilityChangeKb);
     page.removeEventListener('focusin', _onComposerFocusInKb);
     page.removeEventListener('focusout', _onComposerFocusOutKb);
+    _pmKbPickerHold = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     _pmKbVisualBottomAnchor = 0;

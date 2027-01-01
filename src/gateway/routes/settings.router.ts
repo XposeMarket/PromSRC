@@ -1718,7 +1718,7 @@ function resolveApprovalRequest(req: any, res: any, decision: 'approved' | 'reje
     res.status(400).json({ success: false, error: `grantScope must be one of: ${VALID_GRANT_SCOPES.join(', ')}` });
     return;
   }
-  // Read once: the desktop's native approval is single use. Voice cannot give it, since a model may be speaking.
+  // Voice cannot give owner approval, since a model may be speaking.
   const ownerVerified = requestedDecision === 'approved' && getApprovalQueue().get(req.params.id)?.approvalKind === 'remote_computer'
     && resolvedBy !== 'voice' && ownerApprovedRequest(req);
   const result = resolveApprovalDecision({

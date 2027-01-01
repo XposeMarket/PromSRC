@@ -1,7 +1,7 @@
 // Official X API sign-in.
 import { api } from '../../api.js';
 import { openProtectedPluginCard } from '../../features/secure-access/protected-plugin-card.js';
-import { postJson as postJsonConsent } from '../../features/secure-access/secure-access-core.js';
+import { postJson } from '../../features/secure-access/secure-access-core.js';
 import { setSettingsStatus } from './settings-icons.js';
 
 // --- Official X API OAuth UI -----------------------------------------
@@ -106,7 +106,8 @@ async function submitXApiOAuthCode() {
 }
 
 async function disconnectXApiOAuth() {
-  await postJsonConsent(api, '/api/auth/x-api/disconnect', {}, 'Disconnect X and clear local tokens');
+  if (!confirm('Disconnect X? Prometheus loses access until you connect it again.')) return;
+  await postJson(api, '/api/auth/x-api/disconnect');
   await refreshXApiStatus();
   setSettingsStatus(document.getElementById('x-api-oauth-status'), 'info', 'X API OAuth disconnected.');
 }

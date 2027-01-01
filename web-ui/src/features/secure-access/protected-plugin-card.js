@@ -173,8 +173,8 @@ export async function openProtectedPluginCard(fetchJson, options = {}) {
             const body = { clientId: values.clientId, clientSecret: values.clientSecret, ...(options.attemptId ? { attemptId: options.attemptId } : {}), ...(service !== 'x' ? { id: service } : {}) };
             values = null;
             try {
-              if (service === 'x') await postJson(fetchJson, '/api/auth/x-api/credentials', body, 'Save X OAuth app credentials');
-              else await postJson(fetchJson, '/api/connections/credentials', body, 'Save OAuth app credentials');
+              if (service === 'x') await postJson(fetchJson, '/api/auth/x-api/credentials', body);
+              else await postJson(fetchJson, '/api/connections/credentials', body);
             }
             finally { body.clientId = ''; body.clientSecret = ''; }
             let next;
@@ -194,7 +194,7 @@ export async function openProtectedPluginCard(fetchJson, options = {}) {
             const body = { values };
             values = null;
             let result;
-            try { result = await postJson(fetchJson, `/api/connection-secure-input/${encodeURIComponent(request.id)}`, body, 'Save plugin key to protected storage'); }
+            try { result = await postJson(fetchJson, `/api/connection-secure-input/${encodeURIComponent(request.id)}`, body); }
             finally { for (const key of Object.keys(body.values)) body.values[key] = ''; }
             // Bindable plugin keys finish continuation server-side and return metadata only (no credentialRef),
             // so the UI never replays a ref. Only the non-bindable legacy path still returns a ref to continue with.

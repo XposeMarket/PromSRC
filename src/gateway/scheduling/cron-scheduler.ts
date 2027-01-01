@@ -1690,6 +1690,10 @@ export class CronScheduler {
         const modelOverride = String(job.model || '').trim() || undefined;
         // Only applies with the job's own model; otherwise the owner's normal reasoning is used.
         const reasoningOptions = scheduleReasoningOptions(modelOverride, job.reasoningEffort);
+        // Kept on the task too, so a run resumed after a restart stays on the job's model.
+        const taskRoute = modelOverride
+          ? { executorProvider: modelOverride, executorReasoningEffort: reasoningOptions?.level, executorSource: 'scheduled_job' }
+          : {};
 
         // Inject schedule memory (dedup keys + learned context only — no run summaries),
         // last-run orientation, and any messages exchanged in the job thread since
@@ -1948,6 +1952,7 @@ export class CronScheduler {
               taskKind: 'scheduled',
               subagentProfile: teamSubagentId,
               agentWorkspace: getConfig().getWorkspacePath(),
+              ...taskRoute,
               plan: buildScheduledTaskPlan(job),
             });
             scheduledSubagentTaskId = cronTask.id;
@@ -2204,6 +2209,7 @@ export class CronScheduler {
           sessionId: targetSessionId,
           channel: 'web',
           scheduleId: job.id,
+          ...taskRoute,
           plan: buildScheduledTaskPlan(job),
         });
         activeCronTaskId = cronTask.id;

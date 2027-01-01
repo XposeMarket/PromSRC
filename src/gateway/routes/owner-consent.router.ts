@@ -1,6 +1,6 @@
 /**
- * PR821 I1: Electron main reports when the native owner-approval window opens and
- * closes. While it is open, every desktop_* tool is refused (tool-deny-policy.ts).
+ * Electron main reports when the protected plugin-key form opens and closes.
+ * While it is open, every desktop_* tool is refused (tool-deny-policy.ts).
  * Mounted before gateway auth because Electron main holds no gateway credential;
  * the body is HMAC-authenticated with the per-launch owner key and accepted only
  * from a direct loopback peer. Forged/replayed/stale reports are ignored.

@@ -4,7 +4,7 @@ import { renderAgentPet } from '../../../components/agent-pets.js';
 import { escHtml } from '../../../utils.js';
 import { isManualCompactRow, isManualCompactStatusRow } from '../../../features/chat/core/manual-compact.js';
 import { usagePauseHtml } from '../../../features/chat/usage-pause.js';
-import { automationTriggerLabel } from '../../../features/chat/core/automation-trigger.js';
+import { automationTriggerLabel, goalCommandReplyText, peerChatMessageLabel } from '../../../features/chat/core/automation-trigger.js';
 import { isAgentOwnedChatSession } from '../../../features/chat/core/file-change-ownership.js';
 import { desktopManualCompact, desktopTimelineEntries, desktopTimelineRowSignature } from '../runtime.js';
 import { findPendingPrometheusQuestionForSession, renderInlinePrometheusQuestion } from '../approvals/questions.js';
@@ -131,6 +131,8 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     if (isManualCompactStatusRow(msg)) return desktopManualCompact.renderStatusRow(msg, originalIndex, key, signature);
     const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
     if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
+    const peerLabel = peerChatMessageLabel(msg);
+    if (peerLabel) return `<div class="msg-shell user peer-message" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><details class="msg-bubble-stack"><summary class="workflow-transition-label">${escHtml(peerLabel)}</summary><div class="msg-body">${renderUserMessageContent(msg)}</div></details></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
     const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
@@ -184,7 +186,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
     const assistantBody = restartNotice
       ? `<div class="unified-live-progress" data-restart-notice>${escHtml(restartNotice)}</div>`
-      : (!isUser && msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : '');
+      : (!isUser && msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(goalCommandReplyText(msg.content), msg) : '');
     const assistantContentHtml = isUser ? userContentHtml : `${assistantApprovalHtml}${assistantQuestionHtml}${assistantBody}`;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })

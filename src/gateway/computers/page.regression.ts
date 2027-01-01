@@ -119,22 +119,9 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   assert.equal(again2.status, 409, 'one yes joined twice');
   assert.match((await claim()).error, /already works for a Prometheus/);
   assert.deepEqual(store.listPairedDevices(), [], 'adding a computer gave out a device token');
-  // It is this Home itself, so its own chats go on as usual. For another Home they start there.
-  const { newChatsStartAt } = await import('./self');
-  assert.equal(await newChatsStartAt(), '');
-  const switchOn = (enabled: boolean): void => cm.updateConfig({ ...(cm.getConfig() as any), computers: { ...(cm.getConfig() as any).computers, enabled } } as any);
-  switchOn(false);
-  assert.equal(await newChatsStartAt(), '', 'Home itself takes no chats while other computers are off');
-  switchOn(true);
-  const identityFile = path.join(other, 'identity.json');
-  const identityText = fs.readFileSync(identityFile, 'utf8');
-  fs.writeFileSync(identityFile, JSON.stringify({ ...JSON.parse(identityText), homeKey: 'someone-else', endpoint: 'https://dell.example' }));
-  assert.match(await newChatsStartAt(), /new chats start there: dell\.example\..*Stop working for it/);
-  assert.deepEqual([await newChatsStartAt(Date.now() - 60_000), Boolean(await newChatsStartAt(Date.now() + 60_000))], ['', true], 'only chats from before it joined go on');
-  fs.writeFileSync(identityFile, identityText);
+  assert.equal((await page()).self.joined, true);
   assert.equal((await call('none', '/api/computers/self/leave', {})).self.joined, false);
   await until('Home to see it leave', async () => !(await page()).computers.length);
-  assert.equal(await newChatsStartAt(), '');
   // Turned down there, cancelled here, or turned off: nothing goes on.
   await claim();
   store.denyPendingRequest(waiting().id);

@@ -36,7 +36,7 @@ export async function openConnectFlow(fetchJson, target, options = {}) {
   };
   const showError = error => { if (!closed) text('p', protectedErrorText(error, 'Setup could not finish. Nothing was sent to chat. Close and retry, or check the plugin settings.'), 'sa-err'); };
   const act = async operation => {
-    const result = await postJson(fetchJson, `/api/connection-attempts/${encodeURIComponent(attempt.id)}/${operation}`, {}, `Connect ${title()}`);
+    const result = await postJson(fetchJson, `/api/connection-attempts/${encodeURIComponent(attempt.id)}/${operation}`, {});
     attempt = result.attempt;
     if (operation === 'continue' && attempt.connectionId && attempt.state === 'registering' && attempt.plan?.strategy?.adapter === 'connector-oauth') {
       attempt = (await postJson(fetchJson, `/api/connection-attempts/${encodeURIComponent(attempt.id)}/verify`, {})).attempt;
