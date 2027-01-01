@@ -17,6 +17,7 @@ import { Cron } from 'croner';
 import { normalizeSchedulePrecheck, executeSchedulePrecheck, isFilesPrecheck, clearRunGateState, type SchedulePrecheck } from './schedule-precheck';
 import { AgentScheduleQueue, liveAgentBlocker, type WaitingRun } from './agent-schedule-queue';
 import { SchedulerAdmission, planDueSlots, validateScheduledExecution, type ScheduledSlot } from './scheduler-admission';
+import { MAX_PROCESS_WAIT_MS } from '../process/bounded-wait';
 import { projectExists } from '../projects/project-store';
 import { quarantineCorruptStateFile } from '../state-file-quarantine';
 import { addMessage, clearHistory, consolidateLegacyAutomatedSessions, flushSession, getHistory, getSession, setActivatedToolCategories, setWorkspace } from '../session';
@@ -1554,7 +1555,12 @@ export class CronScheduler {
       const workspace = getConfig().getConfig().workspace.path;
       // Use exactly the interactive command path: command/path policy and approval
       // gates remain authoritative. No approval token is synthesized for cron.
-      const result = await executeTool('run_command', { command: job.command, cwd: workspace, timeoutMs: job.timeoutMs || 120000 }, workspace, {}, sessionId);
+      let result = await executeTool('run_command', { command: job.command, cwd: workspace, timeoutMs: job.timeoutMs || 120000 }, workspace, {}, sessionId);
+      // run_command hands back a command that is still running after 30 s. The run ends when the command does,
+      // at the latest at its own time limit, which the process supervisor enforces.
+      for (let extra = result.extra as any; extra?.stillRunning && extra.runId && !extra.launcherExit; extra = result.extra) {
+        result = await executeTool('process_wait', { runId: extra.runId, timeoutMs: MAX_PROCESS_WAIT_MS }, workspace, {}, sessionId);
+      }
       output = String(result.result ?? '');
       failed = !!result.error;
     } catch (err: any) { output = String(err?.message || err); failed = true; }
