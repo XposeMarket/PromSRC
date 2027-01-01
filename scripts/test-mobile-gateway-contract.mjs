@@ -68,6 +68,8 @@ async function assertContractFiles() {
   const drawer = { querySelector: selector => selector === '#pm-drawer-session-head' ? {} : list, scrollTop: 0 };
   const noop = () => {};
   const frames = [];
+  let grace;
+  const peers = ['a', 'b'];
   let page;
   const fixture = {
     _drawerEl: drawer, _drawerPageStateFor: () => page, _drawerRenderSeq: 0, _drawerRenderInFlight: 0,
@@ -80,19 +82,28 @@ async function assertContractFiles() {
     _hydrateDrawerSessionStates: rows => rows, _syncPinnedCacheFromSessions: noop,
     _loadDrawerProjects: async () => null, _drawerRequest: noop, _migrateLegacyPinnedSessionsToServer: async () => {},
     _sessionPageHtml: state => state.initialized ? 'complete' : 'partial',
-    async _loadDrawerSessionPage({ onGatewayPage }) {
+    filterGatewayEntries: () => peers,
+    setTimeout(fn, ms) { assert.ok(ms <= 1000); grace = fn; return 1; },
+    clearTimeout() { grace = null; },
+    async _loadDrawerSessionPage({ onGatewayPage, onVerified }) {
       const previous = list.innerHTML;
+      if (!page.sleeping) onVerified({ gatewayId: 'b' });
       onGatewayPage({ gateway: { gatewayId: 'a' }, sessions: [] });
       await Promise.resolve();
       while (frames.length) frames.shift()();
       assert.equal(list.innerHTML, previous === 'complete' ? 'complete' : 'partial');
+      if (previous === 'complete') {
+        grace();
+        while (frames.length) frames.shift()();
+        assert.equal(list.innerHTML, page.sleeping ? 'partial' : 'complete', 'only unverified peers expire');
+      }
       page.initialized = true;
     },
     console: { warn: (_, err) => { throw err; } },
   };
   vm.runInNewContext(shell.slice(shell.indexOf('async function _renderDrawerSessions('), shell.indexOf('function _activeDrawerSessionId(')), fixture);
-  for (let pass = 0; pass < 2; pass++) {
-    page = { sessions: [] };
+  for (const sleeping of [false, false, true]) {
+    page = { sessions: [], sleeping };
     await fixture._renderDrawerSessions({ loadSessions: Object.assign(noop, { loadPinned: async () => null }) });
     assert.equal(list.innerHTML, 'complete');
   }

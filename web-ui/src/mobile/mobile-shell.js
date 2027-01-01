@@ -2070,7 +2070,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
     const keepPaint = sessionList.dataset.completeView === _drawerSessionView &&
       !!renderDrawer.querySelector('#pm-mobile-session-list [data-session-id], #pm-drawer-pinned-list [data-session-id], .pm-project-group[data-project-id]');
     let refreshing = keepPaint && !requestedPage.initialized;
-    let frame = 0;
+    let peerGrace, frame = 0;
     function schedulePaint() {
       if (!refreshing && !frame) frame = requestAnimationFrame(() => { frame = 0; renderContent(); });
     }
@@ -2090,6 +2090,13 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       const incoming = _hydrateDrawerSessionStates(sessions.filter(s => !_isDrawerHiddenRuntimeSession(s)));
       _syncPinnedCacheFromSessions(incoming);
       requestedPage.sessions.push(...incoming);
+      // A silent peer must not keep stale chats tappable for its entire probe
+      // timeout. Slow session reads from verified computers are not failures.
+      if (refreshing && !peerGrace) peerGrace = setTimeout(() => {
+        if (!isCurrent() || requestedPage.projectRuns.size >= filterGatewayEntries().length) return;
+        refreshing = false;
+        schedulePaint();
+      }, 800);
       schedulePaint();
       enrich(gateway.gatewayId);
     }
@@ -2100,6 +2107,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
         sessionList.innerHTML = '<div class="pm-session-empty">Loading...</div>';
       }
       await _loadDrawerSessionPage({ loadSessions, onGatewayPage, onVerified });
+      clearTimeout(peerGrace);
       const depthKey = _drawerSessionView === 'settled' ? 'settled' : 'all';
       const keepDepth = Number(_drawerKeepDepth[depthKey] || 0);
       let guard = 0;
