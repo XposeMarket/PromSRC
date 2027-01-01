@@ -32,7 +32,7 @@
     ],
     "largeFiles": {
       "web-ui/src/styles/mobile.css": 19077,
-      "web-ui/src/mobile/mobile-chat-page-runtime.js": 9179,
+      "web-ui/src/mobile/mobile-chat-page-runtime.js": 8843,
       "web-ui/src/styles/components.css": 9533,
       "web-ui/src/mobile/mobile-voice-realtime-runtime.js": 7025,
       "web-ui/src/pages/TeamsPage.js": 6380,

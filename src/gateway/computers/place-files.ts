@@ -52,6 +52,14 @@ export async function folderToBe(wanted: unknown, own: string): Promise<string> 
   return allowedFolder(folder, own);
 }
 
+/** A new folder for a project. One that is there already is somebody's, also when it is empty: two projects never get the same one. */
+export async function makeFolder(wanted: unknown, own: string): Promise<string> {
+  const folder = await folderToBe(wanted, own);
+  await fs.promises.mkdir(path.dirname(folder), { recursive: true });
+  await fs.promises.mkdir(folder).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `There is already a folder ${folder}. Use another name, or choose it as an existing folder.`) : error; });
+  return folder;
+}
+
 /** Where a path really leads, also when its last parts do not exist yet. */
 export async function realPlace(given: string): Promise<string> {
   if (!path.isAbsolute(given)) throw new ComputerError('bad_folder', 'Give the full path of the folder.');

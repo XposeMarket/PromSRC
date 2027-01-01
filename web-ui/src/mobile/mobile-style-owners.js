@@ -27,6 +27,14 @@ const STYLE_DEFINITIONS = Object.freeze({
       version: 'pm-v3-2026-11-15-approval-sheet-authority',
       attribute: 'data-prom-mobile-surfaces-style',
     }),
+    // New project and Move to open from the chat and the drawer; the Computers page uses the same rows.
+    Object.freeze({
+      id: 'pm-step-sheet-style',
+      file: 'step-sheet.css',
+      layer: 'shell',
+      version: 'pm-v1-2026-12-31-step-sheet',
+      attribute: 'data-prom-step-sheet-style',
+    }),
   ]),
   chat: Object.freeze([
     Object.freeze({ id:'pm-task-live-style', file:'mobile-task-live.css', layer:'components', version:'pm-task-live-v6', attribute:'data-pm-task-live-style' }),

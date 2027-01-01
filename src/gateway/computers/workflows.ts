@@ -14,6 +14,8 @@ export type Caller = {
   label: string;
   /** A chat in the Prometheus app itself, not one that came in over a messenger. One yes covers all of those. */
   own?: boolean;
+  /** False for a page: it uses a yes the owner gave before, and never asks for one. */
+  asks?: false;
   /** Where approval cards appear. */
   chatId: string;
   /** Fingerprint of what it was told to do. A changed one is a different workflow. */
