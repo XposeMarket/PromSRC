@@ -76,8 +76,12 @@ try {
   assert.equal(await list.evaluate((el) => [...el.querySelectorAll('*')].filter((item) => item.getBoundingClientRect().right > 390).length), 0, 'the page is wider than the phone');
   const use = list.getByRole('switch', { name: 'Use G5' });
   assert.equal(await use.getAttribute('aria-checked'), 'true');
+  await list.evaluate(el => el.addEventListener('transitionrun', event => {
+    if (event.target.matches('.step-switch > span') && event.propertyName === 'transform') el.dataset.knobMoved = 'yes';
+  }));
   await use.click();
   await list.getByText('Turned off', { exact: true }).waitFor();
+  await page.locator('[data-knob-moved="yes"]').waitFor({ timeout: 3000 });
   assert.deepEqual([took('/api/computers/pc_g5')[0].paused, await use.getAttribute('aria-checked')], [true, 'false']);
   await use.click();
   await list.getByText('Ready', { exact: true }).waitFor();

@@ -190,8 +190,18 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
       return;
     }
     const focused = root.contains(document.activeElement) ? named(document.activeElement) : '';
+    const switches = new Map([...root.querySelectorAll('.step-switch')].map((el) => [named(el), el.ariaChecked]));
     shown = html;
     root.innerHTML = html;
+    // Start a changed switch at its previous position. The stylesheet owns motion and reduced motion.
+    for (const el of root.querySelectorAll('.step-switch')) {
+      const previous = switches.get(named(el));
+      const current = el.ariaChecked;
+      if (previous == null || previous === current) continue;
+      el.ariaChecked = previous;
+      void el.offsetWidth;
+      el.ariaChecked = current;
+    }
     if (state.editing) {
       const field = root.querySelector(NOTE);
       const input = field?.querySelector('input') || field;
