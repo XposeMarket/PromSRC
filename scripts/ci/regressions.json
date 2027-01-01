@@ -97,6 +97,7 @@
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
     { "name": "Verify a busy team manager gets the pictures of queued messages", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/teams/team-manager-queued-pictures.regression.ts", "seconds": 4 },
     { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
+    { "name": "Verify the supervision poll never blocks on the chat folder, and its review cycle, budgets and restart recovery", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-supervision-controller.regression.ts", "seconds": 5 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify the saved Windows PATH is read without blocking the gateway", "run": "npx tsx src/gateway/process/command-path-refresh.regression.ts", "seconds": 3 },
@@ -176,6 +177,11 @@
         "npx tsx src/gateway/tasks/background-agent-plan-task.regression.ts"
       ],
       "seconds": 12
+    },
+    {
+      "name": "Verify side-by-side desktop identities, profile isolation and preview CI",
+      "run": "node --test electron/desktop-edition.test.cjs",
+      "seconds": 2
     },
     {
       "name": "Verify desktop stable/beta update channel",
@@ -472,6 +478,7 @@
       "alone": true
     },
     { "name": "Verify manifest-only API plugins: create_api, pinned secure key, api_request, tamper refusal", "run": "npx tsx src/extensions/api-plugin/api-plugin.regression.ts", "seconds": 6 },
+    { "name": "Verify the GitHub connector: tool manifests, write gates, review builders, long answers", "run": "npx tsx src/extensions/bundled/connectors/github/runtime.regression.ts", "seconds": 3 },
     {
       "name": "Verify connector/plugin tool-surface parity",
       "run": "npx tsx scripts/verify-extensions.ts && npx tsx src/extensions/tool-contracts.regression.ts",

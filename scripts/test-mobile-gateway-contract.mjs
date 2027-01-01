@@ -47,7 +47,7 @@ function loadCatalogForTest() {
   return context;
 }
 
-function assertContractFiles() {
+async function assertContractFiles() {
   const catalog = read('web-ui/src/mobile/mobile-gateway-catalog.js') + read('web-ui/src/mobile/mobile-gateway-sessions.js');
   const identity = read('src/gateway/gateway-identity.ts');
   const pairing = read('src/gateway/routes/pairing.router.ts');
@@ -63,6 +63,50 @@ function assertContractFiles() {
   const mobileApi = read('web-ui/src/mobile/mobile-api.js');
   const router = read('web-ui/src/mobile/mobile-router.js');
   const shell = read('web-ui/src/mobile/mobile-shell.js');
+  // Drive the actual render loop through a cold open and a staggered refresh.
+  const list = { dataset: {}, innerHTML: '', querySelector: () => list.innerHTML === 'complete' };
+  const drawer = { querySelector: selector => selector === '#pm-drawer-session-head' ? {} : list, scrollTop: 0 };
+  const noop = () => {};
+  const frames = [];
+  let grace;
+  const peers = ['a', 'b'];
+  let page;
+  const fixture = {
+    _drawerEl: drawer, _drawerPageStateFor: () => page, _drawerRenderSeq: 0, _drawerRenderInFlight: 0,
+    _projectScope: 'all', _currentProjectScope: () => 'all', _drawerSessionView: 'active', _drawerKeepDepth: {},
+    _drawerSearch: '', _sessLift: null, _sessLongPressTimer: null, _drawerPinnedSessions: [],
+    document: { documentElement: { classList: { contains: () => false } } },
+    requestAnimationFrame: fn => frames.push(fn), cancelAnimationFrame: noop,
+    _renderDrawerProjects: noop, _renderDrawerPinnedSessions: noop, _wireDrawerInfiniteScroll: noop,
+    _syncDrawerPriorityUi: noop, _wireDrawerSessionControls: noop, _noChatsText: noop,
+    _hydrateDrawerSessionStates: rows => rows, _syncPinnedCacheFromSessions: noop,
+    _loadDrawerProjects: async () => null, _drawerRequest: noop, _migrateLegacyPinnedSessionsToServer: async () => {},
+    _sessionPageHtml: state => state.initialized ? 'complete' : 'partial',
+    filterGatewayEntries: () => peers,
+    setTimeout(fn, ms) { assert.ok(ms <= 1000); grace = fn; return 1; },
+    clearTimeout() { grace = null; },
+    async _loadDrawerSessionPage({ onGatewayPage, onVerified }) {
+      const previous = list.innerHTML;
+      if (!page.sleeping) onVerified({ gatewayId: 'b' });
+      onGatewayPage({ gateway: { gatewayId: 'a' }, sessions: [] });
+      await Promise.resolve();
+      while (frames.length) frames.shift()();
+      assert.equal(list.innerHTML, previous === 'complete' ? 'complete' : 'partial');
+      if (previous === 'complete') {
+        grace();
+        while (frames.length) frames.shift()();
+        assert.equal(list.innerHTML, page.sleeping ? 'partial' : 'complete', 'only unverified peers expire');
+      }
+      page.initialized = true;
+    },
+    console: { warn: (_, err) => { throw err; } },
+  };
+  vm.runInNewContext(shell.slice(shell.indexOf('async function _renderDrawerSessions('), shell.indexOf('function _activeDrawerSessionId(')), fixture);
+  for (const sleeping of [false, false, true]) {
+    page = { sessions: [], sleeping };
+    await fixture._renderDrawerSessions({ loadSessions: Object.assign(noop, { loadPinned: async () => null }) });
+    assert.equal(list.innerHTML, 'complete');
+  }
   const css = [
     read('web-ui/src/styles/mobile.css'),
     read('web-ui/src/styles/mobile-shell.css'),
@@ -165,7 +209,7 @@ function assertContractFiles() {
 }
 
 async function run() {
-  assertContractFiles();
+  await assertContractFiles();
   const ctx = loadCatalogForTest();
   const c = ctx.__catalog;
 
@@ -355,8 +399,16 @@ async function run() {
     return normalFetch(url, options);
   };
   const partial = [];
-  const pending = c.loadMobileGatewaySessionPage({ onGatewayPage: page => partial.push(page.gateway.gatewayId) });
+  const verified = [];
+  const pending = c.loadMobileGatewaySessionPage({
+    onVerified: gateway => verified.push(gateway.gatewayId),
+    onGatewayPage: page => {
+      assert.ok(verified.includes(page.gateway.gatewayId), 'metadata can start before a provisional page paints');
+      partial.push(page.gateway.gatewayId);
+    },
+  });
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(verified, [mac.gatewayId], 'do not start metadata for an unverified peer');
   releaseDesktop();
   assert.deepEqual(partial, [mac.gatewayId], 'a sleeping desktop must not block the Mac page');
   assert.equal((await pending).sessions.length, 2);

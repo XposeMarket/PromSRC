@@ -124,6 +124,18 @@ async function apiRequestExecuteCheck(): Promise<void> {
     const plain = await apiTool.execute({ path: '/graphql', method: 'POST', body: 'just text' }, {});
     assert.equal(plain.error, true, 'plain-text body must be rejected');
     assert.equal(received.length, 1, 'apiRequest must not be called for a rejected body');
+    // A long job log keeps its end, where the failure is. Other long answers keep their start.
+    github.apiRequest = async () => ({ status: 200, ok: true, data: `FIRST LINE\n${'x'.repeat(70_000)}\n##[error]LAST LINE` });
+    const log = await apiTool.execute({ path: '/repos/a/b/actions/jobs/12/logs' }, {});
+    assert.match(log.result, /##\[error\]LAST LINE$/, 'the end of a job log must be kept');
+    assert.match(log.result, /first \d+ chars of the log left out/);
+    assert.doesNotMatch(log.result, /FIRST LINE/);
+    assert.match((await apiTool.execute({ path: '/repos/a/b/actions/jobs/12/logs?x=1' }, {})).result, /LAST LINE$/);
+    for (const path of ['/repos/a/b/readme', '/repos/a/b/contents/actions/jobs/12/logs', '/repos/a/b/issues?labels=/actions/jobs/12/logs']) {
+      const other = await apiTool.execute({ path }, {});
+      assert.match(other.result, /FIRST LINE/, path);
+      assert.match(other.result, /\[truncated \d+ chars\]$/, path);
+    }
   } finally {
     github.isConnected = originalIsConnected;
     github.apiRequest = originalApiRequest;

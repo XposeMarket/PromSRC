@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getSession, getSessionDisplayTitle, sessionExists, touchSession } from '../session';
+import { getLoadedSession, getSession, getSessionDisplayTitle, sessionExists, sessionFileExists, touchSession } from '../session';
 import { listLiveRuntimes, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint, type LiveRuntimeSnapshot } from '../live-runtime-registry';
 import {
   getThreadSupervision,
@@ -384,6 +384,8 @@ function buildVoiceSupervisorPrompt(record: ThreadSupervision): string {
   ].join('\n');
 }
 
+const elapsedLimitReason = (record: ThreadSupervision): string => `Active supervision reached its elapsed-time limit (${record.maxElapsedMs}ms).`;
+
 function isSessionBusy(sessionId: string): boolean {
   return listLiveRuntimes().some((runtime) => String(runtime.sessionId || '') === sessionId && runtime.status !== 'completed' && runtime.status !== 'aborted');
 }
@@ -391,6 +393,7 @@ function isSessionBusy(sessionId: string): boolean {
 export class ActiveThreadSupervisionController {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickRunning = false;
+  private stops = 0;
   private readonly inFlight = new Set<string>();
   private readonly supervisorAbortControllers = new Map<string, AbortController>();
 
@@ -409,6 +412,7 @@ export class ActiveThreadSupervisionController {
   }
 
   stop(): void {
+    this.stops++;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     for (const controller of this.supervisorAbortControllers.values()) controller.abort();
@@ -431,12 +435,14 @@ export class ActiveThreadSupervisionController {
   async tick(): Promise<void> {
     if (this.tickRunning) return;
     this.tickRunning = true;
+    const stops = this.stops;
     const now = this.deps.now?.() ?? Date.now();
     try {
       // If AVAS disconnected after accepting a review event, release that
       // voice lease so a future active surface can retry it. Never leave a
       // supervised thread permanently wedged on a dead voice session.
-      const staleVoiceReviews = listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })
+      const active = listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 });
+      const staleVoiceReviews = active
         .filter((record) => (
           record.reviewInFlight
           && record.reviewDeliverySurface === 'voice'
@@ -461,12 +467,22 @@ export class ActiveThreadSupervisionController {
         }));
       if (staleVoiceReviews.length) updateThreadSupervisionsBatch(staleVoiceReviews);
 
+      // This runs every few seconds. On a busy disk the blocking check held the
+      // whole gateway for seconds, so it is only used for a chat that is not in
+      // memory: a missing one, or one deleted since this lookup.
+      const found = new Set<string>();
+      await Promise.all([...new Set(active.map((record) => record.targetSessionId))].map(async (id) => {
+        if (await sessionFileExists(id)) found.add(id);
+      }));
+      if (this.stops !== stops) return;
+
       const runtimeSessions = new Set(listLiveRuntimes().map((runtime) => String(runtime.sessionId || '')).filter(Boolean));
       const observationUpdates: Array<{ id: string; patch: Partial<ThreadSupervision> }> = [];
       const observationFailures = new Set<string>();
       for (const current of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
         try {
-          if (!sessionExists(current.targetSessionId)) {
+          const known = found.has(current.targetSessionId) && getLoadedSession(current.targetSessionId);
+          if (!known && !sessionExists(current.targetSessionId)) {
             const reason = 'Managed target thread is no longer available. Select an existing thread or create a new supervision explicitly.';
             observationFailures.add(current.id);
             observationUpdates.push({ id: current.id, patch: {
@@ -515,6 +531,11 @@ export class ActiveThreadSupervisionController {
         if (observationFailures.has(item.id)) notifyThreadSupervision(item, this.deps.broadcast);
       }
       for (const record of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
+        // Reviews check the limit themselves. Without this, one that waits for a chat that never speaks again stays active for good.
+        if (!record.pendingReview && !record.reviewInFlight && now - record.createdAt >= record.maxElapsedMs && !isSessionBusy(record.targetSessionId)) {
+          this.stopForBudget(record, elapsedLimitReason(record));
+          continue;
+        }
         const review = this.maybeReview(record, now);
         // A persistent supervisor parks in supervision_wait until a later tick
         // observes the target, so awaiting it here would starve that observation.
@@ -540,6 +561,8 @@ export class ActiveThreadSupervisionController {
     });
     if (blocked) {
       this.publish(blocked, 'blocked');
+      // Releases a supervisor that is parked in supervision_wait.
+      signalThreadSupervisionUpdate(blocked);
       notifyThreadSupervision(blocked, this.deps.broadcast);
     }
   }
@@ -653,7 +676,7 @@ export class ActiveThreadSupervisionController {
     // A live worker owns the target turn. Preserve interim evidence, but wait
     // for its idle transition rather than creating a competing reviewer turn.
     if (record.pendingEvent.runtimeState === 'running') return;
-    if (now - record.createdAt >= record.maxElapsedMs) return this.stopForBudget(record, `Active supervision reached its elapsed-time limit (${record.maxElapsedMs}ms).`);
+    if (now - record.createdAt >= record.maxElapsedMs) return this.stopForBudget(record, elapsedLimitReason(record));
     if (record.reviewCount >= record.maxReviews) return this.stopForBudget(record, `Active supervision reached its review limit (${record.reviewCount}/${record.maxReviews}).`);
     if (record.consecutiveNoProgressCount >= record.maxConsecutiveNoProgress) return this.stopForBudget(record, `Active supervision stopped after ${record.consecutiveNoProgressCount} consecutive no-progress reviews.`);
     if (record.lastReviewAt && now - record.lastReviewAt < record.minReviewIntervalMs) return;

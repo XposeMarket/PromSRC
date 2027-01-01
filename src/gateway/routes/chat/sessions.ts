@@ -1,3 +1,4 @@
+import { codexInterruptionRows } from '../../chat/codex-interruption';
 import { getApprovalQueue } from '../../verification-flow';
 import { runMainChatGoalCommand } from './pipeline/goal-runner';
 import { getPrometheusQuestionQueue } from '../../prometheus-questions';
@@ -853,7 +854,7 @@ router.get('/api/sessions/:id/history-page', requireSafeSessionParam, (req, res)
       limit,
       before: String(req.query.before || '').trim(),
     });
-    const items = sanitizeHistoryForUiResponse(page.items, {
+    const items = sanitizeHistoryForUiResponse(codexInterruptionRows(page.items, session.history, session.externalAgent?.agentId), {
       historyLimit: 0,
       includeToolLog,
       perMessageProcessLimit: fullProcess ? 500 : mobileOptimized ? 12 : 50,
@@ -914,7 +915,7 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
         }
       // Raw rows, so this page, /history-page and edit offsets share indexes.
       : paginateChatHistory(sessionId, storedHistory, { limit: historyLimit });
-    const responseHistory = sanitizeHistoryForUiResponse(initialHistoryPage.items, {
+    const responseHistory = sanitizeHistoryForUiResponse(codexInterruptionRows(initialHistoryPage.items, storedHistory, session.externalAgent?.agentId), {
       historyLimit: 0,
       includeToolLog,
       perMessageProcessLimit: fullProcess ? 500 : mobileOptimized ? 12 : 50,
