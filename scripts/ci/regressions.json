@@ -178,6 +178,11 @@
       "seconds": 12
     },
     {
+      "name": "Verify side-by-side desktop identities, profile isolation and preview CI",
+      "run": "node --test electron/desktop-edition.test.cjs",
+      "seconds": 2
+    },
+    {
       "name": "Verify desktop stable/beta update channel",
       "run": "node --test electron/update-channel.test.js",
       "seconds": 1
