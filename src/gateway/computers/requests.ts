@@ -5,7 +5,7 @@
  */
 import crypto from 'crypto';
 import type WebSocket from 'ws';
-import { ComputerError, TextParts, blobFrames, blockTag, packText, sha256, sign, unpackText, verify, type OpGrant } from './protocol';
+import { ComputerError, TextParts, blobFrames, blockTag, lineFree, packText, sha256, sign, unpackText, verify, type OpGrant } from './protocol';
 import type { Wire } from './project-sync';
 
 type Open = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
@@ -15,6 +15,9 @@ const BATCH_BYTES = 32 * 1024 * 1024;
 
 export class Requests {
   private seq = 0;
+  /** Counts down, so a long request has a name for its parts before it has its number. */
+  private partsId = 0;
+  private sending: Promise<unknown> = Promise.resolve();
   private readonly open = new Map<number, Open>();
   /** By tag, which names the batch that asked, so two batches never share data. */
   private readonly taking = new Map<string, Taking>();
@@ -30,8 +33,12 @@ export class Requests {
     const { ws, device, connectionId, instanceId, epoch, homePrivateKey } = this.link;
     const text = JSON.stringify(params);
     const bodies = await packText(text);
-    if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
-    options.check?.();
+    const last = bodies.pop()!;
+    const parts = bodies.length ? await this.sendParts(bodies, options.check) : undefined;
+    try {
+      if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
+      options.check?.();
+    } catch (error) { this.dropParts(parts); throw error; }
     // Numbered and sent in one step, so requests arrive in the order of their numbers.
     const seq = (this.seq += 1);
     const grant: OpGrant = { v: 1, seq, kind, deviceId: device.id, instanceId, epoch, connectionId, params: sha256(text) };
@@ -41,14 +48,39 @@ export class Requests {
         reject(new ComputerError('no_answer', `${device.name} did not answer in time. What it did is not known; look at it before trying again.`));
       }, options.timeoutMs ?? 60_000);
       this.open.set(seq, { resolve, reject, timer });
-      const last = bodies.pop()!;
-      for (const body of bodies) ws.send(JSON.stringify({ t: 'op_part', seq, body, more: true }));
-      ws.send(JSON.stringify({ t: 'op', seq, grant, sig: sign(homePrivateKey, 'op', grant), body: last }));
+      ws.send(JSON.stringify({ t: 'op', seq: parts ?? seq, grant, sig: sign(homePrivateKey, 'op', grant), body: last }));
     });
+  }
+
+  /** All but the last part, one long request at a time. Short ones go in between, so a long one only gets its number when its parts have gone. */
+  private sendParts(bodies: string[], check?: () => void): Promise<number> {
+    const { ws } = this.link;
+    const id = (this.partsId -= 1);
+    const sent = this.sending.then(async () => {
+      try {
+        for (const body of bodies) {
+          await lineFree(ws);
+          if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
+          check?.();
+          ws.send(JSON.stringify({ t: 'op_part', seq: id, body, more: true }));
+        }
+      } catch (error) { this.dropParts(id); throw error; }
+      return id;
+    });
+    this.sending = sent.catch(() => { /* its caller hears of it */ });
+    return sent;
+  }
+
+  /** The other side need not keep the parts of a request that does not come. */
+  private dropParts(id: number | undefined): void {
+    const { ws } = this.link;
+    if (id !== undefined && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'op_drop', seq: id }));
   }
 
   async answer(message: any): Promise<void> {
     const { device, connectionId } = this.link;
+    // A long answer may take its time, as long as it keeps coming.
+    this.open.get(message.seq)?.timer.refresh();
     if (!this.open.has(message.seq)) return;
     const body = this.parts.add({ ...message, more: message.t === 'op_part' });
     if (body === null) return;

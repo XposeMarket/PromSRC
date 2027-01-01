@@ -4,11 +4,13 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Transform } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Executor } from './executor';
 import { ACCESS_MS, ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
@@ -55,6 +57,8 @@ class Bench {
   private relay = net.createServer((client) => this.join(client));
   private links = new Set<net.Socket>();
   private stalled = false;
+  /** Bytes a second the line can carry, each way. 0 is as fast as it goes. */
+  speed = 0;
   endpoint = '';
   executors: Executor[] = [];
   dir = folder();
@@ -78,7 +82,8 @@ class Bench {
     if (this.stalled) { client.destroy(); return; }
     const up = net.connect((this.server.address() as net.AddressInfo).port, '127.0.0.1');
     for (const socket of [client, up]) { this.links.add(socket); socket.on('error', () => {}); socket.on('close', () => { this.links.delete(socket); client.destroy(); up.destroy(); }); }
-    client.pipe(up); up.pipe(client);
+    const line = (): Transform => new Transform({ transform: (chunk, _encoding, done) => { if (this.speed) setTimeout(done, chunk.length / this.speed * 1_000, null, chunk); else done(null, chunk); } });
+    client.pipe(line()).pipe(up); up.pipe(line()).pipe(client);
   }
   async start(): Promise<this> {
     this.home = new ComputerHome(this.options);
@@ -544,6 +549,42 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     bench.offline(false);
     await until('the stop', () => again.receipt);
     assert.deepEqual([again.state, again.receipt!.state, again.receipt!.stopConfirmed], ['finished', 'cancelled', true]);
+    await bench.stop();
+  }],
+
+  ['a large file on a slow line goes both ways without losing the connection', async () => {
+    const bench = await new Bench().start();
+    const { lines } = await bench.add('Mac', { leaseMs: 3_000 });
+    const there = fs.realpathSync(folder({ 'small.txt': 'small' }));
+    const data = crypto.randomBytes(8 * 1024 * 1024);
+    fs.writeFileSync(path.join(there, 'large.bin'), data);
+    const place = (action: string, args: object, signal?: AbortSignal): Promise<any> => bench.home.inPlace({ caller: { kind: 'chat', chatId: 'chat' } as any, computer: 'Mac', folder: there, kind: 'file', params: { do: action, args }, what: action, signal });
+    await place('exists', { path: 'small.txt' });
+    bench.speed = 2 * 1024 * 1024;
+    const meanwhile = async (long: Promise<any>): Promise<any> => {
+      let over = false;
+      const done = long.finally(() => { over = true; });
+      done.catch(() => {});
+      await pause(1_000);
+      assert.match((await place('read', { path: 'small.txt' })).text, /small/);
+      assert.equal(over, false, 'a short request waited for a large file');
+      return done;
+    };
+    assert.equal(sha256(Buffer.from((await meanwhile(place('get', { path: 'large.bin' }))).data, 'base64')), sha256(data));
+    await meanwhile(place('put', { path: 'back.bin', data: data.toString('base64') }));
+    assert.equal(sha256(fs.readFileSync(path.join(there, 'back.bin'))), sha256(data));
+    // Stopped while it is on its way: it is not carried out, and the next one is.
+    const stop = new AbortController();
+    const stopped = place('put', { path: 'stopped.bin', data: data.toString('base64') }, stop.signal);
+    stopped.catch(() => {});
+    await pause(1_500);
+    stop.abort(new Error('stopped'));
+    await assert.rejects(stopped);
+    bench.speed = 0;
+    await place('put', { path: 'next.bin', data: data.toString('base64') });
+    assert.deepEqual(fs.readdirSync(there).sort(), ['back.bin', 'large.bin', 'next.bin', 'small.txt']);
+    assert.equal((bench.executors[0] as any).parts.held.size, 0, 'parts of a stopped request were kept');
+    assert.ok(!lines.some((line) => /Disconnected/.test(line)), 'the connection dropped');
     await bench.stop();
   }],
 
