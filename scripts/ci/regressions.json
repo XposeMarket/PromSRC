@@ -1363,6 +1363,12 @@
       "seconds": 1
     },
     {
+      "name": "macOS System popover separates pressure, cache-aware RAM and app RSS",
+      "run": "node --import tsx src/gateway/core/system-memory.regression.ts",
+      "related": ["src/gateway/core/system-memory.ts", "src/gateway/core/server.ts", "src/gateway/routes/settings.router.ts", "web-ui/src/legacy-desktop-bootstrap.js", "web-ui/src/styles/base.css"],
+      "seconds": 1
+    },
+    {
       "name": "Verify media observation payloads and desktop and mobile screenshot streams",
       "run": "node scripts/test-tool-stream-screenshot-previews.mjs",
       "related": ["src/gateway/media-analysis-preview.ts", "src/gateway/routes/chat/pipeline/handle-chat.ts"],

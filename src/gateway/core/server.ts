@@ -11,7 +11,6 @@
 
 import http from 'http';
 import https from 'https';
-import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -21,6 +20,7 @@ import { getPublicWebUiRoot, hasPublicWebUiBuild, isPublicDistributionBuild, res
 import { setWss, setWsClientStreamFocus } from '../comms/broadcaster';
 import { hookBus } from '../hooks';
 import { readSystemCpuPercent } from './system-cpu';
+import { readSystemMemory } from './system-memory';
 import { isGatewayListenerReopenInProgress, shouldExitOnGatewayListenerError } from '../runtime/handoff-replacement-bind';
 import { trackInflightHttp } from '../runtime/inflight-http';
 import { trackSlowRequest } from '../runtime/gateway-slow-log';
@@ -518,18 +518,10 @@ function tryRawGatewayFastPath(
     return true;
   }
 
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
+  const cpuPercent = readSystemCpuPercent();
   const gpuInfo = readCachedGpuInfo();
   const gpuAvailable = !!(gpuInfo?.nvidiaAvailable || gpuInfo?.amdAvailable || gpuInfo?.appleSilicon);
-  sendRawJson(res, {
-    system: {
-      cpu_percent: readSystemCpuPercent(),
-      memory_percent: totalMem > 0 ? (usedMem / totalMem) * 100 : 0,
-      memory_used_gb: usedMem / (1024 ** 3),
-      memory_total_gb: totalMem / (1024 ** 3),
-    },
+  const stats = {
     gpu: { available: gpuAvailable, gpu_util_percent: 0, vram_used_percent: 0, vram_used_gb: 0, vram_total_gb: 0, name: gpuInfo?.name || '' },
     ollama_process: { running: isCloudProvider ? true : !!cachedProviderStatus?.connected, process_count: 0, total_memory_mb: 0 },
     gateway_process: { rss_mb: process.memoryUsage().rss / (1024 * 1024) },
@@ -543,7 +535,11 @@ function tryRawGatewayFastPath(
     fallback_reason: activeModelRuntime?.fallbackReason,
     timestamp: new Date().toISOString(),
     fastPath: true,
-  });
+  };
+  // Claim this request synchronously; never block the HTTP loop on macOS probes.
+  void readSystemMemory().then(memory => {
+    if (!res.destroyed) sendRawJson(res, { ...stats, system: { cpu_percent: cpuPercent, ...memory } });
+  }).catch(() => { if (!res.destroyed) res.destroy(); });
   return true;
 }
 
