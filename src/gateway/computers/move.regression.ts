@@ -653,6 +653,17 @@ async function chats(): Promise<void> {
   assert.equal((await move('chat_other', { project: 'Twin', computer: 'Studio', to_folder: path.join(person, 'prometheus-projects', 'twin 2') })).error, false);
   assert.equal((await move('chat_other', { project: 'Twin', computer: 'main' })).error, false);
   assert.equal(squatter.place!.folder, path.join(person, 'prometheus-projects', 'twin'));
+  // A memory search in one of its chats leaves an index open in the folder. Windows would not replace the folder then.
+  const { closeRecallIndex, getRecallDb } = require('../memory-index/recall-index') as typeof import('../memory-index/recall-index');
+  const searched = path.join(workspace, 'searched'); put(searched, 'a.txt', 'a'); const searchedProject = createProject('Searched', searched);
+  assert.ok(getRecallDb(searched), 'no memory index');
+  assert.equal((await move('chat_other', { project: 'Searched', computer: 'Studio' })).error, false);
+  put(path.join(person, 'prometheus-projects', 'searched'), 'a.txt', 'b');
+  getRecallDb(searched)!.exec("INSERT OR REPLACE INTO recall_meta(key, value) SELECT key, value FROM recall_meta LIMIT 1");
+  const found = await move('chat_other', { project: 'Searched', computer: 'main', on_conflict: 'computer' }).finally(() => closeRecallIndex(searched));
+  assert.equal(found.error, false, found.result);
+  assert.equal(read(searched, 'a.txt'), 'b');
+  (require('../projects/project-store') as typeof import('../projects/project-store')).deleteProject(searchedProject.id);
   // A link that leads somewhere else in the middle of it.
   const [alias, one, two] = ['alias', 'one', 'two'].map((name) => path.join(person, name));
   for (const dir of [one, two]) fs.mkdirSync(dir);
