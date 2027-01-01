@@ -166,4 +166,55 @@ try {
   assert.equal(await page.locator('main button').count(), 0);
   console.log('PASS: grouped preview, isolated panes, edit preservation, explicit rebuild, duplicate guard, retry id, stale receipt and one-tap desktop acceptance.');
 
+  // Opening a chat paints the cached reply, then the server copy of the same
+  // answer moves its timestamp. The question and suggestions must survive that,
+  // a late message id and an inert pane, and leave nothing behind once answered.
+  await page.evaluate(async () => {
+    const { renderInteractiveCard } = await import('/cards/cards-interactive.js');
+    const { replyOwner } = await import('/cards/card-utils.js');
+    const { chatTimelineRowSignature } = await import('/features/chat/timeline/weighted-timeline.js');
+    const { reconcileKeyedTimelineRows } = await import('/features/chat/timeline/keyed-dom.js');
+    const body = JSON.stringify({ questions: [{ text: 'Second round?', choices: ['Yes', 'No'] }], items: ['Show the list'] });
+    window.reply = { role: 'ai', timestamp: 100, _clientRequestId: 'open', content: 'Done.\n```followups\n' + body + '\n```' };
+    window.__pmMobileActiveGatewayId = 'g';
+    window.__pmChat = { activeSessionId: 'open', threads: { open: [reply] } };
+    document.querySelector('main').innerHTML = '<div id="pm-chat-thread"></div>';
+    window.paintThread = () => reconcileKeyedTimelineRows(document.getElementById('pm-chat-thread'), __pmChat.threads.open.map((m, i) => m.role === 'ai'
+      ? `<div${replyOwner('open', m, 'g')} class="pm-msg from-ai" data-pm-row-key="r${i}" data-pm-row-signature="${chatTimelineRowSignature(m)}">${renderInteractiveCard('followups', 'open', body)}</div>`
+      : `<div class="pm-msg from-user" data-pm-row-key="r${i}" data-pm-row-signature="${chatTimelineRowSignature(m)}">${m.content}</div>`).join(''));
+    window.settle = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    paintThread(); await settle();
+  });
+  const visible = () => page.locator('main button:visible').allInnerTexts().then(all => all.map(text => text.split('\n')[0].trim()));
+  const offered = ['×', 'Yes', 'No', 'Show the list'];
+  assert.deepEqual(await visible(), offered);
+  for (const [name, change] of [
+    ['server timestamp', () => { reply.timestamp = 90; }],
+    ['late message id', () => { reply.messageId = 'saved-1'; }],
+    ['inert pane', () => { document.querySelector('main').setAttribute('inert', ''); }],
+    ['active pane', () => { document.querySelector('main').removeAttribute('inert'); }],
+  ]) {
+    await page.evaluate(change);
+    await page.evaluate(async () => { paintThread(); (await import('/cards/card-runtime.js')).hydrateCards(); await settle(); });
+    assert.deepEqual(await visible(), offered, `${name} must not erase the question or suggestions`);
+  }
+  // A reply with a picture is patched in place instead of replaced. The live question
+  // must survive that patch.
+  await page.evaluate(async () => {
+    const { setInnerHTMLPreservingVisuals } = await import('/utils.js');
+    const row = document.querySelector('#pm-chat-thread .pm-msg');
+    const markup = (await import('/cards/cards-interactive.js')).renderInteractiveCard('followups', 'open', JSON.stringify({ questions: [{ text: 'Second round?', choices: ['Yes', 'No'] }], items: ['Show the list'] }));
+    const picture = '<img alt="Proof" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+    row.innerHTML = picture + markup;
+    await settle();
+    window.liveBox = row.querySelector('.pc-questions');
+    setInnerHTMLPreservingVisuals(row, `${picture}${markup}<span></span>`);
+    await settle();
+  });
+  assert.deepEqual(await visible(), offered, 'patching a reply with a picture must not erase the question or suggestions');
+  assert.ok(await page.evaluate(() => liveBox.isConnected), 'the live question keeps its element');
+  await page.evaluate(async () => { __pmChat.threads.open.push({ role: 'user', timestamp: 200, content: 'Something else' }); paintThread(); await settle(); });
+  assert.equal((await page.locator('main').innerText()).trim(), 'Something else', 'a passed question leaves no stub');
+  console.log('PASS: question and suggestions survive opening a chat and disappear cleanly after the next message.');
+
 } finally { await browser.close(); }

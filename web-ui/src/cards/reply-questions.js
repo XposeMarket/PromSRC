@@ -99,13 +99,16 @@ export function hydrateReplyQuestions(root) {
     let draft = drafts.get(owner.key);
     const last = owner.latest();
     const active = owner.current(last);
+    // The chat is briefly unreadable (drawer open, reconnecting): keep what is shown.
+    if (!last && previous) return;
     // Navigation, a hidden footer or a detached pane is not a new message.
     if (last && !draft?.pending && replyMessageKey(last) !== owner.messageId) drafts.delete(owner.key);
     if (!active || draft?.retired) {
       if (box.dataset.state !== 'history') {
+        // The chat moved on: an optional question leaves no unanswered stub.
         box.dataset.state = 'history';
-        box.hidden = false;
-        box.innerHTML = summary(questions);
+        box.hidden = true;
+        box.innerHTML = '';
         mounted.delete(box);
       }
       return;
@@ -114,7 +117,7 @@ export function hydrateReplyQuestions(root) {
       draft = { sessionId: owner.sessionId, step: 0, picks: [] };
       drafts.set(owner.key, draft);
     }
-    if (previous?.draft === draft && previous.version === draft.version && previous.owner.current(last)) return;
+    if (!box.hidden && previous?.draft === draft && previous.version === draft.version && previous.owner.current(last)) return;
     const view = { questions, draft, owner, version: draft.version };
     mounted.set(box, view);
     paint(box, view);

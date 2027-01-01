@@ -225,5 +225,5 @@ export function installPromCards() {
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => { scheduled = false; hydrateCards(); });
-  }).observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ['data-chat-followups', 'data-reply-message'] });
+  }).observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ['data-chat-followups', 'data-reply-message', 'data-reply-gateway', 'inert'] });
 }

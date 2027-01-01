@@ -1,3 +1,4 @@
+import { replyMessageKey } from '../../../cards/card-utils.js';
 import { chatTurnKey } from '../runtime/chat-runtime.js';
 
 const DEFAULT_BUDGETS = Object.freeze({
@@ -66,11 +67,15 @@ export function chatTurnRenderWeight(message = {}) {
 // collections use full-content fingerprints so updates to any member, including
 // non-tail tool/process records, cannot accidentally reuse stale DOM.
 export function chatTimelineRowSignature(message = {}) {
+  const text = message.content || message.body?.text || '';
   const parts = [
     message.role,
     message.status,
     message.streaming === true ? 1 : 0,
-    message.content || message.body?.text || '',
+    text,
+    // Follow-up questions are stamped with their message identity. Repaint the
+    // row when a sync changes it, or the stale stamp retires a live question.
+    String(text).includes('```followups') ? replyMessageKey(message) : '',
     jsonFingerprint(message.body),
     message.workflowPart,
     message.messageKind,

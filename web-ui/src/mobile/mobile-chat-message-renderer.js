@@ -271,7 +271,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const owner = sheet?.agentId ? ` data-pm-background-agent-message="${escapeHtml(sheet.agentId)}" data-pm-background-segment="${escapeHtml(sheet.segmentKey)}"` : '';
     const reply = !sheet?.agentId && !messageIsLive && inner.includes('pc-questions')
       ? replyOwner(sheet?.sessionId || __pmChat.activeSessionId, m, window.__pmMobileActiveGatewayId) : '';
-    return `<div${owner}${reply} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
+    return `<div${owner}${reply} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view${reply && window.__pmMobileActiveGatewayId}`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
       ${workflowLabel ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
       <div class="pm-bubble">${inner}</div>${sheet?.actionsHtml ?? _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
   }
