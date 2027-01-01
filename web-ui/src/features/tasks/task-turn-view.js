@@ -1,30 +1,61 @@
-import { renderTaskTool, rememberTaskTools } from './task-detail-render.js';
-const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
-import { renderToolActivityIcon } from '../chat/optional/tool-activity-runtime.js';
+import { loadToolActivityFeature } from '../chat/optional/tool-activity-runtime.js';
 import { sendsChat } from '../chat/composer-keys.js';
+const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const drafts = new Map();
 const gateway = () => JSON.stringify([window.__pmMobileActiveGatewayId,window.__pmMobileActiveGatewayOrigin]);
-export function taskTurnRows(rows,phone,markdown) {
+export function taskTurnRows(rows,phone,markdown,taskId='',live=true,renderTrace) {
   const tools = new Map(), items = [];
+  let uncertainBefore = 0;
   for (const row of rows) {
-    if (row.kind === 'tool' && row.call) tools.set(row.call,items.length);
-    if (['result','error'].includes(row.kind) && tools.has(row.call)) {
-      const owner = items[tools.get(row.call)];
-      owner.result = row.text; owner.error = row.kind === 'error'; tools.delete(row.call); continue;
+    if (row.kind === 'restart') { tools.clear(); uncertainBefore = items.length; }
+    if (row.kind === 'result' || row.kind === 'error') {
+      const owner = row.call ? tools.get(row.call) : items.at(-1);
+      // Older journals omit IDs. Never attach an anonymous result to a keyed call.
+      if (owner?.kind === 'tool' && owner.call === row.call && !owner.outcome) {
+        owner.outcome = row; tools.delete(row.call); continue;
+      }
+      // An anonymous outcome could belong to any preceding open call.
+      // Don't leave those rows spinning or guess which one succeeded.
+      if (!row.call) uncertainBefore = items.length;
+      if (row.kind === 'result' && row.text === 'Tool completed') continue;
     }
-    items.push({...row});
+    const item = {...row};
+    if (row.kind === 'tool' && row.call) tools.set(row.call,item);
+    items.push(item);
   }
-  return items.map((row,i) => {
-    const text = esc(row.text);
-    switch (row.kind) {
-      case 'steer': case 'request': return `<div class="turn-user ${phone?'pm-msg from-user':'msg user'}"><div class="${phone?'pm-bubble':'msg-body'}">${text}</div></div>`;
-      case 'summary': return `<details class="turn-summary" data-task-tool="summary:${i}"><summary>Thought summary</summary>${text}</details>`;
-      case 'tool': return renderTaskTool({name:row.text,result:row.result,error:row.error},esc,'',`turn:${row.id ?? i}`).replace(/<summary[^>]*>/, tag => tag + renderToolActivityIcon({action:row.text},esc));
-      case 'answer': case 'commentary': return `<div class="turn-answer markdown-body pm-task-markdown">${markdown(String(row.text))}</div>`;
-      case 'restart':case 'progress':case 'error':case 'result':return `<div class="turn-event is-${row.kind}">${text}</div>`;
-      default:return '';
+  let html = '', trace = [];
+  function flush(streaming = false) {
+    if (!trace.length) return;
+    const body = renderTrace(trace, { streaming, standalone: true });
+    if (body) html += `<div class="${phone?'pm-trace-drawer':'assistant-trace-drawer'} open" data-task-phase="${esc(trace[0].id)}">${body}</div>`;
+    trace = [];
+  }
+  items.forEach((row,i) => {
+    const id = `task:${taskId}:${row.id ?? i}`, text = String(row.text ?? '');
+    if (row.kind === 'tool') {
+      const result = row.outcome;
+      trace.push({id,type:'tool',text,activity:{
+        action:text, callId:id, pairedSnapshot:true,
+        kind:result ? 'result' : 'operation', ok:result?.kind !== 'error',
+        status:live && i >= uncertainBefore ? 'running' : 'unknown',
+        publicResult:/^Tool (completed|failed)$/.test(result?.text) ? '' : result?.text,
+      }});
+    } else if (row.kind === 'summary') {
+      trace.push({id,type:'reasoning_summary',text,extra:{source:'reasoning_summary',visibility:'summary'}});
+    } else if (row.kind === 'commentary' || row.kind === 'progress') {
+      const progress = row.kind === 'progress';
+      trace.push({id,type:progress?'progress':'preamble',text,extra:{source:progress?'agent_progress':'agent_thought',visibility:'user'}});
+    } else {
+      flush();
+      switch (row.kind) {
+        case 'steer': case 'request': html += `<div class="turn-user ${phone?'pm-msg from-user':'msg user'}"><div class="${phone?'pm-bubble':'msg-body'}">${esc(text)}</div></div>`; break;
+        case 'answer': html += `<div class="turn-answer markdown-body pm-task-markdown">${markdown(text)}</div>`; break;
+        case 'restart':case 'error':case 'result':html += `<div class="turn-event is-${row.kind}">${esc(text)}</div>`;
+      }
     }
-  }).join('');
+  });
+  flush(live);
+  return html;
 }
 export function turnHost(task) {
   const planned = String(task.id).startsWith('chat-plan:');
@@ -51,7 +82,7 @@ export function retainTurn(root) {
     next.replaceWith(old); focus?.focus({preventScroll:true});
   };
 }
-export function mountTurn(root,api,markdown,phone=false) {
+export function mountTurn(root,api,markdown,phone=false,loadTrace) {
   const host = root.querySelector('.task-turn');
   if (!host || host.running) return;
   const scope = host.scope = gateway(), id = host.dataset.turnId;
@@ -143,11 +174,19 @@ export function mountTurn(root,api,markdown,phone=false) {
           expanded.push(...next.rows); page.next = next.next;
         }
         if (!visible()) return;
-        const restore = rememberTaskTools(thread), top = thread.scrollTop;
+        const [renderTrace] = await Promise.all([loadTrace?.(), expanded.some(row => row.kind === 'tool') && loadToolActivityFeature()]);
+        if (!visible()) return;
+        const states = new Map(), top = thread.scrollTop;
+        thread.querySelectorAll('details[data-task-tool]').forEach(el => states.set(el.dataset.taskTool,el.open));
         const focused = thread.contains(document.activeElement) && document.activeElement.closest('details')?.dataset.taskTool;
         const follow = !append && rows.length && thread.scrollHeight - thread.clientHeight - top < 12;
         rows = expanded;
-        thread.innerHTML = taskTurnRows(rows,phone,markdown); restore();
+        thread.innerHTML = taskTurnRows(rows,phone,markdown,id,host.dataset.live === 'true' && !page.next,renderTrace);
+        thread.querySelectorAll('details[data-activity-key],details[data-live-trace-group],details[data-pm-trace-group]').forEach(el => {
+          const data = el.dataset;
+          data.taskTool = data.activityKey || `${el.closest('[data-task-phase]').dataset.taskPhase}:${data.liveTraceGroup || data.pmTraceGroup}`;
+          if (states.has(data.taskTool)) el.open = states.get(data.taskTool);
+        });
         if (focused) thread.querySelector(`[data-task-tool="${CSS.escape(focused)}"] summary`)?.focus({preventScroll:true});
         thread.scrollTop = follow ? thread.scrollHeight : top;
         cursor = page.next; revision = page.revision;

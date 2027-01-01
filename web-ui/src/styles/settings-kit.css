@@ -16,7 +16,7 @@
   line-height: 1.45;
 }
 #settings-modal .sk-lede { margin: 0 0 6px; color: var(--muted); font-size: 14px; }
-#settings-modal .sk-sec { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 26px 0 9px; }
+#settings-modal .sk-sec { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: var(--pm-space-5, 24px) 0 var(--pm-space-2, 8px); }
 #settings-modal .sk-sec h2 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .01em; color: var(--text); }
 #settings-modal .sk-hint { margin-left: 8px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 #settings-modal .sk-card {
@@ -189,7 +189,7 @@
 #settings-modal .sk-choice .sk-logo, #settings-modal .sk-choice > .sk-ico { width: 18px; height: 18px; flex: none; }
 
 /* main chat */
-#settings-modal .sk-main + .sk-card { margin-top: 26px; }
+#settings-modal .sk-main + .sk-card { margin-top: var(--pm-space-5, 24px); }
 #settings-modal .sk-main-pick { width: 300px; max-width: 100%; }
 #settings-modal .sk-subrow { background: var(--sk-sub); padding-left: 28px; min-height: 48px; }
 #settings-modal .sk-subrow .sk-name { font-size: 13.5px; }

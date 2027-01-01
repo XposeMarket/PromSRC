@@ -1,7 +1,7 @@
 // Approval cards: render, update and resolve.
 import { renderContentReview } from '../../../components/ContentReview.js';
 import { api } from '../../../api.js';
-import { remoteComputerCard, sendApproval } from '../../../features/approvals/owner-approval.js';
+import { remoteComputerCard, renderRemoteComputerDetails } from '../../../features/approvals/remote-computer-card.js';
 import { escHtml, showToast } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
 import { loadProcessRunCards } from '../../../features/chat/optional/chat-detail-runtime.js';
@@ -170,13 +170,6 @@ function humanizeApprovalReason(reason = '') {
     return 'This saves or changes something on this computer, so it needs your OK.';
   }
   return text;
-}
-
-/** Everything the owner is agreeing to, the same on every desktop card. */
-function renderRemoteComputerDetails(remote) {
-  return `<div class="chat-approval-scope"><span>${escHtml(remote.label)}</span></div><pre class="chat-approval-command">${escHtml(remote.detail)}</pre>
-    <ul class="chat-approval-plan">${remote.facts.map((fact) => `<li>${escHtml(fact)}</li>`).join('')}</ul>
-    ${remote.files.length ? `<details class="chat-approval-technical"><summary>Files sent</summary><pre class="chat-approval-command">${escHtml(remote.files.join('\n'))}</pre></details>` : ''}`;
 }
 
 function renderSessionApprovalCard(item) {
@@ -740,7 +733,7 @@ async function _loadSessionApprovalsNow() {
 
 export async function resolveSessionApproval(id, action, endpoint, grantScope = '') {
   try {
-    const result = await sendApproval(endpoint, JSON.stringify(grantScope ? { grantScope } : {}));
+    const result = await api(endpoint, { method: 'POST', body: JSON.stringify(grantScope ? { grantScope } : {}) });
     await loadSessionApprovals({ force: true });
     if (window.currentMode === 'proposals' && typeof window.loadProposals === 'function') window.loadProposals();
     if (window.currentMode === 'approvals' && typeof window.loadApprovals === 'function') window.loadApprovals();

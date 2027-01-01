@@ -16,7 +16,7 @@ import {
   wireHeaderActions,
 } from './mobile-pages.js';
 import { mobileGatewayFetch } from './mobile-api.js';
-import { postJson as postJsonConsent } from '../features/secure-access/secure-access-core.js';
+import { postJson } from '../features/secure-access/secure-access-core.js';
 import { ensureMobileStyleOwner } from './mobile-style-owners.js';
 import { colorLogoStyle, getConnectorLogoUrl } from '../features/connectors/connector-logo-runtime.js';
 import { connectorToolDisplay } from '../features/connectors/connector-tool-availability.js';
@@ -319,9 +319,9 @@ export async function disconnectPlugin(row) {
     return;
   }
   if (row.connectionId) {
-    await postJsonConsent((p, o = {}) => mobileGatewayFetch(p, { ...o, timeoutMs: 20000 }), `/api/connections-v2/${encodeURIComponent(row.connectionId)}/disconnect`, {}, 'Disconnect account and clear its local credential').catch((e) => { if (/OWNER_CONSENT_/.test(String(e?.message || e))) throw e; return null; });
+    await postJson((p, o = {}) => mobileGatewayFetch(p, { ...o, timeoutMs: 20000 }), `/api/connections-v2/${encodeURIComponent(row.connectionId)}/disconnect`).catch(() => null);
   }
-  const out = await postJsonConsent((p, o = {}) => mobileGatewayFetch(p, { ...o, timeoutMs: 20000 }), '/api/connections/disconnect', { id: row.id }, 'Disconnect connector access and clear its local credential');
+  const out = await postJson((p, o = {}) => mobileGatewayFetch(p, { ...o, timeoutMs: 20000 }), '/api/connections/disconnect', { id: row.id });
   if (out?.success === false || out?.error) throw new Error(out.error || 'disconnect failed');
 }
 

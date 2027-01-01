@@ -13,13 +13,13 @@ import type { ToolResult } from '../tool-builder';
 import { evaluateHardToolDeny } from '../tool-deny-policy';
 import { callerFor } from './caller';
 import type { ComputerHome, Job } from './home';
+import { realPlace } from './place-files';
 import { ComputerError } from './protocol';
 import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
 import { clipMiddle, ending, plain } from './tool';
 import { computersEnabled } from './tool-def';
-import { getSession, getSessionComputer, getSessionExternalAgent, sessionExists, sessionsWithComputer, setSessionComputer } from '../session';
-import { newChatsStartAt } from './self';
+import { getSessionComputer, getSessionExternalAgent, sessionsWithComputer, setSessionComputer } from '../session';
 
 type Wanted = { tool: 'file'; action: string } | { tool: 'run'; action: string } | { tool: 'none' };
 const file = (action: string): Wanted => ({ tool: 'file', action });
@@ -126,10 +126,12 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
   if ([args.source, args.destination].some((name) => String(name).split(/[\\/]/).some(secretName))) throw new ComputerError('secret', 'That file may hold secrets, so it does not go from one computer to the other.');
   if (args.dry_run === true) return 'Nothing was changed. This would copy one file from one computer to the other.';
   if (action === 'move') throw new ComputerError('bad_request', 'A file can be copied between the two computers, not moved.');
-  const inMain = async (name: string): Promise<string> => {
-    const real = await fs.promises.realpath(path.dirname(name)).catch(() => { throw new ComputerError('no_folder', `There is no folder ${path.dirname(name)} here.`); });
+  /** The real folder a file goes in. It may still be missing: it is made last, so a copy that fails leaves nothing behind. */
+  const folderInMain = async (name: string): Promise<string> => {
+    const real = await realPlace(path.dirname(name));
     if (!under(await fs.promises.realpath(main), real)) throw new ComputerError('outside', 'That path leads outside the workspace of this computer.');
-    return path.join(real, path.basename(name));
+    if (args.create_dirs === false && !await fs.promises.stat(real).catch(() => null)) throw new ComputerError('no_folder', `There is no folder ${path.dirname(name)} here.`);
+    return real;
   };
   if (from) {
     const source = await fs.promises.realpath(String(args.source)).catch(() => { throw new ComputerError('not_found', `There is no file ${args.source} here.`); });
@@ -139,9 +141,20 @@ async function carry(action: string, args: any, place: ProjectPlace, main: strin
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new ComputerError('too_large', 'Only one file of up to 32 MB can be copied this way.');
     return String((await step('put', { path: args.destination, data: (await fs.promises.readFile(source)).toString('base64'), overwrite: args.overwrite === true })).text);
   }
-  const target = await inMain(String(args.destination));
+  const folder = await folderInMain(String(args.destination));
+  const target = path.join(folder, path.basename(String(args.destination)));
   const { data } = await step('get', { path: args.source });
-  await fs.promises.writeFile(target, Buffer.from(String(data), 'base64'), { flag: args.overwrite === true ? 'w' : 'wx' }).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `${args.destination} already exists here.`) : error; });
+  const made = args.create_dirs === false ? undefined : await fs.promises.mkdir(folder, { recursive: true });
+  try {
+    // It can be gone, or a link, since the file was asked for.
+    const now = await fs.promises.realpath(folder).catch(() => { throw new ComputerError('no_folder', `There is no folder ${folder} here.`); });
+    if (now !== folder) throw new ComputerError('outside', 'That folder changed while the file was copied. Nothing was written.');
+    await fs.promises.writeFile(target, Buffer.from(String(data), 'base64'), { flag: args.overwrite === true ? 'w' : 'wx' }).catch((error) => { throw error?.code === 'EEXIST' ? new ComputerError('exists', `${args.destination} already exists here.`) : error; });
+  } catch (error) {
+    // Only the folders made for it, and only while they are empty.
+    for (let dir = folder; made && under(made, dir); dir = path.dirname(dir)) if (!await fs.promises.rmdir(dir).then(() => true, () => false)) break;
+    throw error;
+  }
   return `Copied ${args.source} from the project to ${target} on the main computer.`;
 }
 
@@ -230,17 +243,7 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
-/** Why this chat cannot start in this Prometheus, or ''. Chats from before this computer joined another one go on. */
-export async function refusedChat(sessionId: string): Promise<string> {
-  const caller = callerFor(sessionId);
-  if (caller.kind !== 'chat' || !caller.own) return '';
-  return newChatsStartAt(sessionExists(sessionId) ? getSession(sessionId).createdAt : undefined);
-}
-
-/** Why a message cannot start a turn, or null: a chat that belongs to another Prometheus, or an agent that cannot work where the chat does. */
 export async function refusedTurn(sessionId: string, asked?: string): Promise<{ code: string; error: string } | null> {
-  const elsewhere = await refusedChat(sessionId);
-  if (elsewhere) return { code: 'works_for_home', error: elsewhere };
   const agent = getSessionExternalAgent(sessionId)?.agentId || asked;
   if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents, such as Codex, work only on the main computer. Start a chat with Prometheus for work on this one, or take this chat out of the project.' };
   return null;

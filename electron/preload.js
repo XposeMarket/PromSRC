@@ -99,15 +99,10 @@ contextBridge.exposeInMainWorld('prometheusPairingAdmin', {
   request: (payload = {}) => ipcRenderer.invoke('pairing-admin:request', payload),
 });
 
-// PR821 I1: opens the native owner-approval window; returns a single-use header or {approved:false}.
+// Plugin keys are typed in a form this page cannot read.
 contextBridge.exposeInMainWorld('prometheusOwnerConsent', {
-  request: (payload = {}) => ipcRenderer.invoke('owner-consent:request', {
-    method: String(payload?.method || 'POST'), path: String(payload?.path || ''),
-    body: typeof payload?.body === 'string' ? payload.body : '', detail: String(payload?.detail || '').slice(0, 160),
-  }),
   openInlinePluginKey: id => ipcRenderer.invoke('plugin-key:open', id, 'inline'),
   openPluginKey: id => ipcRenderer.invoke('plugin-key:open', id),
-  status: () => ipcRenderer.invoke('owner-consent:status'),
 });
 
 // ─── Local File Selection Bridge ────────────────────────────────────────────

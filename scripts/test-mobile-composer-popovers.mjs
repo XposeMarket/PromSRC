@@ -34,7 +34,8 @@ const runtime = fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js',
 assert.match(runtime, /const anchorEl = launcherVisible \? launcher : form;/, 'context dock locks above the visible launcher or composer');
 assert.match(runtime, /pinChatToBottomWhileSettling\(\);/, 'opening a chat pins to the latest message while it settles');
 assert.match(runtime, /document\.body\.append\(attachSheet\)/);
-assert.match(runtime, /const lowerOrbitY = -64;/);
+assert.match(runtime, /placeAttachOrbit\(attachSheet, anchorPageX,/);
+assert.match(fs.readFileSync('web-ui/src/mobile/chat/composer/placement.js', 'utf8'), /const lowerOrbitY = -64;/);
 assert.doesNotMatch(runtime, /aboveComposer \+ 18/);
 assert.match(runtime, /scrim\.remove\(\);/);
 const css = fs.readFileSync('web-ui/src/styles/mobile.css', 'utf8');

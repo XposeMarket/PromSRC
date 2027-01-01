@@ -17,6 +17,7 @@ import { Cron } from 'croner';
 import { normalizeSchedulePrecheck, executeSchedulePrecheck, isFilesPrecheck, clearRunGateState, type SchedulePrecheck } from './schedule-precheck';
 import { AgentScheduleQueue, liveAgentBlocker, type WaitingRun } from './agent-schedule-queue';
 import { SchedulerAdmission, planDueSlots, validateScheduledExecution, type ScheduledSlot } from './scheduler-admission';
+import { MAX_PROCESS_WAIT_MS } from '../process/bounded-wait';
 import { projectExists } from '../projects/project-store';
 import { quarantineCorruptStateFile } from '../state-file-quarantine';
 import { addMessage, clearHistory, consolidateLegacyAutomatedSessions, flushSession, getHistory, getSession, setActivatedToolCategories, setWorkspace } from '../session';
@@ -837,6 +838,9 @@ interface SchedulerDeps {
   spawnBackgroundTask?: (job: CronJob) => Promise<{ taskId: string; sessionId: string } | null>;
 }
 
+/** When it runs. A plan made for other times does not count any more. */
+const timingOf = (job: CronJob): string => JSON.stringify([job.type, job.schedule, job.tz, job.runAt]);
+
 export class CronScheduler {
   private storePath: string;
   private store: CronStore;
@@ -1446,8 +1450,11 @@ export class CronScheduler {
       this.saveStore();
       return;
     }
+    const timing = timingOf(job);
     for (const slot of plan.slots) {
-      if (!job.enabled || job.status === 'paused') break;
+      // It can be paused, deleted or given other times while an earlier one of these runs.
+      const current = this.store.jobs.find(j => j.id === job.id);
+      if (!current?.enabled || current.status === 'paused' || timingOf(current) !== timing) break;
       if (await this.executeJob(job, slot, plan.nextRun) === 'waiting') break;
     }
   }
@@ -1522,8 +1529,9 @@ export class CronScheduler {
         this.agentQueue.cancel(job.id);
         job.queuedAt = new Date(pending.at).toISOString();
       }
+      const timing = timingOf(job);
       await this.executeGatedJob(job, slot);
-      if (slot && job.status !== 'paused') {
+      if (slot && job.status !== 'paused' && timingOf(job) === timing) {
         // At most one fresh check for ticks missed while this agent actually ran.
         if (standalone && nextRun && Date.parse(nextRun) <= Date.now()) {
           const missed = planDueSlots({ ...job, nextRun, misfire_policy: 'run_once' }, new Date());
@@ -1554,7 +1562,12 @@ export class CronScheduler {
       const workspace = getConfig().getConfig().workspace.path;
       // Use exactly the interactive command path: command/path policy and approval
       // gates remain authoritative. No approval token is synthesized for cron.
-      const result = await executeTool('run_command', { command: job.command, cwd: workspace, timeoutMs: job.timeoutMs || 120000 }, workspace, {}, sessionId);
+      let result = await executeTool('run_command', { command: job.command, cwd: workspace, timeoutMs: job.timeoutMs || 120000 }, workspace, {}, sessionId);
+      // run_command hands back a command that is still running after 30 s. The run ends when the command does,
+      // at the latest at its own time limit, which the process supervisor enforces.
+      for (let extra = result.extra as any; extra?.stillRunning && extra.runId && !extra.launcherExit; extra = result.extra) {
+        result = await executeTool('process_wait', { runId: extra.runId, timeoutMs: MAX_PROCESS_WAIT_MS }, workspace, {}, sessionId);
+      }
       output = String(result.result ?? '');
       failed = !!result.error;
     } catch (err: any) { output = String(err?.message || err); failed = true; }
@@ -1690,6 +1703,10 @@ export class CronScheduler {
         const modelOverride = String(job.model || '').trim() || undefined;
         // Only applies with the job's own model; otherwise the owner's normal reasoning is used.
         const reasoningOptions = scheduleReasoningOptions(modelOverride, job.reasoningEffort);
+        // Kept on the task too, so a run resumed after a restart stays on the job's model.
+        const taskRoute = modelOverride
+          ? { executorProvider: modelOverride, executorReasoningEffort: reasoningOptions?.level, executorSource: 'scheduled_job' }
+          : {};
 
         // Inject schedule memory (dedup keys + learned context only — no run summaries),
         // last-run orientation, and any messages exchanged in the job thread since
@@ -1948,6 +1965,7 @@ export class CronScheduler {
               taskKind: 'scheduled',
               subagentProfile: teamSubagentId,
               agentWorkspace: getConfig().getWorkspacePath(),
+              ...taskRoute,
               plan: buildScheduledTaskPlan(job),
             });
             scheduledSubagentTaskId = cronTask.id;
@@ -2204,6 +2222,7 @@ export class CronScheduler {
           sessionId: targetSessionId,
           channel: 'web',
           scheduleId: job.id,
+          ...taskRoute,
           plan: buildScheduledTaskPlan(job),
         });
         activeCronTaskId = cronTask.id;

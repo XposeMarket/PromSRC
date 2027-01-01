@@ -1,5 +1,5 @@
 import { usagePauseHtml } from '../features/chat/usage-pause.js';
-import { automationTriggerLabel, scheduledTriggerClock } from '../features/chat/core/automation-trigger.js';
+import { automationTriggerLabel, goalCommandReplyText, peerChatMessageLabel, scheduledTriggerClock } from '../features/chat/core/automation-trigger.js';
 import { formatMobileChatTime } from './mobile-format.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
@@ -94,6 +94,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
         : `<div class="pm-bubble">${isWorkerHandoff ? '<span class="pm-sender pm-handoff-sender">Voice Agent to Worker</span>' : ''}${isAttachmentOnlyPlaceholder ? '' : `<div class="markdown-body">${_renderMobileSkillReferencedMarkdown(m.body.text, m.body.selectedSkillRefs || m.selectedSkillRefs)}</div>`}</div>`;
       // Editing borrows the bottom composer; keep the original bubble visible.
       const contentHtml = `${attachmentHtml}${userBubbleHtml}`;
+      const peerLabel = peerChatMessageLabel(m);
+      if (peerLabel) return `<div class="pm-msg from-user pm-peer-message" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:peer`)}"><details><summary class="pm-workflow-transition-label">${escapeHtml(peerLabel)}</summary>${contentHtml}</details>${revealTime}</div>`;
       return `<div class="pm-msg from-user${isEditing ? ' editing' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:${isEditing ? 'editing' : 'view'}`)}">
         ${workflowLabel && !isWorkerHandoff ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
         ${contentHtml}${isEditing || isManualCompactCommandRow(m) ? '' : _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
@@ -200,7 +202,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Voice uses the same Markdown and typography as every other answer.
       // Highlight words in the rendered text, never in the Markdown source:
       // splitting source Markdown into spans breaks links, lists, and emphasis.
-      const answerHtml = _renderMobileMarkdown(b.text, m);
+      const answerHtml = _renderMobileMarkdown(goalCommandReplyText(b.text), m);
       const voiceHtml = realtimeVoiceSpeaking
         ? highlightMobileVoiceMarkdown(answerHtml, m.voiceRealtimeProgress)
         : (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || answerHtml;

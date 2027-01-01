@@ -307,7 +307,7 @@ function normalizeTurnPlanSource(input: any): MainChatGoalTurnPlan['source'] {
 function statusLine(goal: MainChatGoalState | null): string {
   if (!goal) return 'No active main-chat goal. Set one with /goal <objective>.';
   const bits = [
-    `Goal: ${goal.goal}`,
+    `Goal: ${oneLine(goal.goal, 160)}`,
     `Status: ${goal.lastVerdict === 'stopped' ? 'stopped' : goal.status}`,
     `Turns: ${goal.turnsUsed}`,
   ];
@@ -384,7 +384,7 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
       };
     });
     const running = next?.status === 'active';
-    const message = running ? `${revised ? 'Revised and resumed' : 'Resumed'} main-chat goal.\n${statusLine(next)}` : next ? statusLine(next) : 'No main-chat goal to resume.';
+    const message = running ? `${revised ? 'Revised and resumed' : 'Resumed'} main-chat goal.` : next ? statusLine(next) : 'No main-chat goal to resume.';
     return { handled: true, message, shouldStartRunner: running, goal: next };
   }
 
