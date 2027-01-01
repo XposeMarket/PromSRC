@@ -6,7 +6,6 @@
  */
 import { renderAskCard } from '../features/approvals/ask-card.js';
 import { api } from '../api.js';
-import { sendApproval } from '../features/approvals/owner-approval.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
 
@@ -163,7 +162,7 @@ export async function refreshPairingPending() {
       const home = req.home;
       return `<div class="ask-box" data-pairing-req="${escHtml(req.id)}">${renderAskCard({
         id: `pair:${req.id}`, title: home ? `Let ${home.name} use this computer?` : `Pair ${req.deviceName || 'this phone'}?`,
-        note: home ? 'Its owner’s chats can work here. New chats start there. Your existing chats stay here.'
+        note: home ? 'Its owner’s chats can run commands and change files here. You can still start and continue chats here.'
           : includesDesktop ? 'It can see and control this computer during its own Live View tasks.' : 'It can use Prometheus without screen access.',
         rows: home ? [['Address', home.address]] : [['Device', _summarizeUA(req.userAgent)], ['Address', req.ipHint]].filter(([, value]) => value),
         deny: { label: 'Deny', attrs: act('deny') }, allow: { label: 'Allow', attrs: act(home ? 'allow-home' : 'approve') },
@@ -178,7 +177,7 @@ export async function refreshPairingPending() {
         try {
           if (act === 'allow-home') {
             const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
-            if (answer?.approvalId) await sendApproval(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`);
+            if (answer?.approvalId) await api(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`, { method: 'POST', body: '{}' });
             showToast?.('Allowed', 'This computer is being added there.', 'success');
           } else if (act === 'approve') {
             const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
@@ -246,7 +245,6 @@ export async function refreshPairedDevices() {
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
           showToast?.(next ? 'Device enabled' : 'Device disabled', '', 'success');
         } else if (act === 'owner') {
-          // PR821 I2: granting opens the native owner-approval window (code typed by the owner).
           const next = btn.getAttribute('data-next') === 'true';
           const ok = await pairingAdminApi(`/api/pairing/devices/${encodeURIComponent(id)}/owner-approval`, { method: next ? 'POST' : 'DELETE', body: next ? JSON.stringify({}) : undefined });
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
@@ -274,7 +272,7 @@ export async function refreshPairedDevices() {
         const id = escHtml(d.id);
         const seen = d.lastSeenAt ? `last seen ${_pairingTimeAgo(d.lastSeenAt)}` : 'not used yet';
         const owner = enabled && window.prometheusOwnerConsent
-          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access. Asks for a code on this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
+          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access without this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
           : '';
         const sheet = openSheet({
           title: d.name || 'Device',

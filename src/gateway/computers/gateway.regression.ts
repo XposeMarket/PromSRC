@@ -50,7 +50,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
 
   // ---- only the owner can approve ----
-  const card = { type: 'chat' as const, chatId: 'telegram_1', title: 'Run this on Mac?', note: 'For 8 hours', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
+  const card = { type: 'chat' as const, chatId: 'telegram_1', title: 'Run this on Mac?', summary: 's', detail: `echo ${'x'.repeat(7_000)}`, facts: ['f'] };
   const ask = async (): Promise<{ id: string; answer: Promise<boolean>; abort: AbortController }> => {
     const abort = new AbortController();
     const answer = requestOwnerApproval(card, abort.signal);
@@ -105,12 +105,13 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
     assert.equal(await denied.answer, false);
   }
   {
-    const proof = { ownerToken: () => 'a'.repeat(64), deviceTrusted: () => true, verifyDevice: (token: string) => token === 'owner-phone', verifyConsent: (req: any) => req.headers['x-prom-owner-consent'] === 'fresh' };
+    const proof = { ownerToken: () => 'a'.repeat(64), deviceTrusted: () => true, verifyDevice: (token: string) => token === 'owner-phone' };
     const request = (headers: object): any => ({ headers: { origin: 'https://home.example', host: 'home.example', ...headers }, socket: { remoteAddress: '127.0.0.1' }, is: () => 'application/json' });
     const cookie = `prom_sa_owner=${'a'.repeat(64)}`;
     assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'owner-phone' }), proof), true);
-    assert.equal(ownerApprovedRequest(request({ cookie, 'x-prom-owner-consent': 'fresh' }), proof), true);
-    assert.equal(ownerApprovedRequest(request({ cookie }), proof), false, 'the desktop window alone was enough');
+    assert.equal(ownerApprovedRequest(request({ cookie }), proof), true, 'Approve in the desktop window was not enough');
+    assert.equal(ownerApprovedRequest(request({ cookie: `prom_sa_owner=${'b'.repeat(64)}` }), proof), false);
+    assert.equal(ownerApprovedRequest(request({ cookie, origin: 'https://evil.example' }), proof), false);
     assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'other-phone' }), proof), false);
     assert.equal(ownerApprovedRequest(request({}), proof), false, 'a local request with no proof was enough');
     assert.equal(ownerApprovedRequest(request({ 'x-pairing-token': 'owner-phone', origin: 'https://evil.example' }), proof), false);
@@ -119,12 +120,11 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   // The audit log must not call a command on another computer "only looking things up".
   assert.match(getPolicyEngine().evaluateAction('main', 'computer_ops', { action: 'run' }).reason, /need the owner's own approval/);
 
-  // ---- the desktop's native window shows the gateway's copy ----
-  const native = require('../../../electron/owner-consent.js');
-  assert.deepEqual(native.approvalConsentView(card), { action: card.title, detail: `For 8 hours\n\ns\n\n${card.detail}\n\nf` }, 'the owner window left out how long a yes lasts');
-  for (const bad of [null, {}, { ...card, detail: undefined }]) assert.throws(() => native.approvalConsentView(bad));
-  assert.ok(native.consentAction('POST', '/api/approvals/0f0e-1/approve'));
-  for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(native.consentAction('POST', other), '', other);
+  // ---- the desktop window sends its proof with Approve, and with nothing near it ----
+  const { pluginOwnerRoute } = require('../../../electron/plugin-owner-transport.js');
+  assert.equal(pluginOwnerRoute('POST', '/api/approvals/0f0e-1/approve'), true);
+  for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(pluginOwnerRoute('POST', other), false, other);
+  // scripts/test-ask-cards.mjs checks the complete command and its escaping on both surfaces.
 
   // ---- off means absent ----
   // Built first: the gateway reads the program once, and an older build could be lying here.

@@ -28,6 +28,62 @@ export function observeComposerPlacement(view, page, place) {
   };
 }
 
+/**
+ * Call `onReturn` once the native photo/file picker is gone. Browsers signal
+ * that differently, so any of these counts. Returns a cleanup function.
+ */
+export function watchNativePickerReturn(sourceInput, onReturn) {
+  let timer = 0;
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(onReturn, 350);
+  };
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') schedule();
+  };
+  window.addEventListener('focus', schedule);
+  document.addEventListener('visibilitychange', onVisible);
+  sourceInput?.addEventListener('cancel', schedule);
+  // A touch on the page means the picker is gone, even without a cancel event.
+  document.addEventListener('pointerdown', schedule, true);
+  const fallback = setTimeout(onReturn, 120000);
+  return () => {
+    clearTimeout(timer);
+    clearTimeout(fallback);
+    window.removeEventListener('focus', schedule);
+    document.removeEventListener('visibilitychange', onVisible);
+    sourceInput?.removeEventListener('cancel', schedule);
+    document.removeEventListener('pointerdown', schedule, true);
+  };
+}
+
+/** Fan the two attach actions out directly above their trigger. */
+export function placeAttachOrbit(sheet, anchorPageX, viewportWidth) {
+  // Keep the fan directly above the trigger, not above the composer card.
+  // Chips and multiline input must not increase the trigger-to-action gap.
+  const lowerOrbitY = -64;
+  const upperOrbitY = lowerOrbitY - 22;
+  // The main composer trigger is close to the left edge. A symmetric fan
+  // would put the left item outside the phone, so open into the available
+  // space. Mirror the same fan on the right edge and use a balanced fan in
+  // the middle of the viewport.
+  const nearLeft = anchorPageX < 118;
+  const nearRight = anchorPageX > viewportWidth - 118;
+  const orbit = nearLeft
+    ? { files: [24, upperOrbitY], camera: [91, lowerOrbitY] }
+    : nearRight
+      ? { files: [-91, lowerOrbitY], camera: [-24, upperOrbitY] }
+      : { files: [-45, upperOrbitY], camera: [45, lowerOrbitY] };
+  for (const [name, [x, y]] of Object.entries(orbit)) {
+    const angle = Math.atan2(y, x) * 180 / Math.PI;
+    const length = Math.hypot(x, y);
+    sheet.style.setProperty(`--pm-attach-${name}-x`, `${x}px`);
+    sheet.style.setProperty(`--pm-attach-${name}-y`, `${y}px`);
+    sheet.style.setProperty(`--pm-attach-${name}-angle`, `${angle.toFixed(2)}deg`);
+    sheet.style.setProperty(`--pm-attach-${name}-length`, `${length.toFixed(2)}px`);
+  }
+}
+
 export function resolveMobileKeyboardComposerTop({
   layoutHeight,
   visualHeight,

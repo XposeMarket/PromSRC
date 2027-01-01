@@ -279,4 +279,3 @@ body.pm-mobile-active .pm-lr-avatar .pm-lr-logo { width: 19px; height: 19px; dis
 body.pm-mobile-active .pm-lr-avatar.has-logo[data-provider="openai"], body.pm-mobile-active .pm-lr-avatar.has-logo[data-provider="xai"] { padding: 2px; border-radius: 4px; background: #fff; }
 body.pm-mobile-active .pm-lr-avatar.has-logo[data-provider="openai"] .pm-lr-logo, body.pm-mobile-active .pm-lr-avatar.has-logo[data-provider="xai"] .pm-lr-logo { width: 17px; height: 17px; color: #111; }
 
-

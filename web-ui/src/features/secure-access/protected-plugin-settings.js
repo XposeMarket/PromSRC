@@ -46,7 +46,8 @@ export function mountProtectedPluginSaved(host, opts = {}) {
 
   async function run(kind, id, action, name) {
     if (action === 'delete' && !(await confirmFn(`Delete "${name}" from Prometheus? This does not revoke it at the provider.`))) return;
-    try { await postJson(fetchJson, lifecyclePath(kind, id, action), action === 'delete' ? { confirm: true } : {}, `${action} ${name}`); say(ACTION_DONE[action], 'sa-ok'); }
+    if (action === 'disconnect' && !(await confirmFn(`Disconnect "${name}"? Prometheus loses access until you connect it again.`))) return;
+    try { await postJson(fetchJson, lifecyclePath(kind, id, action), action === 'delete' ? { confirm: true } : {}); say(ACTION_DONE[action], 'sa-ok'); }
     catch (error) { say(protectedErrorText(error, 'That did not work. Nothing else changed.'), 'sa-err'); }
     refresh();
   }

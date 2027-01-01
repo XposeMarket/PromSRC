@@ -22,7 +22,7 @@ const extract = (source, name) => {
   const empty = () => '';
   const ctx = {
     window: {}, collapseDuplicateAssistantMessageEntries: entries => entries,
-    isInternalChatMessage: empty, isManualCompactStatusRow: empty, automationTriggerLabel: empty,
+    isInternalChatMessage: empty, isManualCompactStatusRow: empty, automationTriggerLabel: empty, peerChatMessageLabel: empty, goalCommandReplyText: String,
     workflowTransitionLabel: empty, isVoiceAgentWorkerHandoffMessage: empty, renderTimelineApproval: empty,
     renderInlinePrometheusQuestion: empty, renderCapturedChatSteerTrace: empty, renderAssistantWorkTimer: empty,
     isManualCompactRow: empty, escHtml: String, renderWorkflowTransitionLabelHtml: empty, renderRichArtifacts: empty,

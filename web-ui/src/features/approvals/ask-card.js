@@ -5,7 +5,7 @@
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const askEsc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ENTITIES[c]);
 
-const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
 export const ASK_ICONS = Object.freeze({
   close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
   down: svg('<path d="m6 9 6 6 6-6"/>'),

@@ -5,6 +5,7 @@ import { taskAskHtml, wireTaskAsks } from '../features/tasks/task-asks.js';
 
 import { api } from '../api.js';
 import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
+import { loadMobileChatRendererRuntime } from './chat/renderer-bridge.js';
 import { renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
 import { preserveRequestCards } from '../features/tasks/preserve-request-cards.js';
 
@@ -546,7 +547,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     restoreRequestCards();
     restoreTurn();
     restoreTools();
-    mountTurn(listEl, api, _renderMobileMarkdown, true);
+    mountTurn(listEl, api, _renderMobileMarkdown, true, async () => (await loadMobileChatRendererRuntime())._renderMobileGroupedTrace);
     wireNyEntries();
     wireTaskCards(tasks.length);
     const nextJournal = listEl.querySelector('[data-pm-task-journal]');

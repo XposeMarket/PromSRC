@@ -99,6 +99,10 @@ const {
   shouldLogNativeBrowserResource,
 } = require('./native-browser-resource-policy');
 // ─── Config ────────────────────────────────────────────────────────────────
+const { desktopEdition, isolatePreviewEnvironment } = require('./desktop-edition.cjs');
+const PACKAGE_JSON = require('../package.json');
+const EDITION = desktopEdition({ packaged: app.isPackaged, metadata: PACKAGE_JSON, env: process.env, appData: app.getPath('appData') });
+isolatePreviewEnvironment(EDITION, process.env);
 function parseGatewayPort(value) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
@@ -111,7 +115,7 @@ const requestedGatewayPort = parseGatewayPort(
 // own profile rather than depending on the historic 18789 default.
 let gatewayPort = requestedGatewayPort;
 let GATEWAY_URL = `http://127.0.0.1:${gatewayPort || 0}`;
-const APP_ID       = 'com.prometheus.desktop';
+const APP_ID       = EDITION.id;
 const APP_ROOT     = path.join(__dirname, '..');
 const ICON_PATH    = path.join(
   APP_ROOT,
@@ -132,8 +136,7 @@ const DEFAULT_TITLEBAR_COLOR = '#1f1f1f';
 const DEFAULT_TITLEBAR_SYMBOL_COLOR = '#d8c9a8';
 const GATEWAY_HEALTH_TIMEOUT_MS = 5_000;
 const GATEWAY_QUIT_GRACE_MS = 12_000;
-const PACKAGE_JSON = require(path.join(APP_ROOT, 'package.json'));
-const IS_PUBLIC_BUILD = String(process.env.PROMETHEUS_PUBLIC_BUILD || PACKAGE_JSON.prometheusBuild || '').trim().toLowerCase() === 'public';
+const IS_PUBLIC_BUILD = (app.isPackaged && EDITION.isolated) || String(process.env.PROMETHEUS_PUBLIC_BUILD || PACKAGE_JSON.prometheusBuild || '').trim().toLowerCase() === 'public';
 const IS_PACKAGED_RUNTIME = app.isPackaged;
 // `--source-dev` is how the sign-in entry (login-startup.js) says the same thing.
 const IS_SOURCE_ELECTRON_DEV = !IS_PACKAGED_RUNTIME
@@ -222,13 +225,7 @@ function resolveSourceGatewayNode() {
 }
 
 // ─── User Data Dir ─────────────────────────────────────────────────────────
-const defaultUserDataDir = path.join(app.getPath('appData'), 'Prometheus');
-const configuredUserDataDir = String(
-  process.env.PROMETHEUS_ELECTRON_DATA_DIR || process.env.PROMETHEUS_INSTANCE_DATA_DIR || '',
-).trim();
-const USER_DATA_DIR = configuredUserDataDir
-  ? path.resolve(configuredUserDataDir)
-  : defaultUserDataDir;
+const USER_DATA_DIR = EDITION.root;
 // Keep the Electron profile aligned with the canonical Prometheus data root in
 // source development too.  The vault master key is sealed through Electron's
 // safeStorage, whose backing key is profile-scoped on Windows.  Using a
@@ -239,14 +236,12 @@ const USER_DATA_DIR = configuredUserDataDir
 // shared so installed and source runs use the same vault encryption context.
 const ELECTRON_PROFILE_DIR = USER_DATA_DIR;
 app.setAppUserModelId(APP_ID);
-app.setName('Prometheus');
-app.setPath('userData', ELECTRON_PROFILE_DIR);
+app.setName(EDITION.name);
 if (!fs.existsSync(USER_DATA_DIR)) {
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
 }
-if (!fs.existsSync(ELECTRON_PROFILE_DIR)) {
-  fs.mkdirSync(ELECTRON_PROFILE_DIR, { recursive: true });
-}
+app.setPath('userData', ELECTRON_PROFILE_DIR);
+if (EDITION.isolated) app.setPath('sessionData', ELECTRON_PROFILE_DIR);
 
 // ─── First-Run Stamp ───────────────────────────────────────────────────────
 // Stores the last version that completed dependency setup.
@@ -395,7 +390,7 @@ function persistUpdaterSettings() {
 }
 
 const initialUpdaterSettings = readUpdaterSettings();
-let autoUpdateEnabled = initialUpdaterSettings.autoUpdateEnabled;
+let autoUpdateEnabled = !EDITION.isolated && initialUpdaterSettings.autoUpdateEnabled;
 let updateChannel = initialUpdaterSettings.updateChannel;
 
 function needsDependencySetup() {
@@ -432,7 +427,7 @@ function getMissingPackages() {
 // ─── Auto-Updater ──────────────────────────────────────────────────────────
 // Only active in packaged public builds — skip entirely in dev mode.
 let autoUpdater = null;
-if (IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD) {
+if (IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD && !EDITION.isolated) {
   try {
     autoUpdater = require('electron-updater').autoUpdater;
     // Checks are allowed according to the preference, but downloads and
@@ -577,6 +572,7 @@ function getUpdaterState(extra = {}) {
     supported: !!autoUpdater && !!canonicalUpdaterApi && IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD,
     autoUpdateEnabled,
     updateChannel,
+    desktopEdition: EDITION.channel,
     currentVersion: CURRENT_VERSION,
     status: updaterStatus,
     message: updaterStatus === 'error' && canonicalUpdaterApi?.sanitizeUpdateError
@@ -864,6 +860,7 @@ async function downloadPrometheusUpdate(source = 'manual', lockHeld = false) {
 }
 
 async function setUpdateChannel(channel) {
+  if (EDITION.isolated) throw new Error('Preview editions cannot switch public update feeds.');
   const requested = String(channel || '').trim().toLowerCase();
   if (!UPDATE_CHANNELS.has(requested)) {
     throw new Error('Update channel must be Stable or Beta.');
@@ -885,6 +882,7 @@ async function setUpdateChannel(channel) {
 }
 
 async function setAutoUpdateEnabled(enabled) {
+  if (EDITION.isolated) throw new Error('Preview editions are updated manually.');
   autoUpdateEnabled = enabled === true;
   persistUpdaterSettings();
   applyUpdaterPreferences();
@@ -1381,6 +1379,8 @@ function getTailscaleCliPath() {
 let lastTailscaleFunnelTarget = '';
 let tailscaleFunnelTargetInFlight = '';
 function synchronizeTailscaleFunnelTarget() {
+  // A preview must never repoint the machine-wide public URL at itself.
+  if (EDITION.isolated) return;
   const funnel = getConfiguredTailscaleFunnel();
   if (!funnel) return;
   // The stable relay port does not change across gateway restarts. Re-running
@@ -3606,13 +3606,28 @@ function presentNativeView(partition, tabId = '', sessionId = '') {
   nativeBrowserState.activeTabId = selectedTabId;
   nativeBrowserState.partition = partition;
   nativeBrowserState.profile = nativeProfileFromPartition(partition);
-  for (const [, v] of nativeBrowserViews) {
+  // Map order is creation order. Switching backwards must release the
+  // outgoing child before reparenting the older view into the same window.
+  let selected = null;
+  for (const v of nativeBrowserViews.values()) {
     const meta = nativeViewMeta(v);
-    const isSelected = meta.partition === partition && meta.tabId === selectedTabId;
-    applyNativeBrowserVisibilityPolicy(v, isSelected);
-    if (isSelected && nativeBrowserState.attached && nativeBrowserState.visible) attachNativeBrowserView(v);
-    else parkNativeBrowserView(v);
+    if (meta.partition === partition && meta.tabId === selectedTabId) {
+      selected = v;
+      continue;
+    }
+    meta.presented = false;
+    meta.visible = false;
+    // A parked host already has its bounds and lease policy. Do not resize
+    // or change throttling on unrelated renderers during a tab switch.
+    if (meta.attached || !meta.automationHost || meta.automationHost.isDestroyed()) parkNativeBrowserView(v);
   }
+  if (!selected) return;
+  const meta = nativeViewMeta(selected);
+  const visible = nativeBrowserState.attached && nativeBrowserState.visible;
+  if (visible) attachNativeBrowserView(selected);
+  else if (meta.attached || !meta.automationHost || meta.automationHost.isDestroyed()) parkNativeBrowserView(selected);
+  meta.presented = true;
+  meta.visible = !!visible;
 }
 
 function setNativeBrowserBounds(bounds = {}, sessionId = '', tabId = '') {
@@ -3762,10 +3777,14 @@ function selectNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {
   }
   if (!view) throw new Error('The requested native browser tab is no longer available.');
   registry.activeTabId = selectedTabId;
+  nativeViewMeta(view).lastActivityAt = Date.now();
+  writeGatewayLog(`[main][native-tab] selecting index=${registry.tabIds.indexOf(selectedTabId)} visible=${nativeBrowserState.visible}\n`);
   presentNativeView(partition, selectedTabId, sid);
   nativeBrowserState.attached = true;
   nativeBrowserState.sessionId = sid;
-  return emitNativeSessionState(sid, view, partition);
+  const result = emitNativeSessionState(sid, view, partition);
+  writeGatewayLog('[main][native-tab] selection complete\n');
+  return result;
 }
 
 async function newNativeBrowserTab({ sessionId = '', url = '', profile = '', loadBudgetMs = 0 } = {}) {
@@ -5000,7 +5019,7 @@ const protectedAccess = require('./protected-access').createProtectedAccess({ Br
 });
 
 const loginStartup = require('./login-startup').createLoginStartup({
-  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: !!configuredUserDataDir,
+  app, appRoot: APP_ROOT, isPackaged: IS_PACKAGED_RUNTIME, isIsolated: EDITION.customProfile,
 });
 
 async function startNativeBrowserRpcServer() {
@@ -5520,30 +5539,8 @@ function relayTeachEvent(event, channel, payload = {}) {
   }
 }
 
-// PR821 I1: per-action human consent. The owner cookie authenticates the window;
-// this native, capture-protected approval proves a human approved this request.
-const ownerConsent = require('./owner-consent').createOwnerConsent({
-  BrowserWindow, app, ipcMain, ownerToken: SECURE_ACCESS_OWNER_TOKEN,
-  getGatewayUrl: () => GATEWAY_URL, getParent: () => mainWindow,
-  log: (line) => { try { writeGatewayLog(line); } catch {} },
-});
-require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,ownerConsent,handleTrustedMain});
-// Renderer passes the exact JSON body string it will send; the header binds its SHA-256.
-handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
-  const method = String(payload?.method || 'POST').toUpperCase();
-  const routePath = String(payload?.path || '');
-  const body = typeof payload?.body === 'string' ? payload.body : '';
-  if (Buffer.byteLength(body, 'utf8') > 32 * 1024) throw new Error('Approval request is too large.');
-  // Pairing uses its separate native IPC. Do not expand this bridge to other owner operations.
-  if (!routePath.startsWith('/api/secure-access/') && !require('./plugin-owner-transport').pluginOwnerRoute(method, routePath)) throw new Error('This action does not use owner approval.');
-  // request() also requires an exact native consent action before opening any window.
-  // Brain decisions: the native window derives its text from the signed body and a
-  // version-bound gateway preview, so renderer-supplied detail is not forwarded.
-  const detail = routePath === '/api/secure-access/brain' ? '' : String(payload?.detail || '');
-  const header = await ownerConsent.request({ method, path: routePath, body, detail });
-  return header ? { approved: true, header } : { approved: false };
-});
-handleTrustedMain('owner-consent:status', () => ({ supported: ownerConsent.supported() }));
+const withDesktopToolsPaused = require('./protected-entry-lock').createProtectedEntryLock({ app, ownerToken: SECURE_ACCESS_OWNER_TOKEN, getGatewayUrl: () => GATEWAY_URL });
+require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,withDesktopToolsPaused,handleTrustedMain});
 
 handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
   const method = String(payload?.method || 'GET').trim().toUpperCase();
@@ -5566,18 +5563,11 @@ handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
   if (body && Buffer.byteLength(body, 'utf8') > 64 * 1024) {
     throw new Error('Pairing administration request is too large.');
   }
-  // Allowing a paired phone to approve protected access needs native owner consent (PR821 I2).
-  let consentHeader = '';
-  if (method === 'POST' && /^\/api\/pairing\/devices\/[^/]+\/owner-approval$/.test(parsed.pathname)) {
-    consentHeader = await ownerConsent.request({ method, path: parsed.pathname, body: body || '', detail: 'The phone can then save, change and approve protected access without this computer.' });
-    if (!consentHeader) throw new Error('Owner approval was cancelled.');
-  }
   const response = await fetch(parsed.href, {
     method,
     headers: {
       'Content-Type': 'application/json',
       'X-Prometheus-Pairing-Admin': PAIRING_ADMIN_TOKEN,
-      ...(consentHeader ? { 'X-Prom-Owner-Consent': consentHeader } : {}),
     },
     body: method === 'GET' || method === 'HEAD' ? undefined : body,
   });
@@ -5773,7 +5763,7 @@ function createWindow(options = {}) {
       : undefined,
     thickFrame:      true,
     icon:            ICON_IMAGE.isEmpty() ? ICON_PATH : ICON_IMAGE,
-    title:           'Prometheus',
+    title:           EDITION.name,
     backgroundColor: '#0a0a0a',
     show:            false,
     webPreferences: {

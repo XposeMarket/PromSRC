@@ -17,10 +17,9 @@ import { PAIRED_PLUGIN_SETUP_ADAPTERS, requireAttemptBoundPluginSetup, requirePl
 const PAIRED = 'synthetic-paired';
 const OWNER = 'synthetic-owner';
 let storage = true;
-let consent = true;
 
-// Owner = desktop cookie plus per-request consent. A paired phone carries no owner provenance here.
-const proof: OwnerProof = { ownerToken: () => OWNER, deviceTrusted: () => false, verifyDevice: () => false, verifyConsent: () => consent };
+// Owner = the desktop window's cookie. A paired phone carries no owner provenance here.
+const proof: OwnerProof = { ownerToken: () => OWNER, deviceTrusted: () => false, verifyDevice: () => false };
 const gates: PluginSetupGates = {
   storageAvailable: () => storage,
   pairedDevice: (req) => req.headers['x-pairing-token'] === PAIRED,
@@ -67,11 +66,10 @@ async function main(): Promise<void> {
     assert.equal((await post('/api/connections/credentials', { id: 'github', clientId: 'x', attemptId: 'attempt_1' })).status, 403);
     assert.equal((await post('/api/connections/credentials', { id: 'github', clientId: 'x', attemptId: 'attempt_1' }, { 'x-pairing-token': 'unknown' })).status, 403);
 
-    // The desktop owner path (cookie + consent) still saves without an attempt id.
+    // The desktop window saves without an attempt id, in one step: no second prompt. A wrong cookie or another page cannot.
     assert.equal((await post('/api/connections/credentials', { id: 'github', apiKey: 'x' }, owner)).status, 200);
-    consent = false;
-    assert.equal((await post('/api/connections/credentials', { id: 'github', apiKey: 'x' }, owner)).body.error, 'OWNER_CONSENT_REQUIRED');
-    consent = true;
+    assert.equal((await post('/api/connections/credentials', { id: 'github', apiKey: 'x' }, { cookie: `${SECURE_ACCESS_OWNER_COOKIE}=guess` })).body.error, 'OWNER_SURFACE_REQUIRED');
+    assert.equal((await post('/api/connections/credentials', { id: 'github', apiKey: 'x' }, { ...owner, origin: 'https://evil.example' })).body.error, 'SECURE_ORIGIN_REQUIRED');
 
     // Transport and storage checks still run first on the paired path.
     assert.equal((await post('/api/connections/credentials', { id: 'github', clientId: 'x', attemptId: 'attempt_1' }, { ...paired, origin: 'https://evil.example' })).status, 403);
@@ -96,10 +94,7 @@ async function main(): Promise<void> {
     assert.equal(anon.status, 403); assert.equal(anon.body.error, 'OWNER_SURFACE_REQUIRED');
     assert.equal((await post('/api/connections-v2/conn_1/disconnect', {}, { 'x-pairing-token': 'unknown' })).status, 403, 'unknown pairing token refused');
     assert.equal((await post('/api/connections-v2/conn_1/disconnect', {}, { ...paired, origin: 'https://evil.example' })).status, 403, 'cross-origin refused even when paired');
-    assert.equal((await post('/api/connections-v2/conn_1/disconnect', {}, owner)).status, 200, 'desktop owner path unchanged');
-    consent = false;
-    assert.equal((await post('/api/connections-v2/conn_1/disconnect', {}, owner)).body.error, 'OWNER_CONSENT_REQUIRED');
-    consent = true;
+    assert.equal((await post('/api/connections-v2/conn_1/disconnect', {}, owner)).status, 200, 'the desktop window can disconnect');
     // Teardown outside phone-settable plugin types (model endpoints, Obsidian index removal) stays owner-only.
     const ownerOnly = await post('/owner-only-disconnect', {}, paired);
     assert.equal(ownerOnly.status, 403); assert.equal(ownerOnly.body.error, 'OWNER_SURFACE_REQUIRED');

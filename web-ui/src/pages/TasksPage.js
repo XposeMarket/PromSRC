@@ -25,7 +25,6 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  */
 
 import { api, ENDPOINTS } from '../api.js';
-import { sendApproval } from '../features/approvals/owner-approval.js';
 import { renderDesktopApproval } from '../features/approvals/desktop-approval.js';
 import { taskAskHtml, wireTaskAsks } from '../features/tasks/task-asks.js';
 import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
@@ -818,7 +817,7 @@ function bgtSetPanelTab(tab) {
   body.querySelectorAll('[data-bgt-pane]').forEach(pane => { pane.style.display = pane.dataset.bgtPane === bgtPanelTab ? '' : 'none'; });
   const legacy = document.getElementById('bgt-chat-bar');
   if (legacy) legacy.hidden = bgtPanelTab === 'activity';
-  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd);
+  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd, false, async () => (await import('./chat/stream/live-trace.js')).renderLiveTurnTrace);
 }
 
 function bgtTabsHTML() {
@@ -1253,7 +1252,7 @@ async function bgtNeedsYouReply(itemId) {
 async function bgtResolveApproval(approvalId, action, endpoint, grantScope = '') {
   if (!approvalId || !endpoint) return;
   try {
-    const result = await sendApproval(endpoint, JSON.stringify(grantScope ? { grantScope } : {}));
+    const result = await api(endpoint, { method: 'POST', body: JSON.stringify(grantScope ? { grantScope } : {}) });
     if (!result?.success) {
       showToast(result?.error || 'Could not resolve approval');
       return;

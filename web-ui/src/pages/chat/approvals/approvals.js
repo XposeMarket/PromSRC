@@ -1,6 +1,5 @@
 // Approval cards: render, update and resolve.
 import { api } from '../../../api.js';
-import { sendApproval } from '../../../features/approvals/owner-approval.js';
 import { approvalAsk, approvalReceipt } from '../../../features/approvals/approval-ask.js';
 import { renderDesktopApproval } from '../../../features/approvals/desktop-approval.js';
 import { escHtml, showToast } from '../../../utils.js';
@@ -365,7 +364,7 @@ async function _loadSessionApprovalsNow() {
 
 export async function resolveSessionApproval(id, action, endpoint, grantScope = '') {
   try {
-    const result = await sendApproval(endpoint, JSON.stringify(grantScope ? { grantScope } : {}));
+    const result = await api(endpoint, { method: 'POST', body: JSON.stringify(grantScope ? { grantScope } : {}) });
     await loadSessionApprovals({ force: true });
     if (window.currentMode === 'proposals' && typeof window.loadProposals === 'function') window.loadProposals();
     if (window.currentMode === 'approvals' && typeof window.loadApprovals === 'function') window.loadApprovals();

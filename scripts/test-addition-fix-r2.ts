@@ -41,7 +41,7 @@ function n1Serializer(): void {
   console.log('PASS N1 serializer: Date/toJSON/Map JSON semantics kept; protected refs redacted');
 }
 
-// N2: source alias gates for /api/auth/x-api/disconnect (owner gate, tombstone first, fixed 503, raw body, consent lists, UI caller).
+// N2: source alias gates for /api/auth/x-api/disconnect (owner gate, tombstone first, fixed 503, UI caller).
 function n2Sources(): void {
   const settings = read('src/gateway/routes/settings.router.ts');
   const start = settings.indexOf("router.post('/api/auth/x-api/disconnect'");
@@ -53,16 +53,10 @@ function n2Sources(): void {
   assert(tomb > 0 && clear > tomb, 'tombstone precedes token mutation');
   const guarded = block.slice(tomb, clear);
   assert(guarded.includes("res.status(503).json({ error: 'CONNECTOR_STOP_FAILED' })") && guarded.includes('return;'), 'fixed 503 returns before mutation');
-  const app = read('src/gateway/core/app.ts');
-  assert(app.includes("'/api/auth/x-api/disconnect'], express.json({ limit: '32kb', verify: keepRawBody })"), 'raw-body parser covers x-api disconnect');
-  const consent = read('electron/owner-consent.js');
-  assert(consent.includes('/^\\/api\\/auth\\/x-api\\/disconnect$/'), 'Electron consent allowlist');
-  const core = read('web-ui/src/features/secure-access/secure-access-core.js');
-  assert(core.includes('auth\\/x-api\\/disconnect'), 'web needsOwnerConsent allowlist');
   const ui = read('web-ui/src/pages/SettingsPage.js');
-  assert(ui.includes("postJsonConsent(api, '/api/auth/x-api/disconnect'"), 'SettingsPage uses consent-aware postJson');
+  assert(ui.includes("postJson(api, '/api/auth/x-api/disconnect'"), 'SettingsPage uses postJson');
   assert(!ui.includes("api('/api/auth/x-api/disconnect'"), 'no raw api() caller remains');
-  console.log('PASS N2 sources: owner gate, tombstone-before-mutation, fixed 503, raw body, Electron+web consent, SettingsPage caller');
+  console.log('PASS N2 sources: owner gate, tombstone-before-mutation, fixed 503, SettingsPage caller');
 }
 
 // N4: bind-failure cleanup restores the prior pending record (replacement) or removes the record it created.

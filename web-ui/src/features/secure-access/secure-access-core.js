@@ -87,34 +87,14 @@ export function lockIcon(size = 20) {
 // F3: protected writes need the desktop app owner session or a paired phone.
 // Agent-driven/plain browsers fail closed; say so instead of a generic retry hint.
 export const OWNER_SURFACE_MESSAGE = 'For your security, approve this in the Prometheus desktop app or on a phone paired with it. This browser cannot approve protected access.';
-export const OWNER_CONSENT_MESSAGE = 'Not approved. Prometheus asks you to type a code in its own approval window for this; nothing was changed.';
 export function secureAccessErrorText(error, fallback) {
   const text = String(error?.message || error || '');
   if (/OWNER_SURFACE_REQUIRED/.test(text)) return OWNER_SURFACE_MESSAGE;
-  if (/OWNER_CONSENT_(REQUIRED|DECLINED|UNAVAILABLE)/.test(text)) return OWNER_CONSENT_MESSAGE;
   return fallback;
 }
 
-// PR821 I1: actions that need a human-typed code in the native owner-approval window
-// when sent from the desktop app. Paired phones prove ownership with their device token.
-const CONSENT_ROUTE = /^\/api\/secure-access\/(requests\/[^/]+\/submit|credentials\/[^/]+\/(grants|replace|delete|login\/submit))$/;
-export function needsOwnerConsent(path) { const route = String(path || '').split('?')[0]; return route === '/api/secure-access/brain' || /^\/api\/connection-attempts\/[^/]+\/connect$/.test(route) || CONSENT_ROUTE.test(route) || /^\/api\/(connection-secure-input\/[^/]+|connections\/credentials|connections\/disconnect|auth\/x-api\/credentials|auth\/x-api\/disconnect|protected-plugins\/(?:x|connection\/[^/]+)\/delete|protected-plugins\/(?:x|connection\/[^/]+)\/disconnect|connections-v2\/[^/]+\/disconnect|connector-accounts\/[^/]+\/[^/]+\/(?:default|remove)|connector-accounts\/[^/]+\/(?:add|cancel-add)|protected-plugins\/phone-signin\/[^/]+)$/.test(route); }
-export function ownerConsentBridge() {
-  try { return globalThis.prometheusOwnerConsent && typeof globalThis.prometheusOwnerConsent.request === 'function' ? globalThis.prometheusOwnerConsent : null; } catch { return null; }
-}
-export async function postJson(fetchJson, path, body = {}, detail = '') {
-  const json = JSON.stringify(body);
-  const headers = { 'Content-Type': 'application/json' };
-  const bridge = needsOwnerConsent(path) ? ownerConsentBridge() : null;
-  if (bridge) {
-    // The header binds this exact body string; send the same string unchanged.
-    let res;
-    try { res = await bridge.request({ method: 'POST', path: String(path).split('?')[0], body: json, detail }); }
-    catch { throw new Error('OWNER_CONSENT_UNAVAILABLE'); }
-    if (!res || res.approved !== true || !res.header) throw new Error('OWNER_CONSENT_DECLINED');
-    headers['X-Prom-Owner-Consent'] = res.header;
-  }
-  return fetchJson(path, { method: 'POST', headers, body: json });
+export async function postJson(fetchJson, path, body = {}) {
+  return fetchJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 }
 
 /** Fail-closed banner for surfaces that cannot approve (plain browser, CLI-served web, Docker). */

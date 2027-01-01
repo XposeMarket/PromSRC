@@ -25,6 +25,9 @@ function applyDesktopUpdateState(nextState = {}) {
   const supported = _desktopUpdaterState.supported === true;
   const enabled = _desktopUpdaterState.autoUpdateEnabled !== false;
   const channel = _desktopUpdaterState.updateChannel === 'beta' ? 'beta' : 'stable';
+  const edition = _desktopUpdaterState.desktopEdition;
+  const preview = edition === 'dev' || edition === 'beta';
+  const label = edition === 'dev' ? 'Dev' : 'Beta';
   const status = String(_desktopUpdaterState.status || (supported ? 'idle' : 'unsupported'));
   const version = String(_desktopUpdaterState.version || '').trim();
   const currentVersion = String(_desktopUpdaterState.currentVersion || '').trim();
@@ -36,16 +39,31 @@ function applyDesktopUpdateState(nextState = {}) {
     els.toggle.setAttribute('aria-checked', enabled ? 'true' : 'false');
   }
   if (els.channel) {
-    els.channel.disabled = !supported || busy;
-    els.channel.value = channel;
+    els.channel.disabled = preview || !supported || busy;
+    const hint = els.channel.closest('.settings-row')?.querySelector('.settings-row-description');
+    if (hint) {
+      hint.dataset.feedHint ??= hint.textContent;
+      hint.textContent = preview ? 'This preview uses its own profile and does not follow public releases.' : hint.dataset.feedHint;
+    }
+    if (preview && !els.channel.querySelector('option[data-preview]')) {
+      const option = new Option(`${label} preview`, 'preview');
+      option.dataset.preview = 'true';
+      els.channel.add(option);
+    }
+    if (!preview) els.channel.querySelector('option[data-preview]')?.remove();
+    els.channel.value = preview ? 'preview' : channel;
   }
   if (els.version) {
-    els.version.textContent = currentVersion
+    els.version.textContent = preview
+      ? `Prometheus ${label} ${currentVersion} · Separate profile`
+      : currentVersion
       ? `Installed version ${currentVersion} · ${channel === 'beta' ? 'Beta' : 'Stable'} channel${version ? ` · release ${version}` : ''}`
       : `Installed version — · ${channel === 'beta' ? 'Beta' : 'Stable'} channel`;
   }
   if (els.status) {
-    els.status.textContent = !supported
+    els.status.textContent = preview
+      ? `Install a newer ${label} build manually. This preview cannot update your main app.`
+      : !supported
       ? 'Updates are available in installed public builds.'
       : String(_desktopUpdaterState.message || (
         status === 'ready' ? 'Update downloaded and ready to install.' :

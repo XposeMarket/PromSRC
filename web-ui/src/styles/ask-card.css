@@ -176,7 +176,7 @@ body.pm-mobile-active :is(.ask-card, .ask-box, .ask-dock) {
   font-weight: 600;
   transition: background-color 120ms ease, color 120ms ease;
 }
-.ask-card .ask-key svg { display: none; width: 14px; height: 14px; stroke-width: 3; }
+.ask-card .ask-key svg { display: none; width: var(--ask-icon); height: var(--ask-icon); stroke-width: 1.5; }
 .ask-card .ask-opt:is(.selected, :has(input:checked)) { background: color-mix(in srgb, var(--ask-ink) 9%, transparent); }
 :is(.ask-opt.selected, .ask-opt:has(input:checked), .ask-check:has(input:checked)) .ask-key { background: var(--ask-ink); color: var(--ask-paper); }
 :is(.ask-opt.selected, .ask-opt:has(input:checked), .ask-check:has(input:checked)) .ask-key { & b { display: none; } & svg { display: block; } }
@@ -233,14 +233,14 @@ body.pm-mobile-active :is(.ask-card, .ask-box, .ask-dock) {
 }
 .ask-card .ask-no { background: color-mix(in srgb, var(--ask-ink) 10%, transparent); color: var(--ask-ink); }
 .ask-card .ask-yes { background: var(--ask-ink); color: var(--ask-paper); }
-.ask-card .ask-yes.ask-danger { background: #d64545; color: #fff; }
+.ask-card .ask-yes.ask-danger { background: color-mix(in srgb, var(--err) 16%, var(--ask-paper)); color: var(--ask-ink); border: 1px solid var(--err); }
 .ask-card .ask-btn:hover:not(:disabled) { opacity: .88; }
 .ask-card .ask-btn:disabled { cursor: default; opacity: .55; }
 .ask-card .ask-yes:is(.is-waiting, .is-waiting:disabled) { background: color-mix(in srgb, var(--ask-ink) 14%, transparent); color: color-mix(in srgb, var(--ask-ink) 45%, transparent); opacity: 1; }
 body.pm-mobile-active .ask-foot > .ask-btn { flex: 1; font-size: 16px; }
 body.pm-mobile-active .ask-write ~ .ask-btn { flex: none; padding: 0 24px; }
 
-.ask-write { flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 12px; margin: 0; padding-left: 3px; color: var(--ask-muted); cursor: text; }
+.ask-write { flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 12px; margin: 0; padding-left: 4px; color: var(--ask-muted); cursor: text; }
 .ask-write > svg { margin-bottom: calc((var(--ask-control) - var(--ask-icon)) / 2); }
 .ask-card .ask-write textarea {
   flex: 1;
@@ -274,12 +274,12 @@ div.ask-from { cursor: default; }
 #pairing-pending-list > .ask-box { background: none; }
 body.pm-mobile-active .bgt-ny-ask + .bgt-ny-ask { margin-top: 12px; }
 [data-connection-chat-card].is-docked { display: none; }
-#ea-request-host { position: fixed; z-index: 10080; right: 20px; bottom: 120px; width: min(420px, calc(100vw - 40px)); box-shadow: 0 16px 38px rgba(0, 0, 0, .22); }
+#ea-request-host { position: fixed; z-index: 10080; right: 20px; bottom: 120px; width: min(420px, calc(100vw - 40px)); box-shadow: var(--shadow-md); }
 #ea-request-host:empty { display: none; }
 
 /* A confirm covers the page */
-.ask-overlay { position: fixed; inset: 0; z-index: 99998; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, .4); animation: ask-fade 160ms ease both; }
-.ask-overlay > .ask-box { width: 100%; max-width: 420px; max-height: 100%; overflow: auto; box-shadow: 0 16px 38px rgba(0, 0, 0, .3); animation: ask-in 160ms ease both; }
+.ask-overlay { position: fixed; inset: 0; z-index: 99998; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 60%, transparent); animation: ask-fade 160ms ease both; }
+.ask-overlay > .ask-box { width: 100%; max-width: 420px; max-height: 100%; overflow: auto; box-shadow: var(--shadow-md); animation: ask-in 160ms ease both; }
 @keyframes ask-fade { from { opacity: 0; } }
 
 /* One quiet line once an approval is answered */
@@ -309,7 +309,7 @@ body:not(.pm-mobile-active) .ask-receipt[data-approval-id] { animation: ask-out 
   background:
     linear-gradient(var(--composer-bg, var(--panel-2)), var(--composer-bg, var(--panel-2))),
     var(--pm-chat-page-bg, var(--bg));
-  box-shadow: 0 16px 38px rgba(0, 0, 0, .22);
+  box-shadow: var(--shadow-md);
 }
 #chat-question-popover[hidden], .ask-dock:has(> :not([hidden], :empty)) ~ :is(#chat-question-popover, #pm-mobile-question-popover) { display: none !important; }
 .ask-enter > :first-child, .ask-dock > * > * { animation: ask-in 160ms ease both; }
