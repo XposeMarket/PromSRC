@@ -429,7 +429,7 @@ async function chats(): Promise<void> {
   const { Requests } = require('./requests') as typeof import('./requests');
   const ask = Requests.prototype.ask;
   fs.mkdirSync(path.join(workspace, 'not'));
-  Requests.prototype.ask = async function (kind: string, ...rest: any[]) { const got = await (ask as any).call(this, kind, ...rest); if (kind === 'place.file') fs.rmSync(path.join(workspace, 'not'), { recursive: true, force: true }); return got; } as any;
+  Requests.prototype.ask = async function (this: any, kind: string, ...rest: any[]) { const got = await (ask as any).call(this, kind, ...rest); if (kind === 'place.file') fs.rmSync(path.join(workspace, 'not'), { recursive: true, force: true }); return got; } as any;
   try { assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/); } finally { Requests.prototype.ask = ask; }
   assert.ok(!fs.existsSync(path.join(workspace, 'not')));
   fs.mkdirSync(path.join(root, 'elsewhere'));
