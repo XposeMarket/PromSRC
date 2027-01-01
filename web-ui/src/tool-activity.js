@@ -1141,6 +1141,9 @@ export function coalesceToolActivityEntries(entriesInput) {
   let indexedOut = 0;
   for (const original of source) {
     if (!original || typeof original !== 'object') continue;
+    // Public task snapshots are already paired. Replaying them as events would
+    // discard neutral outcomes and turn ambiguous calls back into running ones.
+    if (original.activity?.pairedSnapshot) { out.push(original); continue; }
     if (original.activity) {
       const phase = original.activity.kind === 'result'
         ? 'result'
