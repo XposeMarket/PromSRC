@@ -45,6 +45,7 @@ export class Requests {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.open.delete(seq);
+        this.parts.drop(seq);
         reject(new ComputerError('no_answer', `${device.name} did not answer in time. What it did is not known; look at it before trying again.`));
       }, options.timeoutMs ?? 60_000);
       this.open.set(seq, { resolve, reject, timer });
@@ -71,16 +72,23 @@ export class Requests {
     return sent;
   }
 
-  /** The other side need not keep the parts of a request that does not come. */
+  /**
+   * The other side keeps the parts of a request until its last one. This ends one
+   * that was withdrawn with a request that cannot be carried out: it is for
+   * nothing, and what was sent does not match its signature. Every version of the
+   * program refuses it and forgets the parts. Nobody waits for that answer.
+   */
   private dropParts(id: number | undefined): void {
-    const { ws } = this.link;
-    if (id !== undefined && ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'op_drop', seq: id }));
+    const { ws, device, instanceId, epoch, connectionId, homePrivateKey } = this.link;
+    if (id === undefined || ws.readyState !== ws.OPEN) return;
+    const grant: OpGrant = { v: 1, seq: (this.seq += 1), kind: 'withdrawn', deviceId: device.id, instanceId, epoch, connectionId, params: sha256('') };
+    ws.send(JSON.stringify({ t: 'op', seq: id, grant, sig: sign(homePrivateKey, 'op', grant), body: '' }));
   }
 
   async answer(message: any): Promise<void> {
     const { device, connectionId } = this.link;
-    // A long answer may take its time, as long as it keeps coming.
-    this.open.get(message.seq)?.timer.refresh();
+    // A long answer may take its time as long as it keeps coming, and others may wait behind it.
+    if (message.t === 'op_part') for (const { timer } of this.open.values()) timer.refresh();
     if (!this.open.has(message.seq)) return;
     const body = this.parts.add({ ...message, more: message.t === 'op_part' });
     if (body === null) return;

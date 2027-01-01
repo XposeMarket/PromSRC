@@ -322,7 +322,6 @@ export class Executor {
     else if (message.t === 'cancel') { const job = this.jobs.get(String(message.jobId)); if (job) this.stopJob(job, 'cancelled', 'Stopped from Home.'); }
     else if (message.t === 'pipe') this.pipes.control(message);
     else if (message.t === 'op_part') this.parts.add(message);
-    else if (message.t === 'op_drop') this.parts.drop(message.seq);
     else if (message.t === 'op') void this.op(message);
     else if (message.t === 'update') this.startUpdate(message);
     else if (message.t === 'receipt_ack' && typeof message.jobId === 'string') {

@@ -20,6 +20,7 @@ import {
 } from './protocol';
 import { LiveOutput, SeenOutput } from './output';
 import { pickJobProcesses, stopTree } from './processes';
+import { Requests } from './requests';
 import { captureSnapshot, collectChanges, pathProblem, validateFiles, writeFiles } from './snapshot';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-computers-'));
@@ -586,6 +587,26 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.equal((bench.executors[0] as any).parts.held.size, 0, 'parts of a stopped request were kept');
     assert.ok(!lines.some((line) => /Disconnected/.test(line)), 'the connection dropped');
     await bench.stop();
+  }],
+
+  ['an answer that stops halfway is forgotten, and one that keeps coming holds up the others', async () => {
+    const ws = { OPEN: 1, readyState: 1, bufferedAmount: 0, send: () => {} } as any;
+    const requests = new Requests({ ws, connectionId: 'c', device: { id: 'd', key: '', name: 'Mac', platform: 'darwin' }, instanceId: 'i', epoch: 1, homePrivateKey: generateKeys().privateKey });
+    const part = (seq: number): Promise<void> => requests.answer({ t: 'op_part', seq, body: 'zx' });
+    for (let seq = 1; seq <= 20; seq += 1) {
+      const late = requests.ask('x', {}, { timeoutMs: 20 });
+      await pause(0);
+      await part(seq);
+      await assert.rejects(late, code('no_answer'));
+      await part(seq);
+    }
+    assert.equal((requests as any).parts.held.size, 0, 'parts of answers nobody waits for were kept');
+    let over = 0;
+    for (const asked of [requests.ask('long', {}, { timeoutMs: 400 }), requests.ask('behind it', {}, { timeoutMs: 400 })]) asked.catch(() => { over += 1; });
+    for (let i = 0; i < 12; i += 1) { await pause(100); await part(21); }
+    assert.equal(over, 0, 'one was given up while the line was busy');
+    await until('both to be given up once nothing comes', () => over === 2);
+    requests.close();
   }],
 
   ['nothing starts without contact, and time that ran out is not given back', async () => {
