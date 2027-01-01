@@ -32,6 +32,8 @@
     { "name": "Desktop Sources timeline expansion and vertical space", "run": "node scripts/test-desktop-sources-timeline.mjs", "seconds": 4, "related": ["web-ui/src/pages/chat/sources/source-panel.js", "web-ui/src/styles/desktop-sources-dock.css"] },
     { "name": "Subagent Sources stay scoped to their parent", "run": "node scripts/test-subagent-sources-scope.mjs", "seconds": 1, "related": ["web-ui/src/pages/chat/sources/source-panel.js"] },
     { "name": "Streaming replies grow in place and never fight the reader's scroll", "run": "node scripts/test-stream-answer-stability.mjs", "seconds": 5 },
+    { "name": "Mobile refresh keeps one live reply per turn", "run": "node scripts/test-mobile-recovery-no-duplicate.mjs", "seconds": 1 },
+    { "name": "Mobile composer stays on the keyboard edge", "run": "node scripts/test-mobile-keyboard-band-top.mjs", "seconds": 1 },
     { "name": "A reply that lost a stream chunk ends with the saved answer, once", "run": ["node scripts/test-mobile-reconnect-live-row-identity.regression.mjs", "node --import tsx src/gateway/history-reconciliation.regression.ts"], "seconds": 3 },
     { "name": "A draining gateway stops mirroring the audit folder", "run": "node --import tsx src/gateway/audit/materializer-handoff.regression.ts", "seconds": 1, "related": ["src/gateway/audit/materializer.ts", "src/gateway/server-v2.ts"] },
     { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 4 },
@@ -52,7 +54,7 @@
     { "name": "Projects on another computer: only changes travel, nothing newer is overwritten, several jobs, approved workflows, self-update", "fixtures": ["web-ui/src/mobile/chat/composer/placement.js"], "run": "npx tsx src/gateway/computers/projects.regression.ts", "seconds": 130 },
     { "name": "Other computers during a restart: handed over once, nothing lost, repeated or blocked", "run": "npx tsx src/gateway/computers/handover.regression.ts", "seconds": 60 },
     { "name": "A project that lives on another computer: its chats read, change and run there, one yes for all chats, never here instead", "run": "npx tsx src/gateway/computers/place.regression.ts", "seconds": 30 },
-    { "name": "A project moves to another computer and back: files, Git, chats, conflicts, a failure or crash at any step", "run": "npx tsx src/gateway/computers/move.regression.ts", "seconds": 90 },
+    { "name": "A project moves to another computer and back: files, Git, chats, conflicts, a failure or crash at any step", "run": ["npx tsx src/gateway/computers/move.regression.ts folders", "npx tsx src/gateway/computers/move.regression.ts chats"], "seconds": 90, "timeoutSeconds": 1500 },
     { "name": "A port of another computer opened here: whole transfers, slow readers, lost connections and who may", "run": "npx tsx src/gateway/computers/ports.regression.ts", "seconds": 15 },
     { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "fixtures": ["web-ui/src/pages/chat/browser/control.js"], "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },
@@ -94,6 +96,7 @@
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
     { "name": "Verify a busy team manager gets the pictures of queued messages", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/teams/team-manager-queued-pictures.regression.ts", "seconds": 4 },
     { "name": "Verify a chat supervisor can check its own chat without repeating the supervision id, and no other chat", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-ops-supervisor-target.regression.ts", "seconds": 3 },
+    { "name": "Verify the supervision poll never blocks on the chat folder, and its review cycle, budgets and restart recovery", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/threads/thread-supervision-controller.regression.ts", "seconds": 5 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify the saved Windows PATH is read without blocking the gateway", "run": "npx tsx src/gateway/process/command-path-refresh.regression.ts", "seconds": 3 },
@@ -173,6 +176,11 @@
         "npx tsx src/gateway/tasks/background-agent-plan-task.regression.ts"
       ],
       "seconds": 12
+    },
+    {
+      "name": "Verify side-by-side desktop identities, profile isolation and preview CI",
+      "run": "node --test electron/desktop-edition.test.cjs",
+      "seconds": 2
     },
     {
       "name": "Verify desktop stable/beta update channel",
@@ -297,6 +305,7 @@
       "run": "npm run test:scheduler-misfire",
       "seconds": 6
     },
+    { "name": "Verify a scheduled job's own model and reasoning reach its run and its task", "fixtures": ["web-ui/src/pages/chat/browser/session.js"], "run": "npx tsx src/gateway/scheduling/schedule-reasoning.regression.ts", "seconds": 4 },
     {
       "name": "Verify scheduled job replies are delivered verbatim when expected outputs pass",
       "fixtures": ["web-ui/src/pages/chat/browser/session.js"],
@@ -468,6 +477,7 @@
       "alone": true
     },
     { "name": "Verify manifest-only API plugins: create_api, pinned secure key, api_request, tamper refusal", "run": "npx tsx src/extensions/api-plugin/api-plugin.regression.ts", "seconds": 6 },
+    { "name": "Verify the GitHub connector: tool manifests, write gates, review builders, long answers", "run": "npx tsx src/extensions/bundled/connectors/github/runtime.regression.ts", "seconds": 3 },
     {
       "name": "Verify connector/plugin tool-surface parity",
       "run": "npx tsx scripts/verify-extensions.ts && npx tsx src/extensions/tool-contracts.regression.ts",

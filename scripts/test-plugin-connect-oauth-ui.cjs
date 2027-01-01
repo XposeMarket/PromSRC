@@ -20,11 +20,8 @@ const { ConnectionStartService } = load('connections/start-service.js');
 const { PluginConnectionPlanResolver } = load('connections/plugin-plan-resolver.js');
 const { ConnectorOAuthConnectionAdapter } = load('connections/adapters/connector-oauth.js');
 const owner = load('gateway/routes/secure-access.router.js');
-const consent = load('security/secure-access-consent.js');
 const OWNER = 'd'.repeat(64), TOKEN = 'synthetic-oauth-token-never-real';
-consent.setConsentKeySourceForTests(() => OWNER);
-const proof = { ownerToken: () => OWNER, deviceTrusted: () => true, verifyDevice: () => false,
-  verifyConsent: req => consent.verifyConsent(req.headers[consent.OWNER_CONSENT_HEADER], req.method, req.originalUrl, req.rawBody).ok };
+const proof = { ownerToken: () => OWNER, deviceTrusted: () => true, verifyDevice: () => false };
 const requireOwner = owner.requireProtectedOwner;
 owner.requireProtectedOwner = (req, res, next) => requireOwner(req, res, next, proof, () => true);
 const originalSurface = owner.ownerSurfaceState; owner.ownerSurfaceState = req => originalSurface(req, proof);
@@ -82,7 +79,7 @@ app.get('/callback', async (req, res) => {
 });
 app.get('/me', (req, res) => { safeReads++; assert.equal(req.headers.authorization, 'Bearer ' + TOKEN); if (mode === 'read-denied') return res.sendStatus(403); res.json({ provider: 'gmail', providerAccountId: 'fixture-account' }); });
 app.use('/src', express.static(path.resolve(__dirname, '../web-ui/src')));
-app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:15px system-ui;background:#151719;color:#eee;--panel:#242729;--text:#eee}button{padding:10px;margin:5px}</style><h1>Isolated OAuth lifecycle test</h1><button id="connect">Connect fixture</button><script type="module">import{openConnectFlow}from'/src/features/connectors/connect-flow.js';window.calls=[];window.prometheusOwnerConsent={request:args=>window.fixtureConsent(args)};window.openPrometheusExternalLink=url=>window.authUrl=url;async function api(p,o={}){window.calls.push(p);const r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...o.headers}});const v=await r.json();if(!r.ok)throw Error(v.error||r.status);return v}document.querySelector('#connect').onclick=()=>openConnectFlow(api,{serviceId:'gmail',kind:'connector',attemptId:new URLSearchParams(location.search).get('attemptId')||undefined});</script>`));
+app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:15px system-ui;background:#151719;color:#eee;--panel:#242729;--text:#eee}button{padding:10px;margin:5px}</style><h1>Isolated OAuth lifecycle test</h1><button id="connect">Connect fixture</button><script type="module">import{openConnectFlow}from'/src/features/connectors/connect-flow.js';window.calls=[];window.openPrometheusExternalLink=url=>window.authUrl=url;async function api(p,o={}){window.calls.push(p);const r=await fetch(p,{...o,headers:{'Content-Type':'application/json',...o.headers}});const v=await r.json();if(!r.ok)throw Error(v.error||r.status);return v}document.querySelector('#connect').onclick=()=>openConnectFlow(api,{serviceId:'gmail',kind:'connector',attemptId:new URLSearchParams(location.search).get('attemptId')||undefined});</script>`));
 (async () => {
   let browser, server;
   try {
@@ -98,7 +95,6 @@ app.get('/', (req, res) => res.type('html').send(`<!doctype html><meta name="vie
         await context.addCookies([{ name: 'prom_sa_owner', value: OWNER, url }]);
         const page = await context.newPage(), errors = []; page.setDefaultTimeout(7000); console.log('RUN OAuth UI', label, mode);
         page.on('pageerror', e => errors.push(e.message));
-        await page.exposeFunction('fixtureConsent', args => ({ approved: true, header: consent.mintConsent(OWNER, args.method, args.path, consent.sha256Hex(args.body)) }));
         await page.goto(url); await page.click('#connect');
         await page.getByRole('button', { name: 'Check sign-in', exact: true }).waitFor();
         const attempt = runtime.orchestrator.listAttempts(1)[0];

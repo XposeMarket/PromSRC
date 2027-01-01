@@ -728,14 +728,14 @@ function desktopTraceProgressSummary(entries) {
   return formatDesktopTraceProgressSummary(entries, dedupeDesktopTraceProseText);
 }
 
-export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false, allGroups = null } = {}) {
+export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurrent = false, visibleKinds = null, openThoughts = false, standalone = false, allGroups = null } = {}) {
   const kindFilter = Array.isArray(visibleKinds) || visibleKinds instanceof Set
     ? new Set(Array.from(visibleKinds).map((kind) => String(kind || '').toLowerCase()))
     : null;
   let groups = (allGroups || liveTraceGroups(entries)).filter((group) => !kindFilter || kindFilter.has(String(group.kind || '').toLowerCase()));
   if (!kindFilter) groups = foldMobileReasoningSummaryGroups(groups, { streaming });
   if (!groups.length) return '';
-  if (!streaming
+  if (!streaming && !standalone
     && !groups.some((group) => ['tools', 'agent', 'compaction'].includes(group.kind) && group.entries.length > 0)
     && !kindFilter?.has('thought')
     && !kindFilter?.has('thought-summary')) return '';
@@ -786,7 +786,7 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
     const isLiveCurrent = streaming && index === latestToolGroupIndex && index === groups.length - 1;
     // Closed current groups are lazy too; their hidden tool bodies need no
     // per-token DOM, layout, or syntax highlighting. Toggle hydrates on demand.
-    const lazyClosedGroup = !(openLiveCurrent && isLiveCurrent);
+    const lazyClosedGroup = !standalone && !(openLiveCurrent && isLiveCurrent);
     // Resolve progress only inside this tool group. This preserves earlier
     // groups and lets a summary that preceded the tool call remain attached
     // to the tool without resurrecting stale narration from another phase.
@@ -806,7 +806,7 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
     // group.entries already holds reasoning blocks in chronological order with the calls.
     const toolBodyEntries = visibleEntries.filter((entry) => !isDesktopMutableProgressTraceEntry(entry));
     for (const entry of group.reasoningEntries || []) if (!toolBodyEntries.includes(entry)) toolBodyEntries.unshift(entry);
-    const callCount = toolBodyEntries.filter((entry) => entry?.activity?.kind === 'operation').length;
+    const callCount = toolBodyEntries.filter((entry) => entry?.activity?.kind === 'operation' || entry?.activity?.pairedSnapshot).length;
     const nonReasoningEntries = toolBodyEntries.filter((entry) => !isDesktopTraceReasoningSummaryType(entry?.type));
     const itemCount = callCount || nonReasoningEntries.length || (toolBodyEntries.length ? 1 : 0);
     const itemLabel = callCount ? 'call' : 'item';

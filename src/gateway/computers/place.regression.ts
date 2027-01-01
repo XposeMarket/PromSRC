@@ -416,6 +416,26 @@ async function chats(): Promise<void> {
   assert.equal(back.error, false, back.result);
   assert.equal(fs.readFileSync(path.join(workspace, 'picture.png')).length, 6);
   assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: 'picture.png', destination: path.join(root, 'picture.png') })).result, /outside/);
+  // A folder that is missing here is made, as for any other copy, but only for a file that arrives, and never through a link.
+  const fetchTo = (destination: string, more: object = {}): Promise<any> => tool('chat_game', 'workspace_edit', { action: 'copy', source: 'picture.png', destination, ...more });
+  const deep = await fetchTo(path.join(workspace, 'shots', 'new', 'picture.png'));
+  assert.equal(deep.error, false, deep.result);
+  assert.equal(fs.readFileSync(path.join(workspace, 'shots', 'new', 'picture.png')).length, 6);
+  assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/);
+  assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { source: 'gone.png' })).result, /not_found/);
+  assert.equal((await fetchTo(path.join(workspace, 'not', 'here', `${'x'.repeat(300)}.png`))).error, true);
+  assert.ok(!fs.existsSync(path.join(workspace, 'not')));
+  // It goes away while the file is on its way: made again only when that was allowed.
+  const { Requests } = require('./requests') as typeof import('./requests');
+  const ask = Requests.prototype.ask;
+  fs.mkdirSync(path.join(workspace, 'not'));
+  Requests.prototype.ask = async function (this: any, kind: string, ...rest: any[]) { const got = await (ask as any).call(this, kind, ...rest); if (kind === 'place.file') fs.rmSync(path.join(workspace, 'not'), { recursive: true, force: true }); return got; } as any;
+  try { assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/); } finally { Requests.prototype.ask = ask; }
+  assert.ok(!fs.existsSync(path.join(workspace, 'not')));
+  fs.mkdirSync(path.join(root, 'elsewhere'));
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(workspace, 'link'), 'junction');
+  assert.match((await fetchTo(path.join(workspace, 'link', 'sub', 'picture.png'))).result, /outside/);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'elsewhere')), []);
   fs.writeFileSync(path.join(workspace, '.env'), 'HOME=secret');
   assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: path.join(workspace, '.env'), destination: 'plain.txt' })).result, /secret\)/);
   assert.ok(!fs.existsSync(path.join(there, 'plain.txt')));
@@ -543,14 +563,21 @@ async function chats(): Promise<void> {
   home.find(id).descriptor.chats = undefined;
   assert.match((await call('desktop', '/api/sessions', { id: 'prom_old', computer: id })).error, /older version/);
   home.find(id).descriptor.chats = folderThere;
-  // The Prometheus of a computer that works for another one starts no chats, and keeps the ones it has.
+  // Joining another installation neither redirects local chats nor disables them.
   fs.mkdirSync(path.join(root, 'self'), { recursive: true });
   fs.writeFileSync(path.join(root, 'self', 'identity.json'), JSON.stringify({ enrolled: true, homeKey: 'someone-else', endpoint: 'https://dell.example' }));
-  for (const [route, body] of [['/api/sessions', { id: 'prom_new' }], [`/api/projects/${local}/sessions`, {}], ['/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' }]] as const) assert.equal((await call('desktop', route, body)).code, 'works_for_home', route);
-  assert.deepEqual([session2.sessionExists('prom_fork'), await refusedTurn('chat_other')], [false, null], 'a chat from before does not go on');
+  assert.equal(await refusedTurn('prom_new'), null, 'first message before session creation');
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
+  assert.equal((await call('desktop', `/api/projects/${local}/sessions`, {})).status, 201);
+  assert.equal((await call('desktop', '/api/sessions/prom_fork/history', { history: copied, from: 'chat_other' })).success, true);
+  for (const chatId of ['prom_new', 'prom_fork', 'chat_other']) {
+    assert.equal(session2.getSessionComputer(chatId), undefined, chatId);
+    assert.equal(await refusedTurn(chatId), null, chatId);
+  }
+  assert.equal((await refusedTurn('prom_lone', 'codex'))?.code, 'agent_not_there');
   assert.equal((await call('desktop', '/api/sessions', { id: 'chat_other' })).status, 200);
   fs.rmSync(path.join(root, 'self', 'identity.json'));
-  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_new' })).status, 200);
+  assert.equal((await call('desktop', '/api/sessions', { id: 'prom_after_leave' })).status, 200);
 
   // ---- a restart there keeps the yes; it is never done here instead ----
   await executor.close();

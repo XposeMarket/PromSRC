@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict';
-import { taskTurnRows, turnHost } from '../web-ui/src/features/tasks/task-turn-view.js';
+import { taskTurnRows as renderRows, turnHost } from '../web-ui/src/features/tasks/task-turn-view.js';
+import { loadToolActivityFeature } from '../web-ui/src/features/chat/optional/tool-activity-runtime.js';
+const {coalesceToolActivityEntries,renderToolActivityEntry}=await loadToolActivityFeature();
+function taskTurnRows(rows,phone,markdown,id,live) {
+ return renderRows(rows,phone,markdown,id,live,entries=>coalesceToolActivityEntries(entries).map(e=>renderToolActivityEntry(e)).join(''));
+}
 const rows = [{kind:'request',text:'<img onerror=bad>'},{kind:'tool',text:'Read',call:'a'},{kind:'tool',text:'Read',call:'b'},{kind:'result',text:'ok',call:'b'},{kind:'steer',text:'change'},{kind:'answer',text:'done'}];
 for(const phone of [true,false]) {
  const html=taskTurnRows(rows,phone,s=>s);
  assert(!html.includes('<img'));assert(html.includes('&lt;img'));assert(html.includes(phone?'pm-bubble':'msg-body'));
  assert(html.indexOf('change')>html.indexOf('Read'));assert(html.indexOf('done')>html.indexOf('change'));
- assert.equal((html.match(/<details/g)||[]).length,2);assert(html.includes('ok'));
+ assert.equal((html.match(/data-activity-status=/g)||[]).length,2);assert(html.includes('ok'));
+ assert.match(html,/data-activity-status="running"[\s\S]*data-activity-status="succeeded"/);
+ const journal=taskTurnRows([{kind:'tool',text:'workspace_read'},{kind:'result',text:'Tool completed'},{kind:'tool',text:'workspace_run'},{kind:'error',text:'Tool failed'}],phone,String);
+ assert(journal.includes(phone?'pm-trace-drawer':'assistant-trace-drawer'));
+ const phases=[];
+ const stream=renderRows([{kind:'summary',text:'Checking tests.'},...rows.slice(1,4),{kind:'commentary',text:'Updated tests.'},rows[4],{kind:'progress',text:'Verifying changes.'}],phone,String,'demo',true,(entries,options)=>{
+   phases.push([entries.map(e=>e.type),options.streaming]);return 'native timeline';
+ });
+ assert.deepEqual(phases,[[['reasoning_summary','tool','tool','preamble'],false],[['progress'],true]]);
+ assert.match(stream,/native timeline.*change.*native timeline/);assert.doesNotMatch(stream,/turn-summary|Thought summary/);
+ assert.match(journal,/Read file[\s\S]*data-activity-status="failed"/);
+ assert(!/Tool completed|turn-event|<details/.test(journal));
+ const old=taskTurnRows([{kind:'tool',text:'workspace_read',call:'x'},{kind:'error',text:'Tool failed',call:'y'}],phone,String,'task',false);
+ assert.match(old,/data-activity-status="unknown"/);assert.match(old,/Tool failed/);assert(!old.includes('Running'));
+ const parallel=taskTurnRows([{kind:'tool',text:'workspace_read',call:'a'},{kind:'tool',text:'workspace_read',call:'b'},
+   {kind:'result',text:'Tool completed'},{kind:'result',text:'Tool completed'},{kind:'tool',text:'workspace_run',call:'c'}],phone,String);
+ assert.deepEqual(Array.from(parallel.matchAll(/data-activity-status="(\w+)"/g),m=>m[1]),['unknown','unknown','running']);
+
  assert(!turnHost({id:'chat-plan:r',status:'complete',runtimeId:'r'}).includes('textarea'));
  assert(turnHost({id:'chat-plan:r',status:'running',runtimeId:'r'}).includes('textarea'));
  assert(!turnHost({id:'chat-plan:r',status:'running',runtimeId:'wrong'}).includes('textarea'));

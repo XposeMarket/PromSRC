@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { automationTriggerLabel as label } from '../web-ui/src/features/chat/core/automation-trigger.js';
+import { automationTriggerLabel as label, goalCommandReplyText, peerChatMessageLabel } from '../web-ui/src/features/chat/core/automation-trigger.js';
 import { createMobileChatMessageRenderer } from '../web-ui/src/mobile/mobile-chat-message-renderer.js';
 import { createSourcePanelData } from '../web-ui/src/components/source-panel-data.js';
 import { marked } from 'marked';
@@ -17,6 +17,31 @@ for (const row of [{role:'user', content:envelope}, {role:'user', body:{text:env
 }
 assert.equal(label({role:'user',channelLabel:'timer',content:'[Timer fired]\nprivate context'}), '⏰ Timer');
 assert.equal(label({role:'user',content:'[Timer fired] example'}),'');
+
+const from = 'Message from Rollout';
+assert.equal(peerChatMessageLabel({role:'user',channelLabel:'peer_thread',workflowLabel:from}), from);
+assert.equal(peerChatMessageLabel({role:'user',channelLabel:'Prometheus managed thread'}), 'Message from another chat');
+for (const row of [{role:'user',channelLabel:'steer',workflowLabel:'Message sent as steer'}, {role:'user',content:from}, {role:'ai',channelLabel:'peer_thread'}]) assert.equal(peerChatMessageLabel(row), '');
+
+const goal = `Long objective ${'detail '.repeat(60)}\n\n[ACCEPTANCE CRITERIA]\nStatus: all green`;
+const status = `Goal: ${goal}\nStatus: active\nTurns: 2`;
+assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\nLast reason: internal`), 'Resumed main-chat goal.');
+assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\n\nReal answer`), 'Resumed main-chat goal.\n\nReal answer');
+for (const heading of ['Resumed main-chat goal.', 'Revised and resumed main-chat goal.']) {
+  for (const gap of ['\n', '\n\n']) {
+    const answer = 'Here is the answer.\nProgress summary: quoted text';
+    assert.equal(goalCommandReplyText(heading + '\n' + status + '\nLast reason: done' + gap + answer), heading + gap + answer);
+  }
+}
+const started = goalCommandReplyText(`Started main-chat goal mode.\n${status}\n\nPrometheus will keep working.`);
+assert.match(started, /^Started main-chat goal mode\.\nGoal: Long objective .*\.\.\.\nStatus: active\nTurns: 2\n\nPrometheus will keep working\.$/);
+assert.doesNotMatch(started, /ACCEPTANCE/);
+// Real answers survive verbatim, whatever lines they contain.
+const answer = `Real answer\nGoal: next\nStatus: active\nTurns: 9\n\n${'More detail. '.repeat(30)}`;
+assert.equal(goalCommandReplyText(`Resumed main-chat goal.\n${status}\n\n${answer}`), `Resumed main-chat goal.\n\n${answer}`);
+assert.ok(goalCommandReplyText(`Started main-chat goal mode.\n${status}\n\n${answer}`).endsWith(`Turns: 2\n\n${answer}`));
+assert.ok(goalCommandReplyText(`Resumed main-chat goal.\nGoal: old\nStatus: active\nTurns: 1\n\nrest\n${status}\n\n${answer}`).endsWith(answer));
+for (const text of [status, `Here is the main-chat goal report\n${status}`, 'Goal: ship it', 'Resumed main-chat goal.', '']) assert.equal(goalCommandReplyText(text), text);
 
 globalThis.marked = marked;
 const render = createMobileChatMessageRenderer(() => ({ __pmChat: { activeSessionId: 'auto_job' }, escapeHtml: String }));
