@@ -472,6 +472,7 @@
       "alone": true
     },
     { "name": "Verify manifest-only API plugins: create_api, pinned secure key, api_request, tamper refusal", "run": "npx tsx src/extensions/api-plugin/api-plugin.regression.ts", "seconds": 6 },
+    { "name": "Verify the GitHub connector: tool manifests, write gates, review builders, long answers", "run": "npx tsx src/extensions/bundled/connectors/github/runtime.regression.ts", "seconds": 3 },
     {
       "name": "Verify connector/plugin tool-surface parity",
       "run": "npx tsx scripts/verify-extensions.ts && npx tsx src/extensions/tool-contracts.regression.ts",
