@@ -847,6 +847,8 @@ export function resolveThreadSupervisionReview(input: {
   return next;
 }
 
+import { wakeSession } from '../session-wake';
+
 export function notifyThreadSupervision(record: ThreadSupervision, broadcast?: (data: any) => void): void {
   if (record.notifiedAt || !['complete', 'blocked', 'failed'].includes(record.status)) return;
   const heading = record.status === 'complete' ? 'completed' : record.status === 'blocked' ? 'needs attention' : 'failed';
@@ -886,6 +888,12 @@ export function notifyThreadSupervision(record: ThreadSupervision, broadcast?: (
       }],
     }, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
     flushSession(record.ownerSessionId);
+    if (record.ownerSessionId !== record.targetSessionId && record.reviewDeliverySurface !== 'voice') {
+      wakeSession(record.ownerSessionId, `[Managed thread] ${record.targetTitle} ${heading}.`, {
+        source: 'supervision', key: `${record.id}:${record.status}:${record.lastDecisionEventId || record.updatedAt}`,
+        context: `Target: ${record.targetSessionId}. Review: ${record.finalVerificationState || record.status}.\n${(record.finalSummary || record.lastStatusSummary || summary).slice(0, 4000)}`,
+      });
+    }
     updateThreadSupervision(record.id, { notifiedAt: Date.now() });
   } catch {}
   try {

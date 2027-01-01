@@ -449,6 +449,7 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
             if (background) {
               const taskId = startAgentConversationBackground({
                 prefix: 'agent_chat',
+                parentSessionId: sessionId,
                 agentId,
                 promiseFactory: run,
               });
@@ -462,7 +463,7 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
                   target_type: 'standalone_subagent',
                   agent_id: agentId,
                   thread_id: getStandaloneSubagentChatSessionId(agentId),
-                  response: 'Message sent and a background chat turn was started. Use get_agent_result(task_id) or agent_reply_wait(...) to collect the reply.',
+                  response: 'Background chat started. The reply returns automatically to the originating main chat. Use get_agent_result(task_id) for the full result.',
                 }, null, 2),
                 error: false,
               };
@@ -1223,7 +1224,7 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
                   return (inferred && resolveTeamWorkDir({ allowedWorkPaths, workDir: inferred })) || undefined;
                 })(),
               reviewTrigger,
-	              originatingSessionId: args.originating_session_id ? String(args.originating_session_id) : undefined,
+	              originatingSessionId: args.originating_session_id ? String(args.originating_session_id) : sessionId,
 	            });
             const claimedSubagents = finalIds
               .map((id) => ({ subagent_id: id, ...(claimAgentForTeamWorkspace(team.id, id) || {}) }))

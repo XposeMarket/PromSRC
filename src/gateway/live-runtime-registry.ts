@@ -112,7 +112,7 @@ export interface RuntimeSteerEvent {
   source?: string;
   createdAt: number;
   clientRequestId?: string;
-  kind?: 'correction' | 'question' | 'status' | 'constraint' | 'cancel' | 'pause' | 'continue' | 'clarification' | 'background_agent_result' | 'internal_watch_result' | 'timer_fired' | 'unknown';
+  kind?: 'correction' | 'question' | 'status' | 'constraint' | 'cancel' | 'pause' | 'continue' | 'clarification' | 'background_agent_result' | 'internal_watch_result' | 'timer_fired' | 'session_result' | 'unknown';
   requiresWorkerResponse?: boolean;
   backgroundAgentId?: string;
   backgroundAgentState?: 'completed' | 'failed';

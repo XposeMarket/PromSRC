@@ -19,6 +19,7 @@ import {
   listLiveRuntimes,
   onRuntimeSteersDelivered,
 } from '../live-runtime-registry';
+import { runIdleWake, wakeBusy } from '../session-wake';
 import { readyToResume } from '../chat/usage-pause';
 import type { ChatSteerInternalOptions } from '../routes/chat/steer';
 
@@ -37,6 +38,7 @@ type RunInteractiveTurn = (
 ) => Promise<{ type: string; text: string; thinking?: string; toolResults?: any[]; artifacts?: any[] }>;
 
 export interface TimerSteerRequest {
+  wakeSource?: string;
   sessionId: string;
   /** Model-facing payload. */
   message: string;
@@ -132,7 +134,7 @@ export function timerChatSteerBody(request: TimerSteerRequest): Record<string, a
     sessionId: request.sessionId,
     message: request.message,
     displayMessage: request.displayMessage,
-    source: 'timer',
+    source: request.wakeSource || 'timer',
     clientRequestId: request.clientRequestId,
   };
 }
@@ -140,11 +142,11 @@ export function timerChatSteerBody(request: TimerSteerRequest): Record<string, a
 /** Gateway-internal applyChatSteer options for a timer steer. */
 export function timerChatSteerOptions(request: TimerSteerRequest): ChatSteerInternalOptions {
   return {
-    kind: 'timer_fired',
+    kind: request.wakeSource ? 'session_result' : 'timer_fired',
     contextSummary: request.contextSummary,
     channel: 'system',
-    channelLabel: 'timer',
-    workflowLabel: 'Timer fired during this turn',
+    channelLabel: request.wakeSource || 'timer',
+    workflowLabel: request.wakeSource ? 'Result received during this turn' : 'Timer fired during this turn',
     // A timer is not the user's answer to a pending question or approval.
     notifyWaiters: false,
     localRuntimeOnly: true,
@@ -282,6 +284,27 @@ export class MainChatTimerRunner {
   }
 
   /** One scheduling pass. */
+  dispatchDue(): void {
+    // Never start work before boot or after this gateway starts draining.
+    if (this.timer) void this.tick().catch(err => console.warn('[TimerRunner] wake dispatch:', err));
+  }
+
+  private readonly waking = new Set<string>();
+
+  private async fireWake(timer: MainChatTimer): Promise<void> {
+    const firedAt = new Date().toISOString();
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'run');
+    if (!claimed) return;
+    this.waking.add(timer.sessionId);
+    try {
+      await runIdleWake(claimed);
+      this.settle(claimed, firedAt, { status: 'completed', completedAt: new Date().toISOString() });
+    } catch (err) {
+      console.warn('[TimerRunner] session wake failed:', err);
+      this.settle(claimed, firedAt, { status: 'failed', completedAt: new Date().toISOString() });
+    } finally { this.waking.delete(timer.sessionId); }
+  }
+
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
@@ -309,6 +332,12 @@ export class MainChatTimerRunner {
           // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
           if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
+        if (timer.origin?.sessionWake) {
+          if (!this.waking.has(timer.sessionId) && !this.hasSteerableTurn(timer.sessionId) && !wakeBusy(timer.sessionId)) {
+            void this.fireWake(timer).catch(err => console.warn('[TimerRunner] wake claim:', err));
+          }
+          continue;
+        }
         // One timer turn at a time. The rest wait for the next pass.
         if (this.runningTimerId) continue;
         // fireTimer claims and records the running timer before its first await,
@@ -326,6 +355,10 @@ export class MainChatTimerRunner {
    * and the delivery is never repeated.
    */
   private settle(timer: MainChatTimer, firedAt: string, patch: Partial<MainChatTimer>): MainChatTimer {
+    if (timer.origin?.sessionWake && (patch.status === 'completed' || patch.status === 'failed')) {
+      const { source, key } = timer.origin.sessionWake;
+      patch = { ...patch, instruction: source, origin: { sessionWake: { source, key } } };
+    }
     this.unsaved.set(timer.id, { firedAt, patch });
     return this.saveOutcomes().get(timer.id) || { ...timer, ...patch };
   }
@@ -488,10 +521,18 @@ export class MainChatTimerRunner {
     try {
       result = steer({
         sessionId: timer.sessionId,
+        ...(timer.origin?.sessionWake ? {
+          wakeSource: timer.origin.sessionWake.source,
+          message: [timer.instruction, timer.origin.sessionWake.context].filter(Boolean).join('\n'),
+          displayMessage: `Result: ${clip(timer.instruction, 160)}`,
+          contextSummary: `Automated result: ${timer.label}`,
+          clientRequestId: timer.id,
+        } : {
         message: timerRequestText(timer),
         displayMessage: `⏰ Timer: ${clip(timer.label, 160)}`,
         contextSummary: `Timer "${clip(timer.label, 120)}" (${timer.id}), scheduled for ${timer.dueAt}, fired at ${firedAt}.`,
         clientRequestId: `timer_fired:${timer.id}`,
+        }),
       });
     } catch (err: any) {
       result = { ok: false, error: String(err?.message || err) };
@@ -503,6 +544,7 @@ export class MainChatTimerRunner {
       return false;
     }
     this.steered.set(result.eventId, { timer: claimed, runtimeId: result.runtimeId, firedAt });
+    if (claimed.origin?.sessionWake) return true;
     this.broadcast({
       type: 'timer_fired',
       timer: claimed,
@@ -524,6 +566,7 @@ export class MainChatTimerRunner {
         completedAt: new Date().toISOString(),
         resultPreview: 'Delivered into the turn that was already running in this chat.',
       });
+      if (entry.timer.origin?.sessionWake) continue;
       this.broadcast({
         type: 'timer_done',
         timerId: entry.timer.id,
@@ -539,6 +582,11 @@ export class MainChatTimerRunner {
     for (const [eventId, entry] of Array.from(this.steered.entries())) {
       if (this.isRuntimeActive(entry.runtimeId)) continue;
       this.steered.delete(eventId);
+      if (entry.timer.origin?.sessionWake) {
+        // Re-evaluate the recipient: another turn may already have started.
+        this.settle(entry.timer, entry.firedAt, { status: 'due_waiting', firedAt: undefined, ownerPid: undefined, ownerStartedAt: undefined });
+        continue;
+      }
       this.fallbackQueue.push({ timer: entry.timer, firedAt: entry.firedAt });
       this.broadcast({
         type: 'timer_waiting',

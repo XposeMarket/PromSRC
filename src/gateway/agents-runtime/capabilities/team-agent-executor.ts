@@ -1127,10 +1127,10 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         const speakerAgentId = isSubagentSpeaker ? teamContext?.authorId : undefined;
         const speakerAgent = speakerAgentId ? getAgentById(speakerAgentId) as any : null;
         const chatMsg = appendAndBroadcastTeamChat(deps, team, {
-          from: isSubagentSpeaker ? 'subagent' : 'manager',
+          from: isSubagentSpeaker ? 'subagent' : teamContext?.authorType === 'manager' ? 'manager' : 'user',
           fromName: isSubagentSpeaker
             ? String(speakerAgent?.name || speakerAgentId || 'Subagent')
-            : 'Manager',
+            : teamContext?.authorType === 'manager' ? 'Manager' : 'Main Agent',
           fromAgentId: speakerAgentId,
           content: message,
           metadata: {
@@ -1151,7 +1151,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         const team = getManagedTeam(teamId);
         if (!team) return { name, args, result: `ERROR: Team not found: ${teamId}`, error: true };
         const type = (['planning', 'error', 'status'].includes(messageType) ? messageType : 'planning') as 'planning' | 'error' | 'status';
-        // FYI status (no wait_for_reply) is stored answered and never delivered; everything else is an open escalation.
+        // FYI status joins a busy room owner without opening a review.
         const isFyi = type === 'status' && !waitForReply;
         const threadMsg = appendMainAgentThread(teamId, {
           from: 'coordinator', content: message, read: isFyi, type,
@@ -1161,7 +1161,8 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
           deliverTeamEscalation(teamId, threadMsg.id).catch((err: any) =>
             console.warn(`[message_main_agent] escalation delivery failed for ${teamId}: ${err?.message || err}`));
         }
-        const chatMsg = appendTeamChat(teamId, { from: 'manager', fromName: 'Manager', content: `Message to main agent (${type}): ${message}` });
+        const chatMsg = appendTeamChat(teamId, { from: 'manager', fromName: 'Manager', content: `Message to main agent (${type}): ${message}`,
+          metadata: isFyi ? { targetType: 'room' } : undefined });
         try {
           const mainWorkspacePath = getConfig().getWorkspacePath() || workspacePath;
           notifyMainAgent(mainWorkspacePath, teamId, type === 'error' ? 'team_error' : 'team_task_complete', {

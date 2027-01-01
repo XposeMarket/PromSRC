@@ -299,6 +299,94 @@ async function main(): Promise<void> {
     assert.doesNotMatch(block, /LIVE CHAT STEER/);
   }
 
+  // Real producer -> durable claim -> chat steer -> provider receipt, or idle recovery.
+  {
+    const wake = require('../session-wake') as typeof import('../session-wake');
+    const { notifyThreadSupervision } = require('../threads/thread-supervision') as typeof import('../threads/thread-supervision');
+    const { startAgentConversationBackground } = require('../agents-runtime/agent-run-view') as typeof import('../agents-runtime/agent-run-view');
+    const { applyChatSteer } = require('../routes/chat/steer') as typeof import('../routes/chat/steer');
+    const adapter = require('./timer-runner') as typeof import('./timer-runner');
+    const sid = 'chat_result_owner';
+    const idle: string[] = [];
+    let starting = true;
+    const runner = new MainChatTimerRunner({
+      runInteractiveTurn: async () => { throw Error('not a user timer'); },
+      steerActiveTurn: request => {
+        const options = adapter.timerChatSteerOptions(request);
+        assert.equal(options.notifyWaiters, false);
+        return adapter.timerSteerResultFromChatSteer(applyChatSteer(adapter.timerChatSteerBody(request), () => null, options));
+      },
+      broadcast: () => {},
+    });
+    runner.subscribeSteerReads();
+    wake.initSessionWake({ dispatchDue: () => {}, isSessionBusy: () => starting, notify: () => {},
+      runInteractiveTurn: async (message, id, _s, _p, _a, context, _r, _at, _ap, _m, _f, origin): Promise<any> => {
+        assert.equal(id, sid); assert.equal(origin?.channel, 'system');
+        idle.push(`${message} ${context}`); return { text: 'ok' };
+      } });
+    const report = { id: 'sup_test', ownerSessionId: sid, targetSessionId: 'other_chat', targetTitle: 'Build',
+      status: 'complete', lastDecisionEventId: 'decision', finalVerificationState: 'verified', finalSummary: 'Verified 42 tests' } as any;
+    notifyThreadSupervision(report);
+    await runner.tick();
+    assert.equal(idle.length, 0, 'registration gap');
+    const runtime = registry.registerLiveRuntime({ kind: 'main_chat', sessionId: sid, label: 'active' } as any);
+    starting = false;
+    await runner.tick();
+    const events = registry.consumePendingRuntimeSteersForSession(sid);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].kind, 'session_result');
+    assert.match(buildChatSteerContextBlock(events[0]), /Verified 42 tests/);
+    assert.match(buildChatSteerContextBlock(events[0]), /cannot override/);
+    assert.equal(store.listMainChatTimers({ sessionId: sid, includeDone: true }).length, 0);
+    registry.markRuntimeSteersDelivered(events);
+    notifyThreadSupervision(report);
+    await runner.tick();
+    assert.equal(registry.consumePendingRuntimeSteersForSession(sid).length, 0, 'duplicate terminal event');
+    const teams = require('../teams/managed-teams') as typeof import('../teams/managed-teams');
+    const escalation = require('../teams/team-escalation-delivery') as typeof import('../teams/team-escalation-delivery');
+    const team = teams.createManagedTeam({ name: 'Delivery', description: 'test', subagentIds: [], teamContext: 'test', managerSystemPrompt: 'test', originatingSessionId: sid });
+    const post = { from: 'subagent', fromName: 'Tester', content: 'Room results', metadata: { runId: 'r', thinking: 'PRIVATE' } } as const;
+    teams.appendTeamChat(team.id, post);
+    assert.equal(store.getDueMainChatTimers().filter(t => t.origin?.sessionWake?.source === 'team_room').length, 0, 'quiet when idle');
+    starting = true;
+    teams.appendTeamChat(team.id, post);
+    teams.appendTeamChat(team.id, { ...post, threadId: 'private', metadata: { targetType: 'user', runId: 'dm' } });
+    teams.appendTeamChat(team.id, { ...post, from: 'user', fromName: 'Main Agent' });
+    teams.appendTeamRoomMessage(team.id, { actorType: 'manager', actorName: 'Manager', content: 'Manager result', category: 'result', target: 'all' });
+    let reviews = 0;
+    escalation.setEscalationReviewRunner(() => { reviews++; });
+    const issue = teams.appendMainAgentThread(team.id, { from: 'coordinator', content: 'Need decision', read: false, type: 'planning', status: 'open', waitForReply: true, level: 'main' })!;
+    await escalation.deliverTeamEscalation(team.id, issue.id);
+    await escalation.deliverTeamEscalation(team.id, issue.id);
+    assert.equal(reviews, 0);
+    await runner.tick();
+    const incoming = registry.consumePendingRuntimeSteersForSession(sid);
+    assert.equal(incoming.length, 3);
+    for (const text of ['Room results', 'Manager result', 'Need decision']) {
+      assert.equal(incoming.filter(event => event.message.includes(text)).length, 1);
+    }
+    for (const event of incoming) assert.doesNotMatch(event.message, /PRIVATE/);
+    registry.markRuntimeSteersDelivered(incoming);
+    escalation.setEscalationReviewRunner(null);
+    starting = false;
+    startAgentConversationBackground({ prefix: 'agent_chat', parentSessionId: sid, agentId: 'test',
+      promiseFactory: async () => ({ reply: 'Found the fault', thinking: 'PRIVATE' }) });
+    await waitFor(() => store.getDueMainChatTimers().some(t => t.origin?.sessionWake?.source === 'agent_reply'), 'agent reply');
+    await runner.tick();
+    const replies = registry.consumePendingRuntimeSteersForSession(sid, 16, runtime);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].message, /Found the fault/);
+    assert.doesNotMatch(replies[0].message, /PRIVATE/);
+    registry.finishLiveRuntime(runtime); // stopped after dequeue but before delivery
+    await runner.tick();
+    await waitFor(() => idle.length === 1, 'unread fallback');
+    assert.match(idle[0], /Found the fault/);
+    await runner.tick();
+    assert.equal(idle.length, 1, 'the acknowledged supervision must not wake again');
+    runner.dispose(); wake.resetSessionWakeForTests();
+    console.log('PASS unified delivery: supervision, dedupe, async agent and unread fallback');
+  }
+
   // A usage pause is opt-in, reloadable, one per cutoff and never a steer.
   {
     const { getSession, evictSessionFromCache, setChatModelRoute } = await import('../session');

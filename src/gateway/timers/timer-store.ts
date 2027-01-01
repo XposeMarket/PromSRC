@@ -260,7 +260,7 @@ export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: 
   const sessionId = String(filter?.sessionId || '').trim();
   const includeDone = filter?.includeDone === true;
   return (includeDone ? loadStore().timers : loadOpenTimers())
-    .filter((timer) => !sessionId || timer.sessionId === sessionId)
+    .filter((timer) => !timer.origin?.sessionWake && (!sessionId || timer.sessionId === sessionId))
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
 

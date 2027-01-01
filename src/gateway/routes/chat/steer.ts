@@ -252,7 +252,7 @@ export function applyChatSteer(
       workflowLabel: durableSteer?.workflowLabel,
       // This is the row other devices render, so it must match the saved text.
       displayMessage: String(durableSteer?.content || ''),
-      message: message.slice(0, 500),
+      message: internal.kind === 'session_result' ? durableSteer.content : message.slice(0, 500),
       attachments: steerAttachments,
       attachmentPreviews: steerAttachmentPreviews,
     });

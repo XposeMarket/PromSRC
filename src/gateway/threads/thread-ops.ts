@@ -442,7 +442,7 @@ const pendingDetachedRuns = new Map<string, PendingDetachedRun>();
 // settled yet. Covers the gap before the chat runtime registers.
 const startingDetachedSessions = new Map<string, number>();
 const STARTING_WINDOW_MS = 2 * 60_000;
-function isSessionRunStarting(sessionId: string): boolean {
+export function isSessionRunStarting(sessionId: string): boolean {
   const at = startingDetachedSessions.get(sessionId);
   return !!at && Date.now() - at < STARTING_WINDOW_MS;
 }
@@ -739,8 +739,8 @@ function createManagedThread(
   if (turnPrompt) {
     runDetached(deps, ownerSessionId, targetSessionId, turnPrompt, {
       supervisionId: supervision?.id,
-      // Work handed to another computer reports back to the chat that handed it over.
-      notifyOrigin: launchMode === 'ping' && Boolean(place) && (input?.notify_origin ?? defaults?.notify_origin) !== false,
+      // Local and remote ping turns both report to the originating chat.
+      notifyOrigin: launchMode === 'ping' && (input?.notify_origin ?? defaults?.notify_origin) !== false,
       notifyOnComplete: launchMode === 'ping',
       notifyOnFailure: launchMode === 'ping',
     });

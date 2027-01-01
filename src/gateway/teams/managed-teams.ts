@@ -2020,6 +2020,23 @@ export function createManagedTeam(input: {
 
 // ─── Team Chat Helpers ─────────────────────────────────────────────────────────
 
+import { wakeBusy, wakeSession } from '../session-wake';
+
+// Only public conversation joins an active owner turn. Routine chatter must not
+// start paid turns in an idle chat; decisions use the escalation path below.
+function relayRoomReply(team: ManagedTeam, entry: TeamRoomMessage): void {
+  const sid = team.originatingSessionId;
+  if (!sid || !entry.content.trim() || (entry.actorType !== 'manager' && entry.actorType !== 'member')) return;
+  if (entry.target ? entry.target !== 'all' : !entry.metadata?.runId || !!entry.threadId) return;
+  if (!['chat', 'result', 'blocker', 'feedback'].includes(entry.category) || !wakeBusy(sid)) return;
+  try {
+    wakeSession(sid, `[Team room] ${team.name}: ${entry.actorName}`, {
+      source: 'team_room', key: `${team.id}:${entry.id}`,
+      context: `Team: ${team.id}. Public ${entry.actorType} message (no reply required).\n${entry.content.slice(0, 4000)}`,
+    });
+  } catch (err) { console.warn('[TeamRoom] Could not relay saved message:', err); }
+}
+
 export function appendTeamChat(
   teamId: string,
   message: Omit<TeamChatMessage, 'id' | 'timestamp'>,
@@ -2035,9 +2052,11 @@ export function appendTeamChat(
   };
 
   const roomState = ensureTeamRoomState(team);
-	  roomState.roomMessages = [...(roomState.roomMessages || []), mapChatMessageToRoomMessage(msg)].slice(-500);
-	  team.teamChat = [...(team.teamChat || []), msg].slice(-500); // keep last 500 messages
-	  saveManagedTeam(team);
+  const entry = mapChatMessageToRoomMessage(msg);
+  roomState.roomMessages = [...(roomState.roomMessages || []), entry].slice(-500);
+  team.teamChat = [...(team.teamChat || []), msg].slice(-500);
+  saveManagedTeam(team);
+  relayRoomReply(team, entry);
   if (msg.from === 'manager' && msg.metadata?.source !== 'team_proposal_execution') {
     const content = String(msg.content || '').trim();
     if (content) {
@@ -2071,6 +2090,7 @@ export function appendTeamRoomMessage(
     team.teamChat = [...(team.teamChat || []), mapRoomMessageToChatMessage(entry)].slice(-500);
   }
   saveManagedTeam(team);
+  if (options?.mirrorToChat !== false) relayRoomReply(team, entry);
   return entry;
 }
 
