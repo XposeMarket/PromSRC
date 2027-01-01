@@ -127,7 +127,7 @@ assert.ok(mainSource.includes('host.showInactive()'));
 assert.ok(mainSource.includes('meta.automationHost.hide()'));
 assert.match(mainSource, /case '\/metrics'/);
 assert.match(mainSource, /sampleNativeBrowserResources/);
-assert.match(mainSource, /applyNativeBrowserVisibilityPolicy\(v, isSelected\)/);
+// Presentation order and parked-host isolation are exercised below.
 assert.match(mainSource, /getNativeBrowserOSProcessId\(wc\)/);
 assert.match(mainSource, /normalizeElectronProcessMetrics\(app\.getAppMetrics\(\)\)/);
 assert.match(mainSource, /isHardwareAccelerationEnabled/);
@@ -190,3 +190,39 @@ await import('./test-electron-native-browser-view-contract.mjs');
 await import('./test-electron-native-browser-navigation-wrapper.mjs');
 
 console.log('Electron native browser resource policy checks passed.');
+
+// Exercise the actual presentation loop with an older target and a newer
+// attached tab. No native operations should reach an unrelated parked host.
+{
+  const start = mainSource.indexOf('function presentNativeView(');
+  const end = mainSource.indexOf('function setNativeBrowserBounds(', start);
+  const state = { attached: true, visible: true };
+  const calls = [];
+  const host = { isDestroyed: () => false };
+  const views = new Map(['old', 'new', 'other'].map(tabId => [tabId, {
+    tabId, partition: 'p', attached: tabId === 'new',
+    automationHost: tabId === 'new' ? null : host,
+  }]));
+  const present = Function('nativeBrowserViews', 'nativeBrowserState', 'parkNativeBrowserView', 'attachNativeBrowserView', `
+    let presentedNativePartition, presentedNativeTabId;
+    const nativeViewMeta = v => v, nativeProfileFromPartition = () => '',
+      getNativeTabRegistry = () => ({});
+    ${mainSource.slice(start, end)}
+    return presentNativeView;
+  `)(views, state, v => {
+    calls.push('park ' + v.tabId);
+    Object.assign(v, { attached: false, automationHost: host });
+  }, v => {
+    calls.push('attach ' + v.tabId);
+    Object.assign(v, { attached: true, automationHost: null });
+  });
+  present('p', 'old', 'session');
+  assert.deepEqual(calls, ['park new', 'attach old']);
+  state.visible = false;
+  present('p', 'new', 'session');
+  calls.length = 0;
+  present('p', 'old', 'session');
+  assert.deepEqual(calls, []);
+  assert.equal(views.get('old').presented, true);
+  assert.equal(views.get('new').presented, false);
+}

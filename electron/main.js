@@ -3606,13 +3606,28 @@ function presentNativeView(partition, tabId = '', sessionId = '') {
   nativeBrowserState.activeTabId = selectedTabId;
   nativeBrowserState.partition = partition;
   nativeBrowserState.profile = nativeProfileFromPartition(partition);
-  for (const [, v] of nativeBrowserViews) {
+  // Map order is creation order. Switching backwards must release the
+  // outgoing child before reparenting the older view into the same window.
+  let selected = null;
+  for (const v of nativeBrowserViews.values()) {
     const meta = nativeViewMeta(v);
-    const isSelected = meta.partition === partition && meta.tabId === selectedTabId;
-    applyNativeBrowserVisibilityPolicy(v, isSelected);
-    if (isSelected && nativeBrowserState.attached && nativeBrowserState.visible) attachNativeBrowserView(v);
-    else parkNativeBrowserView(v);
+    if (meta.partition === partition && meta.tabId === selectedTabId) {
+      selected = v;
+      continue;
+    }
+    meta.presented = false;
+    meta.visible = false;
+    // A parked host already has its bounds and lease policy. Do not resize
+    // or change throttling on unrelated renderers during a tab switch.
+    if (meta.attached || !meta.automationHost || meta.automationHost.isDestroyed()) parkNativeBrowserView(v);
   }
+  if (!selected) return;
+  const meta = nativeViewMeta(selected);
+  const visible = nativeBrowserState.attached && nativeBrowserState.visible;
+  if (visible) attachNativeBrowserView(selected);
+  else if (meta.attached || !meta.automationHost || meta.automationHost.isDestroyed()) parkNativeBrowserView(selected);
+  meta.presented = true;
+  meta.visible = !!visible;
 }
 
 function setNativeBrowserBounds(bounds = {}, sessionId = '', tabId = '') {
@@ -3762,10 +3777,14 @@ function selectNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {
   }
   if (!view) throw new Error('The requested native browser tab is no longer available.');
   registry.activeTabId = selectedTabId;
+  nativeViewMeta(view).lastActivityAt = Date.now();
+  writeGatewayLog(`[main][native-tab] selecting index=${registry.tabIds.indexOf(selectedTabId)} visible=${nativeBrowserState.visible}\n`);
   presentNativeView(partition, selectedTabId, sid);
   nativeBrowserState.attached = true;
   nativeBrowserState.sessionId = sid;
-  return emitNativeSessionState(sid, view, partition);
+  const result = emitNativeSessionState(sid, view, partition);
+  writeGatewayLog('[main][native-tab] selection complete\n');
+  return result;
 }
 
 async function newNativeBrowserTab({ sessionId = '', url = '', profile = '', loadBudgetMs = 0 } = {}) {
