@@ -104,6 +104,24 @@ async function main() {
   assert.equal(startupPlan.slots[0].reason, 'catch_up');
   console.log('PASS startup honors misfire_policy: run_once/default/run_all stay due, skip rolls forward');
 
+  // Three missed runs, and the schedule is deleted or gets other times during the first: the other two are not for it any more.
+  const during = async (name: string, change: (id: string) => void): Promise<CronJob> => {
+    const late = scheduler.createJob({ name, prompt: '', kind: 'script', command: 'node -e "setTimeout(()=>{},1500)"', schedule: '* * * * *', tz: 'UTC', misfire_policy: 'run_all', timeoutMs: 15000 });
+    late.nextRun = job.nextRun;
+    const runs = (scheduler as any).executeDueJob(late, now);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(late.status, 'running');
+    change(late.id);
+    await runs;
+    assert.equal(loadRunLog(late.id).runs.length, 1, name);
+    return late;
+  };
+  await during('deleted meanwhile', id => assert.ok(scheduler.deleteJob(id)));
+  const edited = await during('edited meanwhile', id => scheduler.updateJob(id, { schedule: '0 0 1 1 *' }));
+  assert.ok(Date.parse(edited.nextRun!) > Date.now(), 'the plan from before the edit came back');
+  assert.match(edited.nextRun!, /-01-01T00:/);
+  console.log('PASS a schedule that is deleted or edited while it runs does not go on with its old plan');
+
   assert.equal(loadRunLog(long.id).runs[0].status, 'running', 'a script that still runs is not recorded as ended');
   await longRun;
   const [ended] = loadRunLog(long.id).runs;

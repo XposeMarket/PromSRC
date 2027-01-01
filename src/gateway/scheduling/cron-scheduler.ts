@@ -838,6 +838,9 @@ interface SchedulerDeps {
   spawnBackgroundTask?: (job: CronJob) => Promise<{ taskId: string; sessionId: string } | null>;
 }
 
+/** When it runs. A plan made for other times does not count any more. */
+const timingOf = (job: CronJob): string => JSON.stringify([job.type, job.schedule, job.tz, job.runAt]);
+
 export class CronScheduler {
   private storePath: string;
   private store: CronStore;
@@ -1447,8 +1450,11 @@ export class CronScheduler {
       this.saveStore();
       return;
     }
+    const timing = timingOf(job);
     for (const slot of plan.slots) {
-      if (!job.enabled || job.status === 'paused') break;
+      // It can be paused, deleted or given other times while an earlier one of these runs.
+      const current = this.store.jobs.find(j => j.id === job.id);
+      if (!current?.enabled || current.status === 'paused' || timingOf(current) !== timing) break;
       if (await this.executeJob(job, slot, plan.nextRun) === 'waiting') break;
     }
   }
@@ -1523,8 +1529,9 @@ export class CronScheduler {
         this.agentQueue.cancel(job.id);
         job.queuedAt = new Date(pending.at).toISOString();
       }
+      const timing = timingOf(job);
       await this.executeGatedJob(job, slot);
-      if (slot && job.status !== 'paused') {
+      if (slot && job.status !== 'paused' && timingOf(job) === timing) {
         // At most one fresh check for ticks missed while this agent actually ran.
         if (standalone && nextRun && Date.parse(nextRun) <= Date.now()) {
           const missed = planDueSlots({ ...job, nextRun, misfire_policy: 'run_once' }, new Date());
