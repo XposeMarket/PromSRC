@@ -416,6 +416,18 @@ async function chats(): Promise<void> {
   assert.equal(back.error, false, back.result);
   assert.equal(fs.readFileSync(path.join(workspace, 'picture.png')).length, 6);
   assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: 'picture.png', destination: path.join(root, 'picture.png') })).result, /outside/);
+  // A folder that is missing here is made, as for any other copy, but only for a file that arrives, and never through a link.
+  const fetchTo = (destination: string, more: object = {}): Promise<any> => tool('chat_game', 'workspace_edit', { action: 'copy', source: 'picture.png', destination, ...more });
+  const deep = await fetchTo(path.join(workspace, 'shots', 'new', 'picture.png'));
+  assert.equal(deep.error, false, deep.result);
+  assert.equal(fs.readFileSync(path.join(workspace, 'shots', 'new', 'picture.png')).length, 6);
+  assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { create_dirs: false })).result, /no_folder/);
+  assert.match((await fetchTo(path.join(workspace, 'not', 'picture.png'), { source: 'gone.png' })).result, /not_found/);
+  assert.ok(!fs.existsSync(path.join(workspace, 'not')));
+  fs.mkdirSync(path.join(root, 'elsewhere'));
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(workspace, 'link'), 'junction');
+  assert.match((await fetchTo(path.join(workspace, 'link', 'sub', 'picture.png'))).result, /outside/);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'elsewhere')), []);
   fs.writeFileSync(path.join(workspace, '.env'), 'HOME=secret');
   assert.match((await tool('chat_game', 'workspace_edit', { action: 'copy', source: path.join(workspace, '.env'), destination: 'plain.txt' })).result, /secret\)/);
   assert.ok(!fs.existsSync(path.join(there, 'plain.txt')));
