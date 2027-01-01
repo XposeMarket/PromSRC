@@ -658,6 +658,34 @@ try {
   assert.equal(supervisionApi.getThreadSupervision(blocked.id)?.status, 'blocked');
   assert.equal(supervisionApi.getThreadSupervision(blocked.id)?.finalVerificationState, 'escalated');
 
+  // A supervision that waits for a chat that never speaks again still ends at
+  // its time limit, and only then: not while the chat works or a review runs.
+  makeSession('owner_limit', 'Limit owner');
+  const limited = (target: string, maxElapsedMs: number) => {
+    makeSession(target, target);
+    return supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_limit', targetSessionId: target, objective: target, maxElapsedMs });
+  };
+  const [silent, within, working, reviewed] = [limited('target_silent', 1_000), limited('target_within', 60_000), limited('target_working', 1_000), limited('target_reviewed', 1_000)];
+  supervisionApi.updateThreadSupervision(reviewed.id, { reviewInFlight: true });
+  const limitRuntime = runtimeApi.registerLiveRuntime({ kind: 'main_chat', label: 'working target', sessionId: 'target_working' });
+  let clock = Date.now();
+  const limitController = new controllerApi.ActiveThreadSupervisionController({ now: () => clock, runInteractiveTurn: async () => ({ type: 'chat', text: 'not used' }) });
+  const statuses = () => [silent, within, working, reviewed].map(({ id }) => supervisionApi.getThreadSupervision(id)!.status);
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['active', 'active', 'active', 'active']);
+  const released = supervisionApi.waitForThreadSupervisionUpdate({ ownerSessionId: 'owner_limit', supervisionId: silent.id, timeoutMs: 20_000 });
+  clock += 5_000;
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['blocked', 'active', 'active', 'active']);
+  assert.equal((await released as any)?.supervision?.status, 'blocked', 'a parked supervisor must be released');
+  assert.equal(supervisionApi.getThreadSupervision(silent.id)!.finalVerificationState, 'budget_exhausted');
+  runtimeApi.finishLiveRuntime(limitRuntime);
+  await limitController.tick();
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['blocked', 'active', 'blocked', 'active']);
+  const notices = sessionApi.getSession('owner_limit').history.filter((item: any) => item.messageKind === 'managed_thread_event');
+  assert.equal(notices.length, 2, 'the owner is told once for each');
+
   console.log('PASS: active Prometheus supervision persistence, review cycles, verification, follow-up safeguards, controls, and restart recovery');
 } finally {
   const resolved = path.resolve(tempRoot);
