@@ -22,10 +22,10 @@ export function canAutoWake(sessionId: string, args: Record<string, unknown>): b
     && !args.port && !args.elevated && !getSessionExternalAgent(sessionId);
 }
 
-export function armExitWake(sessionId: string, runId: string, broadcast?: (event: any) => void): string {
+export function armExitWake(sessionId: string, runId: string, broadcast?: (event: any) => void) {
   const { timer, created } = wakeChatOnProcessExit(sessionId, runId);
   if (created) broadcast?.({ type: 'timer_created', timer, sessionId });
-  return `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.`;
+  return { wakeTimerId: timer.id, note: `This chat will wake when ${runId} finishes (timer ${timer.id}; cancel it with the timer tool). If nothing else is left to do, end your turn now.` };
 }
 
 const watched = new Map<string, () => void>();

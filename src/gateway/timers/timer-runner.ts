@@ -305,7 +305,7 @@ export class MainChatTimerRunner {
         if (timer.origin?.usagePause) {
           if (this.runningTimerId || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
-        } else if (timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId) {
+        } else if (timer.origin?.predecessorRuntimeId && (timer.origin.restartQueueKey || timer.origin.processRunId || timer.origin.githubChecks)) {
           // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
           if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
@@ -415,7 +415,7 @@ export class MainChatTimerRunner {
         undefined,
         undefined,
         resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume }
-          : timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId
+          : timer.origin?.predecessorRuntimeId && (timer.origin.restartQueueKey || timer.origin.processRunId || timer.origin.githubChecks)
             ? { syntheticTimer: true, predecessorRuntimeId: timer.origin.predecessorRuntimeId }
             : { syntheticTimer: true },
       );

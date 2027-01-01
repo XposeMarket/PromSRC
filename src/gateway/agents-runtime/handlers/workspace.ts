@@ -1895,18 +1895,19 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           const status = captured.outputMatched ? 'output matched; exit pending'
             : captured.interrupted ? 'still running; returned early for a new message' : 'still running';
           const output = capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId });
+          let wakeTimerId: string | undefined;
           let next = captured.outputMatched
             ? 'Continue work that depends on this output.'
             : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}") with a timeout_ms that covers the time left (up to 1800000).`;
           if (automatic && captured.runId && !captured.interrupted && !captured.outputMatched) {
-            try { next = armExitWake(sessionId, captured.runId, deps.broadcastWS); }
+            try { ({ note: next, wakeTimerId } = armExitWake(sessionId, captured.runId, deps.broadcastWS)); }
             catch { next = `No wake registered. ${next}`; }
           }
           return {
             name, args,
             result: `${normalizedCmd} [${status}] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${output || '(no output yet)'}\n${next}`,
             error: false,
-            extra: { runId: captured.runId, stillRunning: true, ...(captured.outputMatched ? { outputMatched: true } : {}) },
+            extra: { wakeTimerId, runId: captured.runId, stillRunning: true, ...(captured.outputMatched ? { outputMatched: true } : {}) },
           };
         };
         let execCmd = '';

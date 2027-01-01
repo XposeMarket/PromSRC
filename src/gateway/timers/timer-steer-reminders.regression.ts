@@ -89,6 +89,20 @@ async function main(): Promise<void> {
     await runner.tick();
     await waitFor(() => statusOf(plain.id) === 'completed', 'ordinary timer');
     assert.deepEqual(flags[1], { syntheticTimer: true });
+    for (const origin of [{ processRunId: 'run', processExited: true }, { githubChecks: { refs: ['abc'] } }]) {
+      const wake = store.createMainChatTimer({sessionId:'chat_restart',instruction:'Check',dueAt:past(),origin});
+      const ids = new Set([wake.id]);
+      assert.equal(store.bindPlanWakes('another_chat','wrong',ids),false);
+      assert.equal(store.bindPlanWakes('chat_restart','planned',ids),true);
+      assert.equal(store.bindPlanWakes('chat_restart','later',ids),false);
+      busy = true;
+      await runner.tick();
+      assert.equal(statusOf(wake.id),'pending');
+      busy = false;
+      await runner.tick();
+      await waitFor(() => statusOf(wake.id)==='completed','plan wake');
+      assert.deepEqual(flags.at(-1),{syntheticTimer:true,predecessorRuntimeId:'planned'});
+    }
     runner.dispose();
   }
 

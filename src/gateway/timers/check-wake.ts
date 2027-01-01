@@ -47,7 +47,7 @@ export function attachCheckWake(sessionId: string, tool: string, args: any, resu
     });
     let timer = group.find(t => t.origin!.githubChecks.refs.includes(ref));
     if (!timer) {
-      const recent = group.find(t => now - Date.parse(t.createdAt) < 120_000 && t.origin!.githubChecks.refs.length < 12);
+      const recent = group.find(t => !t.origin?.predecessorRuntimeId && now - Date.parse(t.createdAt) < 120_000 && t.origin!.githubChecks.refs.length < 12);
       const batch: Batch = { owner, repo, slug, identity, refs: [...(recent?.origin?.githubChecks.refs || []), ref] };
       const label = `GitHub checks: ${owner}/${repo} (${batch.refs.length})`;
       const instruction = message(batch, 'monitor expired; result unknown');
@@ -57,6 +57,7 @@ export function attachCheckWake(sessionId: string, tool: string, args: any, resu
       if (!timer) throw new Error();
       broadcast?.({ type: recent ? 'timer_updated' : 'timer_created', timer, sessionId });
     }
+    result.extra = { ...result.extra, wakeTimerId: timer.id };
     result.result += `\nGitHub checks wake armed for ${ref} (timer ${timer.id}, cancel with timer; two-hour limit). End the turn if only waiting remains.`;
   } catch {
     // Never turn a successful remote write into a retryable error.

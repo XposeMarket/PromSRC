@@ -42,7 +42,12 @@ export interface handleMiscToolContext extends ReturnType<typeof createWorkspace
 export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaited<ReturnType<typeof import('../subagent-executor').executeTool>>> {
  let { name, args, workspacePath, deps, sessionId, __dirname, resolveProjectRootForSourceAccess, isPromAllowedPath, resolvePromAllowedPath, resolvePromAllowedFilePath, ensureProposalPromWriteTool, maybeSpoolToolOutput, renderNumberedRead, buildTextNotFoundRecovery, buildPathNotFoundRecovery, renderDirectoryEntries, resolveAllowedWorkspacePath, snapshotPreMutation, withWorkspaceSnapshots, quoteArg, truncateText, walkFiles, runCapturedToolCommand, readPackageScripts, snapshotRoot, listSnapshots, isCodeFile, collectCodeSymbols, ensureDevSrcSelfEditWriteSession, enforceProposalWriteAccess, resolveRunCommandCwd, analyzeRunCommandBoundary, maybeBlockShellTokenPolicy } = ctx;
  const wakeOnExit = args.wake_on_exit === true || args.wakeOnExit === true;
- const armExitWake = (runId: string) => registerExitWake(sessionId, runId, deps.broadcastWS);
+ const wakeReceipt: { wakeTimerId?: string } = {};
+ const armExitWake = (runId: string) => {
+   const wake = registerExitWake(sessionId, runId, deps.broadcastWS);
+   wakeReceipt.wakeTimerId = wake.wakeTimerId;
+   return wake.note;
+ };
  switch (name) {
 
       case 'declare_plan': {
@@ -1476,7 +1481,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             args,
             result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${portNote}${wakeNote}`,
             error: false,
-            extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
+            extra: { ...wakeReceipt, runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };
         } catch (err: any) {
           return { name, args, result: `start_process failed: ${err.message || err}`, error: true };
@@ -1538,7 +1543,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (waitDenied) return { name, args, result: waitDenied, error: true };
         const finished = () => supervisor.get(runId)?.state === 'exited';
         if (wakeOnExit && !finished()) {
-          try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true } }; }
+          try { return { name, args, result: armExitWake(runId), error: false, extra: { ...wakeReceipt, runId, stillRunning: true } }; }
           catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
         }
         const requested = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
@@ -1575,7 +1580,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const run = supervisor.get(runId);
           if (!run) return { name, args, result: `Process ${runId} is unavailable.`, error: true, extra: { runId, unavailable: true, waitMs } };
           if (automatic && !interrupted && !run.waitingForInputHint && !run.launcherExit && !finished()) {
-            try { return { name, args, result: armExitWake(runId), error: false, extra: { runId, stillRunning: true, waitMs } }; }
+            try { return { name, args, result: armExitWake(runId), error: false, extra: { ...wakeReceipt, runId, stillRunning: true, waitMs } }; }
             catch { /* Return the ordinary wait result without promising a wake. */ }
           }
           const tail = capCommandOutput(supervisor.logPage(runId), { maxChars: args.maxChars ?? args.max_chars, runId });

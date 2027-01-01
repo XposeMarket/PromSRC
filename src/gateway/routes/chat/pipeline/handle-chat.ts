@@ -1,5 +1,6 @@
 import { taskLiveViews } from '../../../task-live-view';
 import { pendingReviewerRounds } from './reviewer-rounds';
+import { bindPlanWakes } from '../../../timers/timer-store';
 import { resolveResumableChatPlan } from '../../../tasks/planned-chat-runs';
 
 
@@ -827,6 +828,7 @@ export async function handleChatUntraced(
   };
   let loopGateToolActive = false;
   let restartHandoffPending = false;
+  const wakeReceipts = new Set<string>();
   const LOOP_CONTINUE_TOOL_DEF = {
     type: 'function',
     function: {
@@ -2300,6 +2302,7 @@ export async function handleChatUntraced(
         workspacePath = (require('../../../computers/move') as typeof import('../../../computers/move')).workspaceNow(sessionId);
         setWorkspace(sessionId, workspacePath);
       }
+      if (!toolResult.error && typeof toolResult.extra?.wakeTimerId === 'string') wakeReceipts.add(toolResult.extra.wakeTimerId);
       if (toolName === 'gateway_restart' && !toolResult.error) {
         if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
         else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;
@@ -4627,10 +4630,16 @@ Do not produce prose. Use the canonical thread tool now.` });
 
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
-      const manualPlanHasOpenSteps =
+      const openManualPlan =
         !goalLifecycleClosed && !restartHandoffPending && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
+      let wakeHandoff = false;
+      if (openManualPlan && runtimeOptions?.runtimeId && !turnOwnsActiveGoal && !hasDurableTaskPlan && !backgroundPlanToolsActive) {
+        try { wakeHandoff = bindPlanWakes(sessionId, runtimeOptions.runtimeId, wakeReceipts); }
+        catch { /* Keep both completion guards when the checkpoint cannot be attached. */ }
+      }
+      const manualPlanHasOpenSteps = openManualPlan && !wakeHandoff;
       const shouldForceBrowserRetry =
         orchestrationSkillEnabled
         && browserContinuationPending
@@ -4971,6 +4980,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       let finalText = sanitizeFinalReply(
         restartHandoffPending && progressState.manualStepAdvance && getProgressRemaining() > 0
           ? (runtimeOptions?.runtimeId ? 'Restart queued. This plan will continue after the gateway restarts.' : 'Restart queued. This chat will get a follow-up after the gateway restarts.')
+          : wakeHandoff ? `Waiting for background work. I’ll resume this plan at “${progressState.items.find(i => i.status === 'in_progress' || i.status === 'pending')?.text || 'the next step'}” when the result arrives.`
           : openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
         { preflightReason: preflightReasonForTurn },
       );
