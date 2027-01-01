@@ -141,7 +141,18 @@ async function main(): Promise<void> {
   assert.equal(polls, 2);
   assert.equal((await read(100, 'POST')).error, true);
   assert.equal((await read(25001)).error, true);
+  assert.equal((await read('ten' as unknown as number)).error, true);
   assert.equal(polls, 2, 'invalid waits issue no requests');
+  // Some models send numbers as text.
+  polls = 0;
+  assert.match((await read('9000' as unknown as number)).result, /COMPLETED/);
+  assert.equal(polls, 2, 'a wait sent as text still waits');
+  // A GET that cannot be waited on is read once and says so.
+  polls = 0;
+  const once = await runtime.executeApiPluginRequest(queue, 'fal-good-key-1', { path: '/other', wait_ms: 9000 }, { fetchImpl, lookup });
+  assert.equal(once.error, false, once.result);
+  assert.match(once.result, /IN_PROGRESS[\s\S]*wait_ms ignored/);
+  assert.equal(polls, 1);
   responder = () => json(200, { status: 'IN_QUEUE' });
   assert.match((await read(50)).result, /deadline reached \(last observed in_queue\)/);
   const cancel = new AbortController();
@@ -253,6 +264,12 @@ async function main(): Promise<void> {
   // Not connected yet: the tool exists but cannot run, and api_request lists nothing.
   const generic0 = generic.resolveGenericApiRequestCall('api_request', { connector: 'deepgram', path: '/v1/projects' });
   assert.equal(generic0?.name, tool);
+  for (const wait_ms of [9000, 25001, 'ten']) {
+    assert.match(String(generic.resolveGenericApiRequestCall('api_request', { connector: 'deepgram', path: '/v1/projects', wait_ms })?.error), /only works on a fal or GitHub GET/, 'other connectors would ignore the wait');
+  }
+  const githubCall = (extra: object) => generic.resolveGenericApiRequestCall('api_request', { connector: 'github', path: '/repos/o/r/pulls/1', wait_ms: '9000', ...extra });
+  assert.equal(githubCall({})?.error, undefined);
+  assert.match(String(githubCall({ method: 'POST' })?.error), /Nothing was requested/);
   assert.deepEqual(generic.listApiRequestConnectors(), []);
   assert.equal((await getExtensionRuntimeRegistry().executeTool(tool, { path: '/v1/projects' })).error, true);
 

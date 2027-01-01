@@ -42,11 +42,26 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
     if (task.sourceKind === 'planned_chat') {
       for (const e of task.activity || []) if (!hidden(e) && e.kind === 'tool') add('tool',action(e.name));
     } else if (!task.sourceKind) {
+      // Journal entries have an action prefix, not a call ID. Only pair a unique pending call.
+      const pending = new Map<string, {count:number; key?:string}>();
       for (const e of task.journal || []) {
         if (typeof e?.content !== 'string' || hidden(e)) continue;
         if (e.type === 'status_push') add('steer',/^Task steer from task_panel: ([\s\S]+)/.exec(e.content)?.[1]);
-        if (e.type === 'tool_call') add('tool',action(e.content.split('(',1)[0]));
-        if (e.type === 'tool_result') e.content.endsWith(' [ERROR]') ? add('error','Tool failed') : add('result','Tool completed');
+        if (e.type === 'tool_call') {
+          const name = action(e.content.split('(',1)[0]);
+          const key = `journal:${rows.length}`;
+          const calls = pending.get(name);
+          pending.set(name,calls ? {count:calls.count + 1} : {count:1,key});
+          add('tool',name,key);
+        }
+        if (e.type === 'tool_result') {
+          const name = /^([\w.-]{1,100}):/.exec(e.content)?.[1];
+          const calls = name ? pending.get(name) : undefined;
+          const key = calls?.key;
+          if (name && calls && --calls.count === 0) pending.delete(name);
+          const failed = e.content.endsWith(' [ERROR]');
+          add(failed ? 'error' : 'result',failed ? 'Tool failed' : 'Tool completed',key);
+        }
       }
       add('answer',task.finalSummary);
     }

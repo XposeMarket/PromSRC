@@ -533,7 +533,10 @@ const ext: PrometheusExtensionDefinition = {
           const res = await c.apiRequest(method, path, body, signal);
           observed?.(res.data?.status);
           let text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
-          if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
+          // A job log says what failed at its end.
+          if (text.length > MAX_GITHUB_API_RESULT_CHARS && /^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/\d+\/logs$/.test(path.split('?')[0])) {
+            text = `[first ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars of the log left out]\n${text.slice(-MAX_GITHUB_API_RESULT_CHARS)}`;
+          } else if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
           const head = `GitHub API ${method} ${path} -> ${res.status}`;
           return res.ok ? toolOk(text ? `${head}\n${text}` : head) : toolError(`${head}\n${text}`);
         }, context?.signal);

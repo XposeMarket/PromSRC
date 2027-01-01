@@ -958,7 +958,7 @@ function bgtSetPanelTab(tab) {
   body.querySelectorAll('[data-bgt-pane]').forEach(pane => { pane.style.display = pane.dataset.bgtPane === bgtPanelTab ? '' : 'none'; });
   const legacy = document.getElementById('bgt-chat-bar');
   if (legacy) legacy.hidden = bgtPanelTab === 'activity';
-  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd);
+  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd, false, async () => (await import('./chat/stream/live-trace.js')).renderLiveTurnTrace);
 }
 
 function bgtTabsHTML() {

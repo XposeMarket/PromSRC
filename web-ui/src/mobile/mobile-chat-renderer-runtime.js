@@ -4905,6 +4905,7 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
         _mobileBackgroundPrompts,
       );
     },
+    _renderMobileGroupedTrace,
     hydrateBackgroundLane: _hydrateMobileBackgroundSpawnLane,
     _mobileBackgroundSpawnPromptFromMessage,
     _mobileParseBackgroundStatus,
