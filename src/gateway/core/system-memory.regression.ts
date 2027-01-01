@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { parseHTML } from 'linkedom';
+import { DOMParser } from 'linkedom';
 import { appRssMb, createSystemMemoryMeter, macUsedBytes } from './system-memory';
 
 const GiB = 1024 ** 3;
@@ -69,14 +69,49 @@ async function check() {
   const partial = await noDesktop();
   assert.equal(partial.app_rss_mb, undefined);
   assert.equal(partial.memory_pressure, 'critical', 'pressure does not depend on vm_stat');
-  for (const platform of ['win32', 'linux'] as const) {
-    const other = createSystemMemoryMeter({ platform, total, free, run: async () => assert.fail('unexpected probe') });
-    assert.deepEqual(await other(), { memory_percent: 99.21875, memory_used_gb: 7.9375, memory_total_gb: 8 });
+  const unexpected = async () => assert.fail('unexpected platform probe');
+  const linux = createSystemMemoryMeter({ platform: 'linux', total, free, run: unexpected, windows: unexpected });
+  assert.deepEqual(await linux(), { memory_percent: 99.21875, memory_used_gb: 7.9375, memory_total_gb: 8 });
+
+  let windowsCalls = 0;
+  const windows = createSystemMemoryMeter({
+    platform: 'win32', total, free, electron: 42, gateway: 45, now: () => time, run: unexpected,
+    windows: async (root, gateway) => {
+      windowsCalls++;
+      assert.deepEqual([root, gateway], [42, 45]);
+      if (windowsCalls === 1) return { lowMemory: false, workingSetBytes: GiB / 2 };
+      if (windowsCalls === 2) return { lowMemory: true, workingSetBytes: 0 };
+      if (windowsCalls === 3) return { lowMemory: null, workingSetBytes: -1 };
+      throw new Error('older or busy helper');
+    },
+  });
+  const pending = windows();
+  assert.equal(windows(), pending);
+  const healthy = await pending;
+  assert.deepEqual(healthy, { memory_basis: 'windows_available', memory_percent: 99.21875,
+    memory_used_gb: 7.9375, memory_total_gb: 8, memory_pressure: 'normal', app_rss_mb: 512 });
+  assert.equal(await windows(), healthy, 'use the Windows signal, not the high RAM percentage');
+  assert.equal(windowsCalls, 1);
+  time += 3100;
+  const low = await windows();
+  assert.equal(low.memory_pressure, 'warning');
+  assert.equal(low.app_rss_mb, undefined);
+  for (let i = 0; i < 2; i++) {
+    time += 3100;
+    const fallback = await windows();
+    assert.deepEqual(fallback, { memory_basis: 'windows_available', memory_percent: 99.21875,
+      memory_used_gb: 7.9375, memory_total_gb: 8 });
+    assert.equal(await windows(), fallback);
   }
+  assert.equal(windowsCalls, 4);
+  const standalone = await createSystemMemoryMeter({ platform: 'win32', total, free, electron: NaN,
+    windows: async root => ({ lowMemory: root === 0, workingSetBytes: GiB }) })();
+  assert.equal(standalone.memory_pressure, 'warning');
+  assert.equal(standalone.app_rss_mb, undefined);
 
   // Exercise the real desktop renderer without booting the whole chat shell.
   const source = readFileSync('web-ui/src/legacy-desktop-bootstrap.js', 'utf8');
-  const { document } = parseHTML('<html><body><span id="quick-system-stats" popover></span></body></html>');
+  const document = new DOMParser().parseFromString('<html><body><span id="quick-system-stats" popover></span></body></html>', 'text/html');
   const panel = document.getElementById('quick-system-stats')!;
   const render = runInNewContext(source.slice(source.indexOf('function renderQuickSystemStats('), source.indexOf('let systemStatsFetchInFlight')) + '\nrenderQuickSystemStats', {
     document, fmtMemoryGb: (used: number, capacity: number) => `${used} / ${capacity} GB`,
@@ -86,12 +121,21 @@ async function check() {
   assert.match(panel.textContent || '', /RAM in use5 \/ 8 GB · 63%Prom \+ helpers360 MB RSS/);
   render({ system: { ...failed, app_rss_mb: undefined }, gateway_process: { rss_mb: 230 } }, '7%', '99%', '--%');
   assert.match(panel.textContent || '', /Unavailable.*incl. cache.*Gateway only230 MB RSS/);
+  render({ system: healthy }, '9%', '99%', '17%');
+  assert.equal(panel.children.length, 4);
+  assert.match(panel.textContent || '', /Memory pressureNormalRAM in use7\.9375 \/ 8 GB · 99%Prom \+ helpers512 MB RSSCPU 9%GPU 17%/);
+  assert.match(panel.querySelector('[data-pressure="normal"]')?.getAttribute('title') || '', /Windows/);
+  render({ system: low, fastPath: true, gateway_process: { rss_mb: 212 } }, '9%', '99%', '0%');
+  assert.match(panel.textContent || '', /Warning.*Gateway only212 MB RSSCPU 9%GPU --%/);
+  render({ system: await windows(), gateway_process: { rss_mb: 212 } }, '9%', '99%', '--%');
+  assert.equal(panel.querySelector('[data-pressure="unknown"] strong')?.textContent, 'Unavailable');
+  assert.doesNotMatch(panel.textContent || '', /incl. cache|Prom \+ helpers/);
   render({ system: {} }, '7%', '63%', '--%');
   assert.equal(panel.textContent, 'CPU 7% • RAM 63% • GPU --%');
   for (const path of ['src/gateway/core/server.ts', 'src/gateway/routes/settings.router.ts']) {
     assert.match(readFileSync(path, 'utf8'), /readSystemMemory\(\)/, path);
   }
-  console.log('PASS: macOS VM accounting, pressure, process tree, coalescing, fallbacks and System popover');
+  console.log('PASS: macOS and Windows memory, pressure, process tree, coalescing, fallbacks and System popover');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

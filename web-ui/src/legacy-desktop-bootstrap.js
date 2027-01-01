@@ -3677,7 +3677,8 @@ function renderQuickSystemStats(stats, cpu, ram, gpu) {
   const panel = document.getElementById('quick-system-stats');
   if (!panel) return;
   const system = stats.system;
-  if (system?.memory_basis !== 'mac_vm' && system?.memory_basis !== 'mac_including_cache') {
+  const windows = system?.memory_basis === 'windows_available';
+  if (!windows && system?.memory_basis !== 'mac_vm' && system?.memory_basis !== 'mac_including_cache') {
     panel.textContent = `CPU ${cpu} • RAM ${ram} • GPU ${gpu}`;
     return;
   }
@@ -3691,20 +3692,25 @@ function renderQuickSystemStats(stats, cpu, ram, gpu) {
   };
   const pressure = system.memory_pressure;
   const level = pressure === 'normal' ? 'Normal' : pressure === 'warning' ? 'Warning' : pressure === 'critical' ? 'Critical' : 'Unavailable';
-  const status = row('Memory pressure', level, 'macOS measures how easily it can meet memory demand.');
+  const status = row('Memory pressure', level, windows
+    ? 'Windows reports a warning when available physical memory is low. This is not based on a fixed RAM percentage.'
+    : 'macOS measures how easily it can meet memory demand.');
   status.dataset.pressure = pressure || 'unknown';
-  const estimated = system.memory_basis === 'mac_vm';
+  const includesCache = system.memory_basis === 'mac_including_cache';
   const amount = fmtMemoryGb(system.memory_used_gb, system.memory_total_gb);
-  const used = row(estimated ? 'RAM in use' : 'RAM incl. cache', `${amount} · ${ram}`, estimated
-    ? 'Estimated app, wired and compressed memory, excluding reclaimable cache.'
-    : 'The macOS breakdown is unavailable. This total includes reclaimable cache.');
+  const hint = windows ? 'Physical RAM in use. Windows counts reclaimable standby pages as available.'
+    : includesCache ? 'The macOS breakdown is unavailable. This total includes reclaimable cache.'
+    : 'Estimated app, wired and compressed memory, excluding reclaimable cache.';
+  const used = row(includesCache ? 'RAM incl. cache' : 'RAM in use', `${amount} · ${ram}`, hint);
   const app = Number(system.app_rss_mb);
   const rss = app > 0 ? app : Number(stats.gateway_process?.rss_mb);
   const lines = [status, used];
   if (rss > 0) lines.push(row(app > 0 ? 'Prom + helpers' : 'Gateway only', `${rss.toFixed(0)} MB RSS`, app > 0
     ? 'Resident memory of Prom and its child processes, including running tools. Shared pages can count more than once.'
     : 'Resident memory of the gateway process only, not the whole desktop app.'));
-  panel.replaceChildren(...lines, row(`CPU ${cpu}`, `GPU ${gpu}`));
+  // The raw fast path identifies hardware but does not measure utilization.
+  const gpuReading = windows && stats.fastPath ? '--%' : gpu;
+  panel.replaceChildren(...lines, row(`CPU ${cpu}`, `GPU ${gpuReading}`));
 }
 
 let systemStatsFetchInFlight = false;

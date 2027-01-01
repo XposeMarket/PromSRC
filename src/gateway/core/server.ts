@@ -536,7 +536,7 @@ function tryRawGatewayFastPath(
     timestamp: new Date().toISOString(),
     fastPath: true,
   };
-  // Claim this request synchronously; never block the HTTP loop on macOS probes.
+  // Claim this request synchronously; never block the HTTP loop on platform probes.
   void readSystemMemory().then(memory => {
     if (!res.destroyed) sendRawJson(res, { ...stats, system: { cpu_percent: cpuPercent, ...memory } });
   }).catch(() => { if (!res.destroyed) res.destroy(); });

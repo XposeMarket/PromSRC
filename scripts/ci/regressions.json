@@ -1370,9 +1370,9 @@
       "seconds": 1
     },
     {
-      "name": "macOS System popover separates pressure, cache-aware RAM and app RSS",
+      "name": "macOS and Windows System popover separates pressure, RAM and app RSS",
       "run": "node --import tsx src/gateway/core/system-memory.regression.ts",
-      "related": ["src/gateway/core/system-memory.ts", "src/gateway/core/server.ts", "src/gateway/routes/settings.router.ts", "web-ui/src/legacy-desktop-bootstrap.js", "web-ui/src/styles/base.css"],
+      "related": ["src/gateway/core/system-memory.ts", "src/gateway/core/server.ts", "src/gateway/routes/settings.router.ts", "web-ui/src/legacy-desktop-bootstrap.js", "web-ui/src/styles/base.css", "native/desktop-helper-windows/system-memory.h", "native/desktop-helper-windows/main.cpp"],
       "seconds": 1
     },
     {

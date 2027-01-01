@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import { getWin32DesktopHelperClient } from '../desktop-platform-win32-helper';
 
 const exec = promisify(execFile);
 const GiB = 1024 ** 3;
@@ -11,7 +12,7 @@ interface MemoryStats {
   memory_percent: number;
   memory_used_gb: number;
   memory_total_gb: number;
-  memory_basis?: 'mac_vm' | 'mac_including_cache';
+  memory_basis?: 'mac_vm' | 'mac_including_cache' | 'windows_available';
   memory_pressure?: Pressure;
   app_rss_mb?: number;
 }
@@ -78,16 +79,40 @@ async function probe(file: string, args: string[]): Promise<string> {
   } catch { return ''; }
 }
 
+interface WindowsSample { lowMemory?: boolean | null; workingSetBytes?: number }
+
+async function probeWindows(rootPid: number, gatewayPid: number): Promise<WindowsSample> {
+  const helper = getWin32DesktopHelperClient();
+  if (!helper.available) return {};
+  // Reuse the desktop transport. Do not launch PowerShell or wait on a busy
+  // screen capture indefinitely just to show the System popover.
+  return helper.call<WindowsSample>('system_memory', { rootPid, gatewayPid }, AbortSignal.timeout(750));
+}
+
 /** Coalesce concurrent clients and cache failures too. No timer or polling while idle. */
 export function createSystemMemoryMeter({
   platform = process.platform, total = os.totalmem, free = os.freemem,
   electron = Number(process.env.PROMETHEUS_ELECTRON_PID), gateway = process.pid,
-  run = probe, now = () => performance.now(),
+  run = probe, windows = probeWindows, now = () => performance.now(),
 } = {}) {
   let pending: Promise<MemoryStats> | undefined;
   let expires = 0;
   async function sample(): Promise<MemoryStats> {
     const bytes = total();
+    if (platform === 'win32') {
+      // On Windows libuv reports available physical RAM, including standby
+      // pages. It already excludes reclaimable cache from the used figure.
+      const stats: MemoryStats = { ...usage(bytes, bytes - free()), memory_basis: 'windows_available' };
+      const root = Number.isSafeInteger(electron) && electron > 1 && electron <= 0xffffffff ? electron : 0;
+      try {
+        const { lowMemory, workingSetBytes } = await windows(root, gateway);
+        if (typeof lowMemory === 'boolean') stats.memory_pressure = lowMemory ? 'warning' : 'normal';
+        if (root && workingSetBytes && Number.isSafeInteger(workingSetBytes) && workingSetBytes > 0) {
+          stats.app_rss_mb = workingSetBytes / (1024 ** 2);
+        }
+      } catch { /* Legacy, busy or missing helper: keep RAM and gateway RSS. */ }
+      return stats;
+    }
     if (platform !== 'darwin') return usage(bytes, bytes - free());
     const [vm, pressure, processes] = await Promise.all([
       run('/usr/bin/vm_stat', []),
@@ -103,7 +128,7 @@ export function createSystemMemoryMeter({
     };
   }
   return function read(): Promise<MemoryStats> {
-    if (platform !== 'darwin') return sample();
+    if (platform !== 'darwin' && platform !== 'win32') return sample();
     if (!pending || now() >= expires) {
       expires = Infinity;
       pending = sample().finally(() => { expires = now() + sampleWindowMs; });
