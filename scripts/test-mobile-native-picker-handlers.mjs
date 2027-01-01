@@ -14,6 +14,7 @@ try {
     const cfg = { model: 'm1', reasoning_effort: 'low', speed: 'standard' };
     const _llmCache = { providers: { p1: cfg, p2: { model: 'm3' } } };
     const deps = {
+      groupModelsByFamily: () => [], _providerCfg: () => cfg, _activeChatRoute: () => null,
       _llmCache, _credentialedIds: ['p1', 'p2'], BUILTIN_LABELS: { p1: 'P1', p2: 'P2' },
       _currentAdvancedState: () => ({ provider: 'p1', model: 'm1', cfg, options: ['low', 'high'], effortValue: 'low' }),
       _activeModel: () => ({ provider: 'p1', model: 'm1' }),
@@ -63,7 +64,7 @@ try {
   assert.match(reasoning, /attachMobileHapticGestureSurface\(control/, 'reasoning slider must keep its native haptic gesture surface');
   assert.doesNotMatch(reasoning, /attachNativePicker|data-pm-reasoning-picker/, 'quick reasoning sheet must not be a native picker drill-down');
   const chatSource = fs.readFileSync(new URL('../web-ui/src/mobile/mobile-chat-page-runtime.js', import.meta.url), 'utf8');
-  const chatBindings = chatSource.slice(chatSource.indexOf('  nativeTargetPicker = attachNativePicker('), chatSource.indexOf('\n  renderChatTargetChip();\n  renderChatProjectChip();\n  const loadNativeProjectPickerOptions'));
+  const chatBindings = chatSource.slice(chatSource.indexOf('  const chooseView = (view) =>'), chatSource.indexOf('\n  renderChatTargetChip();\n  renderChatProjectChip();\n  const loadNativeProjectPickerOptions'));
   await page.evaluate(async ({ helper, chatBindings }) => {
     const { attachNativePicker } = await import(URL.createObjectURL(new Blob([helper], { type: 'text/javascript' })));
     document.body.innerHTML = '<button id="target">Target</button><button id="project">Project</button>';
@@ -71,14 +72,17 @@ try {
     const deps = {
       attachNativePicker, targetChip: document.querySelector('#target'), projectChip: document.querySelector('#project'),
       requestedSession: 'draft', MOBILE_CHAT_SESSION_ID: 'draft',
-      currentChatGateway: () => ({ gatewayId: 'g1' }), loadGatewayCatalog: () => [{ gatewayId: 'g1', name: 'One' }, { gatewayId: 'g2', name: 'Two' }],
+      pickView: id => id, switchDraft: change => change(), setAgentChoice: () => {}, syncHarnessComputer: () => {},
+      projectPickerOptions: () => [{value:'', label:'Chat'}, {value:'p2', label:'Project two'}, {value:'__pm_new_project__', label:'New project'}],
+      loadNativeProjectPickerOptions: () => {}, harnessFolderPickerOptions: () => null, pickHarnessFolderOption: () => false,
+      gatewayDisplayName: view => view.name, loadGatewayViews: () => [{ gatewayId: 'g1', name: 'One' }, { gatewayId: 'g2', name: 'Two' }],
       setActiveGatewayId: id => calls.push(['active', id]), setMobileActiveGatewayTarget: id => calls.push(['target', id]),
       rememberChatContext: () => calls.push(['remember']), renderChatTargetChip: () => {}, renderChatProjectChip: () => {},
       openNewProjectPopover: () => calls.push(['new-project']),
     };
-    new Function(...Object.keys(deps), `let nativeTargetPicker, nativeProjectPicker, pendingGatewayId, targetProjectId='', targetProjectLabel=''; const nativeProjectPickerOptions=[{value:'',label:'Chat'},{value:'p2',label:'Project two'},{value:'__pm_new_project__',label:'New project'}]; ${chatBindings}`)(...Object.values(deps));
+    new Function(...Object.keys(deps), `let nativeTargetPicker, nativeProjectPicker, pendingGatewayId, targetProjectId='', targetProjectLabel=''; let targetView='g1', targetComputerName='', locationState='ready', nativeProjectPickerOptions=[{value:'',label:'Chat'},{value:'p2',label:'Project two'},{value:'__pm_new_project__',label:'New project'}]; ${chatBindings}`)(...Object.values(deps));
   }, { helper, chatBindings });
-  await page.getByLabel('Connected computer', { exact: true }).selectOption('g2');
+  await page.getByLabel('Computer', { exact: true }).selectOption('g2');
   await page.getByLabel('Directed chat', { exact: true }).selectOption('p2');
   await page.getByLabel('Directed chat', { exact: true }).selectOption('__pm_new_project__');
   assert.deepEqual(await page.evaluate(() => chatCalls), [['active', 'g2'], ['target', 'g2'], ['remember'], ['remember'], ['new-project']]);

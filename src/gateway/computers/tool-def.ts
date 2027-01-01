@@ -21,7 +21,7 @@ const COMPUTER_OPS_TOOL = {
       + 'Without project each run gets a new empty folder with only the files in folder. '
       + 'Edit such a project on this computer, not over there. '
       + 'A project can also LIVE on another computer, in a real folder there: its chats work in that folder directly. "list" shows them. A chat can work there without a project too. To see how work there is doing, continue one of those chats or start a new one, use prometheus_thread_ops (list and list_projects with computer, read, send, create with computer, and workspace for a project folder); the reply comes back to this chat. '
-      + 'When the owner wants to go on with a project on another computer, or have it back here, use "move_project": it takes all files, the Git history, unfinished changes and all its chats along, and the project lives there from then on. '
+      + 'When the owner wants to go on with a project on another computer, or have it back here, use "move_project": it changes the working folder, including Git history and unfinished changes. Chats and project records stay on this gateway, which must remain online. This is not an ownership transfer. '
       + 'Work belongs on this computer unless the owner, a project or what a computer is for says otherwise; always name the computer. If it is off, say so; never run the work somewhere else unless the owner agrees. '
       + 'The first use shows the owner an approval card and waits; after a yes the owner\'s chats may use that computer until it is turned off. Schedules and agents ask for each run unless the owner approved that workflow ("allow"). '
       + 'If the connection drops, a running job goes on there for a while and reports by itself: follow it with status, never start it again. '

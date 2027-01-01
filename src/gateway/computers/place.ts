@@ -1,3 +1,4 @@
+import { assertWritable } from './ownership-fence';
 /**
  * Chats that work on another computer: those of a project that lives there, and
  * those the owner started there without one. They use the same workspace tools as
@@ -85,6 +86,7 @@ export async function chatPlace(computer: string): Promise<ProjectPlace> {
 
 /** Null when this call is not for the other computer. Otherwise it is carried out there, or fails: it never falls back to this computer. */
 export async function executeInPlace(name: string, args: any, workspace: string, deps: any, sessionId: string | undefined): Promise<ToolResult | null> {
+  if (sessionId) assertWritable('chat', sessionId);
   let wanted = wantedFrom(name, args);
   const place = wanted ? placeOf(sessionId) : null;
   if (!wanted || !place) return null;

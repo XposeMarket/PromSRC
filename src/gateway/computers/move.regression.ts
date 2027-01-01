@@ -547,7 +547,7 @@ async function chats(): Promise<void> {
   await answer();
   const moved = await going;
   assert.equal(moved.error, false, moved.result);
-  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats went along[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
+  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats stay on this gateway[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
   assert.deepEqual([getProject(project.id)!.place, getProject(project.id)!.workspacePath], [{ computer: id, folder: there }, undefined]);
   const { '.env': secret, ...rest } = before.files;
   assert.deepEqual([all(there), history(there)], [rest, before.git]);

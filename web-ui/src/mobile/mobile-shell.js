@@ -2674,10 +2674,8 @@ function _renderDrawerProjects() {
   const gateways = _projectScope === _currentProjectScope() ? [...(page.projectRuns?.keys() || [])] : [];
   _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions, _onlyUsedComputers(id)));
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
-  if (gateways.length > 1) {
-    const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
-    for (const project of projects) project.gatewayLabel = labels.get(project.gatewayId);
-  }
+  const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
+  for (const project of projects) project.gatewayLabel = gateways.length > 1 || project.place ? labels.get(project.gatewayId) : '';
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
   const harness = harnessProjectsHtml({
@@ -2685,10 +2683,12 @@ function _renderDrawerProjects() {
     only: _agentChatsShown([...pageSessions, ...(_drawerPinnedSessions || [])]),
     chatRow: (c) => _sessionButtonHtml({ id: c.id, title: c.title, lastMessageAt: c.lastMessageAt, ...(pageSessions.find((s) => String(s?.id || '') === c.id) || {}) }, { projectChild: true }),
   });
-  projectsEl.innerHTML = (projects.length || harness)
+  const offline = isMobileGatewayCatalogEnabled() ? filterGatewayEntries().filter(entry => entry.status === 'offline')
+    .map(entry => `<p class="pm-drawer-empty" role="status">${escapeHtml(gatewayDisplayName(entry))} is offline. Reconnect to see its projects.</p>`).join('') : '';
+  projectsEl.innerHTML = (projects.length || harness || offline)
     ? '<div class="pm-drawer-project-section">' +
       '<button class="pm-drawer-section-title pm-drawer-project-toggle" type="button" data-drawer-project-toggle aria-expanded="' + String(!_drawerProjectsCollapsed) + '" aria-controls="pm-drawer-project-content"><span>Projects</span><span class="pm-drawer-pinned-chevron" aria-hidden="true">' + ICONS.chev + '</span></button>' +
-      '<div class="pm-drawer-project-content" id="pm-drawer-project-content"' + (_drawerProjectsCollapsed ? ' hidden' : '') + '>' + projects.map(_projectButtonHtml).join('') + harness + '</div>' +
+      '<div class="pm-drawer-project-content" id="pm-drawer-project-content"' + (_drawerProjectsCollapsed ? ' hidden' : '') + '>' + projects.map(_projectButtonHtml).join('') + offline + harness + '</div>' +
       '</div>'
     : '';
   _wireDrawerLongPress(_sessLongCallbacks || {});
@@ -2784,7 +2784,8 @@ function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
   // The computer it lives on, or the Prometheus it comes from when several are shown.
-  const from = project.place?.name || project.gatewayLabel;
+  const owner = project.gatewayLabel;
+  const from = project.place?.name ? `${owner || 'This gateway'} → ${project.place.name}` : project.gatewayLabel;
   const computer = from ? ` · ${escapeHtml(from)}` : '';
   const isOpen = _drawerExpandedProjectIds.has(id);
   const isPinned = _isProjectPinned(project);
@@ -2933,6 +2934,7 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
         '</button>' +
         (isProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="project-settings">' + projectIcon + '<span class="pm-msheet-row-label">Instructions & folder\u2026</span></button>' : '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="move-project">' + projectIcon + '<span class="pm-msheet-row-label">Move to project\u2026</span></button>') +
         (owningProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="remove-project">' + projectIcon + '<span class="pm-msheet-row-label">Remove from project</span></button>' : '') +
+        (!owningProject && (project?.gatewayId || cachedSession?.gatewayId || parseTargetNamespacedId(sessionId)) ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="transfer">' + projectIcon + '<span class="pm-msheet-row-label">Transfer ownership…</span></button>' : '') +
         '<button type="button" class="pm-msheet-row pm-sess-action-row pm-sess-action-delete" data-sess-action="delete">' +
           '<span class="pm-sess-action-icon pm-i">' + trashIconSvg + '</span>' +
           '<span class="pm-msheet-row-label pm-sess-delete-label">Delete ' + itemLabel.toLowerCase() + '</span>' +
@@ -2960,6 +2962,16 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
     _openSessionRenameSheet(sessionId, sessionTitle, cb, itemType);
   });
 
+  const transferButton = sheet.querySelector('[data-sess-action="transfer"]');
+  transferButton?.addEventListener('click', async () => {
+    transferButton.disabled = true;
+    try {
+      const { ownershipFlow } = await import('./mobile-ownership.js');
+      const parsed = parseTargetNamespacedId(sessionId);
+      await ownershipFlow(parsed?.gatewayId || project?.gatewayId || cachedSession?.gatewayId, isProject ? 'project' : 'chat', parsed?.targetId || sessionId, sessionTitle, message => { close(); window.pmToast?.(message, 'info'); });
+    } catch (err) { window.pmToast?.(err.message || 'Check transfer status on both gateways.', 'error'); }
+    finally { transferButton.disabled = false; }
+  });
   var projectSettingsBtn = sheet.querySelector('[data-sess-action="project-settings"]');
   if (projectSettingsBtn) projectSettingsBtn.addEventListener('click', function() {
     pmHaptic(10);

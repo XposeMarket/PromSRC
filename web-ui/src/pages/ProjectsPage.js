@@ -22,6 +22,12 @@ import { showToast, showConfirm, timeAgo } from '../utils.js';
 import { renderProjectRailCard } from '../components/project-rail-card.js';
 
 // ─── State ──────────────────────────────────────────────────────────────────
+window.openOwnershipTransfer = async (kind, id, title) => {
+  try {
+    const { desktopOwnership } = await import('../mobile/mobile-ownership.js');
+    await desktopOwnership(kind, id, title, message => showToast(message, 'info'));
+  } catch (error) { showToast(error.message || 'Check the transfer status on both computers.', 'error'); }
+};
 let _projects = [];           // Array<ProjectRecord>
 const _expandedProjectIds = new Set();
 let _projectsEditMode = false;
@@ -60,6 +66,7 @@ function initialiseProjectSidebar() {
       if (action === 'toggle') window.toggleProjectCard(projectId);
       else if (action === 'new-session') void window.newProjectSession(projectId);
       else if (action === 'pin-project') void window.toggleProjectPin(projectId, event);
+      else if (action === 'transfer-project') void window.openOwnershipTransfer('project', projectId, String(target.dataset.projectName || 'Project'));
       else if (action === 'delete-project') void window.confirmDeleteProject(projectId, String(target.dataset.projectName || ''));
       else if (action === 'open-session' && sessionId) void window.openProjectSession(projectId, sessionId);
       else if (action === 'delete-session' && sessionId) void window.confirmDeleteProjectSession(projectId, sessionId);
@@ -252,7 +259,7 @@ window.renderPriorityProjectGroups = function() {
 
 /** The computer a project lives on, when that is not this one. */
 function computerTag(project) {
-  return project.place ? ` <small class="project-computer-tag">${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
+  return project.place ? ` <small class="project-computer-tag">Chats here · Work on ${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
 }
 
 async function createProjectApi(name, workspacePath = '') {
@@ -429,6 +436,7 @@ function renderProjectCard(p, options = {}) {
     </button>
   </div>
   <div class="project-sessions-list">
+    <button class="project-session-item project-transfer-action" data-project-action="transfer-project" data-project-id="${escHtmlLocal(p.id)}" data-project-name="${escHtmlLocal(p.name)}">Transfer ownership…</button>
     ${sessionRows || '<div class="project-empty-session">No chats yet — click + to start one.</div>'}
   </div>
 </div>`;
@@ -1110,6 +1118,10 @@ async function handleRailCardAction(action) {
       _railCard.menuOpen = !_railCard.menuOpen;
       renderRailCard();
       if (_railCard.menuOpen) railCardHost()?.querySelector('.prc-menu button')?.focus();
+      return;
+    case 'transfer':
+      renderRailCard();
+      await window.openOwnershipTransfer('project', project.id, project.name);
       return;
     case 'instructions':
       _railCard.editing = true;

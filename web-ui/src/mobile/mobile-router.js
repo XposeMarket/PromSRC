@@ -19,7 +19,7 @@ import {
   parseTargetNamespacedId,
   targetNamespacedId,
   bindMobileSessionTarget,
-  getGateway,
+  getGateway, isCurrentGateway,
   getMobileSessionTarget,
   resolveMobileSessionGateway,
   hasAnyGatewayCredential,
@@ -389,6 +389,11 @@ function render() {
       try { decoded = decodeURIComponent(arg); } catch {}
       const ownedRoute = agentOwnedMobileRoute(parseTargetNamespacedId(decoded)?.targetId || decoded);
       if (ownedRoute) {
+        const owner = parseTargetNamespacedId(decoded)?.gatewayId;
+        if (owner && (!getGateway(owner) || !isCurrentGateway(getGateway(owner)))) {
+          renderMobileBootError(new Error('Open the agent on its own gateway. This connection cannot open that agent chat.'));
+          return;
+        }
         try { history.replaceState(null, '', (window.location.pathname || '/') + (window.location.search || '') + '#' + ownedRoute); } catch {}
         ({ page, arg, extra } = mobileRouteFromLocation());
       }

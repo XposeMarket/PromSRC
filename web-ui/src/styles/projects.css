@@ -981,3 +981,6 @@ body:not(.pm-mobile-active) #sidebar-projects-section .project-chat-pin-btn.acti
 body:not(.pm-mobile-active) #sidebar-projects-section .project-chat-row.imported-project .project-chat-project-name {
   margin-left: 0;
 }
+
+.project-sessions-list .project-transfer-action { display: none; }
+body.projects-edit-mode .project-transfer-action { display: flex; }
