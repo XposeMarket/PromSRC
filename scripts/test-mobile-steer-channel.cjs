@@ -48,7 +48,20 @@ if (process.argv[2] !== '--fixture') {
     const steers = consumePendingRuntimeSteersForSession('fixture_target', 16, runtime.id);
     assert.equal(steers.length, 1, 'the model still receives it exactly once');
     assert.equal(steers[0].requiresWorkerResponse, true);
-    assert.equal(ops.buildPrometheusThreadLinksArtifact(args, out).items[0].message, 'peer says hi');
+    const { threadLinkItems } = await import('../web-ui/src/features/chat/core/thread-link-items.js');
+    const link = ops.buildPrometheusThreadLinksArtifact(args, out);
+    const first = link.items[0];
+    assert.equal(first.message, 'peer says hi');
+    const latest = { ...first, message: 'new instructions' };
+    const other = { sessionId: 'another', label: 'Thread created' };
+    const status = { type: 'thread_links', id: 'thread-links:status:another', items: [{ ...other, label: 'Thread status' }] };
+    assert.deepEqual(threadLinkItems({ richArtifacts: [link, { type: 'thread_links', items: [other, latest] }, status] }), [latest, other]);
+    assert.deepEqual(threadLinkItems({ richArtifacts: [status] }), []);
+    for (const action of ['read', 'status', 'list', 'find']) {
+      assert.equal(ops.buildPrometheusThreadLinksArtifact({ ...args, action }, out), null, action);
+    }
+    assert.equal(ops.buildPrometheusThreadLinksArtifact(args, { deduped: true }), null);
+    assert.equal(ops.buildPrometheusThreadLinksArtifact({ ...args, action: 'open' }, { reopened: false }), null);
     // Held for a run that is still starting: no row until the model has it, then exactly one.
     const registry = require('../src/gateway/live-runtime-registry');
     const { attributedMessageContent, steerBatchHeading } = require('../src/gateway/threads/peer-message-label');
