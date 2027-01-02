@@ -144,7 +144,7 @@ async function assertContractFiles() {
   assert.doesNotMatch(pages, /pm-mobile-gateway-pills/);
   assert.match(pages, /pm-chat-settings-connections/);
   assert.match(pages, /requestedSession === MOBILE_CHAT_SESSION_ID \? `/, 'gateway selector must be limited to the new-chat draft');
-  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| view === targetView/, 'an existing chat must not change its computer');
+  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| \(view === targetView && locationState === 'ready'\)/, 'an existing chat must not change its computer');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');
   assert.match(pages, /probeGateway\(selectedGateway, \{ retryTransient: true \}\)/, 'chat sends must retry a transient liveness failure before admission');
   assert.match(pages, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'opening a stale remote chat must refresh execution metadata before loading history');
@@ -471,11 +471,10 @@ async function run() {
     };
     const ids = (page) => Array.from(page.sessions, s => s.id).sort();
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::plain', 'gw-desktop::used-it', 'gw-mac::mac-chat']);
-    // The Mac is paired too and shown once. The other one is only known through its gateway.
-    assert.deepEqual(Array.from(c.loadGatewayViews(), v => [v.gatewayId, v.name, v.status]).sort(), [['gw-desktop#pc_box', 'Render box', 'offline'], ['gw-desktop', desktop.name, 'online'], ['gw-mac', mac.name, 'online']]);
-    // A new chat for either is kept by the gateway they work for, and works on that computer. Never by a computer's own Prometheus.
+    // Independent owners remain distinct even when a worker has the exact same host.
+    assert.deepEqual(Array.from(c.loadGatewayViews(), v => [v.gatewayId, v.name, v.status]).sort(), [['gw-desktop#pc_box', `Render box via ${desktop.name}`, 'offline'], ['gw-desktop#pc_mac', `Studio via ${desktop.name}`, 'online'], ['gw-desktop', desktop.name, 'online'], ['gw-mac', mac.name, 'online']]);
     const target = (id) => { const { gatewayId, computer } = c.chatTargetOf(id); return [gatewayId, computer]; };
-    assert.deepEqual([target('gw-mac'), target('gw-desktop#pc_box'), target('gw-desktop')], [['gw-desktop', 'pc_mac'], ['gw-desktop', 'pc_box'], ['gw-desktop', '']]);
+    assert.deepEqual([target('gw-mac'), target('gw-desktop#pc_mac'), target('gw-desktop#pc_box'), target('gw-desktop')], [['gw-mac', ''], ['gw-desktop', 'pc_mac'], ['gw-desktop', 'pc_box'], ['gw-desktop', '']]);
     // It starts on the computer the list shows, when that is only one.
     const starts = (...ids) => { c.setGatewayFilter(ids); return c.newChatView(); };
     const here = ctx.API;
@@ -484,12 +483,13 @@ async function run() {
     ctx.API = here;
     c.setGatewayFilter(['gw-mac']);
     asked.length = 0;
-    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
-    assert.ok(asked.some(([host, path, only]) => host === 'desktop' && path === 'catalog' && only === 'pc_mac') && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), JSON.stringify(asked));
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-mac::mac-chat']);
+    assert.ok(asked.length && asked.every(([host]) => host === 'mac'));
     asked.length = 0;
     await c.searchMobileGatewaySessions('x');
-    await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' });
-    assert.ok(asked.length >= 3 && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), `search or pins showed other chats: ${JSON.stringify(asked)}`);
+    assert.deepEqual(ids({ sessions: await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' }) }), []);
+    await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-mac' });
+    assert.ok(asked.length >= 2 && asked.every(([host, , only]) => host === 'mac' && only === null), JSON.stringify(asked));
     c.setGatewayFilter(['gw-desktop#pc_box']);
     assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, Array.from(e.computers)]), [['gw-desktop', ['pc_box']]]);
     assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it']);
@@ -507,25 +507,10 @@ async function run() {
     await load({ limit: 20 });
     assert.equal(c.loadGatewayViews().length, 2);
     assert.equal(c.getGatewayFilter().mode, 'all');
-    // Only what a computer calls itself counts once it said so, and two are never taken for one.
+    // Names and hostnames cannot change ownership, even on older peers.
     const matched = async (list) => { computers = list; c.setGatewayFilter(['gw-mac', 'gw-desktop']); await load({ limit: 20 }); return Array.from(c.loadGatewayViews().find(v => v.gatewayId === 'gw-mac').uses, u => u.computer); };
-    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name, host: 'other' }, { id: 'pc2', name: 'Studio', host: mac.name }]), ['pc2']);
-    assert.deepEqual(await matched([{ id: 'pc1', name: 'A', host: mac.name }, { id: 'pc2', name: 'B', host: mac.name }]), []);
-    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name }]), ['pc1'], 'an older program is known by the name it was given');
-    // Chosen before its gateway ever said which computers it has: found without choosing that gateway.
-    c.forgetGateway('gw-desktop');
-    c.upsertGateway({ ...desktop, status: 'online' }, { token: 'desktop-token' });
-    c.setGatewayFilter(['gw-mac']);
-    await load({ limit: 20 });
-    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
-    // The same when that gateway answers under a new id the first time it is asked.
-    c.forgetGateway('gw-desktop');
-    c.upsertGateway({ ...desktop, gatewayId: 'gw-old', status: 'online' }, { token: 'desktop-token' });
-    c.setGatewayFilter(['gw-mac']);
-    await load({ limit: 20 });
-    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name, host: mac.name }]), []);
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name }]), []);
     // The gateway gets a new id: its computers and the choice stay.
     computers = [{ id: 'pc_box', name: 'Render box', host: 'box', online: true }];
     c.setGatewayFilter(['gw-mac', 'gw-desktop']);

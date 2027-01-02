@@ -835,10 +835,23 @@ function dedupeReadWindows(windows: SuggestedReadWindow[]): SuggestedReadWindow[
   return result;
 }
 
+/**
+ * The text of a file. Throws when it is not text, so a picture or archive is
+ * refused instead of filling the context with its bytes. A NUL near the start
+ * is the sign, as in git. UTF-16 text has them too, and is known by its marker.
+ */
+export function decodeTextFile(displayPath: string, bytes: Buffer): string {
+  const utf16 = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+  if (utf16 || !bytes.subarray(0, 8000).includes(0)) return bytes.toString('utf-8');
+  throw new Error(/\.(?:png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?)$/i.test(displayPath)
+    ? `${displayPath} is a picture, not text. Use analyze_image (media_assets category) to see it.`
+    : `${displayPath} is not a text file, so it was not read.`);
+}
+
 export function summarizeFileForTool(displayPath: string, absPath: string, opts: { readCap?: number; query?: string } = {}): string {
   const stat = fs.statSync(absPath);
   if (stat.isDirectory()) return `${displayPath}/ [directory; batch_read only reads files]`;
-  const content = fs.readFileSync(absPath, 'utf-8');
+  const content = decodeTextFile(displayPath, fs.readFileSync(absPath));
   const info = buildFileIntelligence(displayPath, content, stat, opts);
   return formatFileIntelligence(info);
 }

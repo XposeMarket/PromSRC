@@ -449,6 +449,9 @@ export async function reconcileMobileChatPushNotifications({ requestPermission =
   let subscription = await reg.pushManager.getSubscription();
   const subscribedKey = subscription?.options?.applicationServerKey;
   if (subscription && subscribedKey && !_sameApplicationServerKey(subscribedKey, applicationServerKey)) {
+    if (window.__pmMobileActiveGatewayOrigin && new URL(window.__pmMobileActiveGatewayOrigin).origin !== location.origin) {
+      throw new Error('Notifications here belong to another gateway. Open this gateway directly to enable its notifications.');
+    }
     // The gateway's persisted VAPID key changed. A browser still reports the
     // old subscription as active, but that endpoint can no longer authenticate
     // deliveries, so rotate it without asking for notification permission again.
@@ -955,6 +958,7 @@ async function _fetchTeamsList(force = false) {
   if (!r?.success) {
     const fallback = getCachedMobilePageData('teams_raw', 86_400_000, cacheScope);
     if (fallback) return fallback;
+    throw new Error('Gateway unavailable. Reconnect to load teams.');
   }
   const list = (r?.success && Array.isArray(r.teams)) ? r.teams : [];
   _teamsCache = { scope: cacheScope, at: Date.now(), list };
@@ -2630,7 +2634,7 @@ export async function requestMobileUpdate({ action = 'check', confirm = false, s
  *
  * Returns an { abort } controller.
  */
-export function streamChat({ message, reasoning, sessionId = MOBILE_CHAT_SESSION_ID, attachments, attachmentPreviews, signal, callerContext, clientRequestId, excludedSkillIds, selectedSkillIds, agent, idleTimeoutMs = MOBILE_STREAM_IDLE_TIMEOUT_MS }, handlers = {}) {
+export function streamChat({ message, reasoning, expectedLocation, sessionId = MOBILE_CHAT_SESSION_ID, attachments, attachmentPreviews, signal, callerContext, clientRequestId, excludedSkillIds, selectedSkillIds, agent, idleTimeoutMs = MOBILE_STREAM_IDLE_TIMEOUT_MS }, handlers = {}) {
   const ctrl = new AbortController();
   // A caller/Stop abort is a stop. The idle watchdog's internal abort is a
   // transport stall and must reach onError as a recoverable disconnect.
@@ -2672,6 +2676,7 @@ export function streamChat({ message, reasoning, sessionId = MOBILE_CHAT_SESSION
         message,
         sessionId,
         clientRequestId: typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : undefined,
+        expectedLocation,
         origin: {
           channel: 'mobile',
           surface: 'mobile_app',

@@ -98,6 +98,48 @@ async function main(): Promise<void> {
     return h as Harness;
   }
 
+  // A busy chat must not block another chat, even behind an unread steer for the busy chat.
+  for (const fallback of [false, true]) {
+    const starts: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let steering = fallback;
+    let event = 0;
+    const runner = new MainChatTimerRunner({
+      hasSteerableTurn: () => steering,
+      steerActiveTurn: () => ({ ok: true, eventId: `wake_${++event}`, runtimeId: 'old' }),
+      isRuntimeActive: () => steering,
+      runInteractiveTurn: async (_, sessionId) => {
+        starts.push(sessionId);
+        if (starts.length === 1) {
+          await held;
+          throw new Error('interrupted wake');
+        }
+        return { type: 'final', text: 'done' };
+      },
+      broadcast: () => {},
+    });
+    const due = Date.now() - 5000;
+    const [first, second, other] = ['wake_a', 'wake_a', 'wake_b'].map((sessionId, i) =>
+      store.createMainChatTimer({ sessionId, dueAt: new Date(due + i), instruction: `Check ${i}`, origin: { processRunId: `run_${fallback}_${i}`, processExited: true } }));
+    if (fallback) {
+      await runner.tick();
+      assert.equal(runner.listSteeredTimerIds().length, 3);
+      steering = false;
+    }
+    await runner.tick();
+    assert.deepEqual(starts, ['wake_a', 'wake_b']);
+    await waitFor(() => statusOf(other.id) === 'completed', 'independent wake');
+    await runner.tick();
+    assert.deepEqual(starts, ['wake_a', 'wake_b'], 'finishing B cannot unlock A');
+    release();
+    await waitFor(() => statusOf(first.id) === 'failed', 'interrupted wake');
+    await runner.tick();
+    await waitFor(() => statusOf(second.id) === 'completed', 'same-chat follow-up');
+    assert.deepEqual(starts, ['wake_a', 'wake_b', 'wake_a']);
+    runner.dispose();
+  }
+
   // A queued restart resumes its own plan, never as a steer into unrelated work.
   {
     let busy = true;

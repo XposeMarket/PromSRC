@@ -200,11 +200,11 @@ async function defaultPushReminder(timer: MainChatTimer, text: string): Promise<
  *   turn as a live steer instead of costing a second turn. The timer stays
  *   `running` until the turn actually reads the steer; if the turn ends first,
  *   it runs as its own turn, and a restart re-fires it.
- * - Otherwise the timer runs as its own turn (one timer turn at a time).
+ * - Otherwise the timer runs as its own turn (one timer turn per chat at a time).
  */
 export class MainChatTimerRunner {
   private timer: NodeJS.Timeout | null = null;
-  private runningTimerId: string | null = null;
+  private readonly runningSessions = new Set<string>();
   private ticking = false;
   private unsubscribeSteers: (() => void) | null = null;
   private readonly steered = new Map<string, SteeredTimer>();
@@ -305,16 +305,15 @@ export class MainChatTimerRunner {
         // A remote exit promises a follow-up, not a steer into the turn that launched it.
         if (String(timer.origin?.processRunId).startsWith('remote:') && this.hasSteerableTurn(timer.sessionId)) continue;
         if (timer.origin?.usagePause) {
-          if (this.runningTimerId || !await readyToResume(timer)) continue;
+          if (this.runningSessions.has(timer.sessionId) || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
         } else if (timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId) {
           // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
           if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
         // One timer turn at a time. The rest wait for the next pass.
-        if (this.runningTimerId) continue;
-        // fireTimer claims and records the running timer before its first await,
-        // so the next iteration already sees runningTimerId.
+        // This applies within each chat: fireTimer reserves it synchronously after claiming.
+        if (this.runningSessions.has(timer.sessionId)) continue;
         void this.fireTimer(timer).catch((err) => console.warn('[TimerRunner] timer turn failed:', err?.message || err));
       }
     } finally {
@@ -370,7 +369,7 @@ export class MainChatTimerRunner {
 
   /** Run an already-claimed timer as its own chat turn. */
   private async runTimerTurn(timer: MainChatTimer, firedAt: string): Promise<void> {
-    this.runningTimerId = timer.id;
+    this.runningSessions.add(timer.sessionId);
     setModelBusy(true);
 
     const resume = timer.origin?.usagePause;
@@ -386,13 +385,6 @@ export class MainChatTimerRunner {
       'When finished, reply directly with the actual outcome or acknowledgement. Do not show or quote this timer payload.',
     ].join('\n');
 
-    this.broadcast({
-      type: 'timer_fired',
-      timer: { ...timer, status: 'running', firedAt },
-      sessionId: timer.sessionId,
-      delivery: 'turn',
-    });
-
     const abortController = new AbortController();
     const abortSignal = { aborted: false, signal: abortController.signal };
     const sendSSE = (event: string, data: any) => {
@@ -406,6 +398,12 @@ export class MainChatTimerRunner {
     };
 
     try {
+      this.broadcast({
+        type: 'timer_fired',
+        timer: { ...timer, status: 'running', firedAt },
+        sessionId: timer.sessionId,
+        delivery: 'turn',
+      });
       const result = await this.runInteractiveTurn(
         firedUserMessage,
         timer.sessionId,
@@ -462,8 +460,8 @@ export class MainChatTimerRunner {
     } catch (err: any) {
       this.markFailed(timer, firedAt, String(err?.message || err || 'Timer failed'));
     } finally {
+      this.runningSessions.delete(timer.sessionId);
       setModelBusy(false);
-      this.runningTimerId = null;
     }
   }
 
@@ -552,8 +550,13 @@ export class MainChatTimerRunner {
   }
 
   private startQueuedFallback(): void {
-    while (!this.runningTimerId && this.fallbackQueue.length) {
+    // Visit each entry once, preserving order among the chats still waiting.
+    for (let remaining = this.fallbackQueue.length; remaining > 0; remaining--) {
       const next = this.fallbackQueue.shift()!;
+      if (this.runningSessions.has(next.timer.sessionId)) {
+        this.fallbackQueue.push(next);
+        continue;
+      }
       const current = listMainChatTimers({ sessionId: next.timer.sessionId, includeDone: true })
         .find((timer) => timer.id === next.timer.id);
       // Cancelled or otherwise settled while it waited.

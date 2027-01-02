@@ -23,7 +23,7 @@ import { backgroundMedia } from './background-media';
 import { recomputeFollowUpScope } from './background-follow-up-scope';
 import { followUpAdmissionKey } from './background-follow-up-identity';
 import { getSessionToolCeiling, intersectToolCeiling } from '../agents-runtime/tool-ceiling';
-import { registerBackgroundSpawnWorkerSession } from '../chat/tool-dispatch-policy';
+import { registerBackgroundSpawnWorkerSession, withWorkerOrigin } from '../chat/tool-dispatch-policy';
 import { persistBackgroundSpawnReceipt, readBackgroundSpawnReceipts, type BackgroundSpawnReceipt } from './background-spawn-continuity';
 import {
   deleteBackgroundConversation,
@@ -1490,7 +1490,7 @@ export function backgroundSpawn(input: EphemeralBackgroundSpawnInput): Ephemeral
     : undefined;
   _ephemeralBackgroundRuns.set(id, record);
   persistBackgroundReceipt(record);
-  record.promise = startBackgroundExecution(record, prompt);
+  record.promise = withWorkerOrigin(backgroundRuntimeSessionId(record), record.spawnerSessionId, () => startBackgroundExecution(record, prompt));
   console.log(`[Background Agent] spawned ${id} (policy=${joinPolicy}, timeoutMs=${timeoutMs})`);
 
   return {
@@ -1740,7 +1740,7 @@ export function backgroundFollowUp(backgroundId: string, message: string, option
 
   _ephemeralBackgroundRuns.set(record.id, record);
   persistBackgroundReceipt(record);
-  record.promise = startBackgroundExecution(record, record.prompt!);
+  record.promise = withWorkerOrigin(backgroundRuntimeSessionId(record), owner, () => startBackgroundExecution(record, record.prompt!));
   console.log(`[Background Agent] follow-up ${record.id} admitted in conversation ${record.conversationId} (after ${record.predecessorId})`);
   return {
     ok: true,

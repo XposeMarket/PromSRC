@@ -27,6 +27,9 @@ import { Requests } from './requests';
 import { captureSnapshot, pathProblem, validateFiles, writeFiles, type Snapshot } from './snapshot';
 import { Workflows, type ActiveIds, type Caller, type Operation, type SavedWorkflow, type Workflow } from './workflows';
 
+const usesChatApproval = ({ kind }: Pick<Caller, 'kind'>): boolean => kind === 'chat' || kind === 'helper';
+
+
 export type Device = { id: string; key: string; name: string; endpoint: string; descriptor: Descriptor; joinedAt: number; epoch: number; lastSeenAt: number; removedAt?: number;
   /** What the owner wants it for, in their own words. It guides the choice of a computer and gives no permission. */
   note?: string;
@@ -384,7 +387,7 @@ export class ComputerHome {
   }
   liftCard(device: Device, lifting: string[]): Omit<ApprovalCard, 'chatId'> {
     return { type: 'clear', title: `Change ${device.name}?`, summary: `This would ${lifting.join(' and ')}.`, detail: lifting.join('\n'),
-      facts: this.trust(device.id) || lifting.some((item) => item.includes('chats')) ? ['All your chats in the Prometheus app may then work there until you turn it off. Schedules and agents still need their own approval.', this.trustFacts(device)[0]] : ['Your chats, and each schedule and agent, still need your approval.'] };
+      facts: this.trust(device.id) || lifting.some((item) => item.includes('chats')) ? ['All your app chats and their temporary helpers may work there until you turn it off. Schedules and saved agents still need their own approval.', this.trustFacts(device)[0]] : ['Your chats, and each schedule and agent, still need your approval.'] };
   }
 
   /** A pause takes effect at once. Lifting it needs the owner. `lifting` is what the owner already said yes to. */
@@ -448,7 +451,7 @@ export class ComputerHome {
     this.ports.close((item) => item.deviceId === device.id);
     this.endPending((item) => item.deviceId === device.id && !item.workflowId && !item.screen, `Cancelled: the owner turned off chats on ${device.name}.`);
     this.options.audit?.('computer_chats_ended', { computer: device.name, id: device.id });
-    await Promise.all([...this.jobs.values()].filter((job) => job.deviceId === device.id && (!job.caller || job.caller.kind === 'chat') && (['awaiting_approval', 'waiting', 'copying'].includes(job.state) || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
+    await Promise.all([...this.jobs.values()].filter((job) => job.deviceId === device.id && (!job.caller || usesChatApproval(job.caller)) && (['awaiting_approval', 'waiting', 'copying'].includes(job.state) || this.maybeRunning(job))).map((job) => this.cancel(job.id)));
   }
   /** What to ask before each step while this chat may work there for at least `ms`, or null when it needs the owner first. */
   private yes(caller: Caller, device: Device, ms = 1): (() => void) | null {
@@ -635,7 +638,7 @@ export class ComputerHome {
       detail: code,
       facts: [
         `System: ${descriptor.osVersion || descriptor.platform}, ${descriptor.arch}`,
-        'Approvals: One yes covers all your app chats until revoked. Channel chats, schedules, agents and screen access ask separately',
+        'Approvals: One yes covers all your app chats and their temporary helpers until revoked. Channel chats, schedules, saved agents and screen access ask separately',
         'Access: Same as the person signed in there, not sandboxed',
         'Updates: Prometheus keeps its program there up to date from this computer',
       ],
@@ -1207,7 +1210,7 @@ export class ComputerHome {
     // Deleting a project folder is never part of a general yes.
     const general = ask.op !== 'forget';
     let why = '';
-    if (caller.kind === 'chat') {
+    if (usesChatApproval(caller)) {
       // No job may outlast the approval it runs under.
       const allowed = general ? this.yes(caller, device, Math.max(1, ask.minutes * 60_000)) : null;
       if (allowed) return { check: () => { standing(); allowed(); } };
@@ -1228,7 +1231,7 @@ export class ComputerHome {
       }
       why = found.why;
     }
-    const whole = caller.kind === 'chat' && general;
+    const whole = usesChatApproval(caller) && general;
     if (whole && caller.own) {
       // Another chat is asking the same already. Its answer counts for this one too.
       const asked = this.asking.get(device.id);
@@ -1268,8 +1271,8 @@ export class ComputerHome {
   private chatTitle(caller: Caller, device: Device): string { return `Let ${caller.own ? 'your chats' : 'this chat'} use ${device.name}?`; }
   private chatFacts(caller: Caller, device: Device): string[] {
     if (caller.own) return [
-      `Until you turn this off, all your chats in the Prometheus app can run commands on ${device.name}, read and change files there, and copy project folders both ways, without asking again. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
-      `To turn it off, use Settings > Computers, or tell Prom. Schedules, agents and the screen of ${device.name} still need their own approval.`,
+      `Until you turn this off, all your chats in the Prometheus app and their temporary helpers can run commands on ${device.name}, read and change files there, and copy project folders both ways, without asking again. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
+      `To turn it off, use Settings > Computers, or tell Prom. Schedules, saved agents and the screen of ${device.name} still need their own approval.`,
       this.awayFact,
     ];
     return [
@@ -1294,7 +1297,7 @@ export class ComputerHome {
     const item = this.begin(input.caller.chatId, device.id, input.signal);
     try {
       const project = await this.projectFor(input.project);
-      const whole = input.caller.kind === 'chat' && input.op !== 'forget';
+      const whole = usesChatApproval(input.caller) && input.op !== 'forget';
       const permit = await this.authorize(input.caller, device, {
         op: input.op, force: input.force, minutes: 0, project, title: whole ? this.chatTitle(input.caller, device) : `${input.what} ${device.name}?`, summary: `${input.what} ${device.name}.`, detail: input.detail,
         facts: [...(input.facts || []), ...(whole ? this.chatFacts(input.caller, device) : []), ...this.trustFacts(device)],
@@ -1603,10 +1606,10 @@ export class ComputerHome {
       const names = source ? [...source.index.keys()] : snapshot.files.map((file) => file.path);
       const [trust, where] = this.trustFacts(device);
       const permit = await this.authorize(caller, device, {
-        op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
+        op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: usesChatApproval(caller) ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
-          ...(caller.kind === 'chat' ? this.chatFacts(caller, device) : []), trust,
-          `This command: ${sends[0].toUpperCase()}${sends.slice(1)} and stops after ${duration(maxRuntimeMs)}`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
+          ...(usesChatApproval(caller) ? this.chatFacts(caller, device) : []), trust,
+          `This command: ${sends[0].toUpperCase()}${sends.slice(1)} and stops after ${duration(maxRuntimeMs)}`, ...(usesChatApproval(caller) ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
@@ -1674,17 +1677,18 @@ export class ComputerHome {
   }
 
   /** Waits until the job ends or its state becomes unknown, up to `ms`. */
-  async wait(id: string, ms: number): Promise<Job> {
+  async wait(id: string, ms: number, signal?: AbortSignal): Promise<Job> {
     const job = this.jobs.get(id)!;
     const over = (): boolean => job.state === 'finished' || job.state === 'unknown';
-    if (over() || ms <= 0) return job;
+    if (over() || ms <= 0 || signal?.aborted) return job;
     await new Promise<void>((resolve) => {
       const waiters = this.waiters.get(id) || new Set();
       this.waiters.set(id, waiters);
-      const done = (): void => { clearTimeout(timer); waiters.delete(check); if (!waiters.size) this.waiters.delete(id); resolve(); };
+      const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', done); waiters.delete(check); if (!waiters.size) this.waiters.delete(id); resolve(); };
       const check = (): void => { if (over()) done(); };
       const timer = setTimeout(done, ms);
       waiters.add(check);
+      signal?.addEventListener('abort', done, { once: true });
     });
     return job;
   }

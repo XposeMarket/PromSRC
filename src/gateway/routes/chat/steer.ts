@@ -1,3 +1,4 @@
+import { changedLocation, destinationChanged } from '../../computers/chat-location';
 import { randomUUID } from 'node:crypto';
 import { getExternalAgentAdapter } from '../../external-agents/registry';
 import { getSessionExternalAgent } from '../../session';
@@ -305,6 +306,7 @@ router.post('/api/bg-tasks/:id/turn/steer', async (req, res) => {
 });
 
 router.post('/api/chat/steer', async (req, res) => {
+  if (destinationChanged(String(req.body?.sessionId || 'default').trim(), req.body?.expectedLocation)) { res.status(409).json(changedLocation); return; }
   if (isMobileQueueRequestId(String(req.body?.clientSteerId || '').trim().slice(0, 160))) {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
     return;
