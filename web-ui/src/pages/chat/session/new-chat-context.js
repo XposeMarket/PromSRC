@@ -1,3 +1,4 @@
+import { computerGlyph } from '../../../features/computers/identity.js';
 // New-chat landing, project picker and session load notices.
 import { api } from '../../../api.js';
 import { getAgentChoice, onExternalAgentsChange, setAgentChoice } from '../../../chat/external-agent-ui.js';
@@ -169,6 +170,8 @@ export function renderDesktopNewChatContextDock() {
   const computer = desktopNewChatContext.computerName || THIS_COMPUTER;
   const computerLabel = document.getElementById('chat-new-computer-label');
   if (computerLabel) computerLabel.textContent = computer;
+  const glyph = document.querySelector('#chat-new-computer-trigger .chat-new-context-icon');
+  if (glyph) glyph.innerHTML = computerGlyph('', desktopNewChatContext.computerId);
   document.getElementById(DOCK_TRIGGERS.computers)?.setAttribute('aria-label', `Computer: ${computer}`);
   if (!desktopNewChatContextProjectsCacheReady && !desktopNewChatContextProjectsLoad) {
     void loadDesktopNewChatProjects({ preload: true });
@@ -241,7 +244,7 @@ function renderDesktopNewChatComputers(popover, note = '') {
       <span class="chat-new-context-option-copy"><strong>${escHtml(name)}</strong>${about ? `<small>${escHtml(about)}</small>` : ''}</span>
       <span class="chat-new-context-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
     </button>`;
-  const row = ({ id, name, online = true, paused }) => option(`data-desktop-computer-id="${escHtml(id)}"`, desktopNewChatContextIcon('computer'), name, paused ? 'Paused' : online ? '' : 'Offline', id === desktopNewChatContext.computerId);
+  const row = ({ id, name, online = true, paused }) => option(`data-desktop-computer-id="${escHtml(id)}"`, computerGlyph('', id), name, paused ? 'Paused' : online ? '' : 'Offline', id === desktopNewChatContext.computerId);
   popover.innerHTML = `<div class="chat-new-context-popover-title">Computer</div>
     <div>${[{ id: '', name: THIS_COMPUTER }, ...otherComputers].map(row).join('')}
     ${note ? `<div class="chat-new-context-loading">${escHtml(note)}</div>` : ''}
@@ -367,7 +370,7 @@ async function beginDesktopProjectChatSession() {
 
   if (!projectId) {
     if (result.session?.computer !== computerId) throw new Error('Restart Prometheus first. It is still running an older version.');
-    window.chatSessions.unshift({ ...createEmptyChatSession(sessionId), computerName: result.session.computerName || desktopNewChatContext.computerName });
+    window.chatSessions.unshift({ ...createEmptyChatSession(sessionId), executionDeviceId: computerId, computerName: result.session.computerName || desktopNewChatContext.computerName });
     window.activeChatSessionId = sessionId;
     setAgentSessionId(sessionId);
     syncActiveChat();

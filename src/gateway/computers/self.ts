@@ -10,7 +10,7 @@ import path from 'path';
 import { backgroundOn, turnOff } from './autostart';
 import { forgetHome } from './executor';
 import { readJson, writeJson } from './json-file';
-import { ComputerError, generateKeys, normalizeEndpoint, type KeyPair } from './protocol';
+import { ComputerError, deviceIdFor, generateKeys, normalizeEndpoint, type KeyPair } from './protocol';
 
 const dir = (): string => path.resolve(process.env.PROMETHEUS_COMPUTER_DIR || path.join(os.homedir(), '.prometheus-computer'));
 const program = (): string => path.join(dir(), 'executor.cjs');
@@ -19,7 +19,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const lastLine = (text: string): string => (text.split('\n').pop() || '').trim().slice(0, 200);
 type Identity = { endpoint: string; homeKey: string; keys?: KeyPair; name: string; enrolled: boolean };
 /** `warning` is something the owner should know about an action that did work. */
-export type SelfState = { joined: boolean; home: string; name: string; running: boolean; background: boolean; warning?: string };
+export type SelfState = { deviceId?: string; joined: boolean; home: string; name: string; running: boolean; background: boolean; warning?: string };
 
 const run = (args: string[]): Promise<{ ok: boolean; text: string }> => new Promise((resolve) => {
   execFile(process.execPath, [program(), ...args], { windowsHide: true, timeout: 40_000, env: { ...process.env, PROMETHEUS_COMPUTER_DIR: dir() } }, (error, stdout, stderr) => resolve({ ok: !error, text: `${stdout}${stderr}`.trim() }));
@@ -32,7 +32,7 @@ export async function selfState(warning?: string): Promise<SelfState> {
   const saved = await identity();
   const extra = warning ? { warning } : {};
   if (!saved?.enrolled) return { joined: false, home: '', name: os.hostname(), running: false, background: false, ...extra };
-  return { joined: true, home: saved.endpoint, name: saved.name, running: await connected(), background: await backgroundOn(), ...extra };
+  return { joined: true, deviceId: saved.keys ? deviceIdFor(saved.keys.publicKey) : undefined, home: saved.endpoint, name: saved.name, running: await connected(), background: await backgroundOn(), ...extra };
 }
 
 /** Ends a program that has not joined anything, such as one left from an attempt that failed. */

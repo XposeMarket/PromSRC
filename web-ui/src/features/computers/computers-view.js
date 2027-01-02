@@ -1,3 +1,5 @@
+import { computerIcon, rememberIcons } from './identity.js';
+import { readDetail, detailHtml } from './computer-detail.js';
 // Computers that do work for this Prometheus. One view for desktop Settings and the
 // phone's Computers page: a row for each computer, and a page for the one you open.
 import { buttonHtml as button, esc as escaped, iconButtonHtml as iconButton, listHtml as list, rowHtml as row, switchHtml as toggle } from '../../components/step-sheet.js';
@@ -77,13 +79,14 @@ function computerPage(computer, state, top) {
   const { data } = state;
   const editing = state.editing === computer.id;
   const specs = [systemName(system.os), system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · ');
-  const now = !computer.online || !health ? '' : [`${health.freeMemoryGb} GB memory free`, `${health.freeDiskGb} GB disk free`, health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? '' : ', not plugged in'}` : '', health.locked ? 'screen locked' : ''].filter(Boolean).join(' · ');
-  const busy = busyRows(computer);
+  const now = state.error || !computer.online || !health || Date.now() - health.at > 45000 ? '' : [ `${health.freeDiskGb} GB disk free`, health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? '' : ', not plugged in'}` : '', health.locked ? 'screen locked' : ''].filter(Boolean).join(' · ');
+  const busy = state.error ? [row({ title: 'Job status unavailable' })] : busyRows(computer);
   const workflows = data.workflows.filter((item) => item.computerId === computer.id);
   const past = data.jobs.filter((job) => job.computerId === computer.id && (job.state === 'finished' || job.state === 'unknown')).slice(0, 5);
   const section = (title, rows) => (rows.length ? head(title) + list(rows) : '');
   return [
     top(computer.name, '', true),
+    detailHtml(state, computer),
     list([
       row({ title: statusOf(computer).text, titleTone: statusOf(computer).tone, sub: now, wrap: true, end: toggle(!computer.paused, `Use ${computer.name}`, act('pause', { id: computer.id, value: String(!computer.paused) })) }),
     computer.keepsProjects ? '' : note('It runs an older program that cannot keep projects. Remove it and add it again to update it.', true),
@@ -107,7 +110,8 @@ export function renderComputers(state, extra = {}) {
   const top = extra.top || head;
   const other = extra.page?.(page);
   if (other) return other;
-  const home = extra.home || row({ icon: 'computer', title: data?.homeName || extra.name || 'This computer', sub: 'This computer' });
+  if (page === 'home') return top(data?.homeName || 'Home', '', true) + detailHtml(state);
+  const home = extra.home || row({ icon: computerIcon(), title: data?.homeName || extra.name || 'This computer', sub: 'This computer', go: act('open', { page: 'home' }) });
   // A phone can always be paired with another one.
   const canAdd = data?.endpoint || extra.scan;
   const add = canAdd ? iconButton('plus', 'Add a computer', act('add')) : '';
@@ -121,7 +125,7 @@ export function renderComputers(state, extra = {}) {
     end: button(item.state === 'failed' ? 'Dismiss' : 'Cancel', act('pair-cancel', { id: item.id })),
   }));
   const rows = data.computers.map((item) => row({
-    icon: 'computer', title: item.name, ...(({ text, tone }) => ({ sub: text, tone }))(statusOf(item)), go: act('open', { page: item.id }),
+    icon: computerIcon(extra.scope, item.id), title: item.name, ...(({ text, tone }) => ({ sub: text, tone }))(statusOf(item)), go: act('open', { page: item.id }),
     end: toggle(!item.paused, `Use ${item.name}`, act('pause', { id: item.id, value: String(!item.paused) })),
   }));
   const busy = data.computers.flatMap((item) => busyRows(item, true));
@@ -177,7 +181,7 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     if (state.invite && !usable(state.invite)) state.invite = null;
     if (state.editing !== ADD && !state.data?.computers?.some((computer) => computer.id === state.editing)) state.editing = '';
     // The one that was open is gone.
-    if (state.page && state.page !== ADD && !state.data?.computers?.some((computer) => computer.id === state.page) && !extra(state).page?.(state.page)) state.page = '';
+    if (state.page && state.page !== 'home' && state.page !== ADD && !state.data?.computers?.some((computer) => computer.id === state.page) && !extra(state).page?.(state.page)) state.page = '';
     const html = renderComputers(state, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
     if (html === shown || pressed) return;
@@ -215,9 +219,28 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     if (field) { [...root.querySelectorAll('[data-computers-action="edit-note"]')].find((button) => button.dataset.id === field.dataset.computersNote)?.focus({ preventScroll: true }); return; }
     if (focused) ([...root.querySelectorAll('button')].find((button) => named(button) === focused) || root.querySelector('button'))?.focus({ preventScroll: true });
   };
+  let revision = 0;
   const refresh = async () => {
-    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = /^API 404/.test(error?.message) ? 'This Prometheus is too old for that. Update it first.' : plainError(error, 'Could not read your computers.'); }
-    if (!stopped) draw();
+    const token = ++revision;
+    try {
+      const data = await request('/api/computers');
+      if (stopped || token !== revision) return;
+      state.data = data;
+      rememberIcons(extra(state).scope || '', data);
+      state.error = '';
+    } catch (error) { if (stopped || token !== revision) return; state.detail = null; state.error = /^API 404/.test(error?.message) ? 'This Prometheus is too old for that. Update it first.' : plainError(error, 'Could not read your computers.'); }
+    if (stopped || token !== revision) return;
+    const { page, data } = state;
+    if (page && page !== ADD) {
+      const context = extra(state);
+      const local = page === 'home';
+      state.target = { page, scope: context.scope || '', name: data?.homeName || 'Home', id: page, request, direct: local ? request : null, ...context.target?.(page) };
+      draw();
+      const detail = await readDetail(state.target);
+      if (stopped || token !== revision || state.page !== page) return;
+      state.detail = detail;
+    }
+    draw();
   };
   const post = async (path, body = {}) => {
     // Stopping work or a program there waits for it to really end.
@@ -234,7 +257,12 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
     refresh,
     enable: () => post('/api/computers/enabled', { enabled: true }),
     disable: () => confirm('Stop using other computers? Work running there is stopped. On a computer that is out of reach that can take up to 15 minutes.') && post('/api/computers/enabled', { enabled: false }),
-    open: ({ page }) => { state.page = page; state.editing = ''; state.invite = null; root.scrollIntoView?.({ block: 'nearest' }); },
+    'choose-icon': async ({ icon }) => {
+      const { scope, id, request: send } = state.target;
+      const result = await send('/api/computers/icons', { method: 'POST', body: JSON.stringify({ id, icon }) });
+      rememberIcons(scope, result);
+    },
+    open: ({ page }) => { state.target = state.detail = null; state.page = page; state.editing = ''; state.invite = null; root.scrollIntoView?.({ block: 'nearest' }); },
     menu: () => { state.menu = !state.menu; },
     add: () => { state.page = state.editing = ADD; },
     move: ({ id, name, computer }) => extra(state).move?.({ id, name, place: { computer, name: state.data.computers.find((item) => item.id === computer)?.name } }),
@@ -289,7 +317,12 @@ export function mountComputers(root, { request, toast, confirm = (text) => windo
   root.addEventListener('keydown', onKey);
   root.addEventListener('pointerdown', onPress);
   for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, onRelease);
-  const timer = setInterval(() => { if (!busy && visible() && !document.hidden) void refresh(); }, 5000);
+  let polling = false;
+  const timer = setInterval(async () => {
+    if (busy || polling || !visible() || document.hidden) return;
+    polling = true;
+    try { await refresh(); } finally { polling = false; }
+  }, 5000);
   draw();
   void refresh();
   /** Back to all computers. False when they are what is shown. */

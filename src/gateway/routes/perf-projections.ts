@@ -8,7 +8,7 @@ export function slimSessionList<T extends { sessions: Record<string, any>[] }>(p
       activeRun, needsYou, attentionReason, attentionKey, attentionAt, snoozed, snooze,
       channel, preview, messageCount, creativeMode,
       canvasProjectRoot, canvasProjectLabel, canvasProjectLink, chatModelRoute,
-      projectId, projectName, project, computerName, mainChatGoal, voiceRoom, externalImport, lastModel } = session;
+      projectId, projectName, project, computerName, executionDeviceId, mainChatGoal, voiceRoom, externalImport, lastModel } = session;
     return { id, title, createdAt, lastActiveAt, lastMessageAt, lastAssistantAt,
       pinnedAt, sidebarOrder, settledAt, settled, mobileLastReadAt, mobileUnread,
       activeRun, needsYou, attentionReason, attentionKey, attentionAt, snoozed, snooze,
@@ -16,7 +16,7 @@ export function slimSessionList<T extends { sessions: Record<string, any>[] }>(p
       creativeMode, canvasProjectRoot, canvasProjectLabel, canvasProjectLink,
       chatModelRoute: chatModelRoute ? { model: chatModelRoute.model, providerId: chatModelRoute.providerId,
         effective: chatModelRoute.effective ? { providerId: chatModelRoute.effective.providerId } : undefined } : undefined,
-      projectId, projectName, project, computerName,
+      projectId, projectName, project, computerName, executionDeviceId,
       lastModel: lastModel ? { providerId: lastModel.providerId, model: lastModel.model } : undefined,
       mainChatGoal: mainChatGoal ? { status: mainChatGoal.status } : null,
       voiceRoom: voiceRoom ? { status: voiceRoom.status } : null,

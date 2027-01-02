@@ -255,9 +255,7 @@ window.renderPriorityProjectGroups = function() {
 };
 
 /** The computer a project lives on, when that is not this one. */
-function computerTag(project) {
-  return project.place ? ` <small class="project-computer-tag">Chats here · Work on ${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
-}
+import { computerMark as computerTag } from '../features/computers/identity.js';
 
 // Chats are kept by default; deleteSessions=true also deletes every chat in the project.
 async function deleteProjectApi(projectId, deleteSessions = false) {

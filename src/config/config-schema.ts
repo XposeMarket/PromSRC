@@ -499,6 +499,7 @@ export const PrometheusConfigSchema = z.object({
   }).passthrough().optional(),
   /** Lets other computers the owner joins run jobs the owner approves. Off by default. */
   computers: z.object({
+    icons: z.record(z.string(), z.enum(['computer', 'laptop', 'tower', 'server', 'gamepad', 'house'])).optional(),
     enabled: z.boolean().optional(),
     /** HTTPS address other computers use to reach this one. Defaults to the remote access address. */
     endpoint: z.string().max(300).optional(),

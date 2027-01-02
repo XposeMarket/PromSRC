@@ -1,3 +1,5 @@
+import { detailHtml } from '../features/computers/computer-detail.js';
+import { computerIcon, refreshIcons } from '../features/computers/identity.js';
 // The phone's Computers page: this Prometheus, the computers that work for it, and
 // other ones this phone is paired with. Each is a row, and has a page of its own.
 // A phone paired with two computers can put one to work for the other: it reads that
@@ -20,13 +22,14 @@ const seen = (at) => ago(Number(at || 0));
 const top = (title, buttons = '') => `<div class="pm-title-row"><h1 class="pm-title">${esc(title)}</h1>${buttons}</div>`;
 
 /** What this phone knows about a Prometheus it is paired with. */
-function pairedPage(entry) {
+function pairedPage(entry, state) {
   const id = entry.gatewayId;
   const name = gatewayDisplayName(entry);
   const device = getGatewayDeviceId(id);
   return `${top(name, iconButton('edit', `Rename ${name}`, act('rename', { id })))}
+    ${detailHtml(state)}
     ${list([
-      row({ icon: 'computer', title: gatewayStatusLabel(entry.status), titleTone: toneOf(entry), sub: `Last contact ${seen(entry.lastContactAt)}`, end: button('Check', act('probe', { id })) }),
+      row({ icon: computerIcon(id), title: gatewayStatusLabel(entry.status), titleTone: toneOf(entry), sub: `Last contact ${seen(entry.lastContactAt)}`, end: button('Check', act('probe', { id })) }),
       row({ title: 'Address', sub: entry.origin }),
       row({ title: 'Version', sub: [systemName(entry.platform), entry.version, entry.workspaceName].filter(Boolean).join(' · ') || 'Not known' }),
       device && row({ title: 'Name of this phone there', sub: device }),
@@ -85,13 +88,14 @@ export function mountMobileComputers(root, { scan: scanCode, type }) {
   };
   const forget = ({ id }) => { if (window.confirm('Forget it on this phone? Nothing on that computer is deleted.')) forgetGateway(id); };
 
-  const extra = ({ data }) => {
+  const extra = (state) => {
+    const { data } = state;
     // One that works for another Prometheus is listed there, not a second time here.
     const elsewhere = new Set(loadGatewayViews().filter((view) => view.uses.length).map((view) => view.gatewayId));
     const entries = loadGatewayCatalog();
     const here = entries.find(isCurrentGateway);
     const apart = entries.filter((entry) => entry !== here && !elsewhere.has(entry.gatewayId));
-    const line = (entry, sub, end) => row({ icon: 'computer', title: gatewayDisplayName(entry), tone: toneOf(entry), sub, go: act('open', { page: PAIRED + entry.gatewayId }), end });
+    const line = (entry, sub, end) => row({ icon: computerIcon(entry.gatewayId), title: gatewayDisplayName(entry), tone: toneOf(entry), sub, go: act('open', { page: PAIRED + entry.gatewayId }), end });
     // Adding one here makes it a computer of this Prometheus. Before that it is one of its own.
     const offer = (entry) => {
       const { self } = others.find((item) => item.id === entry.gatewayId) || {};
@@ -99,13 +103,22 @@ export function mountMobileComputers(root, { scan: scanCode, type }) {
       return self.joined ? (self.running ? '' : button('Start', act('restart', { id: entry.gatewayId }))) : button('Add here', act('link', { id: entry.gatewayId }));
     };
     return {
-      top, plain: true,
+      top, plain: true, scope: here?.gatewayId,
+      target: (key) => {
+        const paired = key.startsWith(PAIRED);
+        const id = paired ? key.slice(PAIRED.length) : others.find(item => item.self?.deviceId === key)?.id;
+        const entry = entries.find(item => item.gatewayId === id);
+        if (!entry) return {};
+        const direct = (path, options) => gatewayFetchJson(entry, path, options);
+        return paired ? { scope: id, id: 'home', name: gatewayDisplayName(entry), request: direct, direct }
+          : { name: here ? gatewayDisplayName(here) : 'Home', peer: gatewayDisplayName(entry), direct };
+      },
       actions: { link, restart, rename, probe, forget, repair: scanCode, scan: scanCode, 'type-code': type },
       type: button('Type its code', act('type-code')),
       scan: button('Scan its code', act('scan'), 'primary'),
       home: here ? line(here, `${gatewayStatusLabel(here.status)} · keeps your chats`) : undefined,
       after: apart.length ? head(here ? 'Separate Prometheus' : 'Paired with this phone') + list(apart.map((entry) => line(entry, gatewayStatusLabel(entry.status), offer(entry)))) : '',
-      page: (wanted) => { const entry = String(wanted || '').startsWith(PAIRED) && entries.find((item) => item.gatewayId === wanted.slice(PAIRED.length)); return entry ? pairedPage(entry) : ''; },
+      page: (wanted) => { const entry = String(wanted || '').startsWith(PAIRED) && entries.find((item) => item.gatewayId === wanted.slice(PAIRED.length)); return entry ? pairedPage(entry, state) : ''; },
       move: (project) => openMoveProjectSheet({ project, request: api, hereName: gatewayDisplayName(here) || 'This computer', onMoved: () => page.refresh() }),
     };
   };
@@ -119,7 +132,11 @@ export function mountMobileComputers(root, { scan: scanCode, type }) {
       return answer;
     },
   });
-  const scan = async () => { others = await readOthers(); await page.refresh(); };
+  const scan = async () => {
+    others = await readOthers();
+    await Promise.all(others.filter(item => item.self).map(item => refreshIcons(item.id, path => gatewayFetchJson(item.id, path))));
+    await page.refresh();
+  };
   const rescan = () => scan().catch(() => { /* the list above still works without them */ });
   void rescan();
   return {

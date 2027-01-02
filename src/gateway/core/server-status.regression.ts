@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import type http from 'node:http';
+import express from 'express';
+import cors from 'cors';
+import { buildGatewayCorsOptions } from '../gateway-auth';
 import { createServer } from './server';
 
 async function main(): Promise<void> {
-  const app: http.RequestListener = (_req, res) => {
-    res.statusCode = 404;
-    res.end();
-  };
+  const app = express();
+  app.use((req, res, next) => cors(buildGatewayCorsOptions(req))(req, res, next));
+  app.get('/api/system-stats', (_req, res) => { res.json({ paired: true }); });
   const expected = {
     contextBuild: { active: 1, queued: 2, maxConcurrency: 2 },
     postTurn: { active: false, queued: 3 },
@@ -25,6 +26,12 @@ async function main(): Promise<void> {
     const body = await response.json() as any;
     assert.deepEqual(body.gatewayQueues, expected);
     assert.equal(body.fastPath, true);
+    const origin = 'https://phone-a.example.ts.net';
+    const paired = await fetch(`http://127.0.0.1:${address.port}/api/system-stats`, {
+      headers: { Origin: origin, 'X-Pairing-Token': 'test-device' },
+    });
+    assert.equal(paired.headers.get('access-control-allow-origin'), origin);
+    assert.deepEqual(await paired.json(), { paired: true });
     const healthResponse = await fetch(`http://127.0.0.1:${address.port}/api/health`);
     assert.equal(healthResponse.status, 200);
     const health = await healthResponse.json() as any;

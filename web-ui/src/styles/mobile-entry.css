@@ -7,6 +7,7 @@
 @import './mobile-drawer-search-morph.css' layer(route);
 @import './mobile-chat-navigation.css';
 @import './mobile-drawer-branches.css';
+@import './computer-identity.css';
 @import './mobile-page-rhythm.css';
 @import './settings-interior-rhythm.css';
 @import './agent-pets.css';

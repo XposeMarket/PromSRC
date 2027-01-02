@@ -24,6 +24,7 @@
 @import './agents-imports.css';
 @import './external-agents.css';
 @import './step-sheet.css';
+@import './computer-identity.css';
 @import './new-chat-glance.css';
 @import './surfaces-polish.css';
 @import './desktop-browser-layout.css';

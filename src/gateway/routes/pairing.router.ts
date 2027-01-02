@@ -201,7 +201,7 @@ function _safeCatalogSession(session: any): Record<string, unknown> {
       projectId: String(session.projectId).trim().slice(0, 120),
       projectName: String(session?.projectName || '').replace(/\s+/g, ' ').trim().slice(0, 240) || undefined,
       ...(session.executionDeviceId ? { computerName: computerName(session.executionDeviceId), executionDeviceId: session.executionDeviceId } : {}),
-    } : session?.computer?.id ? { computerName: computerName(String(session.computer.id)) } : {}),
+    } : session?.computer?.id ? { executionDeviceId: String(session.computer.id), computerName: computerName(String(session.computer.id)) } : {}),
     // Preserve only the compact, non-secret provenance needed by the mobile
     // sidebar to render a packaged source mark. Transcript content and source
     // filesystem details remain excluded from this cross-origin catalog.

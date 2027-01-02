@@ -27,7 +27,9 @@ function paint(row, data) {
   };
   row.querySelector('.pm-branch-mark')?.remove();
   const meta = row.querySelector('.pm-session-time') || row.querySelector('.pm-session-row-meta');
-  if (meta) meta.prepend(mark);
+  const computer = row.querySelector('.computer-mark');
+  if (computer) computer.after(mark);
+  else if (meta) meta.prepend(mark);
   else row.querySelector('.pm-session-row-top')?.append(mark);
   icon.type = 'button';
   icon.setAttribute('aria-haspopup', 'dialog');

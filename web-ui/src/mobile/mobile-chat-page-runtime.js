@@ -1,3 +1,5 @@
+import { computerGlyph } from '../features/computers/identity.js';
+import { refreshComputerIcons } from './mobile-shell.js';
 import { confirmPersistentGoal } from '../components/persistent-goal.js';
 import { mountTaskLive } from './mobile-task-live.js';
 import { voiceInput } from '../voice/voice-input.js';
@@ -892,6 +894,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const views = loadGatewayViews();
     const name = gatewayDisplayName(views.find((view) => view.gatewayId === targetView) || target);
     label.textContent = name || 'Gateway unavailable';
+    refreshComputerIcons();
+    const at = chatTargetOf(targetView);
+    targetChip.querySelector('.pm-new-chat-context-icon').innerHTML = computerGlyph(at.gatewayId, at.computer);
     const onlyOne = views.length <= 1;
     targetChip.hidden = onlyOne;
     targetChip.disabled = onlyOne;

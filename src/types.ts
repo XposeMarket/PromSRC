@@ -382,6 +382,8 @@ export interface AgentModelDefaultTemplate {
 // Config Types
 
 export interface PrometheusConfig {
+  computers?: { enabled?: boolean; endpoint?: string; icons?: Record<string, string> };
+
   managedChromeCacheMiB?: number;
   version: string;
   gateway: {

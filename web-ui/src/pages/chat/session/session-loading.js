@@ -354,6 +354,8 @@ export function sessionStubFromServer(s) {
     externalImport: normalizeExternalImportSummary(s.externalImport),
     projectId: projectId || null,
     projectName: projectId ? (String(s.projectName || '').trim() || null) : null,
+    executionDeviceId: s.executionDeviceId || s.computer?.id || '',
+
     computerName: String(s.computerName || ''),
     source: projectId ? 'project' : (channel !== 'web' ? channel : undefined),
     automated: channel !== 'web',
@@ -409,6 +411,8 @@ export function mergeServerSessionSummaries(summaries) {
         source: serverStub.source || existing.source,
         projectId: serverStub.projectId || existing.projectId || null,
         projectName: serverStub.projectName || existing.projectName || null,
+        executionDeviceId: serverStub.executionDeviceId,
+
         computerName: serverStub.computerName,
         automated: existing.automated || serverStub.automated,
         creativeMode: existing.creativeMode ?? serverStub.creativeMode,
@@ -530,6 +534,8 @@ export async function _loadSessionFromServer(id, options = {}) {
     sess.creativeMode = normalizeCreativeMode(s.creativeMode);
     sess.projectId = String(s.projectId || sess.projectId || '').trim() || null;
     sess.projectName = String(s.projectName || sess.projectName || '').trim() || null;
+    sess.executionDeviceId = s.executionDeviceId || s.computer?.id || '';
+
     sess.computerName = String(s.computerName || '');
     sess.canvasProjectRoot = normalizeCanvasPath(s.canvasProjectRoot) || null;
     sess.canvasProjectLabel = s.canvasProjectLabel || null;
