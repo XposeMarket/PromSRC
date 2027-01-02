@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getInjectedMasterKey } from '../../security/vault-key-bootstrap';
 import { getProcessSupervisor } from '../process/supervisor';
+import { getComputerHome } from './runtime';
 import { within } from './move-lock';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { getGatewayIdentity } from '../gateway-identity';
@@ -40,7 +41,6 @@ async function checkWork(placement: ReturnType<typeof collect>['placement']) {
     if (getProcessSupervisor().list(500).some(run => run.state === 'running' && run.cwd && within(spot, { computer: '', folder: run.cwd }))) throw new Error('Stop work in the folder first');
     return;
   }
-  const { getComputerHome } = await import('./runtime');
   const device = (await getComputerHome()).list().find(d => d.id === placement.computer);
   if (!device?.online || device.blockedBy || device.outOfReach.length || device.running.length) throw new Error('Reconnect the computer and resolve unfinished jobs first');
 }
