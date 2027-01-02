@@ -6,8 +6,8 @@
 // real adapter through a long browser-style turn with a stubbed fetch.
 import assert from 'node:assert/strict';
 import { AnthropicAdapter } from './anthropic-adapter';
-import { CONTINUATION_STALE_IMAGE_SLACK, staleImageCutoff } from './anthropic-tool-continuation';
-import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, PRUNED_IMAGE_TEXT } from './history-image-prune';
+import { CONTINUATION_STALE_IMAGE_SLACK, staleImageCutoff, trimMessagesForModelWorker } from './anthropic-tool-continuation';
+import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, manifestHistory, pruneHistoryImages, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
 import type { ChatMessage } from './LLMProvider';
 
 // A real 1x1 PNG: the adapter drops image data it cannot decode.
@@ -17,7 +17,76 @@ const tools = [{ type: 'function', function: { name: 'browser_click', descriptio
 const count = (value: unknown, needle: string) => JSON.stringify(value).split(needle).length - 1;
 const withoutMarkers = (value: any) => JSON.parse(JSON.stringify(value, (key, val) => key === 'cache_control' ? undefined : val));
 
+/** A model worker gets a trimmed copy of the messages. Its request must match the
+ * one built from the full messages byte for byte, and the originals stay whole. */
+async function chatFullAndTrimmed(adapter: AnthropicAdapter, body: () => any, messages: ChatMessage[], options: any) {
+  const before = JSON.stringify(messages);
+  const trimmed = JSON.parse(JSON.stringify(trimMessagesForModelWorker(messages)));
+  assert.equal(JSON.stringify(messages), before, 'trimming never edits the caller\'s messages');
+  await adapter.chat(trimmed, 'claude-fable-5-2', options);
+  const fromWorker = JSON.stringify(body());
+  const result = await adapter.chat(messages, 'claude-fable-5-2', options);
+  assert.equal(fromWorker, JSON.stringify(body()), 'the trimmed copy builds the same request');
+  return { result, images: count(trimmed, '"data":"') + count(trimmed, 'data:image/') };
+}
+
+/** An adapter prunes a trimmed copy exactly as it would prune the original, whatever
+ * the order of text and images and however often one image object is reused. */
+function trimmedHistoryPrunesTheSame() {
+  const shots = Array.from({ length: 10 }, (): ChatMessage => ({ role: 'tool', content: [{ type: 'image_url', image_url: { url: PNG } }] }));
+  assert.equal(manifestHistory('chatgpt', shots), shots, 'ChatGPT Web keeps the full history');
+  assert.deepEqual(manifestHistory('claude-fable-5-2', shots), pruneHistoryImages(shots).messages);
+  assert.equal(count(manifestHistory('claude-fable-5-2', shots), 'data:image/'), DEFAULT_HISTORY_IMAGE_KEEP);
+  let state = 7;
+  const pick = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
+  const texts = ['[SYSTEM: Browser screenshot]', '[MEDIA_DIRECT_OBSERVATION] shots', '[BUG_REPORT] look', 'please compare', 'Do not finalize yet'];
+  let trimmedImages = 0;
+  const large = 'x'.repeat(5 * 1024 * 1024); // three of these pass the per-request byte limit
+  for (let run = 0; run < 1000; run += 1) {
+    const messages: any[] = Array.from({ length: 2 + pick(16) }, () => {
+      const role = ['user', 'user', 'tool', 'assistant'][pick(4)];
+      if (role === 'assistant') return { role, content: 'next', tool_calls: [{ id: 'a' }] };
+      const images = Array.from({ length: [0, 1, 1, 3, 10][pick(5)] }, () => ({
+        type: 'image_url', image_url: { url: pick(12) ? 'x'.repeat(10 + pick(50)) : large },
+      }));
+      if (!images.length) return { role, content: texts[pick(5)] };
+      const parts: any[] = pick(4) ? images : [{ type: 'tool_result', tool_use_id: 'a', content: images }, images[0]];
+      parts.splice(pick(parts.length + 1), 0, { type: 'text', text: texts[pick(5)] });
+      return { role, content: parts };
+    });
+    const expected = pruneHistoryImages(messages);
+    const trimmed = trimPrunedImages(messages);
+    assert.deepEqual(pruneHistoryImages(trimmed), expected, `history ${run}`);
+    trimmedImages += expected.prunedImages;
+    assert.equal(count(trimmed, '"trimmedBytes"'), expected.prunedImages, `history ${run}: every unsent image is left out`);
+  }
+  assert.ok(trimmedImages > 1000, 'the histories exercise pruning');
+
+  // Found in review: a note placed before the runtime tag hid it on a second pruning pass.
+  const image = { type: 'image_url', image_url: { url: 'x' } };
+  const tag = { type: 'text', text: '[MEDIA_DIRECT_OBSERVATION]' };
+  const history: any[] = [
+    { role: 'user', content: [image] }, { role: 'user', content: [image, tag] },
+    { role: 'assistant', content: 'next' }, { role: 'user', content: [tag, image, image] },
+  ];
+  assert.deepEqual(pruneHistoryImages(trimPrunedImages(history)), pruneHistoryImages(history));
+
+  // Found in review: one image object used as an attachment and in a tool result.
+  const block = (data: string) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data } });
+  const shared = block('shared');
+  const [message] = trimMessagesForModelWorker([{
+    role: 'assistant', content: '', tool_calls: [{ id: 'b' }],
+    providerReplay: { model: 'm', provider: 'anthropic', account: 'a', blocks: [], anthropic: { base: {}, input: [
+      { role: 'user', content: [shared, { type: 'tool_result', tool_use_id: 'a', content: [shared, block('2'), block('3')] }] },
+    ] } },
+  }] as any);
+  const content = message.providerReplay!.anthropic!.input[0].content;
+  assert.deepEqual(content[0], shared, 'the attachment stays whole');
+  assert.deepEqual(content[1].content[0], { type: 'image', trimmedBytes: 'shared'.length });
+}
+
 async function main() {
+  trimmedHistoryPrunesTheSame();
   // The adapter reads its image policy from the environment; pin the defaults for this fixture.
   Object.assign(process.env, {
     PROMETHEUS_HISTORY_IMAGE_KEEP: '2', PROMETHEUS_HISTORY_IMAGE_MAX_AGE: '4',
@@ -50,8 +119,10 @@ async function main() {
         ],
         stop_reason: 'tool_use',
       };
-      const result = await adapter.chat(messages, 'claude-fable-5-2', { think: 'high', max_tokens: 256, tools } as any);
+      const { result, images: workerImages } = await chatFullAndTrimmed(adapter, () => request, messages, { think: 'high', max_tokens: 256, tools });
       const wire = withoutMarkers(request.messages);
+      // At most what is sent, plus the attachment and newest screenshots held as chat messages.
+      assert.ok(workerImages <= count(wire, '"type":"image"') + 1 + DEFAULT_HISTORY_IMAGE_KEEP, `round ${round}: worker copy carries ${workerImages} images`);
 
       assert.equal(count(wire[0], '"type":"image"'), 1, `round ${round}: the person's own attachment must stay`);
       const screenshots = count(wire, '"type":"image"') - 1;
@@ -171,7 +242,7 @@ async function directObservationReplay() {
         ],
         stop_reason: 'tool_use',
       };
-      const result = await adapter.chat(messages, 'claude-fable-5-2', { think: 'high', max_tokens: 256, tools } as any);
+      const { result } = await chatFullAndTrimmed(adapter, () => request, messages, { think: 'high', max_tokens: 256, tools });
       const wire = withoutMarkers(request.messages);
       wires.push(wire);
       results.push(result);
@@ -208,7 +279,7 @@ async function directObservationReplay() {
     // keep=0 disables pruning on replay too: the same history sends every image.
     process.env.PROMETHEUS_HISTORY_IMAGE_KEEP = '0';
     response = { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
-    await adapter.chat(messages, 'claude-fable-5-2', { think: 'high', max_tokens: 256, tools } as any);
+    await chatFullAndTrimmed(adapter, () => request, messages, { think: 'high', max_tokens: 256, tools });
     assert.equal(count(withoutMarkers(request.messages), '"type":"image"'), 6 * 3 + 3 + 1 + 1 + 8);
     console.log(`direct observation thinking replay passed (images per round: ${wires.map(w => count(w, '"type":"image"')).join(',')})`);
   } finally {

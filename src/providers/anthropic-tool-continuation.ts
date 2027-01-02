@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatMessage, ProviderReplay } from './LLMProvider';
-import { historyImageKeepFromEnv, isRuntimeImageMessage, PRUNED_IMAGE_TEXT } from './history-image-prune';
+import { historyImageKeepFromEnv, isRuntimeImageMessage, PRUNED_IMAGE_TEXT, trimPrunedImages } from './history-image-prune';
 
 /** Stale screenshots (count, base64 chars) tolerated in the stored prefix before it is rewritten. */
 export const CONTINUATION_STALE_IMAGE_SLACK = 8;
@@ -53,7 +53,7 @@ function prunableImages(message: any): StoredImage[] {
   if (message?.role !== 'user' || !Array.isArray(message.content)) return found;
   const runtime = isRuntimeImageMessage(message);
   const visit = (block: any) => {
-    if (block?.type === 'image') found.push({ block, bytes: String(block.source?.data || '').length });
+    if (block?.type === 'image') found.push({ block, bytes: block.trimmedBytes ?? String(block.source?.data || '').length });
   };
   for (const block of message.content) {
     if (block?.type === 'tool_result' && Array.isArray(block.content)) block.content.forEach(visit);
@@ -101,15 +101,84 @@ export function staleImageCutoff(
   return cutoff;
 }
 
-function withImageNotes(message: any, images: StoredImage[], count: number) {
-  const stale = new Set(images.slice(0, Math.max(0, count)).map(image => image.block));
-  if (!stale.size) return message;
-  const note = (block: any) => stale.has(block) ? { type: 'text', text: PRUNED_IMAGE_TEXT } : block;
+function replaceBlocks(message: any, replacements: Map<any, any>) {
+  if (!replacements.size) return message;
+  const swap = (block: any) => replacements.get(block) ?? block;
   return {
     ...message,
     content: message.content.map((block: any) => block?.type === 'tool_result' && Array.isArray(block.content)
-      ? { ...block, content: block.content.map(note) } : note(block)),
+      ? { ...block, content: block.content.map(swap) } : swap(block)),
   };
+}
+
+function withImageNotes(message: any, images: StoredImage[], count: number) {
+  return replaceBlocks(message, new Map(
+    images.slice(0, Math.max(0, count)).map(image => [image.block, { type: 'text', text: PRUNED_IMAGE_TEXT }]),
+  ));
+}
+
+/** The stored rounds one route can replay: the unbroken run up to the newest tool round. */
+function continuationRounds(messages: ChatMessage[], model: string, provider: string, account: string): ProviderReplay[] {
+  const rounds: ProviderReplay[] = [];
+  for (const message of messages) {
+    if (!message.tool_calls?.length) continue;
+    const replay = message.providerReplay;
+    if (!replay?.anthropic || replay.model !== model || replay.provider !== provider || replay.account !== account) {
+      rounds.length = 0;
+      continue;
+    }
+    if (replay.anthropic.base) rounds.length = 0;
+    if (rounds.length || replay.anthropic.base) rounds.push(replay);
+  }
+  return rounds;
+}
+
+function storedImages(rounds: ProviderReplay[]) {
+  const stored = rounds.map(round => round.anthropic!.input.map(prunableImages));
+  const sizes = stored.map(round => round.flat().map(image => image.bytes));
+  const cutoffAfter = (count: number) => staleImageCutoff(
+    sizes.slice(0, count),
+    historyImageKeepFromEnv(),
+    slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK', CONTINUATION_STALE_IMAGE_SLACK),
+    slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK_BYTES', CONTINUATION_STALE_IMAGE_SLACK_BYTES),
+  );
+  return { stored, sizes, cutoffAfter };
+}
+
+/** Leave out of a model worker's copy every image its request will not send.
+ *
+ * A turn's messages hold each screenshot twice (the chat message and the stored
+ * replay input), so a long browser or design turn grew to tens of MB, passed the
+ * worker message limit and ran on the gateway's own event loop instead.
+ *
+ * The worker builds the same request from the trimmed copy: an image left out
+ * keeps its place and size, so the adapter's pruning rule and the stale-image
+ * cutoff both land on the same spots. The caller's messages are never edited. */
+export function trimMessagesForModelWorker(messages: ChatMessage[]): ChatMessage[] {
+  const trimmed = trimPrunedImages(messages);
+  // Rounds are only replayed on the route that served the newest tool round.
+  const newest = trimmed.filter(message => message.tool_calls?.length).at(-1)?.providerReplay;
+  const rounds = newest?.anthropic ? continuationRounds(trimmed, newest.model, newest.provider, newest.account) : [];
+  // One block object may sit in two places. JSON gives the worker separate copies,
+  // so separate them before blocks are matched by identity.
+  const separate = (block: any): any => ({ ...block, ...(Array.isArray(block?.content) ? { content: block.content.map(separate) } : {}) });
+  const own = rounds.map(round => ({ ...round, anthropic: { ...round.anthropic!, input: round.anthropic!.input.map(separate) } }));
+  const { stored, cutoffAfter } = storedImages(own);
+  let left = cutoffAfter(rounds.length);
+  const inputs = new Map<ProviderReplay, any[]>();
+  for (const [index, round] of rounds.entries()) {
+    inputs.set(round, own[index].anthropic.input.map((message, at) => {
+      const images = stored[index][at];
+      const stale = new Map(images.slice(0, Math.max(0, left)).map(image => [image.block, { type: 'image', trimmedBytes: image.bytes }]));
+      left -= images.length;
+      return replaceBlocks(message, stale);
+    }));
+  }
+  return trimmed.map(message => {
+    const replay = message.providerReplay;
+    if (!replay?.anthropic) return message;
+    return { ...message, providerReplay: { ...replay, anthropic: { ...replay.anthropic, input: inputs.get(replay) ?? [] } } };
+  });
 }
 
 /** Put a cache breakpoint at the end of `prefix`, exactly where the request that
@@ -134,18 +203,7 @@ export function prepareAnthropicContinuation(
   body: any, headers: Record<string, string>, messages: ChatMessage[],
   model: string, provider: string, account: string, volatileHeader: string,
 ) {
-  const rounds: ProviderReplay[] = [];
-  for (const message of messages) {
-    if (!message.tool_calls?.length) continue;
-    const replay = message.providerReplay;
-    if (!replay?.anthropic || replay.model !== model || replay.provider !== provider || replay.account !== account) {
-      rounds.length = 0;
-      continue;
-    }
-    if (replay.anthropic.base) rounds.length = 0;
-    if (rounds.length || replay.anthropic.base) rounds.push(replay);
-  }
-
+  const rounds = continuationRounds(messages, model, provider, account);
   const previous = rounds.at(-1);
   const root = rounds[0]?.anthropic?.base;
   const anchor = previous ? body.messages.findIndex((m: any) => m.content === previous.blocks) : -1;
@@ -159,14 +217,7 @@ export function prepareAnthropicContinuation(
     const active = toolDefinitions(root.tools);
     const prefix: any[] = [];
     let usesInlineTools = false;
-    const stored = rounds.map(round => round.anthropic!.input.map(prunableImages));
-    const sizes = stored.map(round => round.flat().map(image => image.bytes));
-    const cutoffAfter = (count: number) => staleImageCutoff(
-      sizes.slice(0, count),
-      historyImageKeepFromEnv(),
-      slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK', CONTINUATION_STALE_IMAGE_SLACK),
-      slackFromEnv('PROMETHEUS_CONTINUATION_IMAGE_SLACK_BYTES', CONTINUATION_STALE_IMAGE_SLACK_BYTES),
-    );
+    const { stored, sizes, cutoffAfter } = storedImages(rounds);
     const cutoff = cutoffAfter(rounds.length);
     // Mark where the previous request ended: a round with many parallel tool
     // calls is longer than the 20 blocks the cache lookup scans back.
