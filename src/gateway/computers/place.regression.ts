@@ -610,6 +610,33 @@ async function chats(): Promise<void> {
   assert.doesNotMatch((await ops({ action: 'bring', project: 'My game', paths: ['notes/plan.md'] })).result, /notes\/plan\.md$/m);
   fs.rmSync(path.join(workspace, 'My game'), { recursive: true });
   assert.match((await ops({ action: 'run', project: 'No such game', command: 'node -p 1' })).result, /no_folder/);
+  // A file with that name is not a folder.
+  fs.writeFileSync(path.join(workspace, 'My game'), '');
+  for (const args of [{ action: 'run', command: 'node -p 1' }, { action: 'bring', paths: ['notes/plan.md'] }]) assert.equal((await ops({ project: 'My game', ...args })).error, false);
+  fs.rmSync(path.join(workspace, 'My game'));
+  // One that is being handed to another gateway, or moved while the command waited, is left alone.
+  const { fence, unfence } = require('./ownership-fence') as typeof import('./ownership-fence');
+  const { updateProject } = require('../projects/project-store') as typeof import('../projects/project-store');
+  const plan = { id: 'handed-over', kind: 'project', subject: made.id } as unknown as Parameters<typeof fence>[1];
+  const count = home.recentJobs().length;
+  fence(cm.getConfigDir(), plan, []);
+  for (const args of [{ action: 'run', command: 'node -p 1' }, { action: 'bring', paths: ['notes/plan.md'] }]) assert.match((await ops({ project: made.id, ...args })).result, /failed: This item is read-only/);
+  unfence(cm.getConfigDir(), plan);
+  assert.equal(home.recentJobs().length, count, 'a command ran in a project that is being handed over');
+  const holder = await home.submit({ chatId: 'chat_other', caller: callerFor('chat_other'), computer: id, command: 'node -e "setInterval(()=>{},1000)"' });
+  for (const change of ['moved', 'handed over']) {
+    const queued = ops({ action: 'run', project: made.id, command: 'node -p 1609', wait_for_turn_minutes: 2 });
+    await until('it to wait', () => home.recentJobs().some((job) => job.state === 'waiting'));
+    if (change === 'moved') updateProject(made.id, { workspacePath: { computer: id, folder: path.join(root, 'other computer', 'elsewhere') } });
+    else fence(cm.getConfigDir(), plan, []);
+    const late = await queued;
+    assert.match(late.result, change === 'moved' ? /did not run\. The project My game does not live in .* any more/ : /did not run\. This item is read-only/);
+    assert.doesNotMatch(late.result, /^1609$/m);
+    if (change === 'moved') updateProject(made.id, { workspacePath: { computer: id, folder: there } });
+    else unfence(cm.getConfigDir(), plan);
+  }
+  await home.cancel(holder.id);
+  await home.wait(holder.id, 60_000);
 
   // ---- a chat there without a project ----
   const lone = await call('desktop', '/api/sessions', { id: 'prom_lone', computer: 'Studio' });

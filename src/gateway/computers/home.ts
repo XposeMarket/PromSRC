@@ -125,6 +125,8 @@ export type JobRequest = {
   project?: ProjectRef; onConflict?: OnConflict; allowDeletes?: boolean; bring?: string[];
   /** Runs in this real folder there, where a project of that computer lives. Used instead of `folder` and `project`. */
   place?: string;
+  /** Throws when `place` is no longer where that project lives. Asked again until the command leaves. */
+  still?: () => void;
   light?: boolean; waitMs?: number;
   /** Keeps its input open for `sendInput`. */
   interactive?: boolean;
@@ -1379,14 +1381,17 @@ export class ComputerHome {
   }
 
   /** Single files of a project that lives there, into a new results folder here. */
-  async bringFromPlace(input: { caller: Caller; computer: string; folder: string; paths: string[]; signal?: AbortSignal }): Promise<BringResult & { dir: string }> {
+  async bringFromPlace(input: { caller: Caller; computer: string; folder: string; paths: string[]; still: () => void; signal?: AbortSignal }): Promise<BringResult & { dir: string }> {
     if (!input.paths.length) throw new ComputerError('no_paths', 'Say which files to bring back in "paths".');
-    return this.withPlace({ ...input, what: `Bring files here:\n${input.paths.join('\n')}` }, async ({ wire, check }) => {
+    return this.withPlace({ ...input, what: `Bring files here:\n${input.paths.join('\n')}` }, async (there) => {
+      const { wire } = there;
+      const check = (): void => { there.check(); input.still(); };
       const dir = this.newResults();
       const result: BringResult & { dir: string } = { saved: [], same: 0, conflicts: [], left: [], bytes: 0, backup: '', dir };
       for (const name of new Set(input.paths.map((item) => item.replace(/\\/g, '/').replace(/^(\.\/)+/, '')))) {
         const problem = pathProblem(name);
         if (problem) { result.left.push({ path: name, reason: problem }); continue; }
+        check();
         try {
           const { data } = await wire.op('place.file', { do: 'get', args: { path: name }, folder: input.folder, chat: input.caller.chatId }, { check });
           check();
@@ -1634,7 +1639,7 @@ export class ComputerHome {
         : fileCount ? `sends ${fileCount} file${fileCount === 1 ? '' : 's'} (${megabytes(totalBytes)})${label ? ` from ${label}` : ''}${without},` : 'sends no files';
       const names = source ? [...source.index.keys()] : snapshot.files.map((file) => file.path);
       const [trust, where] = this.trustFacts(device);
-      const permit = await this.authorize(caller, device, {
+      const given = await this.authorize(caller, device, {
         op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: usesChatApproval(caller) ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
           ...(usesChatApproval(caller) ? this.chatFacts(caller, device) : []), trust,
@@ -1642,7 +1647,8 @@ export class ComputerHome {
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
-      if (!permit) return notRun('It was not approved.');
+      if (!given) return notRun('It was not approved.');
+      const permit: Permit = { ...given, check: () => { given.check(); request.still?.(); } };
       // Known from the first moment, so removing the workflow finds this job while it still waits.
       job.workflowId = permit.workflow?.grant.id;
       job.approvedAt = Date.now();

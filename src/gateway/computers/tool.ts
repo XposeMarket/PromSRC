@@ -2,7 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { CapabilityExecutionContext, CapabilityExecutor } from '../agents-runtime/capabilities/types';
-import { resolveAllowedProjectDirectory, type ProjectPlace } from '../projects/project-store';
+import { getProject, resolveAllowedProjectDirectory } from '../projects/project-store';
 import { onRuntimeSteerQueued } from '../live-runtime-registry';
 import { boundedProcessWait, formatWaitClock } from '../process/bounded-wait';
 import { openToolWait } from '../chat/main-chat-execution-owner';
@@ -15,6 +15,7 @@ import { ComputerError, JOIN_TTL_MS, type Descriptor, type Health } from './prot
 import { executorAvailable, getComputerHome, homeEndpoint, joinLines } from './runtime';
 import { computersEnabled } from './tool-def';
 import { moveProject } from './move';
+import { assertWritable } from './ownership-fence';
 
 const minutes = (ms: number): string => { const total = Math.floor(ms / 60_000); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`; };
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -169,15 +170,23 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   const strings = (value: unknown): string[] | undefined => (Array.isArray(value) && value.length ? value.map(String) : undefined);
   const label = (dir: string): string => path.relative(ctx.workspacePath, dir).replace(/\\/g, '/') || path.basename(dir);
   const inWorkspace = (value: unknown): string => (value ? resolveAllowedProjectDirectory(path.resolve(ctx.workspacePath, String(value))) || '' : '');
-  /** The folder of a project that lives on that computer, from its name or id. A folder here with that name is the one that is meant. */
-  const livesThere = (computer: string): ProjectPlace | null => {
+  /** A project that lives on that computer, from its name or id. A folder here with that name is the one that is meant. */
+  const livesThere = (computer: string): { folder: string; still: () => void } | null => {
     const word = String(args.project ?? '').trim().toLowerCase();
     const { projectsLivingOn } = require('./place') as typeof import('./place');
     const found = projectsLivingOn([computer]).filter((item) => [item.id, item.name].some((name) => name.toLowerCase() === word));
     const root = found.length ? inWorkspace(args.project) : '';
-    if (!found.length || (root && fs.existsSync(root))) return null;
+    if (!found.length || (root && fs.statSync(root, { throwIfNoEntry: false })?.isDirectory())) return null;
     if (found.length > 1) throw new ComputerError('which_project', `Several projects there have that name. Use one of these ids: ${found.map((item) => item.id).join(', ')}.`);
-    return found[0]?.place || null;
+    const [{ id, name, place }] = found;
+    // It can move, or be handed to another gateway, while this waits for a yes or for its turn.
+    const still = (): void => {
+      assertWritable('project', id);
+      const now = getProject(id)?.place;
+      if (now?.computer !== place!.computer || now.folder !== place!.folder) throw new ComputerError('moved', `The project ${name} does not live in ${place!.folder} any more. Nothing was done there. Use "list" to see where it is.`);
+    };
+    still();
+    return { folder: place!.folder, still };
   };
   const project = (): ProjectRef => {
     const place = args.computer ? livesThere(home.find(args.computer).id) : null;
@@ -232,7 +241,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     const place = livesThere(target.id);
     if (place) {
       if (args.into_project === true) throw new ComputerError('bad_request', `That project lives on ${target.name}, so there is no project folder here to put files into. Leave out into_project to get them in a results folder.`);
-      const result = await home.bringFromPlace({ caller, computer: target.id, folder: place.folder, paths: strings(args.paths) || strings(args.bring_back) || [], signal });
+      const result = await home.bringFromPlace({ caller, computer: target.id, folder: place.folder, still: place.still, paths: strings(args.paths) || strings(args.bring_back) || [], signal });
       return brought(result, label(result.dir)).join('\n');
     }
     const ref = project();
@@ -314,7 +323,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   if (place && strings(args.bring_back)) throw new ComputerError('bad_request', `That project lives on ${target.name}. Nothing was run. Leave out bring_back, and use "bring" with its files afterwards.`);
   const job = await home.submit({
     chatId: ctx.sessionId, caller, computer: target.id, command: args.command, purpose: args.purpose, maxMinutes: args.max_minutes === undefined ? undefined : Number(args.max_minutes),
-    folder: folder || undefined, place: place?.folder, sourceLabel: place ? place.folder : folder ? label(folder) : '', paths: strings(args.paths), executable: strings(args.executable),
+    folder: folder || undefined, place: place?.folder, still: place?.still, sourceLabel: place ? place.folder : folder ? label(folder) : '', paths: strings(args.paths), executable: strings(args.executable),
     project: args.project && !place ? project() : undefined, onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, bring: strings(args.bring_back),
     light: args.light === true, interactive: args.interactive === true, waitMs: (Number(args.wait_for_turn_minutes) || 0) * 60_000, signal,
   });
