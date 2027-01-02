@@ -1,5 +1,5 @@
 // Mobile Voice realtime transport and camera runtime. The entry module owns configuration, room helpers, and speech UI.
-import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
+import { answerLookup, stopVerifiedSpeech, voiceRouting, bridgeItem, clearMilestones, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
 import { voiceInput } from '../voice/voice-input.js';
 import { wakeRemainder } from '../voice/quiet-wake.js';
 export function createMobileVoiceRealtimeRuntime(scope = {}) {
@@ -885,6 +885,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
   function _activateMobileRealtimeAgentQuietMode(options = {}) {
     if (__pmRealtimeAgent.conn?.voicePolicy) {
+      stopVerifiedSpeech(__pmRealtimeAgent.conn);
       clearMilestones(__pmRealtimeAgent.conn);
       __pmRealtimeAgent.conn.spokenTurn = null;
       if (__pmRealtimeAgent.conn.voiceWork) __pmRealtimeAgent.conn.voiceWork.muted = true;
@@ -1416,6 +1417,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
           cameraRuntime: _mobileRealtimeCameraRuntimePayload(),
           deviceTime: _mobileVoiceDeviceTimeContext(),
           contextOnly: useCodexOauthBridge,
+          voiceRouting: voiceRouting(),
           voiceRoomContext: _mobileVoiceRoomContextPayload(),
           ...(workerContextPacket ? { contextPacket: workerContextPacket } : {}),
         }),
@@ -1681,6 +1683,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         sharedMic: true,
         provider: 'openai_realtime',
         voicePolicy: voicePolicy(bootstrap),
+        managedVoice: !!bootstrap.routing,
+        readbackUnavailable: message => pmToast(message, 'info'),
         baseInstructions: String(bootstrap.instructions || '').trim(),
         transport: useCodexOauthBridge ? 'codex_app_server' : 'openai_public_realtime',
         auth: useCodexOauthBridge ? 'chatgpt_oauth_app_server' : (bootstrap.auth || 'api_key'),
@@ -1773,6 +1777,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
   }
 
   function _stopMobileRealtimeAgentSession(options = {}) {
+    stopVerifiedSpeech(__pmRealtimeAgent.conn);
     const conn = __pmRealtimeAgent.conn;
     if (options.preserveRoomPool !== true) _clearMobileCodexVoiceRoomWarmPool('realtime_session_stopped');
     _stopMobileRealtimeAudioQualityMonitor();
@@ -3623,7 +3628,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
   function _shouldApplyMobileCodexBridgeTranscriptFallback(event = {}) {
     if (!event?.__prometheusCodexBridge) return true;
-    if (event?.__prometheusCodexToolCall) return true;
+    if (event?.__prometheusCodexToolCall || event?.managedInput) return true;
     const type = String(event?.type || '');
     if (type === 'handoff_request') return true;
     const user = type.startsWith('conversation.item.input_audio_transcription');
@@ -4795,6 +4800,20 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       return;
     }
 
+    if (name === 'voice_lookup') {
+      const conn = __pmRealtimeAgent.conn;
+      return answerLookup({ conn, sessionId, callId,
+        current: () => conn === __pmRealtimeAgent.conn && !__pmRealtimeAgent.quiet.active && !__pmVoice.settings?.wakeGateActive && !__pmRealtimeAgent.quiet.pendingActivate && !_isVoiceRoomEnabled() && __pmVoice.target?.kind !== 'subagent' && (__pmVoice.targetSessionId || __pmChat.activeSessionId) === sessionId,
+        request: body => mobileGatewayFetch('/api/voice-agent/realtime-tool', { method: 'POST', body: JSON.stringify(body) }),
+        output: result => _sendMobileRealtimeAgentFunctionOutput(callId, JSON.stringify(result), { connection: conn, createResponse: false }),
+        render: text => {
+          const row = _finalizeMobileRealtimeAgentChatTurn(sessionId, 'ai', text);
+          __pmRealtimeAgent.turn.mobileAssistantTurn = null;
+          queueMicrotask(() => { _persistMobileThreadSnapshot(sessionId); _renderMobileChatSessionNow(sessionId); });
+          return row;
+        },
+      });
+    }
     if (name === 'send_to_prometheus_chat') {
       const conn = __pmRealtimeAgent.conn;
       submitSpeech({ conn, sessionId, intent: args.intent, progress: __pmRealtimeAgent.reportMilestone,

@@ -2,7 +2,7 @@
 export const chatVoiceEnabled = process.env.PROM_VOICE_CHAT_PREVIEW === '1';
 export const channelControls = new Set(['voice_set_wake_phrase', 'voice_enter_quiet_mode', 'voice_set_quiet_until']);
 export const handoffName = 'send_to_prometheus_chat';
-export const channelTools = new Set([...channelControls, handoffName, 'voice_room_handoff']);
+export const channelTools = new Set([...channelControls, handoffName, 'voice_lookup', 'voice_room_handoff']);
 
 export const chatHandoff = {
   type: 'function', name: handoffName,

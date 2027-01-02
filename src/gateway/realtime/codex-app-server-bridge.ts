@@ -68,6 +68,14 @@ type RealtimeEventWaiter = {
 type BridgeSessionState = {
   threadId: string;
   ownerSessionId: string;
+  lookupEnabled?: boolean;
+  managed?: boolean;
+  inputText?: string;
+  syntheticFinal?: string;
+  pendingSpeech?: number;
+  ambiguousStarts?: number;
+  delegated?: { speech: number; turn: string };
+  lastLookup?: number;
   events: CodexRealtimeBridgeEvent[];
   eventWaiters: Set<RealtimeEventWaiter>;
   // Last upstream event or client poll. A session nobody polls and that emits
@@ -258,6 +266,18 @@ export class CodexAppServerBridge {
     return touched;
   }
 
+  claimLookup(bridgeId: string, owner: string, requestId: string, itemId: string) {
+    const session = this.sessions.get(bridgeId);
+    const pending = this.pendingDynamicToolRequests.get(requestId);
+    if (!session?.lookupEnabled || session.ownerSessionId !== owner || !pending || pending.threadId !== session.threadId) return;
+    const events = [...session.events].reverse();
+    const call = events.find(e => e.method === 'thread/realtime/tool/call' && e.params?.requestId === requestId && e.params.tool === 'voice_lookup');
+    const speech = events.find(e => e.method === 'thread/realtime/transcript/done' && e.params?.role === 'user');
+    if (!call || !speech || session.delegated?.speech !== speech.id || session.delegated.turn !== call.params.turnId || speech.id >= call.id || speech.id <= (session.lastLookup || 0) || itemId !== `spoken:bridge:${session.threadId}:${speech.id}` || !speech.params.text) return;
+    session.lastLookup = speech.id;
+    return { transcript: String(speech.params.text), input: call.params.arguments };
+  }
+
   hasRealtimeSession(sessionId: string): boolean {
     return this.sessions.has(String(sessionId || '').trim());
   }
@@ -418,6 +438,13 @@ export class CodexAppServerBridge {
       });
       return;
     }
+    if (tool === 'voice_lookup') {
+      const session = [...this.sessions.values()].find(s => s.threadId === threadId);
+      if (!session?.lookupEnabled || !session.delegated || session.delegated.turn !== params.turnId || session.delegated.speech <= (session.lastLookup || 0)) {
+        this.write({ id: requestId, result: { success: false, contentItems: [{ type: 'inputText', text: 'Expired voice turn.' }] } });
+        return;
+      }
+    }
     const requestKey = String(requestId);
     const prior = this.pendingDynamicToolRequests.get(requestKey);
     if (prior) clearTimeout(prior.timer);
@@ -446,10 +473,33 @@ export class CodexAppServerBridge {
     });
   }
 
+  private supersedeSpeech(session: BridgeSessionState): void {
+    session.syntheticFinal = undefined;
+    session.delegated = undefined;
+    if (session.pendingSpeech) {
+      session.ambiguousStarts = 1;
+      session.pendingSpeech = undefined;
+    }
+  }
+
   private captureRealtimeEvent(method: string, params: any): void {
     // v3 emits transcript notifications as well as client-managed handoff and
     // item events. Keep the bounded event tail for all of them so the browser
     // can render transcripts promptly and route action handoffs to Prometheus.
+    if (method === 'turn/started') {
+      const session = [...this.sessions.values()].find(s => s.threadId === params?.threadId);
+      if (session?.lookupEnabled) {
+        if (session.ambiguousStarts) {
+          session.ambiguousStarts--;
+          session.delegated = undefined;
+          return;
+        }
+        const turn = params?.turn?.id;
+        session.delegated = session.pendingSpeech && turn ? { speech: session.pendingSpeech, turn } : undefined;
+        session.pendingSpeech = undefined;
+      }
+      return;
+    }
     if (!/^thread\/realtime\//.test(method)) return;
     const threadId = String(params?.threadId || '').trim();
     if (!threadId) return;
@@ -460,6 +510,40 @@ export class CodexAppServerBridge {
     };
     const session = [...this.sessions.values()].find((candidate) => candidate.threadId === threadId);
     if (session) session.lastActivityAt = Date.now();
+    // V3 can delegate before transcript/done, sometimes more than once.
+    // Finalize only text witnessed on the user channel, never a model rewrite.
+    if (session?.managed) {
+      if (method === 'thread/realtime/transcript/delta' && params.role === 'user') {
+        session.inputText = ((session.inputText || '') + params.delta).slice(-12000);
+        this.supersedeSpeech(session);
+      }
+      if (params.item?.type === 'handoff_request' && session.inputText?.trim() &&
+          session.inputText.trim() === params.item.input_transcript?.trim()) {
+        const text = session.inputText.trim();
+        this.captureRealtimeEvent('thread/realtime/transcript/done', { threadId, role: 'user', text });
+        session.syntheticFinal = text;
+        event.id = this.nextRealtimeEventId++;
+      }
+      if (params.item?.type === 'handoff_request') {
+        const speech = [...session.events].reverse().find(e => e.method.endsWith('/transcript/done') && e.params.role === 'user');
+        // V3 has no handoff ID on turn/started. Never guess which of two
+        // outstanding handoffs started first, even if the newer one matches.
+        const origin = !session.inputText && speech?.params.text?.trim() === params.item.input_transcript?.trim() ? speech?.id : undefined;
+        if (session.ambiguousStarts || !origin) {
+          session.ambiguousStarts = (session.ambiguousStarts || (session.pendingSpeech ? 1 : 0)) + 1;
+          session.pendingSpeech = undefined;
+        } else session.pendingSpeech = origin;
+      }
+      if (method === 'thread/realtime/transcript/done' && params.role === 'user') {
+        if (session.syntheticFinal && session.syntheticFinal === params.text?.trim()) {
+          session.syntheticFinal = undefined;
+          return;
+        }
+        session.inputText = '';
+        this.supersedeSpeech(session);
+        event.params = { ...params, managedInput: true };
+      }
+    }
     const target = session?.events || this.pendingRealtimeEvents.get(threadId) || [];
     target.push(event);
     // A completed voice turn is tiny, so retaining a short bounded tail makes
@@ -697,6 +781,7 @@ export class CodexAppServerBridge {
     ownerSessionId?: string;
     tools?: any[];
   }, model: string, resolvedVoice: string, voiceVersion: string): Promise<CodexRealtimeBridgeSession> {
+    const managed = process.env.PROM_VOICE_CHAT_PREVIEW === '1' && input.tools?.some(t => t.name === 'send_to_prometheus_chat' || t.name === 'voice_lookup' || t.name === 'voice_enter_quiet_mode');
     const threadStart = await this.request('thread/start', {
       cwd: path.resolve(input.cwd),
       ephemeral: true,
@@ -706,8 +791,10 @@ export class CodexAppServerBridge {
       baseInstructions: input.prompt,
       dynamicTools: Array.isArray(input.tools) ? input.tools : [],
       config: {
+        ...(managed ? { web_search: 'disabled' } : {}),
         features: {
           realtime_conversation: true,
+          ...(managed ? { shell_tool: false, apps: false, plugins: false, multi_agent: false, image_generation: false } : {}),
         },
       },
     });
@@ -735,6 +822,7 @@ export class CodexAppServerBridge {
         outputModality: 'audio',
         voice: resolvedVoice,
         prompt: input.prompt,
+        ...(managed ? { includeStartupContext: false, clientManagedHandoffs: true, delegationAckFiller: false, backendReasoningStatus: false } : {}),
         transport: { type: 'webrtc', sdp: input.sdp },
       }, REALTIME_START_TIMEOUT_MS);
 
@@ -758,6 +846,8 @@ export class CodexAppServerBridge {
       this.sessions.set(sessionId, {
         threadId,
         ownerSessionId: String(input.ownerSessionId || '').trim(),
+        managed,
+        lookupEnabled: !!managed && input.tools?.some(t => t.name === 'voice_lookup'),
         events,
         eventWaiters: new Set(),
         lastActivityAt: Date.now(),
@@ -883,6 +973,7 @@ export class CodexAppServerBridge {
     if (!sessionKey || !owner) return false;
     const session = this.sessions.get(sessionKey);
     if (!session) return false;
+    if (session.ownerSessionId !== owner) session.lookupEnabled = false;
     session.ownerSessionId = owner;
     return true;
   }
