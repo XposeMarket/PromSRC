@@ -313,6 +313,7 @@ async function chats(): Promise<void> {
   const cm = getConfig();
   const app = express();
   app.use(express.json(), computersRouter, createComputersPageRouter((req: any) => ({ surface: req.headers['x-test-surface'] || 'none' })), projectsRouter, sessionRoutes);
+  app.use((await import('../routes/coding.router')).router);
   const server = http.createServer(app);
   const sockets = attachComputers(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -376,6 +377,10 @@ async function chats(): Promise<void> {
   attachSessionToProject(made.id, chat('telegram_5'));
   chat('chat_other');
 
+  const branches = async (surface: string) => (await call(surface, '/api/coding/session-metadata?sessionIds=chat_game,telegram_5')).sessions;
+  const noBranch = [{ sessionId: 'chat_game', connected: false }, { sessionId: 'telegram_5', connected: false }];
+  assert.deepEqual(await branches('desktop'), noBranch);
+
   // ---- the first use asks once, for all chats of the app ----
   assert.match(await placeContext('chat_game'), /On Studio \([\s\S]*is online now/);
   assert.equal(pending(), undefined, 'the start of a turn asked the owner');
@@ -387,6 +392,13 @@ async function chats(): Promise<void> {
   assert.match((await first).result, /1: Use tabs here\./);
   assert.match(await placeContext('chat_game'), /Git branch: main[\s\S]*## AGENTS\.md[\s\S]*Use tabs here\./);
   assert.equal(await placeContext('chat_other'), '');
+  for (const surface of ['desktop', 'mobile']) {
+    assert.deepEqual(await branches(surface), [
+      { sessionId: 'chat_game', connected: true, projectName: 'My game', branch: 'main' },
+      noBranch[1],
+    ]);
+  }
+  assert.equal(pending(), undefined, 'sidebar reads must never ask for access');
 
   // ---- the usual tools work there, under their names, and never here ----
   const wrote = await tool('chat_game', 'workspace_edit', { action: 'write', path: 'notes/plan.md', content: 'jump higher\n' });
@@ -662,6 +674,7 @@ async function chats(): Promise<void> {
   assert.deepEqual([away.error, /offline/.test(away.result), fs.existsSync(path.join(workspace, 'away.txt'))], [true, true, false]);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'run', command: 'echo hi' })).result, /offline/);
   assert.match(await placeContext('chat_game'), /OFFLINE/);
+  assert.deepEqual(await branches('mobile'), noBranch);
   const tooLate = await call('desktop', '/api/sessions', { id: 'prom_late', computer: 'Studio' });
   assert.deepEqual([tooLate.status, tooLate.code, session2.sessionExists('prom_late')], [409, 'offline', false]);
   const saved = await call('desktop', `/api/projects/${made.id}`, { instructions: 'Keep it fast.', workspacePath: { computer: id, folder: there } }, 'PATCH');
