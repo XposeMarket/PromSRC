@@ -26,7 +26,7 @@ function compile(step: any, refs: number[]) {
     } else if (typeof value !== 'string' || value.length > 10000
       || (k === 'key' && !/^(Tab|Escape|Arrow(Up|Down|Left|Right)|Home|End)$/.test(value))
       || (k === 'direction' && !['up', 'down'].includes(value))
-      || (step.action === 'type' && !value)) return null;
+      || (step.action === 'type' && (!value || /[\r\n]/.test(value)))) return null;
     input[k] = value;
   }
   return { tool: step.action === 'key' ? 'browser_press_key' : `browser_${step.action}`, input };

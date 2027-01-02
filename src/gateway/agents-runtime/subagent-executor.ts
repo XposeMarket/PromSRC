@@ -1,3 +1,4 @@
+import { runBrowserSequence } from '../browser/action-sequence';
 import { handleDefaultTool } from './handlers/default-tools';
 import { getOperationLedger, isExternalSideEffect } from '../operation-ledger';
 import { createWorkspaceHelpers } from './workspace-helpers';
@@ -581,7 +582,6 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   if (browserWrapper) {
     if (browserWrapper.error) return { name, args, result: browserWrapper.error, error: true };
     if (browserWrapper.name === 'browser_action_sequence') {
-      const { runBrowserSequence } = await import('../browser/action-sequence.js');
       const outcome = await runBrowserSequence(sessionId, browserWrapper.args, (tool, input, guard) =>
         executeTool(tool, input, workspacePath, { ...deps, browserSequenceGuard: guard }, sessionId),
       () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted));

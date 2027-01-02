@@ -188,7 +188,7 @@ async function main() {
     }, () => false);
     const [click, type] = mixed!.args.actions;
     const start = requests.length;
-    for (const bad of [[click], Array(13).fill(click), [click, { action: 'key', key: 'Enter' }], [click, { ...click, ref: 99 }], [click, { ...type, approval_id: 'unused' }], [click, { action: 'sequence' }]]) {
+    for (const bad of [[click], Array(13).fill(click), [click, { action: 'key', key: 'Enter' }], [click, { ...type, text: 'Austin\n' }], [click, { ...type, text: '\r' }], [click, { ...click, ref: 99 }], [click, { ...type, approval_id: 'unused' }], [click, { action: 'sequence' }]]) {
       assert.equal((await run(bad)).error, true);
     }
     assert.equal(requests.length, start, 'validate even the last step before any input');
