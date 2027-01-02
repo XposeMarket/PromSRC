@@ -6,7 +6,7 @@ import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { armExitWake, canAutoWake, FOREGROUND_MS } from '../../process/exit-wake';
 import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
-import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
+import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, decodeTextFile, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { runBoundedWorkspaceSearch } from './../../workspace-search';
 import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { runElevatedCommand } from './../../process/elevated-command';
@@ -188,7 +188,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               batchSummaryLines.push(`${bDisplay}: summary`);
               continue;
             }
-            bContent = fs.readFileSync(bResolved.absPath, 'utf-8');
+            bContent = decodeTextFile(bDisplay, fs.readFileSync(bResolved.absPath));
             resultChunks.push(renderNumberedRead(bDisplay, splitLinesEolSafe(bContent), readArgs, batchCap));
             batchSummaryLines.push(`${bDisplay}: content`);
           } catch (err: any) {
@@ -238,7 +238,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           return { name, args, result: await recoverWorkspacePathError(err, requested, 'list_dir'), error: true };
         }
         const filePath = resolvedFile.absPath;
-        const content = fs.readFileSync(filePath, 'utf-8');
+        const content = decodeTextFile(resolvedFile.displayPath, fs.readFileSync(filePath));
         const allLines = splitLinesEolSafe(content);
         const explicitStart = Math.floor(Number(args.start_line) || 0);
         const aroundLine = Math.floor(Number(args.around_line ?? args.aroundLine) || 0);

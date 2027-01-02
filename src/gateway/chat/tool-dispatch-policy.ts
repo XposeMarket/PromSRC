@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /**
  * Dispatch-time tool policy for the shared turn loop (handleChat).
  *
@@ -93,6 +95,20 @@ const BACKGROUND_WORKER_WITHHELD_DISPATCH = new Set<string>([
 const WORKER_SESSIONS_KEY = Symbol.for('prometheus.backgroundSpawnWorkerRounds');
 const workerRegistryHost = globalThis as typeof globalThis & { [WORKER_SESSIONS_KEY]?: Map<string, number> };
 const backgroundSpawnWorkerRounds: Map<string, number> = (workerRegistryHost[WORKER_SESSIONS_KEY] ||= new Map<string, number>());
+
+// A session name alone cannot prove who launched a tool call. Keep the direct
+// spawn/follow-up link only in that execution, never in a persisted snapshot.
+const workerOrigin = new AsyncLocalStorage<{ worker: string; parent: string }>();
+export async function withWorkerOrigin(worker: string, parent: string | undefined, work: () => Promise<void>): Promise<void> {
+  const origin = { worker, parent: parent || '' };
+  try { await workerOrigin.run(origin, work); }
+  finally { origin.parent = ''; }
+}
+export function workerParent(sessionId: string): string | undefined {
+  const origin = workerOrigin.getStore();
+  return origin?.worker === sessionId && isBackgroundSpawnWorkerSession(sessionId) ? origin.parent : undefined;
+}
+
 
 /**
  * Mark a session as a background_ops worker for one round. Returns the release

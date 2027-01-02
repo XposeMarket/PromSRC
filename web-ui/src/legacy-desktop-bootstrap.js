@@ -1424,6 +1424,7 @@ async function toggleChatPin(id, ev) {
 
 function renderSessionEditActions(id, isPinned) {
   return `
+    <button class="chat-session-action-btn" onclick="event.stopPropagation();openOwnershipTransfer('chat','${id}','This chat')" title="Transfer ownership" aria-label="Transfer ownership">↗</button>
     <button class="chat-session-action-btn chat-session-rename-btn" onclick="renameChatSession('${id}', event)" title="Rename chat" aria-label="Rename chat">${SKILL_EDIT_ICON}</button>
     <button class="chat-session-action-btn chat-session-delete-btn" onclick="deleteChatSession('${id}', event)" title="Delete chat" aria-label="Delete chat">${SKILL_DEL_ICON}</button>
     <button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" onclick="toggleChatPin('${id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>
