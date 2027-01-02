@@ -162,7 +162,8 @@ async function run(root: string) {
 
 const root = fs.mkdtempSync(path.join(process.cwd(), '.browser-screenshot-'));
 const originalFetch = globalThis.fetch;
+// Page history is written a moment later, so the folder goes when nothing can write any more.
+process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 run(root).catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   globalThis.fetch = originalFetch;
-  fs.rmSync(root, { recursive: true, force: true });
 });
