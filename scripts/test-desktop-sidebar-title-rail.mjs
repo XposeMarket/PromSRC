@@ -6,18 +6,23 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { chromium } from 'playwright';
+import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = path.join(root, 'web-ui');
 const source = ts.createSourceFile('ui.js', fs.readFileSync(path.join(web, 'src/legacy-desktop-bootstrap.js'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const names = ['renderChatSessionCard', 'chatComputerTag', 'workingSheenHtml', 'renderImportedSourceMeta', '_sidebarInlineBranchMetadata', '_sidebarBranchMetadataForSession', 'renderSidebarBranchIndicator', 'ensureSidebarBranchMetadata', '_getSidebarBranchPopover', 'showSidebarBranchPopover', 'scheduleSidebarBranchPopoverClose', 'hideSidebarBranchPopover'];
+const names = ['renderChatSessionCard', 'workingSheenHtml', 'renderImportedSourceMeta', '_sidebarInlineBranchMetadata', '_sidebarBranchMetadataForSession', 'renderSidebarBranchIndicator', 'ensureSidebarBranchMetadata', '_getSidebarBranchPopover', 'showSidebarBranchPopover', 'scheduleSidebarBranchPopoverClose', 'hideSidebarBranchPopover'];
 const functions = source.statements.filter(n => (ts.isFunctionDeclaration(n) && names.includes(n.name?.text)) || (ts.isVariableStatement(n) && n.declarationList.declarations.some(d=>d.name.getText(source)==='SKILL_STAR_ICON'))).map(n => n.getText(source)).join('\n');
 const styles = [...fs.readFileSync(path.join(web, 'index.html'), 'utf8').matchAll(/<link rel="stylesheet" href="(src\/styles\/[^"?]+)(?:\?[^"\s]*)?"/g)].map(m => `<link rel="stylesheet" href="${pathToFileURL(path.join(web, m[1]))}">`).join('\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-rail-'));
 const fixture = path.join(dir, 'rows.html');
+const identity = await build({ entryPoints: [path.join(web, 'src/features/computers/identity.js')], bundle: true, write: false, globalName: 'identity' });
+
 fs.writeFileSync(fixture, `<!doctype html><html data-skin="p1"><head>${styles}<style>#jobs-list{flex:0 0 auto}</style></head><body><aside id="sidebar" class="sidebar" style="width:280px"><div id="jobs-list"></div><div id="pinned-chats-list"></div><div id="sidebar-projects-section"><div class="project-chat-children"></div></div></aside><script>
 const escHtml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),_pinnedChats=[],_sidebarBranchMetadata=new Map();let _sidebarBranchMetadataRequest=null,_sidebarBranchPopoverCloseTimer=null;
 const getSessionSearchResult=()=>null,renderSessionSearchPreview=()=>'',_isSessionWorking=()=>false,getSessionLastMessageAt=()=>0,_isImportedSession=()=>false,renderImportedSourceLogo=()=>'',renderContactAgentLogo=()=>'',timeAgo=()=>'2m ago',queueSessionHoverPreview=()=>{},scheduleSessionHoverPreviewClose=()=>{},scheduleSessionListRefresh=()=>{},hideSessionHoverPreview=()=>{};
+${identity.outputFiles[0].text}
+const { computerMark } = identity;
 ${functions}
 const s={id:'a',title:'Fix Desktop Right Panel Width Regression',branch:'fix/right-panel-dock-width'};
 document.querySelector('#jobs-list').innerHTML=renderChatSessionCard(s)+renderChatSessionCard({id:'b',title:'Release notes'});

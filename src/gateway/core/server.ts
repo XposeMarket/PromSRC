@@ -446,6 +446,9 @@ function tryRawGatewayFastPath(
   if (method !== 'GET' && method !== 'HEAD') return false;
   const pathname = String(req.url || '').split('?')[0];
   if (pathname !== '/api/health' && pathname !== '/api/status' && pathname !== '/api/system-stats') return false;
+  // Paired phones need the normal gateway origin policy and response headers.
+  if (pathname === '/api/system-stats' && req.headers.origin && req.headers['x-pairing-token']) return false;
+
 
   if (method === 'HEAD') {
     res.statusCode = 200;
