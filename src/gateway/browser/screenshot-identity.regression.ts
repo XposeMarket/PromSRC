@@ -11,7 +11,7 @@ async function run(root: string) {
     PROMETHEUS_DESKTOP_ACTIVITY: '0',
   });
   const sid = 'screenshot-test';
-  const url = 'https://example.invalid/form'; // Both tabs have the same URL.
+  let url = 'https://example.invalid/form'; // Both tabs have the same URL.
   let tab = 'A';
   let calls = 0;
   const inputs: any[] = [];
@@ -135,6 +135,25 @@ async function run(root: string) {
   await fresh(sid);
   select('A'); select('B');
   assert.equal(state.getLastBrowserScreenshot(sid), null, 'A/B/A cannot revive a frame');
+  // A page that changes its own address while the agent waits is still the same tab.
+  const old = await fresh(sid);
+  url = 'https://example.invalid/done';
+  capture = async () => image('B-moved');
+  const moved = await fresh(sid);
+  assert.equal(moved?.base64, image('B-moved').base64, 'the first screenshot after the page moved failed');
+  assert.equal(state.getLastBrowserScreenshot(sid, old!.captureId), null, 'a frame of the old page is still usable');
+  const sent = inputs.length;
+  assert.match(await browser.browserVisionClick(sid, 50, 60, 'left', { observe: 'none' }), /^Vision-clicked/);
+  assert.equal(inputs.length, sent + 1);
+  // Another tab, or a page that moved on since the picture, is not followed.
+  tab = 'A';
+  url = 'https://example.invalid/other-tab';
+  await assert.rejects(fresh(sid), /changed/);
+  assert.deepEqual([state.inHouseSessions.get(sid)!.activeTabId, state.inHouseSessions.get(sid)!.url], ['B', 'https://example.invalid/done']);
+  tab = 'B';
+  capture = async () => { const taken = image('B-before'); url = 'https://example.invalid/later'; return taken; };
+  await assert.rejects(fresh(sid), /changed/);
+  capture = async () => image('B');
   await fresh(sid);
   await callInHouseBrowser('navigate', { sessionId: sid, action: 'reload' });
   assert.equal(state.getLastBrowserScreenshot(sid), null, 'same-URL reload invalidates the document');

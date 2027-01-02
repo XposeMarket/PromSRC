@@ -619,7 +619,7 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
   }
   const origin = getInHouseSession(resolved);
   if (!origin) return null;
-  const captureId = beginBrowserScreenshot(resolved);
+  let captureId = beginBrowserScreenshot(resolved);
   const stale = new Error('Browser screenshot target changed or capture superseded. Request a fresh screenshot.');
   let shot: any = null;
   let lastError: any = null;
@@ -664,7 +664,16 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
   // Electron reports cueDoc=null if the document changed during capture.
   if (shot.cueDoc === null
     || (shot.tabId && shot.tabId !== origin.activeTabId) || (shot.sessionId && shot.sessionId !== resolved)
-    || (shot.profile && shot.profile !== origin.profileId) || (shot.url && shot.url !== origin.url)) throw stale;
+    || (shot.profile && shot.profile !== origin.profileId)) throw stale;
+  if (shot.url && shot.url !== origin.url) {
+    // The page changed its own address since the last action, and nothing reports that here.
+    // Only the same tab is followed, and only to the page in the picture. This drops frames of the old page.
+    const live: any = await callInHouseBrowser('state', { sessionId: resolved }).catch(() => null);
+    if (!isCurrentBrowserScreenshot(resolved, captureId) || live?.sessionId !== resolved || live.attached !== true
+      || live.activeTabId !== origin.activeTabId || live.url !== shot.url || (live.profile && live.profile !== origin.profileId)) throw stale;
+    upsertInHouseSession(resolved, live);
+    captureId = beginBrowserScreenshot(resolved);
+  }
   if (!await matchesInHouseScreenshotTarget(resolved, captureId)) throw stale;
   const frame = setLastBrowserScreenshot(resolved, out, captureId);
   if (!frame) throw stale;
