@@ -1,14 +1,11 @@
 // Approval cards: render, update and resolve.
-import { renderContentReview } from '../../../components/ContentReview.js';
 import { api } from '../../../api.js';
-import { remoteComputerCard, renderRemoteComputerDetails } from '../../../features/approvals/remote-computer-card.js';
+import { approvalAsk, approvalReceipt } from '../../../features/approvals/approval-ask.js';
+import { renderDesktopApproval } from '../../../features/approvals/desktop-approval.js';
 import { escHtml, showToast } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
-import { loadProcessRunCards } from '../../../features/chat/optional/chat-detail-runtime.js';
 import { normalizeQuestionRecord } from '../../../features/chat/questions/question-model.js';
-import { encodeInlineJsString } from '../shared.js';
 import { addProcessEntry, desktopChatRuntime, desktopQuestionController } from '../runtime.js';
-import { renderInlinePrometheusQuestion } from './questions.js';
 import { syncActiveChat } from '../session/session-switch.js';
 import { getChatSessionById, persistSession, setAgentSessionId } from '../session/session-store.js';
 import { newChatClientRequestId } from '../stream/active-runs.js';
@@ -20,208 +17,6 @@ import { saveDesktopVoiceSettings } from '../voice/room.js';
 import { closeRealtimeVoiceConnection } from '../voice/realtime-control.js';
 import { stopVoiceAgentRealtimeSession } from '../voice/agent-session.js';
 
-const SESSION_APPROVAL_RISK_COLORS = {
-  low: { bg: '#eefbf3', border: '#a7e3be', badge: '#dbf4e5', text: '#1f7a47', strongText: '#14532d' },
-  medium: { bg: '#eff5ff', border: '#bfd3f4', badge: '#dce9ff', text: '#335d99', strongText: '#1e3a5f' },
-  high: { bg: '#fff4ec', border: '#fdc9a8', badge: '#ffe3d0', text: '#b35d14', strongText: '#7c2d12' },
-};
-
-function getApprovalRiskLevel(score) {
-  if (score >= 7) return 'high';
-  if (score >= 4) return 'medium';
-  return 'low';
-}
-
-function getApprovalToolLabel(toolName = '') {
-  const tool = String(toolName || '').trim();
-  if (!tool) return 'action';
-  if (tool === 'desktop_click') return 'desktop click';
-  if (tool === 'desktop_press_key') return 'desktop keypress';
-  if (tool === 'browser_click') return 'browser click';
-  if (tool === 'browser_press_key' || tool === 'browser_key') return 'browser keypress';
-  if (tool === 'run_command') return 'command';
-  return tool.replace(/_/g, ' ');
-}
-
-function summarizeApprovalForHumans(record = {}, fallback = {}) {
-  const toolName = String(record.toolName || fallback.toolName || '').trim();
-  const approvalKind = String(record.approvalKind || fallback.approvalKind || '').trim();
-  const status = String(record.status || fallback.status || 'pending').trim().toLowerCase();
-  const args = record.toolArgs && typeof record.toolArgs === 'object' ? record.toolArgs : {};
-  const finalAction = record.finalAction || fallback.finalAction || null;
-  const devSourceEdit = record.devSourceEdit || fallback.devSourceEdit || null;
-  const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
-  const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
-
-  const remote = remoteComputerCard(record) || remoteComputerCard(fallback);
-  if (remote) return { title: remote.title, summary: remote.summary, detail: '' };
-
-  if (approvalKind === 'elevated_command') {
-    const command = String(args.command || record.command || '').trim();
-    return {
-      title: 'Administrator command',
-      summary: 'Run this exact command with Windows administrator privileges after your one-shot approval.',
-      detail: command,
-    };
-  }
-
-  if (isFinalAction) {
-    const target = String(finalAction?.targetLabel || args.target_label || 'final action').trim();
-    const summary = String(finalAction?.summary || record.reason || fallback.summary || '').trim();
-    return {
-      title: status === 'pending' ? `Ready to ${String(finalAction?.actionKind || args.action_kind || 'continue')}` : 'Final action',
-      summary: summary || `Approve ${target}.`,
-      detail: target,
-    };
-  }
-
-  if (isDevSource) {
-    const files = Array.isArray(devSourceEdit?.allowedFiles) ? devSourceEdit.allowedFiles : [];
-    return {
-      title: 'Dev source edit',
-      summary: String(record.reason || fallback.summary || 'Approve a scoped source edit.').trim(),
-      detail: files.length ? `${files.length} file${files.length === 1 ? '' : 's'} requested` : '',
-    };
-  }
-
-  if (toolName === 'run_command') {
-    const command = String(args.command || record.command || '').trim();
-    const boundary = record.commandBoundary || fallback.commandBoundary || null;
-    const boundaryScope = String(boundary?.scope || '').trim();
-    return {
-      title: boundaryScope && boundaryScope !== 'workspace' ? 'Outside-workspace command' : 'Command approval',
-      summary: boundaryScope && boundaryScope !== 'workspace'
-        ? `Run a command that may change ${boundaryScope.replace(/_/g, ' ')} state.`
-        : (command ? `Run command${args.cwd ? ` in ${args.cwd}` : ''}` : 'Run a command.'),
-      detail: command,
-    };
-  }
-
-  if (toolName.startsWith('desktop_')) {
-    const windowLabel = String(args.window_name || args.app || '').trim();
-    const target = args.element != null
-      ? `element ${args.element}`
-      : Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))
-        ? `point ${Number(args.x)}, ${Number(args.y)}`
-        : '';
-    return {
-      title: status === 'pending' ? 'Desktop action' : 'Desktop action',
-      summary: `${status === 'pending' ? 'Approve' : 'Review'} ${getApprovalToolLabel(toolName)}${windowLabel ? ` in ${windowLabel}` : ''}.`,
-      detail: target,
-    };
-  }
-
-  if (toolName.startsWith('browser_')) {
-    const target = args.element || args.selector || (args.ref != null ? `ref ${args.ref}` : '');
-    return {
-      title: status === 'pending' ? 'Browser action' : 'Browser action',
-      summary: `${status === 'pending' ? 'Approve' : 'Review'} ${getApprovalToolLabel(toolName)}.`,
-      detail: String(target || '').trim(),
-    };
-  }
-
-  return {
-    title: toolName ? approvalFriendlyTitle(toolName) : 'Approval required',
-    summary: humanizeApprovalReason(record.reason || fallback.reason || record.summary || fallback.summary || record.action || ''),
-    detail: '',
-  };
-}
-
-const APPROVAL_FRIENDLY_TITLES = {
-  write_note: 'Save a note',
-  memory_write: 'Save to memory',
-  write_file: 'Write a file',
-  create_file: 'Create a file',
-  append_file: 'Add to a file',
-  find_replace: 'Edit a file',
-  replace_lines: 'Edit a file',
-  delete_file: 'Delete a file',
-  timer: 'Set a timer',
-  delivery_send: 'Send a message',
-  background_spawn: 'Start a background agent',
-  spawn_subagent: 'Start a subagent',
-  generate_image: 'Generate an image',
-  clone_repo: 'Download a repository',
-  git_commit: 'Commit changes',
-  git_push: 'Push to GitHub',
-  update_heartbeat: 'Change heartbeat settings',
-  set_current_model: 'Switch the chat model',
-};
-
-function approvalFriendlyTitle(toolName = '') {
-  const tool = String(toolName || '').trim();
-  if (APPROVAL_FRIENDLY_TITLES[tool]) return APPROVAL_FRIENDLY_TITLES[tool];
-  const label = getApprovalToolLabel(tool);
-  return `Use ${label}`;
-}
-
-// Older gateways sent developer policy text ("failing closed to COMMIT").
-// Show the approver a plain sentence instead; the raw reason stays in
-// Technical details.
-function humanizeApprovalReason(reason = '') {
-  const text = String(reason || '').trim();
-  if (/no explicit capability metadata|failing closed/i.test(text)) {
-    return "This tool hasn't declared what it can change, so Prometheus asks before running it.";
-  }
-  if (/explicit tool capabilities require COMMIT/i.test(text)) {
-    return 'This can act outside this chat (send, post, delete or run programs), so it needs your OK.';
-  }
-  if (/explicit tool capabilities require PROPOSE/i.test(text)) {
-    return 'This saves or changes something on this computer, so it needs your OK.';
-  }
-  return text;
-}
-
-function renderSessionApprovalCard(item) {
-  const remote = remoteComputerCard(item);
-  const risk = getApprovalRiskLevel(item.riskScore ?? 0);
-  const palette = SESSION_APPROVAL_RISK_COLORS[risk] || SESSION_APPROVAL_RISK_COLORS.medium;
-  const systems = Array.isArray(item.affectedSystems) ? item.affectedSystems : [];
-  const status = String(item.status || 'pending').toLowerCase();
-  const isProposal = item.approvalType === 'proposal';
-  const isDevSource = item.approvalKind === 'dev_source_edit' || item.toolName === 'request_dev_source_edit';
-  const isFinalAction = item.approvalKind === 'final_action' || item.toolName === 'request_final_action_approval';
-  const isOneShot = item.oneShot === true || item.approvalKind === 'elevated_command' || isDevSource || isFinalAction;
-  const pathAccessPaths = Array.from(new Set([
-    item.pathAccess?.requestedPath,
-    ...(Array.isArray(item.pathAccess?.requestedPaths) ? item.pathAccess.requestedPaths : []),
-  ].map((value) => String(value || '').trim()).filter(Boolean)));
-  const approveEndpoint = isProposal ? `/api/proposals/${item.id}/approve` : `/api/approvals/${item.id}/approve`;
-  const denyEndpoint = isProposal ? `/api/proposals/${item.id}/deny` : `/api/approvals/${item.id}/deny`;
-  return `<div class="approval-card" style="background:${palette.bg};border-color:${palette.border};padding:10px 12px">
-    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:6px">
-      <div style="font-size:12px;font-weight:700;color:${palette.strongText || palette.text};flex:1;line-height:1.3">${escHtml(item.title || 'Action requires review')}</div>
-      <div style="display:flex;gap:4px;flex-shrink:0">
-        <span style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;background:${palette.badge};color:${palette.text};text-transform:uppercase;letter-spacing:0.05em">${escHtml(status)}</span>
-        <span style="font-size:9px;font-weight:800;padding:2px 6px;border-radius:999px;background:${palette.badge};color:${palette.text};text-transform:uppercase;letter-spacing:0.05em">risk ${item.riskScore ?? '?'}</span>
-      </div>
-    </div>
-    ${item.summary ? `<div style="font-size:11px;color:${palette.text};margin-bottom:6px;line-height:1.4;opacity:0.9">${escHtml(remote ? remote.summary : String(item.summary).slice(0, 180))}</div>` : ''}
-    ${pathAccessPaths.length ? `<div style="font-size:10px;color:${palette.text};margin:-2px 0 7px;line-height:1.35"><strong>Path access:</strong><br>${pathAccessPaths.slice(0, 8).map((value) => escHtml(value)).join('<br>')}</div>` : ''}
-    ${remote ? renderRemoteComputerDetails(remote) : ''}
-    ${item.command ? `<pre style="margin:0 0 8px;background:rgba(255,255,255,0.82);border:1px solid ${palette.border};border-radius:8px;padding:8px;font-size:10px;color:${palette.strongText || palette.text};white-space:pre-wrap;word-break:break-word;font-family:'IBM Plex Mono',monospace">${escHtml(String(item.command).slice(0, 300))}</pre>` : ''}
-    ${item.scopedTarget ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.3">Scope: ${escHtml(String(item.scopedTarget).slice(0, 140))}</div>` : ''}
-    ${Array.isArray(item.devSourceEdit?.allowedFiles) && item.devSourceEdit.allowedFiles.length ? `<div style="font-size:10px;color:${palette.text};margin:-3px 0 7px;line-height:1.35">Files: ${item.devSourceEdit.allowedFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${systems.length ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:7px">${systems.map((s) => `<span style="font-size:9px;background:rgba(255,255,255,0.74);color:${palette.strongText || palette.text};border:1px solid ${palette.border};border-radius:4px;padding:1px 5px;font-family:monospace">${escHtml(s)}</span>`).join('')}</div>` : ''}
-    ${isProposal
-      ? `<div style="display:flex;gap:6px">
-          <button onclick="resolveSessionApproval('${item.id}','approve','${approveEndpoint}')" style="flex:1;border:none;background:#16a34a;color:#fff;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Approve</button>
-          <button onclick="resolveSessionApproval('${item.id}','deny','${denyEndpoint}')" style="flex:1;border:1px solid ${palette.border};background:transparent;color:${palette.text};border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Deny</button>
-        </div>`
-      : isOneShot
-        ? `<div style="display:flex;gap:6px">
-          <button onclick="resolveSessionApproval('${item.id}','approve','${approveEndpoint}')" style="flex:1;border:none;background:#16a34a;color:#fff;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Approve</button>
-          <button onclick="resolveSessionApproval('${item.id}','deny','${denyEndpoint}')" style="flex:1;border:1px solid ${palette.border};background:transparent;color:${palette.text};border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Reject</button>
-        </div>`
-        : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-          <button onclick="resolveSessionApproval('${item.id}','approve','${approveEndpoint}')" style="border:none;background:#16a34a;color:#fff;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Approve Once</button>
-          <button onclick="resolveSessionApproval('${item.id}','approve_session','${approveEndpoint}','session')" style="border:none;background:#0f766e;color:#fff;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">This Session</button>
-          <button onclick="resolveSessionApproval('${item.id}','approve_always','${approveEndpoint}','always')" style="border:none;background:#2563eb;color:#fff;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">${pathAccessPaths.length ? 'Always allow path' : 'Always Allow'}</button>
-          <button onclick="resolveSessionApproval('${item.id}','deny','${denyEndpoint}')" style="border:1px solid ${palette.border};background:transparent;color:${palette.text};border-radius:6px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer">Deny</button>
-        </div>`}
-  </div>`;
-}
-
 function normalizeChatApprovalRecord(record = {}, fallback = {}) {
   const id = String(record.id || record.approvalId || fallback.id || fallback.approvalId || '').trim();
   const toolName = String(record.toolName || fallback.toolName || '').trim();
@@ -232,36 +27,36 @@ function normalizeChatApprovalRecord(record = {}, fallback = {}) {
   const sessionId = String(record.sourceSessionId || record.sessionId || fallback.sourceSessionId || fallback.sessionId || '').trim();
   const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
   const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
-  const human = summarizeApprovalForHumans(record, fallback);
-  const pathAccess = record.pathAccess || fallback.pathAccess || null;
-  return {
+  const normalized = {
     id,
     sessionId,
     toolName,
     approvalKind,
-    title: isDevSource ? 'Dev source edit approval' : (isFinalAction ? 'Final action approval' : human.title),
     action,
     command,
     reason: String(record.reason || fallback.reason || record.summary || fallback.summary || '').trim(),
-    summary: human.summary || String(record.summary || fallback.summary || action || '').trim(),
-    humanDetail: human.detail || '',
+    toolArgs: record.toolArgs || fallback.toolArgs || null,
+    summary: String(record.summary || fallback.summary || action || '').trim(),
     riskScore: Number.isFinite(Number(record.riskScore)) ? Number(record.riskScore) : Number(fallback.riskScore || 0),
     affectedSystems: Array.isArray(record.affectedSystems) ? record.affectedSystems : (Array.isArray(fallback.affectedSystems) ? fallback.affectedSystems : []),
     scopedAction: String(record.scopedAction || fallback.scopedAction || '').trim(),
     scopedTarget: String(record.scopedTarget || fallback.scopedTarget || '').trim(),
     commandBoundary: record.commandBoundary || fallback.commandBoundary || null,
-    pathAccess,
+    pathAccess: record.pathAccess || fallback.pathAccess || null,
     devSourceEdit: record.devSourceEdit || fallback.devSourceEdit || null,
+    devApplyLive: record.devApplyLive || fallback.devApplyLive || null,
     finalAction: record.finalAction || fallback.finalAction || null,
+    contentReview: record.contentReview || fallback.contentReview || null,
     remoteComputer: record.remoteComputer || fallback.remoteComputer || null,
     oneShot: record.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isFinalAction,
     status: status || 'pending',
     resolvedAt: String(record.resolvedAt || fallback.resolvedAt || '').trim(),
   };
+  return { ...normalized, title: approvalAsk(normalized).title };
 }
 
 // Resolved approvals behave like mobile: a short receipt that fades, then the
-// card is gone from the conversation. Pending cards are never hidden.
+// row is gone from the conversation.
 const DESKTOP_APPROVAL_RESOLVED_LINGER_MS = 4000;
 const DESKTOP_APPROVAL_RECEIPT_FADE_MS = 600;
 const desktopApprovalResolvedAt = new Map();
@@ -296,157 +91,37 @@ function noteDesktopApprovalResolved(id) {
   }, DESKTOP_APPROVAL_RESOLVED_LINGER_MS + 80);
 }
 
-function renderResolvedApprovalReceipt(approval, statusLabel) {
+function renderResolvedApprovalReceipt(approval) {
   const resolvedAt = desktopApprovalResolvedTimestamp(approval);
   const remaining = resolvedAt ? DESKTOP_APPROVAL_RESOLVED_LINGER_MS - (Date.now() - resolvedAt) : 0;
-  if (remaining <= 0) return '';
-  const verb = statusLabel === 'approved' ? 'Approved'
-    : statusLabel === 'denied' ? 'Denied'
-      : statusLabel === 'expired' ? 'Expired'
-        : statusLabel === 'failed' ? 'Failed'
-          : String(statusLabel || 'Done');
+  const receipt = remaining > 0 && approvalReceipt(approval, approval.status);
+  if (!receipt) return '';
   const delay = Math.max(0, remaining - DESKTOP_APPROVAL_RECEIPT_FADE_MS);
-  return `<div class="chat-approval-receipt chat-approval-receipt-${escHtml(statusLabel)}" data-approval-id="${escHtml(approval.id)}" style="animation-delay:${delay}ms" role="status">
-    <span class="chat-approval-receipt-mark" aria-hidden="true">${statusLabel === 'approved' ? '&#10003;' : '&#10005;'}</span>
-    <span>${escHtml(verb)}</span>
-    <span class="chat-approval-receipt-title">${escHtml(approval.title || '')}</span>
-  </div>`;
+  return `<div class="ask-receipt" data-approval-id="${escHtml(approval.id)}" style="animation-delay:${delay}ms" role="status">${receipt}</div>`;
 }
-// Teams and Subagents chats reuse the same receipt so all desktop chats behave alike.
-window.promApprovalResolvedReceipt = renderResolvedApprovalReceipt;
 
-export function renderInlineApprovalRequest(item) {
-  if (!item || !item.id) return '';
-  if (item.receiptDone === true && String(item.status || 'pending').toLowerCase() !== 'pending') return '';
+/** The approvals waiting in one chat, oldest first. */
+export function pendingApprovalsForSession(sessionId) {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return [];
+  const found = new Map();
+  for (const item of [...(getChatSessionById(sid)?.history || []).map((msg) => msg?.approvalRequest), ...(getSessionStreamState(sid)?.pendingApprovals || [])]) {
+    if (item?.id && String(item.status || 'pending').toLowerCase() === 'pending' && !desktopApprovalResolvedAt.has(item.id)) found.set(item.id, item);
+  }
+  return [...found.values()];
+}
+
+/** The waiting card. The active chat shows it above the message box; other places pass `boxed`. */
+export function renderInlineApprovalRequest(item, options = {}) {
+  return item?.id ? renderDesktopApproval(normalizeChatApprovalRecord(item), options) : '';
+}
+
+/** An approval inside a conversation: a receipt once answered, or a boxed card in a chat that has no message box dock. */
+export function renderTimelineApproval(item, docked = true) {
+  if (!item?.id) return '';
   const approval = normalizeChatApprovalRecord(item);
-  const risk = getApprovalRiskLevel(approval.riskScore || 0);
-  const systems = Array.isArray(approval.affectedSystems) ? approval.affectedSystems.filter(Boolean) : [];
-  const pending = approval.status === 'pending';
-  const statusLabel = approval.status === 'approved' ? 'approved' : approval.status === 'rejected' ? 'denied' : approval.status;
-  if (!pending) return renderResolvedApprovalReceipt(approval, statusLabel);
-  const idArg = encodeInlineJsString(approval.id);
-  const approveEndpoint = encodeInlineJsString(`/api/approvals/${approval.id}/approve`);
-  const denyEndpoint = encodeInlineJsString(`/api/approvals/${approval.id}/deny`);
-  const technicalText = approval.command || approval.scopedAction || approval.action;
-  const isDevSource = approval.approvalKind === 'dev_source_edit' || approval.toolName === 'request_dev_source_edit';
-  const isFinalAction = approval.approvalKind === 'final_action' || approval.toolName === 'request_final_action_approval';
-  const isOneShot = approval.oneShot === true || approval.approvalKind === 'elevated_command' || isDevSource || isFinalAction;
-  const isCommandApproval = approval.toolName === 'run_command' && approval.approvalKind !== 'elevated_command';
-  const sourceFiles = Array.isArray(approval.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-  const sourceDirs = Array.isArray(approval.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
-  const verificationCommand = approval.devSourceEdit?.verificationCommand || '';
-  const commandBoundary = approval.commandBoundary || null;
-  const boundaryScope = String(commandBoundary?.scope || '').trim();
-  const boundaryPaths = Array.isArray(commandBoundary?.externalPaths) ? commandBoundary.externalPaths.filter(Boolean) : [];
-  const pathAccessPaths = Array.from(new Set([
-    approval.pathAccess?.requestedPath,
-    ...(Array.isArray(approval.pathAccess?.requestedPaths) ? approval.pathAccess.requestedPaths : []),
-  ].map((value) => String(value || '').trim()).filter(Boolean)));
-  const boundaryEnv = Array.isArray(commandBoundary?.environmentChanges) ? commandBoundary.environmentChanges.filter(Boolean) : [];
-  const devPlan = approval.devSourceEdit?.plan || null;
-  const devEvidence = Array.isArray(devPlan?.evidence) ? devPlan.evidence : [];
-  const devSteps = Array.isArray(devPlan?.steps) ? devPlan.steps : [];
-  const devExpectedWorkflow = Array.isArray(devPlan?.expectedWorkflow)
-    ? devPlan.expectedWorkflow
-    : (Array.isArray(devPlan?.expected_workflow) ? devPlan.expected_workflow : []);
-  const remote = remoteComputerCard(approval);
-  const showTechnicalDetails = !remote && Boolean(technicalText || approval.reason || systems.length || approval.scopedTarget);
-  return `<div class="chat-approval-card chat-approval-card-${risk} chat-approval-card-${escHtml(statusLabel)} ${pending ? 'chat-approval-card-pending' : 'chat-approval-card-resolved'}" data-approval-id="${escHtml(approval.id)}">
-    <div class="chat-approval-head">
-      <div>
-        <div class="chat-approval-kicker">${pending ? 'Approval needed' : 'Approval result'}</div>
-        <div class="chat-approval-title">${escHtml(approval.title || 'Approval required')}</div>
-      </div>
-      <div class="chat-approval-badges">
-        <span class="chat-approval-status chat-approval-status-${escHtml(statusLabel)}">${escHtml(statusLabel)}</span>
-        ${pending ? `<span class="chat-approval-risk" title="Risk score ${escHtml(String(approval.riskScore ?? 0))} of 10">${escHtml(risk)} risk</span>` : ''}
-      </div>
-    </div>
-    ${renderContentReview(approval)}
-    ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
-    ${approval.humanDetail ? `<div class="chat-approval-subdetail">${escHtml(approval.humanDetail)}</div>` : ''}
-    ${remote ? renderRemoteComputerDetails(remote) : ''}
-    ${pending && devPlan?.reasoning ? `<div class="chat-approval-scope"><span>Reasoning</span>${escHtml(String(devPlan.reasoning))}</div>` : ''}
-    ${pending && (devPlan?.currentState || devPlan?.fix) ? `<div class="chat-approval-scope"><span>Fix</span>${[
-      devPlan.currentState ? `Current: ${String(devPlan.currentState)}` : '',
-      devPlan.fix ? `Fix: ${String(devPlan.fix)}` : '',
-    ].filter(Boolean).map(escHtml).join('<br>')}</div>` : ''}
-    ${pending && devEvidence.length ? `<details class="chat-approval-technical" open>
-      <summary>Evidence</summary>
-      ${devEvidence.slice(0, 5).map((item) => `<div class="chat-approval-reason"><span>${escHtml(String(item.file || 'file'))}${item.lines ? `:${escHtml(String(item.lines))}` : ''}</span>${escHtml(String(item.finding || ''))}</div>`).join('')}
-    </details>` : ''}
-    ${pending && devSteps.length ? `<details class="chat-approval-technical">
-      <summary>Plan</summary>
-      <ol class="chat-approval-plan">${devSteps.slice(0, 8).map((step) => `<li>${escHtml(String(step))}</li>`).join('')}</ol>
-    </details>` : ''}
-    ${pending && devExpectedWorkflow.length ? `<details class="chat-approval-technical" open>
-      <summary>Expected workflow after edits</summary>
-      <ol class="chat-approval-plan">${devExpectedWorkflow.slice(0, 8).map((step) => `<li>${escHtml(String(step))}</li>`).join('')}</ol>
-    </details>` : ''}
-    ${pending && boundaryScope && boundaryScope !== 'workspace' ? `<div class="chat-approval-scope"><span>Boundary</span>${escHtml(boundaryScope.replace(/_/g, ' '))}${commandBoundary?.reason ? `<br>${escHtml(String(commandBoundary.reason))}` : ''}</div>` : ''}
-    ${pending && pathAccessPaths.length ? `<div class="chat-approval-scope"><span>Path access requested</span>${pathAccessPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${pending && boundaryPaths.length ? `<div class="chat-approval-scope"><span>External paths</span>${boundaryPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${pending && boundaryEnv.length ? `<div class="chat-approval-scope"><span>Environment</span>${boundaryEnv.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${pending && sourceFiles.length ? `<div class="chat-approval-scope"><span>Files</span>${sourceFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${pending && sourceDirs.length ? `<div class="chat-approval-scope"><span>Workspace docs</span>${sourceDirs.map((dir) => escHtml(String(dir))).join('<br>')}</div>` : ''}
-    ${pending && verificationCommand ? `<div class="chat-approval-scope"><span>Verify</span>${escHtml(verificationCommand)}</div>` : ''}
-    ${pending && showTechnicalDetails ? `<details class="chat-approval-technical">
-      <summary>Technical details</summary>
-      ${approval.reason ? `<div class="chat-approval-reason"><span>Reason</span>${escHtml(approval.reason)}</div>` : ''}
-      ${technicalText ? `<pre class="chat-approval-command">${escHtml(technicalText)}</pre>` : ''}
-      ${approval.scopedTarget ? `<div class="chat-approval-scope"><span>Scope</span>${escHtml(approval.scopedTarget)}</div>` : ''}
-      ${systems.length ? `<div class="chat-approval-systems">${systems.map((system) => `<span>${escHtml(String(system))}</span>`).join('')}</div>` : ''}
-    </details>` : ''}
-    ${pending && isCommandApproval ? `<div class="chat-approval-process" data-approval-process="${escHtml(approval.id)}">
-      <button class="chat-approval-process-toggle" type="button" onclick="loadApprovalProcessRun(${idArg})">Open terminal</button>
-      <div class="chat-approval-process-body" id="approval-process-${escHtml(approval.id)}"></div>
-    </div>` : ''}
-    ${pending
-      ? `<div class="chat-approval-actions">
-          <button class="chat-approval-btn chat-approval-approve" type="button" onclick="resolveInlineApproval(${idArg}, 'approve', ${approveEndpoint})">Approve</button>
-          <button class="chat-approval-btn chat-approval-deny" type="button" onclick="resolveInlineApproval(${idArg}, 'deny', ${denyEndpoint})">Reject</button>
-          ${isOneShot ? '' : `<button class="chat-approval-link" type="button" onclick="resolveInlineApproval(${idArg}, 'approve_session', ${approveEndpoint}, 'session')">Trust this session</button>
-          <button class="chat-approval-link" type="button" onclick="resolveInlineApproval(${idArg}, 'approve_always', ${approveEndpoint}, 'always')">Always allow</button>`}
-        </div>`
-      : `<div class="chat-approval-resolved">This request was ${escHtml(statusLabel)}.</div>`}
-  </div>`;
-}
-
-export async function loadApprovalProcessRun(id, options = {}) {
-  const approvalId = String(id || '').trim();
-  const body = document.getElementById(`approval-process-${approvalId}`);
-  if (!approvalId || !body) return;
-  const processWrap = body.closest('.chat-approval-process');
-  const toggle = processWrap?.querySelector?.('.chat-approval-process-toggle');
-  const forceOpen = options?.forceOpen === true || Number(options?.attempts || 1) > 1;
-  if (!forceOpen && body.dataset.terminalOpen === '1') {
-    body.innerHTML = '';
-    body.dataset.terminalOpen = '0';
-    if (toggle) toggle.textContent = 'Open terminal';
-    return;
-  }
-  body.dataset.terminalOpen = '1';
-  if (toggle) toggle.textContent = 'Close terminal';
-  const attempts = Math.max(1, Math.min(8, Number(options?.attempts || 1)));
-  const delayMs = Math.max(150, Math.min(2500, Number(options?.delayMs || 500)));
-  body.innerHTML = '<div class="chat-approval-subdetail">Loading command run...</div>';
-  try {
-    let run = null;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const data = await api('/api/processes?limit=100');
-      const runs = Array.isArray(data?.runs) ? data.runs : [];
-      run = runs.find((item) => String(item?.approvalId || '') === approvalId);
-      if (run) break;
-      if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-    const processRunCards = run ? await loadProcessRunCards() : null;
-    if (processRunCards) processRunCards.installProcessRunCardHandlers(document);
-    body.innerHTML = run
-      ? processRunCards.renderProcessRunCard(run)
-      : '<div class="chat-approval-subdetail">No linked command run yet. It will appear here after execution starts.</div>';
-  } catch (err) {
-    body.innerHTML = `<div class="chat-approval-subdetail">Could not load command run: ${escHtml(err?.message || err)}</div>`;
-  }
+  if (approval.status === 'pending') return docked ? '' : renderInlineApprovalRequest(item, { boxed: true });
+  return item.receiptDone === true ? '' : renderResolvedApprovalReceipt(approval);
 }
 
 async function fetchApprovalDetailsById(id) {
@@ -543,10 +218,10 @@ function updateStreamingApprovalStatus(sessionId, id, status = '', event = {}) {
   return true;
 }
 
-export function renderStreamingApprovals(items = []) {
+export function renderStreamingApprovals(items = [], docked = true) {
   const visible = (Array.isArray(items) ? items : []).filter((item) => item && item.id);
   if (!visible.length) return '';
-  const html = visible.map((item) => renderInlineApprovalRequest(item)).join('');
+  const html = visible.map((item) => renderTimelineApproval(item, docked)).join('');
   return html ? `<div class="chat-live-approvals">${html}</div>` : '';
 }
 
@@ -599,11 +274,14 @@ function updateInlineApprovalStatusFromEvent(event = {}, status = '') {
 }
 
 export async function resolveInlineApproval(id, action, endpoint, grantScope = '') {
+  const buttons = [...document.querySelectorAll('.ask-approval[data-approval-id]')].filter((card) => card.dataset.approvalId === String(id))
+    .flatMap((card) => [...card.querySelectorAll('[onclick]')]);
+  buttons.forEach((button) => { button.disabled = true; });
   const result = await resolveSessionApproval(id, action, endpoint, grantScope);
+  buttons.forEach((button) => { button.disabled = false; });
   if (result?.ok) {
     const approved = action !== 'deny';
     updateInlineApprovalStatusFromEvent({ approvalId: id, sessionId: window.activeChatSessionId }, approved ? 'approved' : 'rejected');
-    if (approved) setTimeout(() => loadApprovalProcessRun(id, { attempts: 6, delayMs: 500, forceOpen: true }), 100);
   }
 }
 
@@ -653,11 +331,9 @@ export function loadSessionApprovals(options = {}) {
 }
 
 async function _loadSessionApprovalsNow() {
-  const list = document.getElementById('session-approvals-list');
+  // The cards themselves live in the chat; this only keeps the count.
   const badge = document.getElementById('session-approvals-badge');
-  const section = document.getElementById('session-approvals-section');
-  if (!list || !badge) return;
-  if (section) section.style.display = 'none';
+  if (!badge) return;
   const currentSessionId = String(window.activeChatSessionId || '').trim();
   try {
     const [approvalData, proposalData, questionData] = await Promise.all([
@@ -667,67 +343,22 @@ async function _loadSessionApprovalsNow() {
     ]);
     const approvalItems = (approvalData.approvals || [])
       .filter((a) => String(a.sourceSessionId || a.sessionId || '').trim() === currentSessionId)
-      .map((a) => ({
-        id: a.id,
-        title: a.remoteComputer ? a.remoteComputer.title : a.approvalKind === 'dev_source_edit' || a.toolName === 'request_dev_source_edit' ? 'Dev source edit approval' : (a.approvalKind === 'final_action' || a.toolName === 'request_final_action_approval' ? 'Final action approval' : (a.toolName === 'run_command' ? 'Command approval' : 'Tool approval')),
-        summary: a.reason || a.summary || '',
-        riskScore: a.riskScore ?? 0,
-        affectedSystems: a.affectedSystems || [],
-        command: a.command || a.scopedAction || '',
-        remoteComputer: a.remoteComputer || null,
-        scopedTarget: a.scopedTarget || '',
-        commandBoundary: a.commandBoundary || null,
-        pathAccess: a.pathAccess || null,
-        oneShot: a.oneShot === true,
-        status: a.status || 'pending',
-        toolName: a.toolName || '',
-        approvalKind: a.approvalKind || '',
-        devSourceEdit: a.devSourceEdit || null,
-        finalAction: a.finalAction || null,
-        approvalType: 'command',
-      }));
+      .map((a) => normalizeChatApprovalRecord(a));
     const proposalItems = (proposalData.proposals || [])
-      .filter((p) => String(p.sourceSessionId || p.sessionId || '').trim() === currentSessionId)
-      .map((p) => ({
-      id: p.id,
-      title: p.title,
-      summary: p.summary,
-      riskScore: p.priority === 'critical' ? 10 : p.priority === 'high' ? 7 : p.priority === 'medium' ? 4 : 2,
-      affectedSystems: (p.affectedFiles || []).map((f) => f.path?.split(/[\\/]/).pop() || f.path || '').filter(Boolean),
-      status: p.status || 'pending',
-      approvalType: 'proposal',
-    }));
+      .filter((p) => String(p.sourceSessionId || p.sessionId || '').trim() === currentSessionId);
     const questionItems = (questionData.questions || [])
       .filter((q) => String(q.sourceSessionId || q.sessionId || '').trim() === currentSessionId)
-      .map((q) => ({ ...normalizeQuestionRecord(q), approvalType: 'question' }));
-    const all = [...questionItems, ...approvalItems, ...proposalItems];
+      .map((q) => normalizeQuestionRecord(q));
+    const waiting = questionItems.length + approvalItems.length + proposalItems.length;
     const runtime = desktopChatRuntime(currentSessionId);
     approvalItems.forEach((item) => { try { runtime?.upsertApproval(item); } catch {} });
     questionItems.forEach((item) => {
       try { desktopQuestionController.upsert(item, { projectLegacy: false }); } catch {}
     });
-    const inlineStreamOwnsApprovals = Boolean(
-      currentSessionId
-      && window._sessionThinking?.[currentSessionId]
-      && approvalItems.length
-    );
-    if (inlineStreamOwnsApprovals) {
-      if (section) section.style.display = 'none';
-      list.innerHTML = '';
-      badge.style.display = 'inline-block';
-      badge.textContent = String(all.length);
-      return;
-    }
-    if (!all.length) {
-      list.innerHTML = '<div style="font-size:11px;color:var(--muted);text-align:center;padding:12px 0;opacity:0.6">No pending actions</div>';
-      badge.style.display = 'none';
-      return;
-    }
-    list.innerHTML = all.map((item) => item.approvalType === 'question' ? renderInlinePrometheusQuestion(item) : renderSessionApprovalCard(item)).join('');
-    badge.style.display = 'inline-block';
-    badge.textContent = String(all.length);
+    badge.style.display = waiting ? 'inline-block' : 'none';
+    badge.textContent = String(waiting);
   } catch (err) {
-    list.innerHTML = `<div style="font-size:11px;color:var(--err);padding:8px 0">${escHtml(err.message || 'Load failed')}</div>`;
+    console.warn('[ChatPage] could not count pending actions:', err);
   }
 }
 
@@ -738,7 +369,7 @@ export async function resolveSessionApproval(id, action, endpoint, grantScope = 
     if (window.currentMode === 'proposals' && typeof window.loadProposals === 'function') window.loadProposals();
     if (window.currentMode === 'approvals' && typeof window.loadApprovals === 'function') window.loadApprovals();
     if (typeof window.checkPendingProposalsBadge === 'function') window.checkPendingProposalsBadge();
-    const label = action === 'deny' ? 'Denied' : grantScope === 'always' ? 'Always allowed' : grantScope === 'session' ? 'Allowed this session' : 'Approved';
+    const label = action === 'deny' ? 'Denied' : grantScope === 'always' ? 'Always allowed' : grantScope === 'session' ? 'Allowed in this chat' : 'Allowed';
     addProcessEntry('info', `${label}: ${id}`);
     const resumePrompt = String(result?.resumePrompt || '').trim();
     if (resumePrompt && action !== 'deny') {

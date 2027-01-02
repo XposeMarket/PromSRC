@@ -1,5 +1,7 @@
-// Computers that do work for this Prometheus. One view for desktop Settings and
-// the phone's Gateway Connections page; each passes its own building blocks.
+// Computers that do work for this Prometheus. One view for desktop Settings and the
+// phone's Computers page: a row for each computer, and a page for the one you open.
+import { buttonHtml as button, esc as escaped, iconButtonHtml as iconButton, listHtml as list, rowHtml as row, switchHtml as toggle } from '../../components/step-sheet.js';
+import { shortProjectPath } from '../../components/project-rail-card.js';
 import { api } from '../../api.js';
 
 const STATES = {
@@ -8,7 +10,6 @@ const STATES = {
 };
 const RESULTS = { succeeded: 'Done', failed: 'Failed', cancelled: 'Stopped', interrupted: 'Interrupted', timed_out: 'Reached its time limit', refused: 'Did not run', 'not run': 'Did not run', unknown: 'Ending not known' };
 
-export const escapeText = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /** What went wrong, without the number of the answer. */
 export const plainError = (error, otherwise = 'It did not work.') => String(error?.message || otherwise).replace(/^API \d+: /, '');
@@ -22,104 +23,121 @@ export function ago(at, now = Date.now()) {
   return `${Math.round(minutes / 1440)} days ago`;
 }
 
-function computerStatus(computer) {
+export const esc = escaped;
+/** The name people know a system by. */
+export const systemName = (text) => String(text || '').replace(/^win32$/, 'Windows').replace(/^darwin$/, 'macOS').replace(/^Windows 10\.0\.(\d+).*/, (_, build) => (Number(build) >= 22000 ? 'Windows 11' : 'Windows 10'));
+
+/** The data attributes of something to press. */
+export const act = (action, details = {}) => ({ 'computers-action': action, ...details });
+export const head = (title, buttons = '', back = false) => `<div class="step-head">${back ? iconButton('back', 'All computers', act('open', { page: '' })) : ''}<h2>${esc(title)}</h2>${buttons}</div>`;
+export const note = (text, warn = false) => `<p class="step-note${warn ? ' is-warn' : ''}">${esc(text)}</p>`;
+
+function statusOf(computer) {
   if (computer.blockedBy) return computer.outOfReach?.length ? { text: 'Connection lost', tone: 'warn' } : { text: 'Needs a check', tone: 'warn' };
-  if (computer.paused) return { text: 'Paused', tone: 'off' };
-  if (!computer.online) return { text: 'Offline', tone: 'off' };
+  if (computer.paused) return { text: 'Turned off', tone: 'off' };
+  if (!computer.online) return { text: `Offline · ${ago(computer.lastSeenAt)}`, tone: 'off' };
   return computer.running.length || computer.screen ? { text: 'Working', tone: 'on' } : { text: 'Ready', tone: 'on' };
 }
 
-function condition(computer) {
-  if (!computer.online) return `Last seen ${ago(computer.lastSeenAt)}`;
-  const health = computer.health;
-  if (!health) return 'Online';
+/** What it is doing now. On the list of all computers each line also says which one. */
+function busyRows(computer, named) {
+  const say = (...parts) => [named && computer.name, ...parts].filter(Boolean).join(' · ');
   return [
-    `${health.freeMemoryGb} GB memory free`, `${health.freeDiskGb} GB disk free`,
-    health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? '' : ', not plugged in'}` : '', health.locked ? 'screen locked' : '',
-  ].filter(Boolean).join(' · ');
+    computer.screen && row({ title: 'Using the screen', sub: say(computer.screen.by, ago(computer.screen.since)), end: button('Stop', act('stop-screen', { id: computer.id })) }),
+    ...computer.running.map((job) => row({ title: job.title, sub: say(STATES[job.state] || job.state, job.progress, job.project, job.by), end: button('Stop', act('stop', { id: job.id })) })),
+    ...(computer.outOfReach || []).map((job) => row({ title: job.title, tone: 'warn', sub: say(job.stopping ? 'Stops when the connection is back' : 'May still be running'), end: job.stopping ? '' : button('Stop', act('stop', { id: job.id })) })),
+    ...(computer.ports || []).map((item) => row({ title: `Port ${item.port} is open here`, sub: say(item.url), end: button('Close', act('close-port', { id: item.id })) })),
+  ].filter(Boolean);
 }
 
 /** Stands for the form to add a computer, where `editing` names a computer otherwise. */
 const ADD = 'add';
 
-/** `kit` has section, row, button, field, pair, note and code. `extra` is what only one surface shows. */
-export function renderComputers(state, kit, extra = {}) {
-  const { data, error, invite } = state;
-  if (!data) return kit.section('Computers', error ? kit.note(error) + kit.button('Try again', 'refresh') : kit.note('Loading…'));
-  const parts = [];
-  if (error) parts.push(kit.section('', kit.note(`${error} This is what was last known.`)));
-  if (data.problem) parts.push(kit.section('', kit.note(data.problem)));
-  if (data.self?.joined) {
-    parts.push(kit.section('This computer', kit.row({
-      name: `Works for ${data.self.home.replace(/^https?:\/\//, '')}`, status: data.self.running ? { text: 'Connected', tone: 'on' } : { text: 'Not connected', tone: 'off' },
-      lines: ['You can still start and continue chats here.', data.self.background ? 'Runs without a window and starts when you sign in.' : 'It does not start by itself when you sign in.'],
-      buttons: [data.self.running && data.self.background ? '' : kit.button(data.self.running ? 'Start at sign-in' : 'Start', 'start'), kit.button('Stop working for it', 'leave', {}, 'danger')].filter(Boolean),
-    })));
+function addPage(state, extra, top) {
+  const { invite } = state;
+  if (invite) {
+    const line = (label, text) => `<label class="step-label">${label}</label><div class="step-fields"><input class="step-input" readonly value="${esc(text)}" aria-label="${label}"></div><div class="step-actions">${button('Copy', act('copy', { text }))}</div>`;
+    return `${top('Add a computer', '', true)}${note('Run one line on that computer. It works once, for 15 minutes. Approve only if both screens show the same code.')}
+      <div style="margin-top:16px">${line('Windows, in PowerShell', invite.windows)}</div><div style="margin-top:16px">${line('Mac or Linux, in Terminal', invite.posix)}</div>`;
   }
-  if (!data.enabled) {
-    parts.push(kit.section('Computers', kit.row({
-      name: 'Let other computers do work', lines: [data.endpoint ? 'Start chats and projects on your other computers, from here or your phone. You approve each one.' : 'Other computers cannot reach this one yet. Turn on "Pair from anywhere" first.'],
-      buttons: data.endpoint ? [kit.button('Turn on', 'enable', {}, 'primary')] : [],
-    })));
-    return parts.join('') + (extra.after || '');
-  }
+  const how = `${top('Add a computer', '', true)}${note('On that computer, open Prometheus and go to Settings > Devices. It shows a code.')}`;
+  // This Prometheus cannot use other computers now. The phone can still be paired with them.
+  if (!state.data?.endpoint) return `${how}<div class="step-actions is-wide">${extra.type}${extra.scan}</div>`;
+  return `${how}
+    ${extra.scan ? `<div class="step-actions is-wide">${extra.scan}</div>` : ''}
+    <div class="step-fields" data-computers-note="add" style="margin-top:16px">
+      <input class="step-input" data-pair-code maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Pairing link or code" placeholder="Pairing link or code">
+      <input class="step-input" data-pair-address maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Gateway address, for a code" placeholder="Gateway address, only for a code">
+      <div class="step-actions">${button('Add', act('pair'), extra.scan ? '' : 'primary')}</div></div>
+    <div style="margin-top:24px">${list([row({ title: 'No Prometheus on it?', sub: 'Paste one line there instead', go: act('invite') })])}</div>`;
+}
 
-  const rows = data.computers.map((computer) => {
-    const { system } = computer;
-    return kit.row({
-      name: computer.name, status: computerStatus(computer),
-      lines: [
-        [system.os, system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · '),
-        condition(computer),
-        computer.note && state.editing !== computer.id ? `For: ${computer.note}` : '',
-        computer.projects?.length ? `Projects there: ${computer.projects.join(', ')}` : '',
-        computer.chats ? 'All your chats may work there.' : 'A chat asks you before it works there.',
-        computer.keepsProjects ? '' : 'Runs an older program that cannot keep projects. Remove it and add it again to update it.',
-        computer.blockedBy && !computer.outOfReach?.length ? `It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.` : '',
-      ],
-      children: [...(state.editing === computer.id ? [kit.field({ id: computer.id, label: `What ${computer.name} is for`, value: computer.note, hint: 'In your own words. Prom reads this when it chooses a computer.' })] : []), ...(computer.screen ? [kit.row({ small: true, name: 'Using the screen', lines: [`${computer.screen.by} · since ${ago(computer.screen.since)}`.replace('since just now', 'since a moment ago')], buttons: [kit.button('Stop', 'stop-screen', { id: computer.id }, 'danger')] })] : []), ...computer.running.map((job) => kit.row({
-        small: true, name: job.title, lines: [[STATES[job.state] || job.state, job.progress, job.project, job.by].filter(Boolean).join(' · ')], buttons: [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
-      })), ...(computer.ports || []).map((item) => kit.row({
-        small: true, name: `Port ${item.port} is open on this Prometheus computer`, lines: [item.url], buttons: [kit.button('Close', 'close-port', { id: item.id })],
-      })), ...(computer.outOfReach || []).map((job) => kit.row({
-        small: true, name: job.title, lines: [job.stopping ? 'It is told to stop as soon as the connection is back.' : 'It may still be running there. It reports by itself when the connection is back.'],
-        buttons: job.stopping ? [] : [kit.button('Stop', 'stop', { id: job.id }, 'danger')],
-      }))],
-      buttons: [
-        kit.button(computer.paused ? 'Resume' : 'Pause', 'pause', { id: computer.id, value: String(!computer.paused) }),
-        kit.button(computer.chats ? 'Turn off chats' : 'Allow chats', 'chats', { id: computer.id, value: String(!computer.chats) }),
-        state.editing === computer.id ? '' : kit.button('What it\'s for', 'edit-note', { id: computer.id }),
-        kit.button('Remove', 'remove', { id: computer.id, name: computer.name }, 'danger'),
-      ].filter(Boolean),
-    });
-  });
-  const pairing = (data.pairings || []).filter((item) => item.state !== 'done').map((item) => kit.row({
-    name: `Adding ${item.name}`, status: item.state === 'failed' ? { text: 'Did not work', tone: 'warn' } : { text: 'Waiting', tone: 'off' },
-    lines: [item.state === 'failed' ? item.error : item.state === 'joining' ? 'It said yes and is getting ready.' : `Press Allow on ${item.name}, in Settings > Devices.`],
-    buttons: [kit.button(item.state === 'failed' ? 'Dismiss' : 'Cancel', 'pair-cancel', { id: item.id })],
-  })).join('');
-  const form = state.editing === ADD ? kit.note(`On the other computer, open Prometheus and go to Settings > Devices. Enter the code and address it shows here, or paste its pairing link.`)
-    + kit.pair() + kit.row({ small: true, name: 'No Prometheus on it?', lines: ['It can still run work for this one. You paste one line there instead.'], buttons: [kit.button('Use a line', 'invite')] }) : '';
-  const adding = pairing + form + (invite ? kit.note('Run one line on the computer you want to add. It works once, for 15 minutes. Approve only if both screens show the same code.')
-    + kit.code('Windows, in PowerShell', invite.windows) + kit.code('Mac or Linux, in Terminal', invite.posix) : '');
-  parts.push(kit.section('Computers', (rows.join('') || kit.note('No other computer has been added yet.')) + adding + (extra.canAdd || ''), kit.button(invite || form ? 'Close' : 'Add a computer', invite || form ? 'close-invite' : 'add')));
+function computerPage(computer, state, top) {
+  const { system, health } = computer;
+  const { data } = state;
+  const editing = state.editing === computer.id;
+  const specs = [systemName(system.os), system.gpu.find((name) => /nvidia|geforce|radeon rx|apple m/i.test(name)) || system.gpu[0], `${system.memoryGb} GB memory`].filter(Boolean).join(' · ');
+  const now = !computer.online || !health ? '' : [`${health.freeMemoryGb} GB memory free`, `${health.freeDiskGb} GB disk free`, health.battery ? `battery ${health.battery.percent}%${health.battery.charging ? '' : ', not plugged in'}` : '', health.locked ? 'screen locked' : ''].filter(Boolean).join(' · ');
+  const busy = busyRows(computer);
+  const workflows = data.workflows.filter((item) => item.computerId === computer.id);
+  const past = data.jobs.filter((job) => job.computerId === computer.id && (job.state === 'finished' || job.state === 'unknown')).slice(0, 5);
+  const section = (title, rows) => (rows.length ? head(title) + list(rows) : '');
+  return [
+    top(computer.name, '', true),
+    list([
+      row({ title: statusOf(computer).text, titleTone: statusOf(computer).tone, sub: now, wrap: true, end: toggle(!computer.paused, `Use ${computer.name}`, act('pause', { id: computer.id, value: String(!computer.paused) })) }),
+    computer.keepsProjects ? '' : note('It runs an older program that cannot keep projects. Remove it and add it again to update it.', true),
+    computer.blockedBy && !computer.outOfReach?.length ? note(`It is not known how "${computer.blockedBy.command}" ended. Ask Prom to check it before more work runs there.`, true) : '',
+      row({ title: 'Your chats may work there', sub: computer.chats ? '' : 'Each chat asks you first', end: toggle(computer.chats, `Your chats may work on ${computer.name}`, act('chats', { id: computer.id, value: String(!computer.chats) })) }),
+      editing ? `<div class="step-row"><div class="step-main"><div class="step-copy"><input class="step-input" data-computers-note="${esc(computer.id)}" value="${esc(computer.note)}" maxlength="300" aria-label="What ${esc(computer.name)} is for" placeholder="e.g. games and recording"></div></div><div class="step-end">${button('Save', act('save-note', { id: computer.id }))}${iconButton('close', 'Cancel', act('close-note'))}</div></div>`
+        : row({ title: 'What it is for', sub: computer.note || 'Prom reads this when it chooses a computer', end: iconButton('edit', `Change what ${computer.name} is for`, act('edit-note', { id: computer.id })) }),
+    ]),
+    note(specs),
+    section('Working now', busy),
+    section('Projects', (computer.lives || []).map((project) => row({ icon: 'folder', title: project.name, sub: shortProjectPath(project.folder), end: button('Move', act('move', { id: project.id, name: project.name, computer: computer.id })) }))),
+    section('Runs without asking', workflows.map((item) => row({ title: item.who, sub: [item.project, item.commands.length ? item.commands.join('; ') : 'any command', `used ${item.uses} time${item.uses === 1 ? '' : 's'}`].join(' · '), end: button('Remove', act('remove-workflow', { id: item.id })) }))),
+    section('Recent', past.map((job) => row({ title: job.title, tone: job.result === 'succeeded' ? 'on' : job.state === 'unknown' || job.result === 'failed' ? 'warn' : 'off', sub: [RESULTS[job.state === 'unknown' ? 'unknown' : job.result] || job.result, job.project, job.by, ago(job.at), job.result === 'not run' ? job.reason : ''].filter(Boolean).join(' · ') }))),
+    `<div style="margin-top:24px">${list([row({ title: `Remove ${computer.name}`, danger: true, go: act('remove', { id: computer.id, name: computer.name }) })])}</div>`,
+  ].join('');
+}
 
-  if (data.workflows.length) {
-    parts.push(kit.section('Runs without asking', data.workflows.map((item) => kit.row({
-      name: item.who, lines: [
-        `${item.project} on ${item.computer}`, item.commands.length ? item.commands.join('; ') : 'Any command in that project', `Up to ${item.maxMinutes} min each time · used ${item.uses} time${item.uses === 1 ? '' : 's'}${item.lastUsedAt ? `, last ${ago(item.lastUsedAt)}` : ''}`,
-      ], buttons: [kit.button('Remove', 'remove-workflow', { id: item.id }, 'danger')],
-    })).join('')));
-  }
-  const past = data.jobs.filter((job) => job.state === 'finished' || job.state === 'unknown');
-  if (past.length) {
-    parts.push(kit.section('Recent', past.slice(0, extra.recent || 8).map((job) => kit.row({
-      small: true, name: job.title, status: { text: RESULTS[job.state === 'unknown' ? 'unknown' : job.result] || job.result, tone: job.result === 'succeeded' ? 'on' : job.state === 'unknown' || job.result === 'failed' ? 'warn' : 'off' },
-      lines: [[job.computer, job.project, job.by, ago(job.at)].filter(Boolean).join(' · '), job.result === 'not run' ? job.reason : ''],
-    })).join('')));
-  }
-  parts.push(kit.section('', kit.row({ name: 'Stop using other computers', lines: ['Ends all work there. A computer that is out of reach stops by itself within 15 minutes. Added computers stay in the list for when you turn this on again.'], buttons: [kit.button('Turn off', 'disable', {}, 'danger')] })));
-  return parts.join('');
+/** `extra` is what only one surface shows: how a page is headed, the row of this computer, more rows and pages, and buttons to scan or type a code for pairing with the phone. `plain` has no menu of its own. */
+export function renderComputers(state, extra = {}) {
+  const { data, error, page } = state;
+  const top = extra.top || head;
+  const other = extra.page?.(page);
+  if (other) return other;
+  const home = extra.home || row({ icon: 'computer', title: data?.homeName || extra.name || 'This computer', sub: 'This computer' });
+  // A phone can always be paired with another one.
+  const canAdd = data?.endpoint || extra.scan;
+  const add = canAdd ? iconButton('plus', 'Add a computer', act('add')) : '';
+  if (page === ADD && canAdd) return addPage(state, extra, top);
+  if (!data) return top('Computers', add) + list([home]) + (error ? note(error, true) + `<div class="step-actions">${button('Try again', act('refresh'))}</div>` : note('Loading…')) + (extra.after || '');
+  const computer = data.computers.find((item) => item.id === page);
+  if (computer) return computerPage(computer, state, top);
+
+  const pairings = (data.pairings || []).filter((item) => item.state !== 'done').map((item) => row({
+    icon: 'computer', title: item.name, tone: item.state === 'failed' ? 'warn' : 'off', sub: item.state === 'failed' ? item.error : item.state === 'joining' ? 'Getting ready' : `Press Allow on it, in Settings > Devices`,
+    end: button(item.state === 'failed' ? 'Dismiss' : 'Cancel', act('pair-cancel', { id: item.id })),
+  }));
+  const rows = data.computers.map((item) => row({
+    icon: 'computer', title: item.name, ...(({ text, tone }) => ({ sub: text, tone }))(statusOf(item)), go: act('open', { page: item.id }),
+    end: toggle(!item.paused, `Use ${item.name}`, act('pause', { id: item.id, value: String(!item.paused) })),
+  }));
+  const busy = data.computers.flatMap((item) => busyRows(item, true));
+  const buttons = [add, data.enabled && !extra.plain && `${iconButton('more', 'More', act('menu'))}${state.menu ? `<div class="step-menu" role="menu"><button type="button" role="menuitem" data-computers-action="disable">Turn off other computers</button></div>` : ''}`].filter(Boolean).join('');
+  return [
+    top('Computers', buttons),
+    list([home, ...rows, ...pairings, extra.waiting, !data.enabled && row({ title: 'Use other computers', sub: data.endpoint ? 'Start chats and projects on them from here' : 'Turn on "Pair from anywhere" first', end: toggle(false, 'Use other computers', act('enable'), !data.endpoint) })]),
+    error ? note(`${error} This is what was last known.`, true) : '', data.problem ? note(data.problem, true) : '',
+    busy.length ? head('Working now') + list(busy) : '',
+    data.self?.joined ? head('Works for another Prometheus') + list([
+      row({ icon: 'computer', title: data.self.home.replace(/^https?:\/\//, ''), tone: data.self.running ? 'on' : 'off', sub: data.self.running ? 'Connected. You can still start and continue chats here.' : 'Not connected', end: !(data.self.running && data.self.background) ? button(data.self.running ? 'Start at sign-in' : 'Start', act('start')) : '' }),
+      row({ title: 'Stop working for it', danger: true, go: act('leave') }),
+    ]) : '',
+    extra.after || '',
+    data.enabled && extra.plain ? '<button type="button" class="step-quiet" data-computers-action="disable">Turn off other computers</button>' : '',
+  ].join('');
 }
 
 const NOTE = '[data-computers-note]';
@@ -138,10 +156,11 @@ function redrawAround(field, old, next) {
 
 /**
  * Keeps a page current and handles its buttons. `request(path, options)` talks to
- * this gateway. Returns { refresh, stop }.
+ * this gateway. Returns { refresh, back, stop }.
  */
-export function mountComputers(root, { kit, request, toast, confirm = (text) => window.confirm(text), extra = () => ({}), visible = () => root.isConnected, sessionId = '' }) {
-  const state = { data: null, error: '', invite: null, editing: '' };
+export function mountComputers(root, { request, toast, confirm = (text) => window.confirm(text), extra = () => ({}), visible = () => root.isConnected, sessionId = '' }) {
+  const state = { data: null, error: '', invite: null, editing: '', page: '', menu: false };
+  root.classList.add('step-page');
   let shown = '';
   let stopped = false;
   let busy = false;
@@ -152,10 +171,14 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
   let open = null;
   /** Home still takes this code: not expired, not used, and Home did not start again since. */
   const usable = (invite) => Boolean(invite) && state.data?.invites?.includes(invite.id) === true;
+  /** What a button is for. A switch keeps its name when it turns over. */
+  const named = (button) => JSON.stringify({ ...button.dataset, value: undefined });
   const draw = () => {
     if (state.invite && !usable(state.invite)) state.invite = null;
     if (state.editing !== ADD && !state.data?.computers?.some((computer) => computer.id === state.editing)) state.editing = '';
-    const html = renderComputers(state, kit, extra(state));
+    // The one that was open is gone.
+    if (state.page && state.page !== ADD && !state.data?.computers?.some((computer) => computer.id === state.page) && !extra(state).page?.(state.page)) state.page = '';
+    const html = renderComputers(state, extra(state));
     // Redrawing an unchanged page would drop keyboard focus and text selection.
     if (html === shown || pressed) return;
     const field = root.querySelector(NOTE);
@@ -166,16 +189,34 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
       redrawAround(field, root, next);
       return;
     }
-    const focused = root.contains(document.activeElement) ? JSON.stringify({ ...document.activeElement.dataset }) : '';
+    const focused = root.contains(document.activeElement) ? named(document.activeElement) : '';
+    const switches = new Map([...root.querySelectorAll('.step-switch')].map((el) => [named(el), el.ariaChecked]));
     shown = html;
     root.innerHTML = html;
-    if (state.editing) { const field = root.querySelector(NOTE); (field?.querySelector('input') || field)?.focus({ preventScroll: true }); return; }
+    // Start a changed switch at its previous position. The stylesheet owns motion and reduced motion.
+    for (const el of root.querySelectorAll('.step-switch')) {
+      const previous = switches.get(named(el));
+      const current = el.ariaChecked;
+      if (previous == null || previous === current) continue;
+      el.ariaChecked = previous;
+      void el.offsetWidth;
+      el.ariaChecked = current;
+    }
+    if (state.editing) {
+      const field = root.querySelector(NOTE);
+      const input = field?.querySelector('input') || field;
+      // Where a code can be scanned, the keyboard would only be in the way.
+      if (state.editing === ADD && root.querySelector('[data-computers-action="scan"]')) return;
+      input?.focus({ preventScroll: true });
+      input?.setSelectionRange?.(input.value.length, input.value.length);
+      return;
+    }
     // Back to where the field was opened from.
     if (field) { [...root.querySelectorAll('[data-computers-action="edit-note"]')].find((button) => button.dataset.id === field.dataset.computersNote)?.focus({ preventScroll: true }); return; }
-    if (focused) [...root.querySelectorAll('button')].find((button) => JSON.stringify({ ...button.dataset }) === focused)?.focus({ preventScroll: true });
+    if (focused) ([...root.querySelectorAll('button')].find((button) => named(button) === focused) || root.querySelector('button'))?.focus({ preventScroll: true });
   };
   const refresh = async () => {
-    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = error?.message || 'Could not read your computers.'; }
+    try { state.data = await request('/api/computers'); state.error = ''; } catch (error) { state.error = /^API 404/.test(error?.message) ? 'This Prometheus is too old for that. Update it first.' : plainError(error, 'Could not read your computers.'); }
     if (!stopped) draw();
   };
   const post = async (path, body = {}) => {
@@ -193,15 +234,19 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     refresh,
     enable: () => post('/api/computers/enabled', { enabled: true }),
     disable: () => confirm('Stop using other computers? Work running there is stopped. On a computer that is out of reach that can take up to 15 minutes.') && post('/api/computers/enabled', { enabled: false }),
-    add: () => { state.editing = ADD; },
+    open: ({ page }) => { state.page = page; state.editing = ''; state.invite = null; root.scrollIntoView?.({ block: 'nearest' }); },
+    menu: () => { state.menu = !state.menu; },
+    add: () => { state.page = state.editing = ADD; },
+    move: ({ id, name, computer }) => extra(state).move?.({ id, name, place: { computer, name: state.data.computers.find((item) => item.id === computer)?.name } }),
     pair: async () => {
       const [code, address] = ['code', 'address'].map((name) => root.querySelector(`[data-pair-${name}]`)?.value.trim() || '');
       await post('/api/computers/pair', { code, address });
-      state.editing = '';
+      state.page = state.editing = '';
     },
     'pair-cancel': ({ id }) => post(`/api/computers/pair/${encodeURIComponent(id)}/cancel`),
     // A line that still works is shown again. Each one is a new open code, and only a few may be open.
     invite: async () => {
+      if (!state.data.enabled) { await post('/api/computers/enabled', { enabled: true }); state.data = await request('/api/computers'); if (!state.data.enabled) return; }
       if (!usable(open)) {
         open = await request('/api/computers/invite', { method: 'POST', body: JSON.stringify({ sessionId }) });
         state.data.invites = [...state.data.invites || [], open.id];
@@ -209,7 +254,6 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
       state.invite = open;
       state.editing = '';
     },
-    'close-invite': () => { state.invite = null; state.editing = ''; },
     pause: ({ id, value }) => post(`/api/computers/${encodeURIComponent(id)}`, { paused: value === 'true' }),
     chats: ({ id, value }) => (value === 'true' || confirm('Turn off your chats there? What they run there is stopped. The next one asks you first.')) && post(`/api/computers/${encodeURIComponent(id)}`, { chats: value === 'true' }),
     'edit-note': ({ id }) => { state.editing = id; },
@@ -231,25 +275,24 @@ export function mountComputers(root, { kit, request, toast, confirm = (text) => 
     const button = event.target.closest?.('[data-computers-action]');
     if (!button || !root.contains(button) || busy) return;
     const { computersAction, ...details } = button.dataset;
+    if (computersAction !== 'menu') state.menu = false;
     const action = extra(state).actions?.[computersAction] || actions[computersAction];
     if (!action) return;
     busy = true;
     button.disabled = true;
-    try { await action(details); } catch (error) { toast(plainError(error), true); } finally { busy = false; button.disabled = false; await refresh(); }
+    try { await action(details); } catch (error) { toast(plainError(error), true); } finally { busy = false; button.disabled = false; draw(); await refresh(); }
   };
   const onKey = (event) => { if (event.key === 'Enter' && event.target.matches?.('input') && event.target.closest(NOTE)) root.querySelector(`[data-computers-action="${state.editing === ADD ? 'pair' : 'save-note'}"]`)?.click(); };
+  const onAway = (event) => { if (state.menu && !event.target.closest?.('.step-menu, [data-computers-action="menu"]')) { state.menu = false; draw(); } };
   root.addEventListener('click', onClick);
+  document.addEventListener('click', onAway);
   root.addEventListener('keydown', onKey);
   root.addEventListener('pointerdown', onPress);
   for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, onRelease);
   const timer = setInterval(() => { if (!busy && visible() && !document.hidden) void refresh(); }, 5000);
   draw();
   void refresh();
-  return { refresh, state, stop: () => { stopped = true; clearInterval(timer); root.removeEventListener('click', onClick); root.removeEventListener('keydown', onKey); root.removeEventListener('pointerdown', onPress); for (const name of ['pointerup', 'pointercancel']) window.removeEventListener(name, onRelease); } };
-}
-
-/** A button. Its details travel as data attributes, always escaped. */
-export function buttonHtml(className, label, action, details = {}) {
-  const data = Object.entries(details).map(([key, value]) => ` data-${key}="${escapeText(value)}"`).join('');
-  return `<button type="button" class="${className}" data-computers-action="${action}"${data}>${escapeText(label)}</button>`;
+  /** Back to all computers. False when they are what is shown. */
+  const back = () => { if (!state.page) return false; actions.open({ page: '' }); draw(); return true; };
+  return { refresh, draw, back, state, stop: () => { stopped = true; clearInterval(timer); document.removeEventListener('click', onAway); root.removeEventListener('click', onClick); root.removeEventListener('keydown', onKey); root.removeEventListener('pointerdown', onPress); for (const name of ['pointerup', 'pointercancel']) window.removeEventListener(name, onRelease); } };
 }

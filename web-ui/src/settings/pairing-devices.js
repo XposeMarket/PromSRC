@@ -4,6 +4,7 @@
  * Moved out of SettingsPage.js unchanged (file-size budget); SettingsPage keeps
  * the panel loader and the remote-access (Tailscale Funnel) controls.
  */
+import { renderAskCard } from '../features/approvals/ask-card.js';
 import { api } from '../api.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
@@ -156,36 +157,23 @@ export async function refreshPairingPending() {
       return;
     }
     const includesDesktop = typeof window.prometheusPairingAdmin?.request === 'function';
-    list.innerHTML = reqs.map(req => req.home ? `
-      <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
-        <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
-          <div class="sk-name">${escHtml(req.home.name)} wants to use this computer</div>
-          <div class="sk-desc">${escHtml(req.home.address)}</div>
-          <div class="sk-desc">Its owner's chats can run commands and change files here. You can still start and continue chats here.</div>
-        </div></div>
-        <div class="sk-ctl">
-          <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
-          <button type="button" class="sk-btn primary" data-pairing-action="allow-home" data-id="${escHtml(req.id)}">Allow</button>
-        </div>
-      </div>` : `
-      <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
-        <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
-          <div class="sk-name">${escHtml(req.deviceName || 'Phone')}</div>
-          <div class="sk-desc">${escHtml(_summarizeUA(req.userAgent))}${req.ipHint ? ` · ${escHtml(req.ipHint)}` : ''} · wants to pair</div>
-          <div class="sk-desc">${includesDesktop ? 'Allow includes viewing and controlling the whole desktop during this phone’s own Live View tasks.' : 'Allow pairs this phone without whole-desktop access.'}</div>
-        </div></div>
-        <div class="sk-ctl">
-          <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
-          <button type="button" class="sk-btn primary" data-pairing-action="approve" data-id="${escHtml(req.id)}">Allow</button>
-        </div>
-      </div>
-    `).join('');
+    list.innerHTML = reqs.map(req => {
+      const act = (action) => `data-pairing-action="${action}" data-id="${escHtml(req.id)}"`;
+      const home = req.home;
+      return `<div class="ask-box" data-pairing-req="${escHtml(req.id)}">${renderAskCard({
+        id: `pair:${req.id}`, title: home ? `Let ${home.name} use this computer?` : `Pair ${req.deviceName || 'this phone'}?`,
+        note: home ? 'Its owner’s chats can run commands and change files here. You can still start and continue chats here.'
+          : includesDesktop ? 'It can see and control this computer during its own Live View tasks.' : 'It can use Prometheus without screen access.',
+        rows: home ? [['Address', home.address]] : [['Device', _summarizeUA(req.userAgent)], ['Address', req.ipHint]].filter(([, value]) => value),
+        deny: { label: 'Deny', attrs: act('deny') }, allow: { label: 'Allow', attrs: act(home ? 'allow-home' : 'approve') },
+      })}</div>`;
+    }).join('');
 
     list.querySelectorAll('[data-pairing-action]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-id');
         const act = btn.getAttribute('data-pairing-action');
-        btn.disabled = true; btn.style.opacity = '0.6';
+        btn.disabled = true;
         try {
           if (act === 'allow-home') {
             const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
@@ -208,7 +196,7 @@ export async function refreshPairingPending() {
           await refreshPairedDevices();
         } catch (err) {
           showToast?.('Pairing action failed', err.message, 'error');
-          btn.disabled = false; btn.style.opacity = '';
+          btn.disabled = false;
         }
       });
     });

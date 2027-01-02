@@ -3,7 +3,8 @@
 const targets = [
   { target: 'mac-intel', runner: 'macos-15-intel', platform: 'darwin', arch: 'x64' },
   { target: 'mac-arm64', runner: 'macos-15', platform: 'darwin', arch: 'arm64' },
-  { target: 'windows-x64', runner: 'windows-latest', platform: 'win32', arch: 'x64' },
+  // build-desktop-helper-win.ps1 explicitly selects the VS 2022 CMake generator.
+  { target: 'windows-x64', runner: 'windows-2022', platform: 'win32', arch: 'x64' },
 ];
 
 function matrix(target) {

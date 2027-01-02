@@ -37,7 +37,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       ICONS,
       __pmChat,
       _collectMessageMedia,
-      _getPendingApprovalsForSession,
       _hasPendingImageGeneration,
       _isMobileVoiceAgentWorkerHandoff,
       _isMobileVoiceTraceTurn,
@@ -47,7 +46,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       _normalizeMobileMedia,
       _renderBrowseCard,
       _renderChatAttachmentPreviews,
-      _renderMobileApprovalCard,
+      _renderMobileApprovalReceipt,
       _renderMobileChatErrorPresentation,
       _renderMobileFileChanges,
       _renderMobileGeneratedImageLoadingCard,
@@ -57,7 +56,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       _renderMobileMediaGallery,
       _renderMobileMessageActions,
       _renderMobileProductCarousel,
-      _renderMobileQuestionCard,
       _renderMobileRichArtifacts,
       _renderMobileSkillReferencedMarkdown,
       _renderMobileThreadLinkArtifacts,
@@ -123,12 +121,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const preferTrace = !sheet && (!m.streaming || m._pmFinalReceived || m._done) && m._pmTraceExpanded !== false && globalThis.document?.documentElement?.dataset?.chatActivity === 'expanded';
     inner += _renderMobileWorkTimer(m, { expanded: preferTrace ? true : sheet?.expanded });
     if (inner) inner += statusDividerHtml;
-    const renderedApprovalIds = new Set();
-    if (m.approvalRequest) {
-      const approvalId = String(m.approvalRequest.id || '').trim();
-      if (approvalId) renderedApprovalIds.add(approvalId);
-      inner += _renderMobileApprovalCard(m.approvalRequest, { compact: false });
-    }
+    // A waiting approval has the message box's place; only its receipt belongs in the thread.
+    if (m.approvalRequest) inner += _renderMobileApprovalReceipt(m.approvalRequest);
     if (m.questionRequest) {
       // Pending questions are owned by the composer popover: never render the
       // card inline too. Only a question-only placeholder row is hidden; a row
@@ -136,8 +130,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // can see what the question is about.
       if (isPendingMobileQuestion(m.questionRequest)) {
         if (isMobileQuestionOnlyRow(m)) return '';
-      } else {
-        inner += _renderMobileQuestionCard(m.questionRequest);
       }
     }
     const hasLiveTraceEntries = Array.isArray(m.liveTraceEntries) && m.liveTraceEntries.length > 0;
@@ -241,15 +233,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
           ${action.icon ? `<span>${ICONS[action.icon] || escapeHtml(action.icon)}</span>` : ''}<strong>${escapeHtml(action.label || action.action || 'Action')}</strong>
         </button>
       `).join('')}</div>`;
-    }
-    const activeApprovals = messageIsLive && !sheet
-      ? _getPendingApprovalsForSession(__pmChat.activeSessionId).filter((approval) => {
-          const approvalId = String(approval?.id || '').trim();
-          return !approvalId || !renderedApprovalIds.has(approvalId);
-        })
-      : [];
-    if (activeApprovals.length) {
-      inner += `<div class="pm-chat-approvals-inline">${activeApprovals.map((approval) => _renderMobileApprovalCard(approval, { compact: true })).join('')}</div>`;
     }
     if (b.browseState) inner += _renderBrowseCard(b.browseState);
     inner += _renderMobileRichArtifacts(b.text && !m.content ? { ...m, content: b.text } : m);

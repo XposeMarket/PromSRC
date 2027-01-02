@@ -15,7 +15,7 @@ import {
 import { appendCodexBridgeRealtimeSpeech } from './realtime-speech.js';
 import { clearDesktopVoiceOrbToolActive, markDesktopVoiceOrbToolActive, showDesktopVoiceStatus } from './orb.js';
 import { activateDesktopVoiceParticipant, desktopVoiceRoom } from './room.js';
-import { cleanVoiceSpeechText } from './speech-output.js';
+import { cleanVoiceTranscriptText } from '../../../shared/voice-text.js';
 import {
   activateRealtimeAgentQuietMode, appendRealtimeAgentChatMessage, appendRealtimeAgentTranscriptDelta,
   cancelVoiceAgentRealtimeResponseForDispatch, chooseRealtimeAgentFinalUserTranscript, extractRealtimeAgentEventText,
@@ -216,7 +216,7 @@ export async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     || (type === 'response.output_item.done' && String(event?.item?.role || event?.item?.type || '').toLowerCase() !== 'function_call')
   ) {
     if (voiceAgentRealtimeQuiet.active || voiceAgentRealtimeTurn.suppressAssistantTranscript) return;
-    const transcript = cleanVoiceSpeechText(
+    const transcript = cleanVoiceTranscriptText(
       extractRealtimeAgentEventText(event, { preferLongest: true }) || voiceAgentRealtimeTurn.liveAssistantTranscript || '',
     );
     if (transcript) {
@@ -241,7 +241,7 @@ export async function handleVoiceAgentRealtimeEvent(event, sessionId) {
       voiceAgentRealtimeConnection.lastResponseEndedAt = Date.now();
     }
     // If we only got deltas and never a terminal transcript event, finalize whatever we have.
-    const pendingAssistant = cleanVoiceSpeechText(
+    const pendingAssistant = cleanVoiceTranscriptText(
       voiceAgentRealtimeTurn.liveAssistantTranscript || voiceAgentRealtimeTurn.desktopAssistantTurn?.content || '',
     );
     if (pendingAssistant && !voiceAgentRealtimeTurn.dispatchedWorkerThisResponse && !voiceAgentRealtimeQuiet.active) {
