@@ -206,10 +206,22 @@ export class PlannedChatRunStore {
     const now = Date.now();
     if (row.status !== 'running' || now >= this.nextOwnerSweep) {
       this.nextOwnerSweep = now + 60_000;
-      await this.pruneAsync();
+      // The record is saved. Never hold its chain for the sweep: that reads every
+      // record, and a chat resuming after a restart waits for this chain.
+      this.startSweep();
     }
   }
   private nextOwnerSweep = 0;
+  private sweep: Promise<void> | undefined;
+  private sweepAgain = false;
+  /** One sweep at a time. A run that ends during one may have been read as running, so it gets another. */
+  private startSweep() {
+    if (this.sweep) { this.sweepAgain = true; return; }
+    this.sweep = this.pruneAsync().catch(error => { console.warn('[planned-chat] Could not prune runs:', error); }).finally(() => {
+      this.sweep = undefined;
+      if (this.sweepAgain) { this.sweepAgain = false; this.startSweep(); }
+    });
+  }
   private async pruneAsync() {
     let names: string[];
     try { names = (await fsp.readdir(this.directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)); } catch { return; }
@@ -377,6 +389,14 @@ export class PlannedChatRunStore {
     if (row) delete row.steerReceipts;
     return row;
   }
+  resumablePredecessor(sessionId: string, id: string, runtimeId?: string) {
+    const prior = this.get(id);
+    if (!prior || prior.sessionId !== sessionId || prior.backgroundAgent || prior.status === 'cancelled') return;
+    if (prior.runtimeProgress.items.every(item => ['done', 'completed', 'skipped'].includes(item.status))) return;
+    // Crash recovery pre-links its own run. A different successor already took this plan.
+    if (this.rows().some(row => row.sessionId === sessionId && row.resumedFromRuntimeId === id && row.runtimeId !== runtimeId)) return;
+    return prior;
+  }
   list(liveRuntimeIds: Set<string>, pending: PendingRequest[] = []) {
     const rows = this.rows().sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
     const newestRunning = new Map<string, string>();
@@ -461,10 +481,11 @@ export function getPlannedChatRunDetail(id: string, pending: PendingRequest[] = 
 const CONTINUATION = /^(?:continue|resume|pick up|keep going)(?:\s+(?:the |this |that )?(?:paused |previous )?(?:plan|task))?[.!]?$/i;
 
 /** Read after the outgoing owner's queued checkpoint, not merely its retirement. */
-export async function resolveResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string) {
+export async function resolveResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string, runtimeId?: string) {
   if (predecessorRuntimeId === undefined && !CONTINUATION.test(message.trim())) return undefined;
-  if (!await store().waitForWrites(sessionId, predecessorRuntimeId)) throw new Error(CHECKPOINT_STILL_SAVING);
-  return findResumableChatPlan(sessionId, message, predecessorRuntimeId);
+  // A manual continuation may still be committing the successor, not the predecessor.
+  if (!await store().waitForWrites(sessionId)) throw new Error(CHECKPOINT_STILL_SAVING);
+  return findResumableChatPlan(sessionId, message, predecessorRuntimeId, runtimeId);
 }
 
 /** The Tasks action must recheck eligibility after the clicked run and any newer plan have settled. */
@@ -476,11 +497,8 @@ export async function waitForPlannedChatResume(id: string) {
 }
 
 /** Explicit continuation only; unrelated messages never adopt a previous plan. */
-export function findResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string) {
-  if (predecessorRuntimeId !== undefined) {
-    const prior = store().get(predecessorRuntimeId);
-    return prior?.sessionId === sessionId && !prior.backgroundAgent && prior.status !== 'cancelled' ? prior : undefined;
-  }
+export function findResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string, runtimeId?: string) {
+  if (predecessorRuntimeId !== undefined) return store().resumablePredecessor(sessionId, predecessorRuntimeId, runtimeId);
   if (!CONTINUATION.test(message.trim())) return undefined;
   const newest = listPlannedChatRuns().find(row => row.sessionId === sessionId);
   if (newest?.backgroundAgent) return undefined;

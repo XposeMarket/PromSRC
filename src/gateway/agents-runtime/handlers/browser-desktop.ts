@@ -76,9 +76,9 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
     return saved.ok ? `\nSaved screenshot to ${saved.relPath} (${saved.bytes} bytes).` : `\nCould not save the screenshot: ${saved.error}.`;
   };
   // PR821 I1 chokepoint (defense in depth behind evaluateHardToolDeny): no desktop
-  // screen read or input while the native owner-approval window is open.
+  // screen read or input while the owner types a key in the protected form.
   if (/^desktop_/.test(String(name)) && ownerConsentActive()) {
-    return { name, args, result: 'Desktop tools are paused while the owner approves a protected action. Wait for the owner, then continue.', error: true };
+    return { name, args, result: 'Desktop tools are paused while the owner types a key in a protected form. Wait for the owner, then continue.', error: true };
   }
   switch (name) {
       // Read-only Chrome inventory (Google account names + site cookie counts; no values)
@@ -398,10 +398,10 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           return { name, args, result: `ERROR: Browser screenshot failed: ${err?.message || err}`, error: true };
         }
         if (!vshot) return { name, args, result: 'ERROR: No browser session. Use browser_session(action:"open") first.', error: true };
-        await broadcastBrowserStatus('browser_vision_screenshot');
+        await broadcastBrowserStatus(name, { captureId: vshot.captureId });
         let saveNote = '';
         if (args.save_path) {
-          const image = await browserCaptureImage(sessionId, { fullPage: args.full_page === true }).catch(() => null);
+          const image = await browserCaptureImage(sessionId, { fullPage: args.full_page === true, captureId: vshot.captureId }).catch(() => null);
           const saved = image
             ? saveScreenshotToWorkspace(workspacePath, args.save_path, image.buffer, image.mimeType)
             : { ok: false as const, error: 'no browser image was available' };
@@ -409,9 +409,9 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
             ? ` Saved to ${saved.relPath} (${saved.bytes} bytes${image?.fullPage ? ', full page' : ', viewport'}).`
             : ` Could not save the screenshot: ${saved.error}.`;
         }
-        // Return metadata text; chat.router injects the cached PNG as a user image
-        // for vision-capable primaries right after this tool result.
+        // Only the handle travels with the tool result, never the image bytes.
         return {
+          data: { browserCaptureId: vshot.captureId },
           name, args,
           result: `Viewport screenshot captured (${vshot.width}x${vshot.height}).${saveNote} Vision advisor will use this to identify coordinates. Call browser_act(action:"vision_click", x, y) with the coordinates returned by the advisor.`,
           error: false,

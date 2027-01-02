@@ -13,6 +13,7 @@ const stubs = {
   'state.js':`export const API='';`,
   'account.js':`export const getAccount=()=>({accessActive:true}),checkSessionDetailed=()=>{},mountLoginScreen=()=>{};`,
   'api.js':`export const api=()=>{};`,
+  'mobile-pair-computer.js':`export const addScannedComputer=()=>false;`,
   'canvas-list-pages.js':`export const galleryTree=()=>[];`,
   'agent-pets.js':`export const renderAgentPet=()=>'',rememberAgentPets=()=>{};`,
   'chat-error-presentation.js':`export const presentChatError=()=>'';`,

@@ -9,6 +9,7 @@ import {
 } from './trigger-engine';
 import { webhookTriggerEvent, scheduleTriggerEvent } from './trigger-adapters';
 import { JsonTriggerStore } from './trigger-store';
+import { buildTriggerRuleFromInput } from './trigger-rule-input';
 import { PrometheusTriggerExecutor } from './prometheus-trigger-executor';
 import {
   TRIGGER_CONTRACT_VERSION,
@@ -154,10 +155,39 @@ async function main(): Promise<void> {
     assert.equal(cooldown.runs.find((run) => run.ruleId === 'schedule-cooldown')?.skipReason, 'cooldown_active');
     assert.equal(notices.length, 1);
 
+    // A partial edit must not spend the intended event's cooldown on a different webhook.
+    const main = {field:'branch', value:'main'};
+    const base = buildTriggerRuleFromInput({id:'scoped', name:'Scoped', endpoint_id:'alpha', event_types:['push'],
+      conditions:[main], action_kind:'notify', prompt:'branch updated', cooldown_seconds:60}, null);
+    const edited = store.upsertRule(buildTriggerRuleFromInput({conditions:[main]}, base));
+    assert.deepEqual(edited.matcher, base.matcher);
+    assert.deepEqual(buildTriggerRuleFromInput({name:'Renamed'}, edited).matcher, base.matcher);
+    assert.deepEqual(buildTriggerRuleFromInput({matcher:{eventTypes:['tag']}}, edited).matcher,
+      {...base.matcher, eventTypes:['tag']});
+    assert.deepEqual(buildTriggerRuleFromInput({conditions:[], endpoint_ids:[]}, edited).matcher,
+      {...base.matcher, conditions:[], sourceIds:undefined});
+    const nonWebhook = rule({matcher:{sources:['connector'], sourceIds:['one']}});
+    assert.deepEqual(buildTriggerRuleFromInput({source_ids:['two']}, nonWebhook).matcher, {sources:['connector'],sourceIds:['two']});
+    assert.throws(() => buildTriggerRuleFromInput({matcher:{sources:[], sourceIds:[], eventTypes:[]}}, edited), /at least one/);
+    assert.throws(() => buildTriggerRuleFromInput({conditions:'oops'}, edited), /array/);
+    const full = Array(32).fill(main);
+    assert.equal(buildTriggerRuleFromInput({conditions:full}, edited).matcher.conditions?.length, 32);
+    assert.throws(() => buildTriggerRuleFromInput({conditions:[...full, {field:'branch',value:'other'}]}, edited), /at most 32/);
+    assert.throws(() => buildTriggerRuleFromInput({event_types:Array(51).fill('push')}, edited), /at most 50/);
+    const send = (provider:string, eventType:string, deliveryId:string) => cooldownEngine.dispatch(
+      webhookTriggerEvent({provider, eventType, deliveryId, occurredAt:now, payload:{branch:'main'}}));
+    assert.deepEqual((await send('beta','push','wrong-source')).matchedRuleIds, []);
+    assert.deepEqual((await send('alpha','issue','wrong-event')).matchedRuleIds, []);
+    now += 1000;
+    assert.equal((await send('alpha','push','intended')).runs[0].status, 'completed');
+    assert.equal((await send('alpha','push','repeat')).runs[0].skipReason, 'cooldown_active');
+    assert.equal(notices.length, 2);
+
     // Rules survive a fresh store instance.
     const reopened = new JsonTriggerStore(path.join(tmp, 'triggers.json'), () => now);
     assert.ok(reopened.getRule('github-pr-review'));
     assert.ok(reopened.getRule('schedule-cooldown'));
+    assert.deepEqual(reopened.getRule('scoped')?.matcher, base.matcher);
     assert.ok(reopened.listRuns().length >= 4);
 
     // A single malformed persisted rule is quarantined instead of causing all

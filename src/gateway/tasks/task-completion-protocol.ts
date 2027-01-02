@@ -24,6 +24,11 @@ export function shouldAppendWriteNoteCompletionStep(task: CompletionTask): boole
     && !hasWriteNoteCompletionStep(task);
 }
 
+/** A named agent working for a chat or schedule, not a team member or a child of another task. */
+export function isStandaloneNamedAgentTask(task: Pick<CompletionTask, 'subagentProfile' | 'teamSubagent' | 'parentTaskId'>): boolean {
+  return !!task.subagentProfile && !task.teamSubagent && !task.parentTaskId;
+}
+
 export function buildTaskCompletionProtocol(task: Pick<CompletionTask, 'plan'>): string[] {
   const finalStep = task.plan[task.plan.length - 1];
   if (finalStep?.notes === WRITE_NOTE_COMPLETION_MARKER) {
@@ -40,6 +45,13 @@ export function buildTaskCompletionProtocol(task: Pick<CompletionTask, 'plan'>):
     `- A write_note call does not advance a normal plan step. Only a step explicitly named "Log completion" uses`,
     `  write_note(tag: "task_complete") as its completion signal.`,
   ];
+}
+
+/** The note was the last thing it did: nothing was tried after it that could have gone wrong. */
+export function endedWithTaskCompleteNote(journal: TaskJournalEntry[] | undefined, since: number): boolean {
+  const recent = (journal || []).filter((entry) => entry.t >= since);
+  const last = recent.map((entry) => entry.type === 'tool_call' || entry.type === 'write_note').lastIndexOf(true);
+  return last >= 0 && hasTaskCompleteNoteSince([recent[last]], since);
 }
 
 export function hasTaskCompleteNoteSince(

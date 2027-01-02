@@ -27,19 +27,22 @@ import { parentOwnedFileChanges } from '../features/chat/core/file-change-owners
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
-import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
+import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, mobileRecoveryRetryDelay, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, resolveRecoverySteer, foldDuplicateLiveRows, uncoveredJournal, hasLiveContent, isAdoptedRunCurrent, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
 import { isMobileQuestionOnlyRow as isQuestionOnly } from './mobile-question-rows.js';
 import { isMobileDeliveryRow } from './mobile-thread-order.js';
-import { resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
-import { observeComposerPlacement, resolveMobileKeyboardComposerTop } from './chat/composer/placement.js';
+import { isKeyboardMeasured, rememberKeyboardInset, rememberSteadyKeyboardInset, rememberedKeyboardInset, resolveKeyboardBandTop, settleLoop } from './mobile-keyboard-band.js';
+import { observeComposerPlacement, placeAttachOrbit, resolveMobileKeyboardComposerTop, watchNativePickerReturn } from './chat/composer/placement.js';
 import { canRecoverMobileStreamingTurn } from './mobile-chat-recovery-state.js';
 import { createMobileChatCamera } from './mobile-chat-camera.js';
 import { finalizeMobileMainPlan } from './mobile-plan-finalize.js';
-import { createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
+import { mobileRecoveryFinal, createMobileSilenceBackstop, claimMobileFinalize, selectMobileTurnRowsToFinalize } from './mobile-turn-lifecycle.js';
 import { rememberMobileStreamOwner } from './mobile-stream-owner.js';
+import { setAgentChoice } from '../chat/external-agent-ui.js';
+import { openNewProjectSheet } from '../chat/new-project-sheet.js';
 import { mountMobileAgentRow, mobileAgentFieldForSend, mobileAgentStreamEvent, syncMobileAgentRequests } from '../chat/external-agent-mobile.js';
-import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange } from '../chat/external-agent-sidebar.js';
-import { attachNativePicker } from './mobile-native-picker.js';
+import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarChange, syncHarnessComputer } from '../chat/external-agent-sidebar.js';
+import { attachNativePicker, projectPickerOptions } from './mobile-native-picker.js';
+import { askDockSlot, askDockShowing } from '../features/approvals/ask-dock.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
 import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-hold-menu.js';
@@ -54,7 +57,7 @@ import { wsEventBus } from '../ws.js';
 import { _adoptMobileActiveRunState, _clearMobileActiveRun, _readMobileActiveRun, _rememberMobileActiveRun } from './chat/active-run.js';
 import { _wireMobileProcessRunActions } from './chat/approval-copy.js';
 import {
-  _installMobileApprovalBridge, _mobileBackgroundSpawnIdFromSessionId, _reconcileMobilePendingApprovals,
+  _getPendingApprovalsForSession, _installMobileApprovalBridge, _mobileBackgroundSpawnIdFromSessionId, _reconcileMobilePendingApprovals,
   _upsertMobilePendingApproval,
 } from './chat/approvals.js';
 import { notifyMobileModelChanged } from './chat/completion-toasts.js';
@@ -76,7 +79,7 @@ import {
 import { _rememberMobileSessionGoal, _renderMobileGoalPill } from './chat/goals.js';
 import { _dedupeMobileUserTurns, _mergeMobileUserTurnDetails, _mobileUserTurnsRepresentSameSend } from './chat/history/dedupe.js';
 import {
-  _clearMobileLiveRunForSession, _findLatestAssistantTurn, _findMobileCompletedTurn, _mergeMobileRichArtifacts,
+  _clearMobileLiveRunForSession, _findLatestAssistantTurn, _findMobileCompletedTurn, _mergeMobileAssistantTurnDetails, _mergeMobileRichArtifacts,
   _mergeMobileSessionThreadWithLocal, _mobileAssistantHasVisibleAnswer, _mobileHistoryHasCompletedTurnSince,
   _mobileHistoryHasProtectedLocalContinuity, _mobileHistoryPageIsPartial, _rememberMobileCompletedAssistantTurn,
 } from './chat/history/merge.js';
@@ -99,7 +102,7 @@ import { _handleMobileEmailComposerAction } from './chat/messages/rich-artifacts
 import { _mobileAssistantWorkStartedAt } from './chat/messages/work-timer.js';
 import { _refreshMobileChatPushButton, _toggleMobileChatPushNotifications } from './chat/push.js';
 import {
-  _ensureMobileQuestionController, _getPendingQuestionForSession, _mobileQuestionRememberDraft, _normalizeMobileQuestion,
+  _ensureMobileQuestionController, _getPendingQuestionForSession, _mobileAskPending, _mobileQuestionRememberDraft, _normalizeMobileQuestion,
   _submitMobileQuestionFromComposer, _upsertMobileQuestion,
 } from './chat/questions.js';
 import {
@@ -127,7 +130,7 @@ import {
 import {
   PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE, __pmChat, _activeMobileThread, _getMobileQueuedPrompts, _markMobileSessionRunning,
   _mobileTimelineEntries, _newMobileClientRequestId, _nowTime, mobileChatRuntimeAdapter, mobileStreamRenderScheduler,
-  mobileTimelineController, assignReceipts as setReceipts, receipts as sharedReceipts,
+  mobileTimelineController, selectMobileThreadOwner, assignReceipts as setReceipts, receipts as sharedReceipts,
 } from './chat/state.js';
 import { _setMobileChatSteerContinuationTurn, _renderMobileQueuedPromptsPanel, _settleMobileChatSteerWorkflow } from './chat/steer.js';
 import { _loadMobileThreadCache, _saveMobileThreadCache, _scheduleMobileThreadCacheSave } from './chat/thread-cache.js';
@@ -174,7 +177,7 @@ import { renderMobileContextChip, wireMobileContextWindow } from './mobile-conte
 import { pmToast } from './mobile-feedback.js';
 import {
   MOBILE_GATEWAY_STATUS, bindMobileSessionTarget, getActiveGatewayId, getGateway, getMobileSessionTarget, getPairingPayload,
-  isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
+  chatTargetOf, isCurrentGateway, gatewayDisplayName, loadGatewayCatalog, loadGatewayViews, newChatView, onGatewayCatalogChanged, parseTargetNamespacedId, probeGateway,
   resolveMobileSessionGateway, setActiveGatewayId, setMobileActiveGatewayTarget, setPendingGatewayPair, targetNamespacedId,
 } from './mobile-gateway-catalog.js';
 import { applyMobileDraftModelRouteToSession, mobileDraftModelRoute, attachMobileButtonHaptic, pmHaptic } from './mobile-model-badge.js';
@@ -248,24 +251,40 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   let requestedSession = String(routedTarget?.targetId || routedSession).trim() || MOBILE_CHAT_SESSION_ID;
   const boundTarget = getMobileSessionTarget(requestedSession);
   const currentGateway = loadGatewayCatalog().find((entry) => isCurrentGateway(entry));
+  // What the computer row of a new chat shows. Its chat is kept by the Prometheus that computer works for.
+  let targetView = '';
+  let targetAt = '';
+  const pickView = (view) => {
+    targetView = view;
+    const { gatewayId, computer } = chatTargetOf(view);
+    targetAt = `${gatewayId}#${computer}`;
+    window.__pmMobileNewChatComputer = computer;
+    return gatewayId;
+  };
+  const draftGatewayId = pickView(requestedSession === MOBILE_CHAT_SESSION_ID ? newChatView() : '');
   const preferredGatewayId = requestedSession === MOBILE_CHAT_SESSION_ID
-    ? (currentGateway?.gatewayId || rememberedChatContext.gatewayId || getActiveGatewayId())
+    ? (draftGatewayId || rememberedChatContext.gatewayId || getActiveGatewayId())
     : (rememberedChatContext.gatewayId || currentGateway?.gatewayId || getActiveGatewayId());
-  const gatewayTarget = resolveMobileSessionGateway(requestedSession, {
+  if (__pmChat.mobilePageInstanceToken !== mobilePageInstanceToken) return;
+  // A scoped drawer link identifies a specific chat, not a suggestion for
+  // the first computer that happened to bind this same local session id.
+  const gatewayTarget = routedTarget ? getGateway(routedTarget.gatewayId) : resolveMobileSessionGateway(requestedSession, {
     // A fresh chat belongs to this PWA's gateway. Remembered context is still
     // preferred for an existing session so a reload does not silently move a
     // remote chat onto the phone's current gateway after a restart.
-    pendingGatewayId: routedTarget?.gatewayId
-      || boundTarget?.gatewayId
-      || preferredGatewayId,
-    fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID && !routedTarget?.gatewayId,
+    pendingGatewayId: preferredGatewayId,
+    fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID,
   });
-  if (routedTarget?.gatewayId && requestedSession !== MOBILE_CHAT_SESSION_ID) {
-    bindMobileSessionTarget(requestedSession, routedTarget.gatewayId, { started: true });
-  } else if (requestedSession !== MOBILE_CHAT_SESSION_ID && gatewayTarget?.gatewayId && !boundTarget?.gatewayId) {
-    bindMobileSessionTarget(requestedSession, gatewayTarget.gatewayId, { started: true });
+  if (!gatewayTarget && (routedTarget || boundTarget)) {
+    page.innerHTML = '<div class="pm-session-empty">This chat’s gateway is unavailable. Reconnect it to continue this chat.</div>';
+    return;
+  }
+  if (requestedSession !== MOBILE_CHAT_SESSION_ID && gatewayTarget) {
+    if (!boundTarget) bindMobileSessionTarget(requestedSession, gatewayTarget.gatewayId, { started: true });
+    selectMobileThreadOwner(requestedSession, gatewayTarget.gatewayId);
   }
   setMobileActiveGatewayTarget(gatewayTarget);
+  syncHarnessComputer();
   try {
     window.__pmMobileComposerPlaceholder = requestedSession === MOBILE_CHAT_SESSION_ID
       ? 'Send Prometheus a message'
@@ -280,7 +299,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     && !isCurrentGateway(gatewayTarget)
     && gatewayTarget.execution?.enabled !== true
     ? probeGateway(gatewayTarget).then((freshGateway) => {
-      if (freshGateway) {
+      if (freshGateway && isCurrentMobilePage()) {
         setMobileActiveGatewayTarget(freshGateway);
         try { window.__pmMobileActiveSessionGateway = freshGateway.gatewayId || ''; } catch {}
       }
@@ -309,6 +328,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // restore their project when they load; projects are picked explicitly.
   let targetProjectId = '';
   let targetProjectLabel = '';
+  let targetComputerName = '';
   let targetWorkspaceLabel = gatewayTarget?.workspaceName || '';
   let nativeTargetPicker = null;
   let nativeProjectPicker = null;
@@ -317,9 +337,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     { value: '__pm_new_project__', label: 'New project…' },
     ...(targetProjectId ? [{ value: targetProjectId, label: targetProjectLabel || 'Current project', selected: true }] : []),
   ];
-
-  let targetPopover = null;
-  let closeTargetPopover = () => {};
 
   // Protected-entry "Add secret" host: stack it directly above the topmost
   // visible bottom control (context dock rows, else launcher, else composer)
@@ -359,8 +376,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       && launcher.getAttribute('aria-hidden') !== 'true'
       && form.classList.contains('pm-composer-mode-hidden');
     const anchorEl = launcherVisible ? launcher : form;
-    const rect = anchorEl.getBoundingClientRect?.();
-    if (!rect || !rect.height) return;
+    const box = anchorEl.getBoundingClientRect?.();
+    if (!box || !box.height) return;
+    // The Related Skills pill hangs above the composer; clear it too.
+    const skillPill = launcherVisible ? null : form.querySelector('#pm-skill-trigger-pill:not([hidden])');
+    const rect = { top: box.top + Math.min(0, Number(skillPill?.offsetTop || 0)) };
     const keyboardOpen = _pmKbApp?.classList?.contains('pm-keyboard-open')
       || document.body?.classList?.contains('pm-keyboard-open');
     if (!keyboardOpen) {
@@ -493,7 +513,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           session: () => ({ history: __pmChat.threads[requestedSession] || [], projectId: targetProjectId, projectName: targetProjectLabel, title: page.querySelector('.pm-header-title')?.textContent }),
           openRun: (id) => { if (!_mobileBackgroundAgentDetailRecord(id)) return false; openMobileBackgroundAgentDetail(id); return true; },
           navigate, report: pmToast,
-          openFile: (path, name, kind) => window.__pmCanvasSheet.open({ path, name, kind,
+          openFile: (path, name, kind) => window.__pmCanvasSheet.open({ path, name, kind: _mobileMediaKind({ path, name, kind }),
             src: _mobileMediaUrl({ path }, 'inline'), download: _mobileMediaUrl({ path }, 'download') }),
           onClose: () => page.querySelector('.pm-header [data-action="settings"]')?.focus({ preventScroll: true }),
         });
@@ -708,9 +728,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // Protected access cards: same shared renderer as desktop. The dock stops
   // polling and wipes card inputs when this chat page leaves the DOM.
   {
-    const secureAccessHost = document.createElement('div');
-    secureAccessHost.className = 'sa-dock-mobile';
-    (form?.parentElement || page).appendChild(secureAccessHost);
+    const secureAccessHost = askDockSlot('access', form);
     const secureAccessSessionAtMount = String(requestedSession || '').trim();
     mountSecureAccessDock(secureAccessHost, {
       fetchJson: (path, opts = {}) => mobileGatewayFetch(path, opts),
@@ -731,7 +749,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       // Entry lives in a sibling host, NOT the polled dock: refresh() replaceChildren would remove the button/form while typing.
       const addSecretHost = document.createElement('div');
       addSecretHost.className = 'sa-add-secret-host-mobile';
-      secureAccessHost.insertAdjacentElement('beforebegin', addSecretHost);
+      form.parentElement.appendChild(addSecretHost);
       // Empty until the guard opens the protected card; CSS lifts the card above the composer/tab bar.
       installComposerSecretGuard(protectedInput, { fetchJson: protectedFetch, form, sendButton: page.querySelector('#pm-send-btn'), cardHost: addSecretHost });
       // Placement tracks the dock/launcher/composer; re-run on layout changes.
@@ -848,10 +866,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   }
 
   function currentChatGateway() {
-    const bound = getMobileSessionTarget(requestedSession);
+    if (routedTarget && requestedSession === routedTarget.targetId) return getGateway(routedTarget.gatewayId);
     return resolveMobileSessionGateway(requestedSession, {
-      pendingGatewayId: bound?.gatewayId || pendingGatewayId,
-      fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID && !routedTarget?.gatewayId,
+      pendingGatewayId, fallbackToCurrentGateway: requestedSession !== MOBILE_CHAT_SESSION_ID,
     });
   }
 
@@ -859,12 +876,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const target = currentChatGateway();
     if (!targetChip) return target;
     const label = targetChip.querySelector('strong') || targetChip.appendChild(document.createElement('strong'));
-    label.textContent = gatewayDisplayName(target) || 'Gateway unavailable';
-    const onlyOne = loadGatewayCatalog().length <= 1;
+    const views = loadGatewayViews();
+    const name = gatewayDisplayName(views.find((view) => view.gatewayId === targetView) || target);
+    label.textContent = name || 'Gateway unavailable';
+    const onlyOne = views.length <= 1;
     targetChip.hidden = onlyOne;
     targetChip.disabled = onlyOne;
-    targetChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'target'));
-    targetChip.setAttribute('aria-label', target ? `Current gateway: ${gatewayDisplayName(target)}` : 'Gateway target unavailable');
+    targetChip.setAttribute('aria-label', name ? `Computer: ${name}` : 'Gateway target unavailable');
     return target;
   }
 
@@ -873,7 +891,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // point the composer at the project instead of the gateway.
     const next = targetProjectLabel
       ? `Work on ${targetProjectLabel}`
-      : (requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${gatewayTarget?.name || 'this computer'}`);
+      : (requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${targetComputerName || gatewayTarget?.name || 'this computer'}`);
     try { window.__pmMobileComposerPlaceholder = next; } catch {}
     const composerInput = document.getElementById('pm-composer-input');
     const slashChip = document.getElementById('pm-chat-command-chip');
@@ -887,7 +905,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const value = projectChip.querySelector('.pm-new-chat-context-value');
     if (value) value.querySelector('strong').textContent = targetProjectLabel || 'Chat';
     else projectChip.innerHTML = `<strong>${escapeHtml(targetProjectLabel || 'Chat')}</strong>`;
-    projectChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'project'));
     projectChip.setAttribute('aria-label', targetProjectLabel ? `Directed chat: ${targetProjectLabel}` : 'Directed chat: Chat');
   }
 
@@ -905,287 +922,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // The unsaved-chat selectors are part of the starter surface only. Once
     // the first message has created a real session, remove the mounted dock
     // instead of waiting for a route re-render that may not happen yet.
-    closeTargetPopover?.();
     contextDock?.remove();
-    document.body.classList.remove('pm-mobile-context-popover-open');
-  }
-
-  // iOS can dispatch the delayed trusted click against the element that was
-  // underneath a fixed popover when the first touch was not consumed early
-  // enough. Keep a capture-phase guard on both the pointer and click paths so
-  // the Brain Cards never see a gesture that began inside this picker.
-  function installMobileContextPopoverGuard({ wrapper, scrim, trigger, optionSelector }) {
-    let shieldTimer = null;
-    const clearShield = () => {
-      if (shieldTimer) window.clearTimeout(shieldTimer);
-      shieldTimer = null;
-      document.removeEventListener('click', shieldClick, true);
-      document.removeEventListener('pointerup', shieldPointerUp, true);
-      document.removeEventListener('touchend', shieldTouchEnd, true);
-    };
-    const shieldClick = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      clearShield();
-    };
-    const shieldPointerUp = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const shieldTouchEnd = (event) => {
-      if (event.isTrusted === false) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const armShield = () => {
-      clearShield();
-      document.addEventListener('click', shieldClick, true);
-      document.addEventListener('pointerup', shieldPointerUp, true);
-      document.addEventListener('touchend', shieldTouchEnd, { capture: true, passive: false });
-      shieldTimer = window.setTimeout(clearShield, 900);
-    };
-    const eventPoint = (event) => {
-      const touch = event?.touches?.[0] || event?.changedTouches?.[0] || event;
-      const x = Number(touch?.clientX);
-      const y = Number(touch?.clientY);
-      return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-    };
-    const containsPoint = (element, point) => {
-      if (!element || !point) return false;
-      const rect = element.getBoundingClientRect();
-      return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
-    };
-    const optionAtPoint = (event) => {
-      const point = eventPoint(event);
-      if (!point) return null;
-      return [...wrapper.querySelectorAll(optionSelector)].find((option) => containsPoint(option, point)) || null;
-    };
-    const interactiveAtPoint = (event) => {
-      const point = eventPoint(event);
-      if (!point) return null;
-      const selector = `${optionSelector}, input, textarea, select, button, a, [contenteditable="true"]`;
-      return [...wrapper.querySelectorAll(selector)].find((element) => containsPoint(element, point)) || null;
-    };
-    const eventPath = (event) => (typeof event.composedPath === 'function' ? event.composedPath() : []);
-    const eventIsInside = (event) => {
-      const node = event.target;
-      const path = eventPath(event);
-      return path.includes(wrapper)
-        || path.includes(trigger)
-        || wrapper.contains(node)
-        || trigger?.contains?.(node);
-    };
-    const popoverInputFocused = () => {
-      const active = document.activeElement;
-      return wrapper.contains(active)
-        && active?.matches?.('input, textarea, select, [contenteditable="true"]');
-    };
-    // Attachments are a higher visual and interaction layer than the
-    // new-chat selectors. If a selector is still mounted when the user taps
-    // the paperclip or an attachment action, close the selector but let the
-    // attachment event continue to its real handler.
-    const eventIsInHigherLayer = (event) => {
-      const node = event.target;
-      const path = eventPath(event);
-      const selectors = ['#pm-attach-btn', '#pm-attach-sheet', '#pm-camera-capture', '#pm-chat-voice-camera'];
-      return selectors.some((selector) => path.some((entry) => entry?.matches?.(selector)))
-        || selectors.some((selector) => node?.closest?.(selector));
-    };
-    const stopEvent = (event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const onPointerDown = (event) => {
-      if (event.defaultPrevented) return;
-      if (eventIsInside(event)) return;
-      if (eventIsInHigherLayer(event)) {
-        closeTargetPopover();
-        return;
-      }
-      const point = eventPoint(event);
-      const option = optionAtPoint(event);
-      const interactive = interactiveAtPoint(event);
-      if (interactive && !option && interactive.matches?.('input, textarea, select, [contenteditable="true"]')) {
-        // WebKit can report the element behind a fixed translucent dialog as
-        // the touch target. Focus the visual input explicitly before shielding
-        // the underlying composer so the keyboard still opens on first tap.
-        try { interactive.focus({ preventScroll: true }); } catch { try { interactive.focus(); } catch {} }
-        stopEvent(event);
-        return;
-      }
-      if (option) {
-        // Some iOS/WebKit builds report the element underneath a fixed,
-        // translucent popover as the pointer target. Preventing that touch
-        // without activating the visual option kills the delayed click too,
-        // leaving the popover open but completely inert. Resolve the option
-        // from the touch coordinates and activate it on the first contact.
-        stopEvent(event);
-        try { pmHaptic?.(10); } catch {}
-        option.click();
-        return;
-      }
-      if (containsPoint(wrapper, point)) {
-        // The visual hit-test says the gesture is in the popover even if a
-        // mobile browser reported the underlying card as event.target.
-        stopEvent(event);
-        return;
-      }
-      if (!point && popoverInputFocused()) {
-        // iOS may emit a coordinate-less pointer during keyboard presentation
-        // against the element that was underneath the dialog. It is not an
-        // away tap; keep the focused field and its popover alive.
-        stopEvent(event);
-        return;
-      }
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    const onClick = (event) => {
-      if (event.defaultPrevented || eventIsInside(event)) return;
-      if (eventIsInHigherLayer(event)) {
-        closeTargetPopover();
-        return;
-      }
-      const option = optionAtPoint(event);
-      const interactive = interactiveAtPoint(event);
-      if (interactive && !option && interactive.matches?.('input, textarea, select, [contenteditable="true"]')) {
-        try { interactive.focus({ preventScroll: true }); } catch { try { interactive.focus(); } catch {} }
-        stopEvent(event);
-        return;
-      }
-      if (option) {
-        stopEvent(event);
-        armShield();
-        try { pmHaptic?.(10); } catch {}
-        option.click();
-        return;
-      }
-      const point = eventPoint(event);
-      if (containsPoint(wrapper, point)) {
-        stopEvent(event);
-        return;
-      }
-      if (!point && popoverInputFocused()) {
-        // Do not treat the keyboard's delayed, coordinate-less click as an
-        // away click while the dialog field still owns focus.
-        stopEvent(event);
-        return;
-      }
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    const onWrapperPointerDown = (event) => event.stopPropagation();
-    const onWrapperClick = (event) => event.stopPropagation();
-    const onScrimPointerDown = (event) => {
-      stopEvent(event);
-      armShield();
-      closeTargetPopover();
-    };
-    wrapper.addEventListener('pointerdown', onWrapperPointerDown);
-    wrapper.addEventListener('click', onWrapperClick);
-    scrim.addEventListener('pointerdown', onScrimPointerDown, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('touchstart', onPointerDown, { capture: true, passive: false });
-    document.addEventListener('click', onClick, true);
-    return {
-      armShield,
-      cleanup() {
-        clearShield();
-        wrapper.removeEventListener('pointerdown', onWrapperPointerDown);
-        wrapper.removeEventListener('click', onWrapperClick);
-        scrim.removeEventListener('pointerdown', onScrimPointerDown, true);
-        document.removeEventListener('pointerdown', onPointerDown, true);
-        document.removeEventListener('touchstart', onPointerDown, true);
-        document.removeEventListener('click', onClick, true);
-      },
-    };
-  }
-
-  function openChatTargetPopover() {
-    if (requestedSession !== MOBILE_CHAT_SESSION_ID || !targetChip || targetChip.hidden) return;
-    if (targetPopover?.dataset?.popoverType === 'target') {
-      closeTargetPopover();
-      return;
-    }
-    closeTargetPopover();
-    const target = currentChatGateway();
-    const immutable = requestedSession !== MOBILE_CHAT_SESSION_ID;
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover';
-    wrapper.dataset.popoverType = 'target';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-modal', 'true');
-    wrapper.setAttribute('aria-label', 'Gateway target');
-    const entries = loadGatewayCatalog();
-    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(gatewayDisplayName(entry))}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close gateway target');
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeTargetPopover();
-    };
-    document.body.append(scrim);
-    (contextDock || form || document.body).append(wrapper);
-    let popoverGuard = null;
-    popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: targetChip,
-      optionSelector: '[data-chat-target-id]',
-    });
-    contextDock?.classList.add('pm-context-popover-open');
-    form?.classList.add('pm-target-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.addEventListener('keydown', onEscape, true);
-    targetPopover = wrapper;
-    targetChip?.setAttribute('aria-expanded', 'true');
-    scrim.addEventListener('click', () => {
-      popoverGuard?.armShield();
-      closeTargetPopover();
-    });
-    closeTargetPopover = () => {
-      popoverGuard?.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock?.classList.remove('pm-context-popover-open');
-      form?.classList.remove('pm-target-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      targetChip?.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    wrapper.querySelectorAll('[data-chat-target-id]').forEach((button) => button.addEventListener('click', (event) => {
-      if (event?.isTrusted && button.dataset.pmHaptic !== '1') {
-        try { pmHaptic?.(10); } catch {}
-      }
-      if (button.getAttribute('aria-selected') === 'true') {
-        // Treat tapping the current target as an away click. It should dismiss
-        // the picker without reopening the keyboard or changing any state.
-        popoverGuard?.armShield();
-        closeTargetPopover();
-        return;
-      }
-      popoverGuard?.armShield();
-      pendingGatewayId = button.getAttribute('data-chat-target-id') || pendingGatewayId;
-      setActiveGatewayId(pendingGatewayId);
-      setMobileActiveGatewayTarget(pendingGatewayId);
-      rememberChatContext();
-      renderChatTargetChip();
-      renderChatProjectChip();
-      closeTargetPopover();
-    }));
-    // Keep picker rows as real buttons. A native haptic switch overlay consumes
-    // the physical iOS tap and relies on a second synthetic click, which can be
-    // discarded while the selected row is closing its own modal layer.
   }
 
   const bindContextTrigger = (button, activate) => {
@@ -1203,34 +940,47 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     button.addEventListener('click', run);
     try { attachMobileButtonHaptic(button, run); } catch {}
   };
-  // The direction choices use directly tapped native selects on mobile. Keep
-  // the legacy popover functions above as a fallback implementation, but do
-  // not bind them while the native overlays own the trusted user gesture.
+  /** Another computer for the new chat. Projects belong to one computer. */
+  const chooseView = (view) => {
+    pendingGatewayId = pickView(view);
+    setAgentChoice('prometheus');
+    setActiveGatewayId(pendingGatewayId);
+    setMobileActiveGatewayTarget(pendingGatewayId);
+    targetProjectId = '';
+    targetProjectLabel = '';
+    nativeProjectPickerOptions = projectPickerOptions();
+    syncHarnessComputer();
+    void loadNativeProjectPickerOptions();
+    rememberChatContext();
+    renderChatTargetChip();
+    renderChatProjectChip();
+    nativeTargetPicker?.refresh();
+    nativeProjectPicker?.refresh();
+  };
+  /** The computer a project is on. False when this list does not have it yet. */
+  const chooseViewOf = (project) => {
+    const { gatewayId, computer } = chatTargetOf(targetView), there = project.place?.computer || '';
+    if (there === computer) return true;
+    const view = loadGatewayViews().find((item) => { const to = chatTargetOf(item.gatewayId); return to.gatewayId === gatewayId && to.computer === there; });
+    if (view) chooseView(view.gatewayId);
+    return Boolean(view);
+  };
+  // The direction choices use directly tapped native selects on mobile.
   nativeTargetPicker = attachNativePicker(targetChip, {
-    label: 'Connected computer',
-    options: () => {
-      const target = currentChatGateway();
-      return loadGatewayCatalog().map((entry) => ({
-        value: entry.gatewayId,
-        label: gatewayDisplayName(entry),
-        selected: entry.gatewayId === target?.gatewayId,
-        disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
-      }));
-    },
+    label: 'Computer',
+    options: () => loadGatewayViews().map((view) => ({
+      value: view.gatewayId,
+      label: gatewayDisplayName(view),
+      selected: view.gatewayId === targetView,
+      disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
+    })),
     onChange: (value) => {
-      const gatewayId = String(value || '').trim();
-      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !gatewayId || gatewayId === currentChatGateway()?.gatewayId) {
+      const view = String(value || '').trim();
+      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !view || view === targetView) {
         nativeTargetPicker?.refresh();
         return;
       }
-      pendingGatewayId = gatewayId;
-      setActiveGatewayId(gatewayId);
-      setMobileActiveGatewayTarget(gatewayId);
-      rememberChatContext();
-      renderChatTargetChip();
-      renderChatProjectChip();
-      nativeTargetPicker?.refresh();
-      nativeProjectPicker?.refresh();
+      chooseView(view);
     },
   });
   nativeProjectPicker = attachNativePicker(projectChip, {
@@ -1252,7 +1002,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       }
       if (selected === '__pm_new_project__') {
         nativeProjectPicker?.refresh();
-        openNewProjectPopover();
+        openNewProject();
         return;
       }
       if (selected === targetProjectId) {
@@ -1270,19 +1020,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   renderChatTargetChip();
   renderChatProjectChip();
   const loadNativeProjectPickerOptions = async () => {
+    const view = targetView, at = targetAt, { computer } = chatTargetOf(view);
     try {
       const data = await mobileGatewayFetch('/api/projects');
-      if (mobilePageDisposed) return;
-      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id);
-      nativeProjectPickerOptions = [
-        { value: '', label: 'Chat', selected: !targetProjectId },
-        { value: '__pm_new_project__', label: 'New project…' },
-        ...projects.map((project) => ({
-          value: String(project.id),
-          label: String(project.name || 'Untitled project'),
-          selected: String(project.id) === targetProjectId,
-        })),
-      ];
+      if (mobilePageDisposed || view !== targetView || at !== targetAt) return;
+      // Each computer has only its own projects, this one too.
+      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id && (project.place?.computer || '') === computer);
+      nativeProjectPickerOptions = projectPickerOptions(projects, targetProjectId, projects.length ? '' : `No projects on ${gatewayDisplayName(loadGatewayViews().find((item) => item.gatewayId === view)) || 'this computer'} yet`);
     } catch {
       // Keep the remembered selection and project creation available offline.
     }
@@ -1297,259 +1041,29 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     nativeProjectPicker?.refresh();
   });
   const stopGatewayTargetUpdates = onGatewayCatalogChanged(() => {
+    // Its computer was removed, or its chats are kept somewhere else now.
+    if (targetView && requestedSession === MOBILE_CHAT_SESSION_ID) {
+      const known = loadGatewayViews().some((view) => view.gatewayId === targetView), { gatewayId, computer } = chatTargetOf(targetView);
+      if (!known || targetAt !== `${gatewayId}#${computer}`) chooseView(known ? targetView : newChatView());
+    }
     renderChatTargetChip();
     nativeTargetPicker?.refresh();
   });
 
-  function syncNewProjectPopoverToKeyboard(keyboardOpen = false, visualBottom = 0, layoutHeight = 0) {
-    const popover = targetPopover?.dataset?.popoverType === 'new-project' ? targetPopover : null;
-    if (!popover) return;
-    const open = keyboardOpen === true;
-    const visualHeight = Math.max(0, Number(window.visualViewport?.height || visualBottom || window.innerHeight || 0) - 16);
-    if (visualHeight) popover.style.setProperty('--pm-new-project-available-height', `${Math.round(visualHeight)}px`);
-    popover.classList.toggle('pm-new-project-keyboard-open', open);
-    if (!open) {
-      popover.style.removeProperty('--pm-new-project-keyboard-shift');
-      return;
-    }
-    const targetBottom = Math.max(0, Number(visualBottom || window.visualViewport?.height || window.innerHeight || 0) - 8);
-    const measureAndAnchor = () => {
-      if (targetPopover !== popover || !document.contains(popover)) return;
-      const rect = popover.getBoundingClientRect?.();
-      if (!rect || !rect.height) return;
-      const shift = targetBottom - Number(rect.bottom || 0);
-      const limit = Math.max(Number(layoutHeight || window.innerHeight || 0), targetBottom, rect.height) + 80;
-      popover.style.setProperty('--pm-new-project-keyboard-shift', `${Math.round(Math.max(-limit, Math.min(limit, shift)))}px`);
-    };
-    requestAnimationFrame(measureAndAnchor);
-  }
-
-  function openNewProjectPopover() {
-    if (!projectChip || !contextDock) return;
-    closeTargetPopover();
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover pm-new-project-popover';
-    wrapper.dataset.popoverType = 'new-project';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-modal', 'true');
-    wrapper.setAttribute('aria-label', 'New project');
-    wrapper.innerHTML = `
-      <div class="pm-new-chat-context-popover-title">New project</div>
-      <form class="pm-new-project-form">
-        <label class="pm-new-project-label" for="pm-new-project-name">Project name</label>
-        <input id="pm-new-project-name" class="pm-new-project-input" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-        ${window.__pmProjectFolder?.html('pm') || ''}
-        <div class="pm-new-project-error" role="alert" hidden></div>
-        <div class="pm-new-project-actions">
-          <button type="button" class="pm-new-project-button pm-new-project-cancel" data-project-create-action="cancel">Cancel</button>
-          <button type="button" class="pm-new-project-button pm-new-project-confirm" data-project-create-action="confirm">Create</button>
-        </div>
-      </form>`;
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close new project dialog');
-    document.body.append(scrim);
-    contextDock.append(wrapper);
-    const popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: projectChip,
-      optionSelector: '[data-project-create-action]',
-    });
-    contextDock.classList.add('pm-context-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.body.classList.add('pm-new-project-dialog-open');
-    targetPopover = wrapper;
-    syncNewProjectPopoverToKeyboard(false, Number(window.visualViewport?.height || window.innerHeight || 0), Number(window.innerHeight || 0));
-    projectChip.setAttribute('aria-expanded', 'true');
-    const nameInput = wrapper.querySelector('#pm-new-project-name');
-    const errorEl = wrapper.querySelector('.pm-new-project-error');
-    const confirmButton = wrapper.querySelector('.pm-new-project-confirm');
-    const formEl = wrapper.querySelector('.pm-new-project-form');
-    window.__pmProjectFolder?.wire(wrapper);
-    let submitting = false;
-    const close = () => {
-      popoverGuard.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock.classList.remove('pm-context-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.body.classList.remove('pm-new-project-dialog-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      projectChip.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    closeTargetPopover = close;
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      close();
-    };
-    document.addEventListener('keydown', onEscape, true);
-    const setError = (message = '') => {
-      if (!errorEl) return;
-      errorEl.textContent = message;
-      errorEl.hidden = !message;
-    };
-    const cancel = () => {
-      popoverGuard.armShield();
-      close();
-    };
-    const submit = async (event) => {
-      event?.preventDefault?.();
-      if (submitting) return;
-      const name = String(nameInput?.value || '').trim();
-      if (!name) {
-        setError('Enter a project name.');
-        nameInput?.focus?.();
-        return;
-      }
-      popoverGuard.armShield();
-      submitting = true;
-      if (confirmButton) confirmButton.disabled = true;
-      setError('');
-      try {
-        const created = await createMobileProject(name, window.__pmProjectFolder?.read(wrapper));
-        const project = created?.project || created;
-        const projectId = String(project?.id || '').trim();
-        if (!projectId) throw new Error('Prometheus did not return the new project.');
-        targetProjectId = projectId;
-        targetProjectLabel = String(project?.name || name).trim() || name;
-        rememberChatContext();
-        renderChatProjectChip();
+  function openNewProject() {
+    openNewProjectSheet({
+      request: mobileGatewayFetch, computer: window.__pmMobileNewChatComputer || '', hereName: gatewayDisplayName(getGateway(chatTargetOf(targetView).gatewayId) || currentGateway),
+      onCreated: (project) => {
         invalidateMobileDrawerSessions();
         try { window.__pmMobileProjectsChanged?.(project); } catch {}
-        nativeProjectPickerOptions = [
-          { value: '', label: 'Chat', selected: !targetProjectId },
-          { value: projectId, label: targetProjectLabel, selected: true },
-          ...nativeProjectPickerOptions.filter((option) => option.value && option.value !== projectId),
-        ];
-        nativeProjectPicker?.refresh();
-        close();
-      } catch (error) {
-        submitting = false;
-        if (confirmButton) confirmButton.disabled = false;
-        setError(String(error?.message || error || 'Could not create project.'));
-      }
-    };
-    scrim.addEventListener('click', cancel);
-    wrapper.querySelector('.pm-new-project-cancel')?.addEventListener('click', (event) => {
-      if (event?.isTrusted) {
-        try { pmHaptic?.(10); } catch {}
-      }
-      cancel();
-    });
-    formEl?.addEventListener('submit', submit);
-    confirmButton?.addEventListener('click', (event) => {
-      if (event?.isTrusted) {
-        try { pmHaptic?.(10); } catch {}
-      }
-      void submit(event);
-    });
-    setTimeout(() => {
-      if (document.contains(nameInput)) nameInput.focus({ preventScroll: true });
-    }, 80);
-  }
-
-  async function openChatProjectPopover() {
-    if (requestedSession !== MOBILE_CHAT_SESSION_ID || !projectChip || !contextDock) return;
-    if (targetPopover?.dataset?.popoverType === 'project') {
-      closeTargetPopover();
-      return;
-    }
-    closeTargetPopover();
-    const wrapper = document.createElement('div');
-    wrapper.className = 'pm-chat-settings-popover pm-new-chat-context-popover';
-    wrapper.dataset.popoverType = 'project';
-    wrapper.setAttribute('role', 'dialog');
-    wrapper.setAttribute('aria-label', 'Directed chat');
-    wrapper.innerHTML = '<div class="pm-new-chat-context-popover-title">Directed chat</div><div class="pm-new-chat-context-loading">Loading projects…</div>';
-    const scrim = document.createElement('button');
-    scrim.type = 'button';
-    scrim.className = 'pm-chat-target-popover-scrim';
-    scrim.setAttribute('aria-label', 'Close directed chat picker');
-    const onEscape = (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeTargetPopover();
-    };
-    document.body.append(scrim);
-    contextDock.append(wrapper);
-    let popoverGuard = null;
-    popoverGuard = installMobileContextPopoverGuard({
-      wrapper,
-      scrim,
-      trigger: projectChip,
-      optionSelector: '[data-project-id], [data-new-project]',
-    });
-    contextDock.classList.add('pm-context-popover-open');
-    document.body.classList.add('pm-mobile-context-popover-open');
-    document.addEventListener('keydown', onEscape, true);
-    targetPopover = wrapper;
-    projectChip.setAttribute('aria-expanded', 'true');
-    scrim.addEventListener('click', () => {
-      popoverGuard?.armShield();
-      closeTargetPopover();
-    });
-    closeTargetPopover = () => {
-      popoverGuard?.cleanup();
-      scrim.remove();
-      wrapper.remove();
-      contextDock.classList.remove('pm-context-popover-open');
-      document.body.classList.remove('pm-mobile-context-popover-open');
-      document.removeEventListener('keydown', onEscape, true);
-      targetPopover = null;
-      targetChip?.setAttribute('aria-expanded', 'false');
-      projectChip?.setAttribute('aria-expanded', 'false');
-      reanchorContextDockAfterLayout();
-      closeTargetPopover = () => {};
-    };
-    try {
-      const data = await mobileGatewayFetch('/api/projects');
-      if (!document.contains(wrapper) || targetPopover !== wrapper) return;
-      const projects = (Array.isArray(data) ? data : data?.projects || []).filter((project) => project?.id);
-      const options = [{ id: '', name: 'Chat' }, ...projects];
-      const newProjectMarkup = '<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option pm-new-project-option" data-new-project="true"><span class="pm-new-chat-context-option-icon" aria-hidden="true">+</span><span class="pm-new-chat-context-option-copy"><strong>New project</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">›</span></button>';
-      wrapper.querySelector('.pm-new-chat-context-loading').outerHTML = `${newProjectMarkup}${options.map((project) => {
-        const selected = String(project.id || '') === targetProjectId;
-        return `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-project-id="${escapeHtml(project.id || '')}" aria-selected="${String(selected)}"><span class="pm-new-chat-context-option-icon" aria-hidden="true">${project.id ? ICONS.folder : ICONS.chat}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(project.name)}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${selected ? ICONS.check : ''}</span></button>`;
-      }).join('')}`;
-      const newProjectButton = wrapper.querySelector('[data-new-project]');
-      const openNewProject = (event) => {
-        if (event?.isTrusted) {
-          try { pmHaptic?.(10); } catch {}
-        }
-        popoverGuard?.armShield();
-        openNewProjectPopover();
-      };
-      newProjectButton?.addEventListener('click', openNewProject);
-      wrapper.querySelectorAll('[data-project-id]').forEach((button) => button.addEventListener('click', (event) => {
-        if (event?.isTrusted && button.dataset.pmHaptic !== '1') {
-          try { pmHaptic?.(10); } catch {}
-        }
-        if (button.getAttribute('aria-selected') === 'true') {
-          // Match an away click when the user taps the already active route.
-          popoverGuard?.armShield();
-          closeTargetPopover();
-          return;
-        }
-        popoverGuard?.armShield();
-        targetProjectId = String(button.dataset.projectId || '').trim();
-        targetProjectLabel = String(button.querySelector('strong')?.textContent || '').trim();
-        if (!targetProjectId) targetProjectLabel = '';
+        if (!chooseViewOf(project)) { pmToast(`${project.name} was made on ${project.place?.name || 'another computer'}.`); return; }
+        targetProjectId = String(project.id);
+        targetProjectLabel = String(project.name || '').trim();
         rememberChatContext();
         renderChatProjectChip();
-        closeTargetPopover();
-      }));
-      // Project picker rows intentionally remain direct buttons; see the target
-      // picker above for why these modal options do not use a haptic proxy.
-    } catch {
-      const loading = wrapper.querySelector('.pm-new-chat-context-loading');
-      if (loading) loading.textContent = 'Projects are unavailable right now.';
-    }
+        void loadNativeProjectPickerOptions();
+      },
+    });
   }
 
   _pmRefreshSlashChrome(page, input);
@@ -1693,7 +1207,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   let attachmentPickerCleanup = null;
 
   function focusComposerAfterNativeUi({ releaseHold = '' } = {}) {
-    if (!composerModeOpen || !input?.isConnected) return;
+    if (!composerModeOpen || !input?.isConnected) { if (_pmKbPickerHold) _releaseComposerKeyboard(); return; }
     if (document.visibilityState !== 'visible') {
       const onVisible = () => {
         if (document.visibilityState !== 'visible') return;
@@ -1704,8 +1218,15 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       return;
     }
     requestAnimationFrame(() => {
-      if (!composerModeOpen || !input?.isConnected) return;
+      const held = _pmKbPickerHold;
+      _pmKbPickerHold = false;
+      if (!composerModeOpen || !input?.isConnected) { if (held) _releaseComposerKeyboard(); return; }
       try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
+      if (held) {
+        // iOS can keep the field focused under the picker, so no focusin fires.
+        if (document.activeElement === input) _onComposerFocusKb();
+        else _releaseComposerKeyboard();
+      }
       if (composerControlHold === releaseHold) clearComposerControlHold();
       updateComposerExpandedState();
     });
@@ -1725,26 +1246,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   function beginAttachmentPicker(sourceInput, { restoreFocus = false } = {}) {
     attachmentPickerCleanup?.();
     holdComposerOpenForControl('picker', { restoreFocus });
-    let timer = 0;
-    let fallbackTimer = 0;
-    const scheduleReturn = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(restoreComposerAfterAttachmentPicker, 350);
-    };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') scheduleReturn();
-    };
-    window.addEventListener('focus', scheduleReturn);
-    document.addEventListener('visibilitychange', onVisible);
-    sourceInput?.addEventListener('cancel', scheduleReturn);
-    fallbackTimer = setTimeout(restoreComposerAfterAttachmentPicker, 30000);
-    const cleanup = () => {
-      clearTimeout(timer);
-      clearTimeout(fallbackTimer);
-      window.removeEventListener('focus', scheduleReturn);
-      document.removeEventListener('visibilitychange', onVisible);
-      sourceInput?.removeEventListener('cancel', scheduleReturn);
-    };
+    // The picker closes the keyboard and the field gets it back afterwards. Keep
+    // the composer where it is instead of dropping it to the tab bar and back.
+    _pmKbPickerHold = !!restoreFocus && _pmKbFocusActive;
+    if (_pmKbPickerHold) _pmKbPlaceAtExpectedEdge();
+    const cleanup = watchNativePickerReturn(sourceInput, restoreComposerAfterAttachmentPicker);
     cleanup.restoreFocus = restoreFocus;
     attachmentPickerCleanup = cleanup;
     sourceInput?.click();
@@ -1868,7 +1374,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const hasText = !!String(input?.value || '').trim();
     const hasAttachments = getPendingAttachments().length > 0;
     const focused = document.activeElement === input || !!composerControlHold;
-    const questionPending = !!_getPendingQuestionForSession(requestedSession);
+    const questionPending = _mobileAskPending(requestedSession) || askDockShowing(form);
     if (questionPending && modeLauncher && !composerModeOpen) {
       setChatComposerMode(true, {
         animate: false,
@@ -1902,9 +1408,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       return;
     }
     // The new-chat direction controls should not compete with the radial
-    // attachment control while it is open. Close any selector popover first,
-    // then hide the two selector rows until the attachment layer is dismissed.
-    closeTargetPopover?.();
+    // attachment control while it is open. Hide the two selector rows until the
+    // attachment layer is dismissed.
     contextDock?.classList.add('pm-attach-popover-open');
     attachSheet.dataset.pmAttachTarget = attachSheetTarget;
     document.body.classList.add('pm-chat-attachment-open');
@@ -1935,32 +1440,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       attachSheet.style.setProperty('--pm-attach-origin-x', `${Math.round(anchorPageX - portal.left)}px`);
       attachSheet.style.setProperty('--pm-attach-origin-y', `${Math.round(anchorPageY - portal.top)}px`);
 
-      const viewportWidth = Math.max(160, Math.round(window.visualViewport?.width || window.innerWidth || 390));
-      // Keep the fan directly above the trigger, not above the composer card.
-      // Chips and multiline input must not increase the trigger-to-action gap.
-      const lowerOrbitY = -64;
-      const upperOrbitY = lowerOrbitY - 22;
-      // The main composer trigger is close to the left edge. A symmetric fan
-      // would put the left item outside the phone, so open into the available
-      // space. Mirror the same fan on the right edge and use a balanced fan in
-      // the middle of the viewport.
-      const nearLeft = anchorPageX < 118;
-      const nearRight = anchorPageX > viewportWidth - 118;
-      const orbit = nearLeft
-        ? { files: [24, upperOrbitY], camera: [91, lowerOrbitY] }
-        : nearRight
-          ? { files: [-91, lowerOrbitY], camera: [-24, upperOrbitY] }
-          : { files: [-45, upperOrbitY], camera: [45, lowerOrbitY] };
-      const setOrbit = (name, [x, y]) => {
-        const angle = Math.atan2(y, x) * 180 / Math.PI;
-        const length = Math.hypot(x, y);
-        attachSheet.style.setProperty(`--pm-attach-${name}-x`, `${x}px`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-y`, `${y}px`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-angle`, `${angle.toFixed(2)}deg`);
-        attachSheet.style.setProperty(`--pm-attach-${name}-length`, `${length.toFixed(2)}px`);
-      };
-      setOrbit('files', orbit.files);
-      setOrbit('camera', orbit.camera);
+      placeAttachOrbit(attachSheet, anchorPageX, Math.max(160, Math.round(window.visualViewport?.width || window.innerWidth || 390)));
     };
 
     const reanchor = () => {
@@ -2370,6 +1850,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         hideReconnectingStatus();
         targetProjectId = String(session?.projectId || session?.project?.id || '').trim();
         targetProjectLabel = String(session?.projectName || session?.project?.name || '').trim();
+        targetComputerName = String(session?.computerName || '');
         targetWorkspaceLabel = String(session?.workspaceName || session?.workspace?.name || gatewayTarget?.workspaceName || '').trim();
         if (requestedSession !== MOBILE_CHAT_SESSION_ID) {
           const sessionGateway = currentChatGateway();
@@ -2466,6 +1947,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       startedAt: Number(startingRun.startedAt || remembered?.startedAt || 0) || 0,
     };
     const startingWasBusy = startingRun.busy === true || !!remembered;
+    let adoptedRun = null;
     const isCurrentRecoveryTarget = () => {
       if (!isMobileRecoveryOwner()) return false;
       const current = __pmChat.activeRuns?.[requestedSession] || {};
@@ -2473,6 +1955,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const currentClientRequestId = String(current.clientRequestId || currentRemembered.clientRequestId || '').trim();
       const currentRuntimeId = String(current.runtimeId || currentRemembered.runtimeId || '').trim();
       const currentStartedAt = Number(current.startedAt || currentRemembered.startedAt || 0) || 0;
+      if (adoptedRun) {
+        return isAdoptedRunCurrent(adoptedRun, {
+          clientRequestId: currentClientRequestId, runtimeId: currentRuntimeId, streamId: current.streamId || currentRemembered.streamId,
+        });
+      }
       if (!startingWasBusy && current.busy === true) return false;
       if (recoveryIdentity.clientRequestId && currentClientRequestId && recoveryIdentity.clientRequestId !== currentClientRequestId) return false;
       if (!recoveryIdentity.clientRequestId && recoveryIdentity.runtimeId && currentRuntimeId && recoveryIdentity.runtimeId !== currentRuntimeId) return false;
@@ -2487,12 +1974,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         // Recovery only reconciles the visible tail. Fetching the whole session
         // (multi-MB on long threads) delayed rendering the active turn by
         // seconds every time the app returned to the foreground.
-        (fullRefresh || force) ? loadMobileChatSession(requestedSession, {
-          force: true,
-          historyLimit: PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
-          processLimit: 60,
-          fullProcess: false,
-        }).catch(() => null) : Promise.resolve(null),
+        (fullRefresh || force) ? fetchMobileFirstHistoryPage().catch(() => null) : Promise.resolve(null),
         loadMobileBackgroundStatuses(requestedSession).catch(() => null),
       ]);
       const recoveredBackgroundStatuses = Array.isArray(backgroundStatusResponse?.statuses) ? backgroundStatusResponse.statuses : [];
@@ -2576,43 +2058,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         || revivable(status, activeThread, latestAssistantTurn, recoveryClientRequestId);
       // Restore the non-enumerable source/continuation link (lost by cache
       // serialization) before any frame can target the frozen source.
-      const latestSteerIndex = [...activeThread].findLastIndex((turn) => turn?.role === 'user'
-        && String(turn.workflowPart || '') === 'interruption'
-        && /^chat_steer_/i.test(String(turn.workflowGroupId || '')));
-      let recoverySteerBoundary = null;
-      if (status?.active && latestSteerIndex >= 0) {
-        const steerUser = activeThread[latestSteerIndex];
-        const groupId = String(steerUser.workflowGroupId || '');
-        const source = [...activeThread.slice(0, latestSteerIndex)].reverse().find((turn) => turn?.role === 'ai'
-          && String(turn.workflowGroupId || '') === groupId
-          && String(turn.workflowPart || '') === 'before_interruption');
-        let continuation = activeThread.slice(latestSteerIndex + 1).find((turn) => turn?.role === 'ai'
-          && String(turn.workflowGroupId || '') === groupId
-          && String(turn.workflowPart || '') === 'interruption_response');
-        const hasCompletedReply = activeThread.slice(latestSteerIndex + 1).some((turn) => turn?.role === 'ai'
-          && turn.streaming !== true && _mobileAssistantHasVisibleAnswer(turn));
-        if (!continuation && !hasCompletedReply) {
-          continuation = {
-            role: 'ai', messageId: `${groupId}:continuation`, streaming: true,
-            timestamp: Number(steerUser.timestamp || Date.now()) || Date.now(),
-            workStartedAt: Number(steerUser.timestamp || Date.now()) || Date.now(),
-            body: { sender: 'Prometheus', text: '' }, content: '',
-            processEntries: [], liveTraceEntries: [], suppressWorkTimer: true,
-            workflowGroupId: groupId, workflowPart: 'interruption_response',
-            workflowLabel: 'Response after steer',
-            workflowBoundarySeq: steerUser.workflowBoundarySeq,
-            workflowStreamId: steerUser.workflowStreamId,
-            _clientRequestId: source?._clientRequestId || recoveryClientRequestId,
-          };
-          activeThread.splice(latestSteerIndex + 1, 0, continuation);
-        }
-        const steerRequestId = String(source?._clientRequestId || continuation?._clientRequestId || '').trim();
-        if (continuation && (!recoveryClientRequestId
-          || !steerRequestId || steerRequestId === recoveryClientRequestId)) {
-          if (source) _setMobileChatSteerContinuationTurn(source, continuation);
-          aiTurn = continuation;
-          recoverySteerBoundary = steerUser;
-        }
+      const recoverySteer = status?.active ? resolveRecoverySteer(activeThread, recoveryClientRequestId, {
+        streamId: status.stream?.streamId, startedAt: status.run?.startedAt,
+      }) : null;
+      const recoverySteerBoundary = recoverySteer?.steer || null;
+      if (recoverySteer) {
+        if (recoverySteer.source) _setMobileChatSteerContinuationTurn(recoverySteer.source, recoverySteer.reply);
+        aiTurn = recoverySteer.reply;
       }
       // A status reply proves the client reconnected.
       if (status?.active) _clearRecoveredMobileChatError(aiTurn || latestAssistantTurn);
@@ -2672,77 +2124,29 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const statusBelongsToCompletedTurn = !!statusClientRequestId
         && !!latestAssistantRequestId
         && statusClientRequestId === latestAssistantRequestId;
-      const normalizeRecoveryAnswer = (value) => String(value || '').replace(/\s+/g, ' ').trim();
-      const localLatestAssistantText = normalizeRecoveryAnswer(_mobileMessageCopyText(latestAssistantTurn));
-      const statusLatestAssistantText = normalizeRecoveryAnswer(status?.latestAssistant?.content);
-      const recoveredLatestAssistant = [...recoveredSessionHistory].reverse().find((turn) => {
-        const role = String(turn?.role || '').toLowerCase();
-        return (role === 'ai' || role === 'assistant') && !isMobileDeliveryRow({ ...turn, role: 'ai' }) && _mobileAssistantHasVisibleAnswer(turn);
-      }) || null;
-      const recoveredLatestAssistantText = normalizeRecoveryAnswer(_mobileMessageCopyText(recoveredLatestAssistant));
-      const answerMatchesLocal = (candidateText) => !!candidateText
-        && !!localLatestAssistantText
-        && (candidateText === localLatestAssistantText
-          || candidateText.startsWith(localLatestAssistantText)
-          || localLatestAssistantText.startsWith(candidateText));
-      const durableStatusAnswerMatchesLocal = answerMatchesLocal(statusLatestAssistantText);
-      const durableHistoryAnswerMatchesLocal = answerMatchesLocal(recoveredLatestAssistantText);
-      const durableAssistantTimestamp = Number(
-        status?.latestAssistant?.timestamp
-        || recoveredLatestAssistant?.timestamp
-        || recoveredLatestAssistant?.workEndedAt
-        || 0,
-      ) || 0;
-      const durableAnswerTimestampMatchesTurn = !durableAssistantTimestamp
-        || !latestAssistantStartAt
-        || durableAssistantTimestamp >= latestAssistantStartAt - 60_000;
-      const newerUserArrivedAfterAssistant = latestAssistantStartAt > 0
-        && latestUserAt > latestAssistantStartAt + 1_000;
-      // A status response can briefly keep the old runtime active after the
-      // server has already persisted its answer. If the durable latest answer
-      // matches the visible local row, this is a completion proof even when a
-      // cache/replay pass accidentally left `streaming` set to true.
-      const staleActiveStatusWithStreamingAnswer = status?.active === true
-        && latestAssistantTurn?.role === 'ai'
-        && latestAssistantTurn.streaming === true
-        && !!localLatestAssistantText
-        && (durableStatusAnswerMatchesLocal || durableHistoryAnswerMatchesLocal)
-        && durableAnswerTimestampMatchesTurn
-        && !newerUserArrivedAfterAssistant
-        && !statusClaimsNewerTurn
-        && (statusBelongsToCompletedTurn
-          || (runStartedAt > 0 && latestAssistantStartAt > 0
-            && Math.abs(runStartedAt - latestAssistantStartAt) <= 60_000));
-      if (staleActiveStatusWithStreamingAnswer) {
-        const localThread = __pmChat.threads[requestedSession] || [];
-        if (recoveredSessionHistory.length) {
-          __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(
-            requestedSession,
-            recoveredSessionHistory,
-            localThread,
-            { preserveLocalHistory: recoveredSessionHistoryPartial },
-          );
-        }
-        const currentThread = _activeMobileThread();
-        const completedTurn = currentThread.includes(latestAssistantTurn)
-          ? latestAssistantTurn
-          : [...currentThread].reverse().find((turn) => turn?.role === 'ai' && _mobileAssistantHasVisibleAnswer(turn));
-        if (completedTurn) {
-          completedTurn._pmFinalReceived = true;
-          finalizeMobileLiveAiTurn(completedTurn);
-        } else {
-          _clearMobileActiveRun(requestedSession);
-          _markMobileSessionRunning(requestedSession, false);
-          _finalizeMobileMainPlanForTurn(requestedSession);
-          setBusy(false);
-        }
+      const liveRow = aiTurn?.streaming ? aiTurn : latestAssistantTurn?.streaming ? latestAssistantTurn : null;
+      const canonical = status?.active && liveRow && !recoverySteerBoundary && statusBelongsToCompletedTurn
+        && latestUserRequestId === statusClientRequestId && liveRow._clientRequestId === statusClientRequestId
+        && mobileRecoveryFinal(recoveredSessionHistory, statusClientRequestId,
+          row => _mobileHistoryHasCompletedTurnSince([row], runStartedAt, { activeRunKind }));
+      if (canonical) {
+        _finishMobileVisualStreamText(liveRow);
+        liveRow.body = { ...liveRow.body, text: canonical };
+        liveRow.content = canonical;
+        liveRow._pmFinalReceived = true;
+        finalizeMobileLiveAiTurn(liveRow);
         _flushThreadRender(threadEl, body, requestedSession);
         hideReconnectingStatus();
         delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
         _saveMobileThreadCache(requestedSession, _activeMobileThread());
         return;
       }
+      // A "/goal resume" reply ends just as the Goal turn starts, so only the same
+      // stream, not timing, shows that a Goal turn is done.
+      const completedRunIsKnown = activeRunKind !== 'main_chat_goal'
+        || (!!status?.stream?.streamId && latestAssistantTurn?._streamId === status.stream.streamId);
       const staleActiveStatusAfterCompletedAnswer = status?.active === true
+        && completedRunIsKnown
         && latestAssistantTurn?.role === 'ai'
         && latestAssistantTurn.streaming !== true
         && _mobileAssistantHasVisibleAnswer(latestAssistantTurn)
@@ -2786,7 +2190,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         _saveMobileThreadCache(requestedSession, _activeMobileThread());
         return;
       }
-      if (status?.active && runStartedAt > 0 && _mobileHistoryHasCompletedTurnSince(recoveredSessionHistory, runStartedAt, { activeRunKind })) {
+      if (!liveRow && status?.active && runStartedAt > 0 && _mobileHistoryHasCompletedTurnSince(recoveredSessionHistory, runStartedAt, { activeRunKind })) {
         const localThread = __pmChat.threads[requestedSession] || [];
         __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(
           requestedSession,
@@ -2804,25 +2208,14 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         return;
       }
       if (status?.active) {
-        const serverRecoveryClientRequestId = String(
-          status?.run?.clientRequestId
-          || status?.activeRun?.clientRequestId
-          || recoveryClientRequestId
-          || '',
-        ).trim();
-        if (serverRecoveryClientRequestId) recoveryIdentity.clientRequestId = serverRecoveryClientRequestId;
-        _adoptMobileActiveRunState(requestedSession, {
+        // From here a newer turn is one that differs from this run.
+        adoptedRun = _adoptMobileActiveRunState(requestedSession, {
           run: status?.run || status?.activeRun || null,
           stream: status?.stream || null,
           fallback: remembered,
         });
         delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
         reviveFz(activeThread, aiTurn, recoveryClientRequestId);
-        let hasLocalLiveHistory = !!(aiTurn?.streaming && (
-          String(aiTurn.body?.text || aiTurn.content || '').trim()
-          || (Array.isArray(aiTurn.processEntries) && aiTurn.processEntries.length)
-          || (Array.isArray(aiTurn.liveTraceEntries) && aiTurn.liveTraceEntries.length)
-        ));
         // Reuse the request's existing empty placeholder before allocating one.
         if (!aiTurn || !aiTurn.streaming) aiTurn = reuseEmptyLive(activeThread, recoveryClientRequestId) || aiTurn;
         if (!aiTurn || !aiTurn.streaming) {
@@ -2844,10 +2237,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
             _clientRequestId: recoveryClientRequestId || undefined,
           };
           activeThread.push(aiTurn);
-          hasLocalLiveHistory = false;
         }
         aiTurn.streaming = true;
         collapseEmpty(activeThread, aiTurn);
+        foldDuplicateLiveRows(activeThread, aiTurn, _mergeMobileAssistantTurnDetails);
+        const hasLocalLiveHistory = hasLiveContent(aiTurn);
+        // A row first painted mid-run counted from that moment, not from the start.
+        if (!recoverySteerBoundary && runStartedAt > 0 && runStartedAt < Number(aiTurn.workStartedAt || 0)) aiTurn.workStartedAt = runStartedAt;
         if (activeRunSource === 'internal_watch') aiTurn.messageKind = 'internal_watch_review';
         const statusRuntimeId = String(status?.run?.id || status?.activeRun?.id || '').trim();
         const localRuntimeId = String(aiTurn.runtimeId || remembered?.runtimeId || '').trim();
@@ -2883,8 +2279,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           ...checkpointProcessLog,
           ..._filterMobileProcessEntriesForActiveRun(recoveredSessionProcessLog, aiTurn, status, remembered),
         ];
-        if (activeRunProcessLog.length) _mergeMobileProcessEntries(aiTurn, activeRunProcessLog);
-        _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
         const rememberedLastSeq = Math.max(
           Number(__pmChat.activeRuns?.[requestedSession]?.lastSeq || 0) || 0,
           Number(remembered?.lastSeq || 0) || 0,
@@ -2969,10 +2363,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
             startedAt: Number(replay?.stream?.startedAt || status?.run?.startedAt || remembered?.startedAt || aiTurn.workStartedAt || aiTurn.timestamp || 0),
             clientRequestId: aiTurn._clientRequestId,
           });
-          if (activeRunProcessLog.length) _mergeMobileProcessEntries(aiTurn, activeRunProcessLog);
-          _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
-        }
-        if (shouldResetForReplay && events.length && String(aiTurn.workflowPart || '') !== 'before_interruption') {
           // Live frames that landed during the replay fetch advanced the cursor
           // again, so every replayed frame looked like a duplicate and the row
           // kept only a few tail tools. The full replay owns the timeline from
@@ -2980,6 +2370,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
           receipts?.clear?.(requestedSession);
           __pmChat.activeRuns[requestedSession] = { ...(__pmChat.activeRuns[requestedSession] || {}), lastSeq: 0, streamId: replayStreamId };
         }
+        _mergeMobileProcessEntries(aiTurn, uncoveredJournal(activeRunProcessLog, aiTurn, events));
+        _mergeMobileWorkflowTraceFromProcessEntries(aiTurn);
         let terminal = '';
         aiTurn._pmRecoveryReplay = true;
         beginMobileReplayRenderBatch();
@@ -3056,7 +2448,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const replayEvents = Array.isArray(replay?.events) ? replay.events : [];
       await recoverBackgroundDock(replayEvents);
       if (!isCurrentRecoveryTarget()) return;
-      const session = await loadMobileChatSession(requestedSession).catch(() => null);
+      // An unavailable fresh read must not fall back to a stale cache hit.
+      const session = (fullRefresh || force) ? prefetchedSession : await fetchMobileFirstHistoryPage().catch(() => null);
       if (!isCurrentRecoveryTarget()) return;
       _rememberMobileSessionGoal(session, requestedSession);
       _renderMobileGoalPill(goalStrip, requestedSession);
@@ -3072,7 +2465,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       const inactiveRecoveryClientRequestId = String(
         status?.run?.clientRequestId
         || status?.activeRun?.clientRequestId
-        || remembered?.clientRequestId
+        || recoveryIdentity.clientRequestId
         || '',
       ).trim();
       const latestLocalAssistant = _findLatestAssistantTurn(localThread);
@@ -3086,6 +2479,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         : null;
       const replayStillActive = replay?.active === true || replay?.stream?.active === true;
       if (!isCurrentRecoveryTarget()) return;
+      // Adopting a run clears uncertainty. Preserve the same inactive run's
+      // original deadline before either adoption below, including replay.
+      const uncertainSince = Number(__pmChat.mobileRecoveryUncertainSince[requestedSession]) || Date.now();
       if (localAiTurn && replayEvents.length) {
         _adoptMobileActiveRunState(requestedSession, {
           run: status?.run || status?.activeRun || null,
@@ -3142,19 +2538,23 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         collapseEmpty(__pmChat.threads[requestedSession], localAiTurn);
         setBusy(true);
         renderThreadNow();
-        const uncertainSince = Number(__pmChat.mobileRecoveryUncertainSince[requestedSession] || 0) || Date.now();
-        __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
-        const graceElapsed = Date.now() - uncertainSince >= 15_000;
-        if (!graceElapsed || replayStillActive) {
-          scheduleMobileRunRecovery(2000, { force: true, fullRefresh: false });
+        if (!replayStillActive) __pmChat.mobileRecoveryUncertainSince[requestedSession] = uncertainSince;
+        const delay = mobileRecoveryRetryDelay(Date.now() - uncertainSince, replayStillActive, session);
+        if (delay) {
+          scheduleMobileRunRecovery(delay, { force: true, fullRefresh: false });
           return;
         }
-        if (localAiTurn?.streaming) {
+        // A restart marker holds through grace, not forever. A real answer
+        // (which excludes restart rows) must reach the normal merge below.
+        if (!completedDurableTurn && localAiTurn?.streaming) {
           _appendMobileProcess(localAiTurn, 'warn', 'The live connection ended before a terminal frame. The visible tool trace was preserved; you can continue from here.');
-          finalizeMobileLiveAiTurn(localAiTurn);
+          // This is a local warning, not a server final. Do not write an empty
+          // answer back over a reply saved while this request was in flight.
+          finalizeMobileLiveAiTurn(localAiTurn, { commit: false });
+          setBusy(false);
+          renderThreadNow();
+          return;
         }
-        delete __pmChat.mobileRecoveryUncertainSince[requestedSession];
-        return;
       }
       // Run-status/replay are now authoritative: only remove the cached
       // streaming turn after a terminal replay or durable history proves that
@@ -3292,6 +2692,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       };
     } else {
       delete __pmChat.activeRuns[sid];
+      delete __pmChat.mobileRecoveryUncertainSince[sid];
     }
     __pmChat.busy = Object.values(__pmChat.activeRuns).some((run) => run?.busy);
     if (wasBusy !== !!busy) invalidateMobileDrawerSessions('chat-run-state');
@@ -3422,7 +2823,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const thread = Array.isArray(__pmChat.threads?.[requestedSession]) ? __pmChat.threads[requestedSession] : [];
     const newChatVoice = !thread.some((message) => ['user', 'ai', 'assistant'].includes(String(message?.role || '').toLowerCase()));
     const hideNewChatContext = enabled && newChatVoice;
-    if (hideNewChatContext) closeTargetPopover();
     contextDock?.classList.toggle('pm-chat-context-dock-voice-hidden', hideNewChatContext);
     contextDock?.setAttribute('aria-hidden', hideNewChatContext ? 'true' : 'false');
     form?.classList.toggle('is-voice-active', enabled);
@@ -3615,11 +3015,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   // than relying on each feature to remember to request a remeasurement.
   const chatSurfaceResizeObserver = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
-      if (_pmKbFocusActive) { _pmKbScheduleComposerPositionRepair(true); _scheduleKeyboardOffset(); }
+      if (_pmKbFocusActive && !_pmKbViewportMode) _applyKeyboardOffset();
+      else if (_pmKbFocusActive) { _pmKbScheduleComposerPositionRepair(true); _scheduleKeyboardOffset(); }
       updateChatComposerSpace();
     })
     : null;
-  [form, connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack'), page?.querySelector?.('.pm-task-live-dock'), page?.querySelector?.('#pm-mobile-runtime-pills')]
+  [form, form?.querySelector?.('#pm-skill-trigger-pill'), connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack'), page?.querySelector?.('.pm-task-live-dock'), page?.querySelector?.('#pm-mobile-runtime-pills')]
     .filter(Boolean)
     .forEach((surface) => chatSurfaceResizeObserver?.observe(surface));
 
@@ -4413,7 +3814,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         .map((msg, index) => ({ msg, index }))
         .filter(({ msg, index }) => msg && msg.sideChatBoundary !== true && !_isMobileHiddenTranscriptMessage(msg, index));
       setInnerHTMLPreservingVisuals(sideThreadEl, visible.length
-        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', {})).join('')
+        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', { sessionId: sideState.link?.id })).join('')
         : '<div class="pm-mobile-side-empty">Start the side chat from /side.</div>');
     }
     sideState.sideThreadRendered = true;
@@ -4462,6 +3863,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   async function ensureMobileSideParentSession() {
     if (requestedSession !== MOBILE_CHAT_SESSION_ID) return requestedSession;
     const sid = createMobileChatSessionId();
+    // Meant for another computer: it starts there, or not at all.
+    const there = Boolean(window.__pmMobileNewChatComputer);
+    if (there) await createMobileChatSession(sid, { title: 'Mobile chat' });
     const currentThread = [];
     __pmChat.threads[sid] = currentThread;
     __pmChat.attachments[sid] = getPendingAttachments().slice();
@@ -4471,7 +3875,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     __pmChat.attachments[requestedSession] = [];
     requestedSession = sid;
     try {
-      await createMobileChatSession(sid, { title: 'Mobile chat' });
+      if (!there) await createMobileChatSession(sid, { title: 'Mobile chat' });
       if (currentThread.length) await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(currentThread), { resetCompaction: true });
     } catch (err) {
       console.warn('[mobile side chat] failed to create parent session:', err);
@@ -4508,15 +3912,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       updatedAt: Date.now(),
       closed: false,
     };
+    await createMobileChatSession(sideId, { title });
+    await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true, from: parentSessionId });
     __pmChat.threads[sideId] = sideThread;
     const links = _loadMobileSideChatLinks().filter((item) => item.id !== sideId);
     _saveMobileSideChatLinks([link, ...links]);
-    try {
-      await createMobileChatSession(sideId, { title });
-      await updateMobileChatSessionHistory(sideId, _mobileHistoryForServer(sideThread), { resetCompaction: true });
-    } catch (err) {
-      console.warn('[mobile side chat] failed to persist side session:', err);
-    }
     invalidateMobileDrawerSessions('mobile');
     return { link, thread: sideThread };
   }
@@ -4724,9 +4124,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }
   }
 
-  async function sendMobileSideMessage(text = '') {
+  if (sideThreadEl) sideThreadEl.replyHistory = id => !sideState.backgroundAgentId && sideState.link?.id === id ? sideState.thread : null;
+
+  async function sendMobileSideMessage(text = '', options = {}) {
     const link = sideState.link;
     const sideId = String(link?.id || '').trim();
+    const { reply } = options;
+    if (reply && (!reply.current() || reply.sessionId !== sideId || sideState.busy || sideState.backgroundAgentId)) return false;
     const msg = String(text || sideInput?.value || '').trim();
     const backgroundId = String(sideState.backgroundAgentId || '').trim();
     if (backgroundId) {
@@ -4796,12 +4200,13 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (!sideId) {
       return;
     }
-    if (sideInput) {
+    if (sideInput && !reply) {
       sideInput.value = '';
       resizeSideInput();
     }
     const thread = Array.isArray(sideState.thread) ? sideState.thread : (sideState.thread = []);
-    thread.push(_makeMobileUserMessage(msg));
+    const userTurn = _makeMobileUserMessage(msg);
+    thread.push(userTurn);
     const aiTurn = {
       role: 'ai',
       streaming: true,
@@ -4818,9 +4223,12 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     sideState.streamingSideId = sideId;
     setMobileSideBusy(true);
     renderMobileSideSheet();
-    const clientRequestId = _newMobileClientRequestId(sideId);
+    const clientRequestId = reply?.clientRequestId || _newMobileClientRequestId(sideId);
+    if (reply) reply.clientRequestId = clientRequestId;
+    let accepted = false;
     let sideTurnFinished = false;
     const stream = streamChat({ message: msg, sessionId: sideId, clientRequestId }, {
+      onAccepted: () => { accepted = true; options.onCardAccepted?.(); },
       onEvent: (evt) => {
         const applied = applyMobileSideStreamEvent(aiTurn, evt);
         if (applied === 'final' || applied === 'done' || applied === 'error') finishMobileSideTurn();
@@ -4846,8 +4254,22 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
       finishMobileSideTurn();
     } };
 
+    return true;
+
     function finishMobileSideTurn() {
       const ownsSideState = sideState.streamingSideId === sideId;
+      if (reply && !accepted && !sideTurnFinished) {
+        sideTurnFinished = true;
+        for (const row of [aiTurn, userTurn]) if (thread.includes(row)) thread.splice(thread.indexOf(row), 1);
+        if (ownsSideState) {
+          setMobileSideBusy(false);
+          sideState.abort = null;
+          sideState.streamingSideId = '';
+          renderMobileSideSheet();
+        }
+        options.onCardRejected();
+        return;
+      }
       if (sideTurnFinished) {
         if (ownsSideState) {
           setMobileSideBusy(false);
@@ -4905,6 +4327,11 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     Number(window.innerHeight || 0),
     Number(window.visualViewport?.height || 0),
   );
+  let _pmKbBaselineWidth = Number(window.innerWidth || 0);
+  // Keyboard height to place against until iOS reports the real one.
+  let _pmKbExpectedInset = 0;
+  let _pmKbAwaitingKeyboard = false;
+  let _pmKbPickerHold = false;
   let _pmKbRaf = 0;
   let _pmKbPinRaf = 0;
   let _pmKbPinUntil = 0;
@@ -5090,17 +4517,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     });
   }
   function _isQuestionKeyboardTarget(target) {
-    return !!(target?.matches?.('[data-pm-q-text], [data-pm-q-other], [data-pm-q-general]')
-      && questionHost?.contains(target));
+    return !!target?.matches?.('textarea, input:not([type="radio"], [type="checkbox"])')
+      && !!target.closest('.pm-mobile-question-popover');
   }
   function _revealQuestionInput(field) {
-    if (!_isQuestionKeyboardTarget(field) || !questionHost) return;
-    const hostRect = questionHost.getBoundingClientRect();
+    if (!_isQuestionKeyboardTarget(field)) return;
+    const host = field.closest('.pm-mobile-question-popover');
+    const hostRect = host.getBoundingClientRect();
     const fieldRect = field.getBoundingClientRect();
     // Scroll only the card, never the page or transcript. Preserve the same
     // textarea/caret through viewport resizes and streamed message updates.
-    if (fieldRect.bottom > hostRect.bottom - 12) questionHost.scrollTop += fieldRect.bottom - hostRect.bottom + 12;
-    else if (fieldRect.top < hostRect.top + 12) questionHost.scrollTop -= hostRect.top + 12 - fieldRect.top;
+    if (fieldRect.bottom > hostRect.bottom - 12) host.scrollTop += fieldRect.bottom - hostRect.bottom + 12;
+    else if (fieldRect.top < hostRect.top + 12) host.scrollTop -= hostRect.top + 12 - fieldRect.top;
   }
   function _pmKbActiveComposer() {
     const sideFocused = sideSheet?.classList?.contains('open');
@@ -5140,23 +4568,36 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const baselineOffset = Math.max(0, Math.round(_pmKbBaselineHeight - (vv ? visualHeight : layoutHeight)));
     const composerFocused = document.activeElement === input
       || _isQuestionKeyboardTarget(document.activeElement)
-      || document.activeElement?.matches?.('#pm-new-project-name')
       || (sideSheet?.classList?.contains('open') && document.activeElement === sideInput);
-    const keyboardViewportSettled = keyboardHeightOffset > 90 || baselineOffset > 90;
+    const keyboardInset = Math.max(keyboardHeightOffset, baselineOffset);
+    const keyboardViewportSettled = isKeyboardMeasured({
+      inset: keyboardInset, expected: _pmKbExpectedInset, held: _pmKbPickerHold,
+      awaiting: _pmKbAwaitingKeyboard, sinceFocus: performance.now() - _pmKbFocusGraceUntil + 1600,
+    });
     // Ignore small Safari URL-bar deltas; a focused composer counts as keyboard-
     // active during the opening transition (iOS resize can lag the focus frame).
     // A stale viewport must not re-hide the tab bar once the field blurred.
     if (_pmKbFocusActive
       && !composerFocused
       && !keyboardViewportSettled
+      && !_pmKbPickerHold
       && performance.now() >= _pmKbFocusGraceUntil) {
       _pmKbFocusActive = false;
     }
     const open = _pmKbFocusActive && (
-      keyboardHeightOffset > 90
-      || baselineOffset > 90
+      keyboardInset > 90
+      || _pmKbPickerHold
       || performance.now() < _pmKbFocusGraceUntil
     );
+    rememberSteadyKeyboardInset(window.innerWidth, keyboardViewportSettled && composerFocused ? keyboardInset : 0);
+    if (keyboardViewportSettled && _pmKbFocusActive) {
+      _pmKbAwaitingKeyboard = false;
+      _pmKbExpectedInset = keyboardInset;
+    } else if (!open && _pmKbAwaitingKeyboard) {
+      // Focused, but no keyboard came (hardware keyboard, or iOS declined).
+      _pmKbAwaitingKeyboard = false;
+      rememberKeyboardInset(window.innerWidth, 0);
+    }
     // iOS has two incompatible fixed-position behaviors: some webviews anchor
     // fixed children to the layout viewport, while others already anchor them
     // to the visual viewport. Classify that behavior once after the keyboard
@@ -5173,7 +4614,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     } else {
       _pmKbApp.classList.add('pm-keyboard-open');
       if (keyboardViewportSettled && !_pmKbViewportMode) {
-        const composerBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || 0);
+        // Classify as if the composer still sat at the screen bottom.
+        const composerBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || 0) + _pmKbPlacedInset;
         _pmKbViewportMode = composerBottom > 0 && composerBottom <= visualBottom + 44 ? 'visual' : 'layout';
         if (_pmKbViewportMode === 'visual') {
           _pmKbVisualBottomAnchor = visualBottom;
@@ -5185,19 +4627,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         _pmKbVisualBottomAnchor = visualBottom;
         _pmKbVisualHeight = visualHeight;
       }
-      _pmKbSetComposerViewportStyles(_pmKbViewportMode === 'layout' ? keyboardHeightOffset + 4 : 4);
-      if (keyboardViewportSettled) _pmKbVerifyPlacement();
+      if (keyboardViewportSettled) {
+        _pmKbSetComposerViewportStyles(_pmKbViewportMode === 'layout' ? keyboardHeightOffset + 4 : 4);
+        _pmKbVerifyPlacement();
+      } else _pmKbPlaceAtExpectedEdge();
     }
-    const keyboardOffset = open && _pmKbViewportMode === 'layout' ? keyboardHeightOffset : 0;
+    const keyboardOffset = !open ? 0
+      : _pmKbViewportMode ? (_pmKbViewportMode === 'layout' ? keyboardHeightOffset : 0)
+        : _pmKbPlacedInset;
     const keyboardOffsetValue = `${keyboardOffset}px`;
     if (_pmKbApp.style.getPropertyValue('--pm-keyboard-offset') !== keyboardOffsetValue) {
       _pmKbApp.style.setProperty('--pm-keyboard-offset', keyboardOffsetValue);
     }
-    // A focused field is not proof that iOS has presented the keyboard yet.
-    // During that short focus-only window the new-project dialog must remain
-    // centered; switch to keyboard anchoring only after the viewport has
-    // actually contracted.
-    syncNewProjectPopoverToKeyboard(open && keyboardViewportSettled, visualBottom, layoutHeight);
     if (open) _revealQuestionInput(document.activeElement);
     // Do this on the actual nav node instead of depending on ancestor CSS.
     // Installed iOS PWAs may retain an older mobile stylesheet for one launch,
@@ -5213,6 +4654,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (!open && !composerFocused) {
       _pmKbBaselineHeight = Math.max(_pmKbBaselineHeight, Number(window.innerHeight || 0), Number(vv?.height || 0));
     }
+  }
+  // Distance the composer is currently raised while no keyboard is reported.
+  let _pmKbPlacedInset = 0;
+  function _pmKbPlaceAtExpectedEdge() {
+    _pmKbViewportMode = '';
+    _pmKbVisualBottomAnchor = 0;
+    _pmKbVisualHeight = 0;
+    _pmKbTopCorrection = 0;
+    // A panned viewport moves the screen edge down by the pan.
+    _pmKbPlacedInset = sideSheet?.classList.contains('open') ? 0
+      : Math.max(0, _pmKbExpectedInset - Math.round(_pmKbBandTop(window.visualViewport)));
+    _pmKbSetComposerViewportStyles(_pmKbPlacedInset + 4);
   }
   function _scheduleKeyboardOffset() {
     if (_pmKbRaf) return;
@@ -5243,7 +4696,16 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }
     _scheduleKeyboardOffset();
   };
-  const _onWindowKeyboardResize = () => { _scheduleKeyboardOffset(); };
+  const _onWindowKeyboardResize = () => {
+    const width = Number(window.innerWidth || 0);
+    if (width !== _pmKbBaselineWidth) {
+      // Rotated: the old orientation's height would read as an open keyboard.
+      _pmKbBaselineWidth = width;
+      _pmKbBaselineHeight = Number(window.innerHeight || 0);
+      _pmKbExpectedInset = rememberedKeyboardInset(width, _pmKbBaselineHeight);
+    }
+    _scheduleKeyboardOffset();
+  };
   const _onWindowKeyboardScroll = () => {
     if (_pmKbFocusActive && _pmKbViewportMode) { _pmKbScheduleComposerPositionRepair(true); _pmKbSettleComposer(); }
   };
@@ -5257,6 +4719,14 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   body?.addEventListener('scroll', _onWindowKeyboardScroll, { passive: true });
   body?.addEventListener('touchend', _onWindowKeyboardScroll, { passive: true });
   const _onComposerFocusKb = () => {
+    // Go straight to where the keyboard will be, or stay put if that is unknown.
+    if (!_pmKbFocusActive) {
+      const layoutHeight = Math.max(Number(window.innerHeight || 0), Number(document.documentElement?.clientHeight || 0));
+      const restingBottom = Number(_pmKbActiveComposer()?.getBoundingClientRect?.().bottom || layoutHeight);
+      _pmKbExpectedInset = rememberedKeyboardInset(window.innerWidth, layoutHeight)
+        || Math.max(0, Math.round(layoutHeight - restingBottom - 4));
+    }
+    _pmKbAwaitingKeyboard = true;
     _pmKbFocusActive = true;
     _pmKbFocusGraceUntil = performance.now() + 1600;
     if (_pmKbFocusGraceTimer) window.clearTimeout(_pmKbFocusGraceTimer);
@@ -5266,24 +4736,18 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     }, 1700);
     _pmKbBaselineHeight = Math.max(_pmKbBaselineHeight, Number(window.innerHeight || 0), Number(window.visualViewport?.height || 0));
     // Move the real composer before Safari finishes presenting the keyboard;
-    // the later viewport pass replaces the provisional 8px bottom edge with
-    // the measured visual-viewport edge.
+    // the later viewport pass replaces the expected edge with the measured one.
     // Cancel any transcript shift that was queued before focus. The composer
     // and keyboard must have one owner during this visual-viewport hand-off.
     chatComposerShiftAnimation?.cancel?.();
     chatComposerShiftAnimation = null;
     _pmKbApp.style.setProperty('--pm-keyboard-offset', '0px');
     _pmKbApp.classList.add('pm-keyboard-open');
-    // Keep the dialog centered during the focus hand-off. The first measured
-    // visualViewport/layout resize will move it to the keyboard edge.
-    syncNewProjectPopoverToKeyboard(false, Number(window.visualViewport?.height || window.innerHeight || 0), Number(window.innerHeight || 0));
     _pmKbTabbar?.style.setProperty('display', 'none', 'important');
-    _pmKbSetComposerViewportStyles(8);
+    _pmKbPlaceAtExpectedEdge();
+    _pmKbApp.style.setProperty('--pm-keyboard-offset', `${_pmKbPlacedInset}px`);
     // Pin aggressively through the keyboard's open animation so the shell never
     // ends up stuck above the keyboard waiting for a manual scroll.
-    _pmKbViewportMode = '';
-    _pmKbVisualBottomAnchor = 0;
-    _pmKbVisualHeight = 0;
     _startKbPinLoop(1200);
     _scheduleKeyboardOffset();
     // Safari can report the focused element before it settles the visual
@@ -5292,6 +4756,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     [120, 320, 700].forEach((delay) => setTimeout(_scheduleKeyboardOffset, delay));
   };
   const _releaseComposerKeyboard = () => {
+    _pmKbPickerHold = false;
+    _pmKbAwaitingKeyboard = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     if (_pmKbFocusGraceTimer) {
@@ -5310,7 +4776,6 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     _pmKbClearComposerShift();
     _pmKbClearComposerViewportStyles();
     _pmKbTabbar?.style.removeProperty('display');
-    syncNewProjectPopoverToKeyboard(false);
     // iOS restores visualViewport and the fixed containing block over several
     // frames after blur. Re-anchor throughout that close animation, including
     // the retained multiline-text case where the composer stays tall.
@@ -5325,6 +4790,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // still contracted. Let the viewport, not that transient blur, own the
     // release. A subsequent resize closes the state once the keyboard is gone.
     window.setTimeout(() => {
+      if (_pmKbPickerHold) return;
       const next = document.activeElement;
       const remainsInsideComposer = !!(next && (
         form?.contains?.(next)
@@ -5348,7 +4814,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   const _isKeyboardComposerTarget = (target) => target === input
     || target === sideInput
     || _isQuestionKeyboardTarget(target)
-    || target?.matches?.('#pm-composer-input, #pm-mobile-side-input, #pm-new-project-name');
+    || target?.matches?.('#pm-composer-input, #pm-mobile-side-input');
   const _onComposerFocusInKb = (event) => {
     if (_isKeyboardComposerTarget(event.target)) {
       _onComposerFocusKb();
@@ -5359,6 +4825,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     if (_isKeyboardComposerTarget(event.target)) _onComposerBlurKb();
   };
   const _resetKeyboardControllerForLifecycle = () => {
+    // A full-screen photo picker hides the page; its return handler takes over.
+    if (_pmKbPickerHold) return;
+    _pmKbAwaitingKeyboard = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     _pmKbPinUntil = 0;
@@ -5416,6 +4885,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     document.removeEventListener('visibilitychange', _onVisibilityChangeKb);
     page.removeEventListener('focusin', _onComposerFocusInKb);
     page.removeEventListener('focusout', _onComposerFocusOutKb);
+    _pmKbPickerHold = false;
     _pmKbFocusActive = false;
     _pmKbFocusGraceUntil = 0;
     _pmKbVisualBottomAnchor = 0;
@@ -5849,7 +5319,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(forkedThread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',
@@ -5876,7 +5346,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     const title = String(titleSeed || 'Forked chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Forked chat';
     try {
       await createMobileChatSession(sid, { title });
-      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread));
+      await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(thread), { from: sourceSessionId });
       if (sourceSessionId) {
         await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sid)}/resources/copy-from`, {
           method: 'POST',
@@ -7301,6 +6771,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const sendGatewayId = currentChatGateway()?.gatewayId;
     const stillInChat = () => page.isConnected && busySessionId === requestedSession
       && currentChatGateway()?.gatewayId === sendGatewayId && window.__pmMobileActiveGatewayId === sendGatewayId;
+    const { reply } = options;
+    if (reply) {
+      if (!stillInChat() || reply.gatewayId !== sendGatewayId || !reply.current() || _getPendingQuestionForSession(reply.sessionId)
+        || _getPendingApprovalsForSession(reply.sessionId).length || _getMobileQueuedPrompts(reply.sessionId).length) return false;
+      if (reply.side) return sendMobileSideMessage(text, options);
+      if (reply.sessionId !== busySessionId || busySessionId === MOBILE_CHAT_SESSION_ID) return false;
+    }
     if (options.queueSessionId && (options.queueSessionId !== busySessionId || options.queueGatewayId !== sendGatewayId || !stillInChat())) return;
     if (!options.fromQueue && mobileManualCompact().sendBlockReason(busySessionId)) {
       pmToast(mobileManualCompact().sendBlockReason(busySessionId), 'info');
@@ -7334,8 +6811,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // still be pending. A session-qualified key lets that duplicate through.
     const sendAttemptKey = `${sendGatewayId}|${msg}|${files.map((file) => `${String(file?.name || '').trim().toLowerCase()}:${String(file?.size || file?.bytes || '').trim()}`).join(',')}`;
     const previousSendAttempt = __pmChat.lastMobileSendAttempt;
-    if (!options.fromQueue && !options.resumedUpload && previousSendAttempt?.key === sendAttemptKey && Date.now() - Number(previousSendAttempt.at || 0) < 8000) return;
-    __pmChat.lastMobileSendAttempt = { key: sendAttemptKey, at: Date.now() };
+    if (!reply && !options.fromQueue && !options.resumedUpload && previousSendAttempt?.key === sendAttemptKey && Date.now() - Number(previousSendAttempt.at || 0) < 8000) return;
+    if (!reply) __pmChat.lastMobileSendAttempt = { key: sendAttemptKey, at: Date.now() };
     let selectedGateway = currentChatGateway();
     if (!selectedGateway) {
       pmToast(
@@ -7449,6 +6926,10 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     };
     const retryingQueueReceipt = !fromQueue && await durableQueue.matchesRetry({ gatewayId: sendGatewayId, sessionId: busySessionId }, msg, files, { excludedSkillIds, selectedSkillIds }).catch(() => false);
     if (!stillInChat()) return;
+    // Never steer or silently queue an optional answer behind a newer turn.
+    if (reply && (!reply.current() || locallyBusy || retryingQueueReceipt || __pmChat.activeRuns?.[busySessionId]?.busy
+      || _getMobileQueuedPrompts(busySessionId).length || _getPendingQuestionForSession(busySessionId)
+      || _getPendingApprovalsForSession(busySessionId).length)) return false;
     // Another copy may already have posted this to the queue: only the queue recognises it.
     if (locallyBusy || retryingQueueReceipt || options.queueId) {
       await enqueueDurably(busySessionId);
@@ -7473,8 +6954,18 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         actualSessionId = String(projectSession?.sessionId || projectSession?.session?.id || '').trim();
         if (!actualSessionId) throw new Error('Project did not return a chat session.');
         projectSessionCreated = true;
+        window.__pmMobileNewChatComputer = '';
       } catch (error) {
         pmToast(`Could not open that project: ${String(error?.message || error)}`, 'error');
+        return;
+      }
+    } else if (isUnsavedDraftSession && window.__pmMobileNewChatComputer) {
+      // Before anything is shown as sent: it works there, or it does not start.
+      try {
+        targetComputerName = (await createMobileChatSession(actualSessionId))?.session?.computerName || '';
+        projectSessionCreated = true;
+      } catch (error) {
+        pmToast(`Could not start a chat there: ${String(error?.body?.error || error?.message || error)}`, 'error');
         return;
       }
     }
@@ -7525,7 +7016,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const activeThread = __pmChat.threads[actualSessionId] || (__pmChat.threads[actualSessionId] = []);
     __pmChat.thread = activeThread;
     // Same id on resume, so the gateway can recognise a send it already has.
-    const clientRequestId = options.resumedUpload && options.clientRequestId || _newMobileClientRequestId(actualSessionId);
+    const clientRequestId = reply?.clientRequestId || options.resumedUpload && options.clientRequestId || _newMobileClientRequestId(actualSessionId);
+    if (reply) reply.clientRequestId = clientRequestId;
     if (!options.fromCard && !fromQueue && !options.skipUserBubble && String(input?.value || '').trim() === msg) resetComposerInput();
     const activeTurnStartedAt = Date.now();
     if (!__pmChat.sentClientRequestIds || typeof __pmChat.sentClientRequestIds !== 'object') __pmChat.sentClientRequestIds = {};
@@ -7770,6 +7262,17 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         if (applied === 'final' || applied === 'done' || applied === 'error') finishAiTurn();
       },
       onError: (err) => {
+        if (reply && !requestAccepted) {
+          backlogRejected = true;
+          recoveringExistingServerTurn = err?.chatPresentation?.key === 'session-turn-active' || aiTurn._pmAdmissionPending !== true;
+          clearRejectedAdmission(recoveringExistingServerTurn);
+          if (!recoveringExistingServerTurn) {
+            _clearMobileActiveRun(actualSessionId);
+            setBusy(false, actualSessionId);
+          }
+          options.onCardRejected();
+          return;
+        }
         if (stoppedByUser || err?.name === 'AbortError') return;
         sendFailed = true;
         if (err?.mobileStreamDisconnected && !requestAccepted) options.onQueueUncertain?.();
@@ -7880,6 +7383,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       runtimeId: __pmChat.activeRuns[actualSessionId]?.runtimeId || '',
     };
     __pmChat.abort = abortHandle;
+    return true;
   }
   window.__pmMobileSendMessage = sendMessage;
 
@@ -8423,7 +7927,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     _mobileChatRendererInvoke('_flushMobileBackgroundWorkPersistence');
     backgroundAgentRenderScheduler.destroy();
     stopGatewayTargetUpdates?.();
-    closeTargetPopover?.();
     mobileCamera?.restorePairingScanner();
     chatSurfaceResizeObserver?.disconnect();
     body?.removeEventListener('scroll', updateScrollLatestButton);
@@ -8845,8 +8348,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   questionHost?.addEventListener('input', (event) => {
     const field = event.target?.closest?.('[data-pm-q-text], [data-pm-q-other], [data-pm-q-general]');
     if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${field.scrollHeight}px`;
     _mobileQuestionRememberDraft(field);
     updateChatComposerSpace();
     _scheduleKeyboardOffset();

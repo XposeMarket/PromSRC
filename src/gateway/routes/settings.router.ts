@@ -1,4 +1,5 @@
-import { requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
+import { restartAfterResponse } from './restart-response';
+import { ownerApprovedRequest, requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requirePluginSetup } from './plugin-setup-access';
 import { validCacheBudget } from '../browser/storage-controls';
 import { nativeAppSetup } from '../../connections/native-app-setup';
@@ -11,8 +12,8 @@ import { getConfig } from '../../config/config';
 import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/workspace-tool-mode.js';
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
-import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount } from '../provider-accounts';
-import { pasteAnthropicKey } from './anthropic-key-route';
+import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicReadAccount } from '../provider-accounts';
+import { anthropicSignIn, disconnectAnthropic, pasteAnthropicKey } from './anthropic-key-route';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
 import { getMCPManager } from '../mcp-manager';
@@ -73,7 +74,7 @@ const clearXApiCredentials = (...args: any[]) => require('../../auth/x-api-oauth
 const completeXApiOAuthWithCode = (...args: any[]) => require('../../auth/x-api-oauth').completeXApiOAuthWithCode(...args);
 const refreshXAITools = () => require('../../extensions/xai-extension-adapter').refreshXAITools();
 // Anthropic auth (setup-token flow)
-const anthropicIsConnected = (...args: any[]) => require('../../auth/anthropic-oauth').isConnected(...args);
+const anthropicReadAccount = (id: string) => resolveAnthropicReadAccount((getConfig().getConfig() as any)?.llm?.providers?.anthropic, id);
 const anthropicLoadTokens  = (...args: any[]) => require('../../auth/anthropic-oauth').loadTokens(...args);
 const anthropicClearTokens = (...args: any[]) => require('../../auth/anthropic-oauth').clearTokens(...args);
 const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthropic-oauth').storeSetupToken(...args);
@@ -81,7 +82,7 @@ const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oa
 import { normalizeLlmApiKeys } from '../../auth/api-key-normalize';
 import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
 import { detectGpu } from '../gpu-detector';
-import { getApprovalQueue } from '../verification-flow';
+import { approvalScope, getApprovalQueue } from '../verification-flow';
 import {
   addCommandPermissionGrant,
   listCommandPermissionGrants,
@@ -1566,14 +1567,11 @@ router.patch('/api/agents/:id/model', (req, res) => {
 
 // ─── System Stats API ───────────────────────────────────────────────────────────
 
-import * as osModule from 'os';
 import { readSystemCpuPercent } from '../core/system-cpu';
+import { readSystemMemory } from '../core/system-memory';
 
 router.get('/api/system-stats', async (_req, res) => {
-  const totalMem = osModule.totalmem();
-  const freeMem = osModule.freemem();
-  const usedMem = totalMem - freeMem;
-  const memPercent = (usedMem / totalMem) * 100;
+  const memory = await readSystemMemory();
   const cpuPercent = readSystemCpuPercent();
   const rss = process.memoryUsage().rss;
 
@@ -1628,9 +1626,7 @@ router.get('/api/system-stats', async (_req, res) => {
   res.json({
     system: {
       cpu_percent: cpuPercent,
-      memory_percent: memPercent,
-      memory_used_gb: usedMem / (1024 ** 3),
-      memory_total_gb: totalMem / (1024 ** 3),
+      ...memory,
     },
     gpu: gpuStats,
     ollama_process: { running: ollamaRunning, process_count: ollamaCount, total_memory_mb: ollamaMemMb },
@@ -1674,29 +1670,7 @@ router.get('/api/approvals', requireGatewayAuth, (req, res) => {
     .map((record) => ({
       ...record,
       command: String(record.toolArgs?.command || ''),
-      oneShot: record.approvalKind === 'elevated_command'
-        || record.approvalKind === 'dev_source_edit'
-        || record.approvalKind === 'dev_apply_live'
-        || record.approvalKind === 'final_action',
-      scopedAction: record.commandPermissionCandidate?.action || '',
-      scopedTarget: record.commandPermissionCandidate?.targetDisplay || '',
-      commandBoundary: record.commandPermissionCandidate ? {
-        scope: record.commandPermissionCandidate.boundaryScope || 'workspace',
-        reason: record.commandPermissionCandidate.boundaryReason || '',
-        externalPaths: record.commandPermissionCandidate.externalPaths || [],
-        environmentChanges: record.commandPermissionCandidate.environmentChanges || [],
-        packageManager: record.commandPermissionCandidate.packageManager || '',
-        requiresExplicitApproval: record.commandPermissionCandidate.requiresExplicitApproval === true,
-        requiresAdmin: record.commandPermissionCandidate.requiresAdmin === true,
-      } : record.approvalKind === 'elevated_command' ? {
-        scope: 'admin_required',
-        reason: 'This exact command will run through the installed administrator broker after one-shot approval. Broker setup may require UAC once.',
-        externalPaths: [],
-        environmentChanges: [],
-        packageManager: '',
-        requiresExplicitApproval: true,
-        requiresAdmin: true,
-      } : undefined,
+      ...approvalScope(record),
       sourceSessionId: record.sessionId,
     }));
   res.json({ approvals });
@@ -1716,11 +1690,15 @@ function resolveApprovalRequest(req: any, res: any, decision: 'approved' | 'reje
     res.status(400).json({ success: false, error: `grantScope must be one of: ${VALID_GRANT_SCOPES.join(', ')}` });
     return;
   }
+  // Voice cannot give owner approval, since a model may be speaking.
+  const ownerVerified = requestedDecision === 'approved' && getApprovalQueue().get(req.params.id)?.approvalKind === 'remote_computer'
+    && resolvedBy !== 'voice' && ownerApprovedRequest(req);
   const result = resolveApprovalDecision({
     approvalId: req.params.id,
     decision: requestedDecision,
     resolvedBy,
     grantScope,
+    ownerVerified,
   });
   res.status(result.statusCode).json(result.statusCode === 200 ? {
     success: true,
@@ -1729,7 +1707,7 @@ function resolveApprovalRequest(req: any, res: any, decision: 'approved' | 'reje
     permissionGrant: result.permissionGrant,
     resumePrompt: result.resumePrompt,
     requiresChatResume: result.requiresChatResume,
-  } : { success: false, error: result.error });
+  } : { success: false, error: result.error, code: result.code });
 }
 
 function approvalResolvedBy(req: any, fallback: string): string {
@@ -1759,9 +1737,9 @@ router.delete('/api/command-permissions/:id', requireGatewayAuth, (req, res) => 
   res.json({ success: true });
 });
 
-router.get('/api/chat/plugin-references', requireGatewayAuth, (_req, res) => {
-  const { pluginGroups } = require('../chat/plugin-references') as typeof import('../chat/plugin-references');
-  res.json({ plugins: [...pluginGroups().values()].map(({id,title}) => ({id,title})) });
+router.get('/api/chat/plugin-references', requireGatewayAuth, (_req, res, next) => {
+  const { listPluginReferences } = require('../chat/plugin-references') as typeof import('../chat/plugin-references');
+  listPluginReferences().then((plugins) => res.json({ plugins })).catch(next);
 });
 
 router.get('/api/settings/security', requireGatewayAuth, (_req, res) => {
@@ -2068,7 +2046,7 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     sessionId: previousSessionId,
     message: rebuild ? 'Full rebuild + restart initiated.' : 'Quick restart initiated.',
   });
-  setTimeout(async () => {
+  restartAfterResponse(res, async () => {
     try {
       const restartContext = {
         reason: 'manual' as const,
@@ -2091,7 +2069,7 @@ router.post('/api/lifecycle/restart', requireGatewayAuth, (req, res) => {
     } catch (e) {
       console.error('[lifecycle] restart error:', e);
     }
-  }, 300);
+  });
 });
 
 // ─── Memory API (stub) ───────────────────────────────────────────────────────────
@@ -2841,30 +2819,26 @@ router.post('/api/auth/x-api/disconnect', (req, res, next) => requireProtectedOw
 router.get('/api/auth/anthropic/status', (_req, res) => {
   const configDir = CONFIG_DIR_PATH;
   const accountId = String((_req.query as any)?.accountId || '').trim();
-  const connected = anthropicIsConnected(configDir, accountId || undefined);
-  const tokens    = connected ? anthropicLoadTokens(configDir, accountId || undefined) : null;
+  const tokens = anthropicLoadTokens(configDir, anthropicReadAccount(accountId));
   res.json({
-    connected,
+    connected: !!tokens,
     auth_type:  tokens?.auth_type || null,
     stored_at:  tokens?.stored_at || null,
     account_id: tokens?.account_id || null,
   });
 });
 
+// Sign-in, paste and disconnect must agree on the account slots, including legacy default.
+const anthropicKeyDeps = () => ({
+  configDir: CONFIG_DIR_PATH, config: getConfig(),
+  loadTokens: anthropicLoadTokens, saveTokens: anthropicSaveTokens, clearTokens: anthropicClearTokens,
+  storeSetupToken: anthropicStoreSetupToken, normalizeAccountBlock: normalizeProviderAccountBlock,
+  slugAccountId, onAccountsChanged: () => { resetProvider(); invalidateProviderStatusCache(); },
+});
+
 // POST /api/auth/anthropic/setup-token  — paste a setup-token or API key
-// Body: { token, accountId?, addAccount?, label? }; see anthropic-key-route.ts.
 router.post('/api/auth/anthropic/setup-token', async (req, res) => {
-  const reply = await pasteAnthropicKey(req.body, {
-    configDir: CONFIG_DIR_PATH,
-    config: getConfig(),
-    loadTokens: anthropicLoadTokens,
-    saveTokens: anthropicSaveTokens,
-    clearTokens: anthropicClearTokens,
-    storeSetupToken: anthropicStoreSetupToken,
-    normalizeAccountBlock: normalizeProviderAccountBlock,
-    slugAccountId,
-    onAccountsChanged: () => { resetProvider(); invalidateProviderStatusCache(); },
-  });
+  const reply = await pasteAnthropicKey(req.body, anthropicKeyDeps());
   res.status(reply.status).json(reply.body);
 });
 
@@ -2878,8 +2852,8 @@ const anthropicCli = () => require('../../auth/anthropic-cli-connect');
 
 router.post('/api/auth/anthropic/cli/start', (req, res) => {
   try {
-    const accountId = String(req.body?.accountId || '').trim();
-    res.json({ success: true, ...anthropicCli().startAnthropicCliConnect(CONFIG_DIR_PATH, accountId || undefined) });
+    const { accountId, save } = anthropicSignIn(String(req.body?.accountId || '').trim(), anthropicKeyDeps());
+    res.json({ success: true, ...anthropicCli().startAnthropicCliConnect(CONFIG_DIR_PATH, accountId, save) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
@@ -2895,15 +2869,15 @@ router.get('/api/auth/anthropic/cli/status', (_req, res) => {
 
 router.post('/api/auth/anthropic/cli/code', (req, res) => {
   try {
-    res.json({ success: true, ...anthropicCli().submitAnthropicCliCode(String(req.body?.code || '')) });
+    res.json({ success: true, ...anthropicCli().submitAnthropicCliCode(String(req.body?.code || ''), String(req.body?.id || '')) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
 });
 
-router.post('/api/auth/anthropic/cli/cancel', (_req, res) => {
+router.post('/api/auth/anthropic/cli/cancel', (req, res) => {
   try {
-    res.json({ success: true, ...anthropicCli().cancelAnthropicCliConnect() });
+    res.json({ success: true, ...anthropicCli().cancelAnthropicCliConnect(String(req.body?.id || '')) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
@@ -2919,9 +2893,7 @@ router.post('/api/auth/anthropic/cli/install', (_req, res) => {
 
 // POST /api/auth/anthropic/disconnect  — clear stored tokens
 router.post('/api/auth/anthropic/disconnect', (req, res) => {
-  const configDir = CONFIG_DIR_PATH;
-  const accountId = String(req.body?.accountId || '').trim();
-  anthropicClearTokens(configDir, accountId || undefined);
+  disconnectAnthropic(String(req.body?.accountId || '').trim(), anthropicKeyDeps());
   res.json({ success: true });
 });
 
@@ -2931,7 +2903,7 @@ router.post('/api/auth/anthropic/test', async (req, res) => {
   const accountId = String(req.body?.accountId || '').trim();
   try {
     const { AnthropicAdapter } = require('../../providers/anthropic-adapter');
-    const adapter = new AnthropicAdapter({ configDir, accountId: accountId || undefined });
+    const adapter = new AnthropicAdapter({ configDir, accountId: anthropicReadAccount(accountId) });
     const configuredModel = String((getConfig().getConfig() as any)?.llm?.providers?.anthropic?.model || '').trim();
     const requestedModel = String(req.body?.model || configuredModel || 'claude-haiku-4-5-20251001').trim();
     if (!/^claude-[a-z0-9-]{1,100}$/.test(requestedModel)) {

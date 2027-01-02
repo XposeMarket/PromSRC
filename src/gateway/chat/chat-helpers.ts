@@ -120,8 +120,6 @@ import {
   browserVisionClick,
   browserVisionType,
   browserPreviewScreenshot,
-  getLastBrowserScreenshot,
-  clearLastBrowserScreenshot,
 } from '../browser-tools';
 import {
   desktopScreenshot,
@@ -596,9 +594,12 @@ hookBus.register('gateway:startup', async ({ workspacePath }) => {
   const startupSnapshot = explicitQuickRestart || !modelReady ? '' : buildBootStartupSnapshot(workspacePath);
   startupProfileMark(`BOOT snapshot build complete (${startupSnapshot.length} chars)`);
   let bootResult: Awaited<ReturnType<typeof runBootMd>> | undefined;
-  if (modelReady) try {
+  // A restart still has to be finished without a model, or the chats and Goals
+  // it interrupted stay stopped. Only its written summary needs one.
+  if (modelReady || pendingRestartContext) try {
     startupProfileMark('runBootMd begin');
     bootResult = await runBootMd(workspacePath, async (message, sessionId, sendSSE, callerContext) => {
+      if (!modelReady) throw new Error('No model was connected at startup.');
       const bootContext = [
         '[BOOT STARTUP TURN]',
         'CONTEXT: Internal startup BOOT.md turn. All data has been pre-fetched and is in the snapshot below.',
@@ -687,6 +688,12 @@ hookBus.register('gateway:startup', async ({ workspacePath }) => {
   } catch (err: any) {
     console.warn('[RuntimeRecovery] Post-BOOT main-chat goal auto-resume failed:', err?.message || err);
   }
+  // Goals whose turn was still finishing in the previous gateway follow one by one.
+  const { setGoalHandoverHandler } = require('../runtime/gateway-handoff-bridge') as typeof import('../runtime/gateway-handoff-bridge');
+  setGoalHandoverHandler((sessionIds) => {
+    const resumed = _resumeMainChatGoalsAfterBoot?.(sessionIds) || [];
+    if (resumed.length) console.log(`[RuntimeRecovery] Took over ${resumed.length} main-chat goal(s) from the previous gateway.`);
+  });
 });
 
 // --- Hook: command:new -> snapshot session before reset -----------------------
@@ -1223,7 +1230,7 @@ export function buildDesktopScreenshotContent(
  */
 export function buildVisionScreenshotMessage(
   sessionId: string,
-  source: 'desktop' | 'browser' | {
+  source: 'desktop' | {
     base64: string;
     width: number;
     height: number;
@@ -1250,17 +1257,6 @@ export function buildVisionScreenshotMessage(
     if (packet?.normalizedScreenshot && packet.coordinateScale) {
       coordinateNote = ` This screenshot was normalized from ${packet.normalizedScreenshot.originalWidth}x${packet.normalizedScreenshot.originalHeight}; desktop_input(action:"click") with coordinate_space="capture" and screenshot_id="${packet.screenshotId}" automatically maps displayed-image coordinates back to real desktop coordinates.`;
     }
-  } else if (source === 'browser') {
-    const cached = getLastBrowserScreenshot(sessionId);
-    if (!cached) return null;
-    base64 = cached.base64;
-    mimeType = cached.mimeType || 'image/png';
-    label = `Browser screenshot (${cached.width}x${cached.height})`;
-    if (cached.normalized && cached.viewportWidth && cached.viewportHeight && cached.coordinateScale) {
-      coordinateNote = ` Coordinates selected from this displayed image are automatically scaled back to the live viewport (${cached.viewportWidth}x${cached.viewportHeight}) by browser_act(action:"vision_click"/"vision_type").`;
-    }
-    // Consume the cached screenshot so it's not re-injected on subsequent tool calls
-    clearLastBrowserScreenshot(sessionId);
   } else {
     base64 = source.base64;
     mimeType = source.mimeType || 'image/png';

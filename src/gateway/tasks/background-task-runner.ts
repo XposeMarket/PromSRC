@@ -37,7 +37,9 @@ import {
 } from './task-store';
 import {
   buildTaskCompletionProtocol,
+  endedWithTaskCompleteNote,
   hasTaskCompleteNoteSince,
+  isStandaloneNamedAgentTask,
   shouldAppendWriteNoteCompletionStep,
   WRITE_NOTE_COMPLETION_MARKER,
 } from './task-completion-protocol.js';
@@ -569,6 +571,7 @@ export class BackgroundTaskRunner {
   private broadcast: (data: object) => void;
   private telegramChannel: {
     sendToAllowed: (text: string) => Promise<void>;
+    sendRichMessage?: (chatId: number, text: string) => Promise<unknown>;
     sendMessage?: (chatId: number, text: string) => Promise<void>;
   } | null;
   private openingAction: string | undefined;
@@ -587,6 +590,7 @@ export class BackgroundTaskRunner {
     broadcast: (data: object) => void,
     telegramChannel: {
       sendToAllowed: (text: string) => Promise<void>;
+      sendRichMessage?: (chatId: number, text: string) => Promise<unknown>;
       sendMessage?: (chatId: number, text: string) => Promise<void>;
     } | null,
     openingAction?: string,
@@ -1989,6 +1993,8 @@ export class BackgroundTaskRunner {
     let lastProgressSignature = '';
     let currentRoundToolEventCount = 0;
     let consecutiveNoProgressRounds = 0;
+    /** The step in which the agent, as the last thing it did, logged its whole assignment as done before the plan got to its last step. */
+    let loggedDoneInStep = -1;
     const abortSignal = { aborted: false };
     taskAbortSignals.set(taskId, abortSignal);  // Store so requestPause can access it
 
@@ -2765,6 +2771,7 @@ export class BackgroundTaskRunner {
       const stepAfterRound = reloadedTask.plan[reloadedTask.currentStepIndex];
       const isWriteNoteCompletionStep = stepAfterRound?.notes === WRITE_NOTE_COMPLETION_MARKER;
       const isActualFinalStep = reloadedTask.currentStepIndex === reloadedTask.plan.length - 1;
+      if (currentRoundToolEventCount > 0) loggedDoneInStep = endedWithTaskCompleteNote(reloadedTask.journal, roundStartedAt) ? reloadedTask.currentStepIndex : -1;
       if (isWriteNoteCompletionStep || isActualFinalStep) {
         const hasTaskCompleteWriteNote = hasTaskCompleteNoteSince(reloadedTask.journal, roundStartedAt);
 
@@ -2809,16 +2816,19 @@ export class BackgroundTaskRunner {
       const canonicalAssignment = String(reloadedTask.originalAssignment || '');
       const isExplicitTextOnlyStandalone = !!reloadedTask.subagentProfile
         && /\b(?:do not use (?:any )?tools?|no tools?|without (?:using )?tools?|return exactly|reply exactly|respond exactly)\b/i.test(canonicalAssignment);
+      // A quick agent often does everything in one go, logs it as done, and then only
+      // repeats its answer. Both signs together mean finished, not stuck.
+      const saidDoneTwice = loggedDoneInStep === reloadedTask.currentStepIndex && isStandaloneNamedAgentTask(reloadedTask) && !lastResultSummary.endsWith('?');
       const hasSubstantiveTextResult = lastResultSummary.length >= 2
         && !isAbortishNoProgressText(lastResultSummary)
         && !looksLikeClarificationQuestion(lastResultSummary);
-      if (currentRoundToolEventCount === 0 && isExplicitTextOnlyStandalone && hasSubstantiveTextResult) {
+      if (currentRoundToolEventCount === 0 && (isExplicitTextOnlyStandalone || saidDoneTwice) && hasSubstantiveTextResult) {
         const remaining = reloadedTask.plan
           .slice(reloadedTask.currentStepIndex)
           .map((step: any) => ({
             op: 'complete' as const,
             step_index: step.index,
-            notes: 'auto-complete: explicit text-only standalone assignment returned a substantive result',
+            notes: saidDoneTwice ? 'auto-complete: the agent logged the assignment as done and then only answered' : 'auto-complete: explicit text-only standalone assignment returned a substantive result',
           }));
         if (remaining.length > 0) mutatePlan(taskId, remaining);
         const completed = loadTask(taskId) || reloadedTask;
@@ -2828,7 +2838,7 @@ export class BackgroundTaskRunner {
         saveTask(completed);
         appendJournal(taskId, {
           type: 'status_push',
-          content: 'Accepted substantive final text for an explicit text-only standalone assignment.',
+          content: saidDoneTwice ? 'Accepted the final answer: the agent had already logged the assignment as done.' : 'Accepted substantive final text for an explicit text-only standalone assignment.',
         });
         continue;
       }
@@ -3310,8 +3320,8 @@ export class BackgroundTaskRunner {
     // Skip Telegram delivery for run_once tasks — only web delivery
     if (!task.taskKind?.startsWith('run_once') && ((opts?.forceTelegram || task.channel === 'telegram') && this.telegramChannel)) {
       try {
-        if (task.telegramChatId && typeof this.telegramChannel.sendMessage === 'function') {
-          await this.telegramChannel.sendMessage(task.telegramChatId, message);
+        if (task.telegramChatId && typeof this.telegramChannel.sendRichMessage === 'function') {
+          await this.telegramChannel.sendRichMessage(task.telegramChatId, message);
         } else {
           await this.telegramChannel.sendToAllowed(message);
         }

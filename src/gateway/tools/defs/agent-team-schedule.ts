@@ -981,6 +981,7 @@ export function getAgentTeamScheduleTools(): any[] {
             kind: { type: 'string', enum: ['agent', 'script'], description: 'Job payload kind. Defaults to agent. Script jobs require command and cannot use team_id, subagent_id, systemEvent, or preview_only.' },
             instruction_prompt: { type: 'string', description: 'Required for agent create. Self-contained instructions the future run receives; include steps, constraints, and success criteria.' },
             command: { type: 'string', description: 'Required nonempty command for script create/update when kind is script.' },
+            project_id: { type: 'string', description: 'Group a script schedule under an existing project ID. Empty string clears. Does not change execution directory or permissions.' },
             precheck: schedulePrecheckSchema,
             misfire_policy: { type: 'string', enum: ['skip', 'run_once', 'run_all'], description: 'How to handle missed invocations. Defaults to run_once.' },
             timeout_ms: { type: 'number', minimum: 1, maximum: 3600000, description: 'Optional script command timeout in milliseconds; positive integer no greater than 3600000.' },
@@ -1177,6 +1178,7 @@ export function getAgentTeamScheduleTools(): any[] {
             action: { type: 'string', description: 'preview or apply. Default preview.' },
             job_id: { type: 'string', description: 'Scheduled job id or exact job name.' },
             name: { type: 'string', description: 'New job name.' },
+            project_id: { type: 'string', description: 'Script schedules only: existing project ID to set or move, empty string to detach. No chat or execution changes.' },
             instruction_prompt: { type: 'string', description: 'Full replacement job prompt/instructions.' },
             schedule: {
               type: 'object',
@@ -1329,13 +1331,16 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function',
       function: {
         name: 'problem_reports',
-        description: 'List, dismiss, or clear local agent reports about Prometheus tool problems. Reports contain bounded structured fields and session/turn ids, never transcript text.',
+        description: 'List, close, reopen, dismiss, or clear local agent reports about Prometheus tool problems. Close a report once its fix is merged, with pr set to the pull request that fixed it. Dismiss deletes a report. Reports contain bounded structured fields and session/turn ids, never transcript text.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['list', 'dismiss', 'clear'] },
-            id: { type: 'string', description: 'Required for dismiss.' },
+            action: { type: 'string', enum: ['list', 'close', 'reopen', 'dismiss', 'clear'] },
+            id: { type: 'string', description: 'Required for close, reopen, and dismiss.' },
+            pr: { type: 'number', description: 'For close: number of the pull request that fixed it.' },
+            note: { type: 'string', maxLength: 300, description: 'For close: optional reason, such as why no fix was needed.' },
+            status: { type: 'string', enum: ['open', 'closed', 'all'], description: 'For list. Default open.' },
             confirm: { type: 'boolean', description: 'Required true for clear.' },
           },
         },
@@ -1368,8 +1373,9 @@ export function getAgentTeamScheduleTools(): any[] {
           'Find, inspect, create, rename, pin, reopen, message, steer, interrupt and supervise other Prometheus chats (not subagents, background tasks or Codex threads). ' +
           'CONTEXT ISOLATION: a target chat never sees this conversation. Every handoff prompt must be self-contained: the request, agreed plan and decisions, verified findings vs hypotheses, evidence paths or exact errors, files/workspace, constraints and approvals, and completion checks. Never say "the above"; never include credentials or unrelated private history. ' +
           'CREATE: use exactly one launch_mode: ping (notify this chat when the target turn finishes), forget (no notification), or supervise (a hidden supervisor loop reviews the target until verified complete or blocked). Creation only queues the target turn; a real result exists only after read/status, a ping update or a terminal supervision update. create_many launches several independent chats. A new chat follows the Main Chat route unless provider_id/model/reasoning_effort/account_id is given (then that chat gets its own sticky route). ' +
+          'OTHER COMPUTERS: a project can live on another computer (see computer_ops list); its chats work there, in its real folder. A chat can also work there without a project. To continue work there, find it with list_projects or list (both take computer), read its chat, then send; or create with project_id, with computer and workspace (a full folder path there), or with computer alone for work in no particular folder. The reply comes back to this chat. ' +
           'SETTLED chats stay listed by default (filter with state); reopen returns one to the active view without changing history. Use steer instead of send while the target is running. ' +
-          'PROJECTS: list_projects, create_project, move_to_project (leaves its previous project), remove_from_project. All reversible; they never delete a chat or project. ' +
+          'PROJECTS: list_projects, reorder_projects (only when the user explicitly requests reordering; ordered_ids within one pin group, or chat IDs with project_id), create_project, move_to_project (leaves its previous project), remove_from_project. All reversible; they never delete a chat or project. ' +
           'revise_/pause_/resume_supervision keep the same owner and target. supervision_wait is internal to the hidden supervisor.',
         parameters: {
           type: 'object',
@@ -1377,11 +1383,13 @@ export function getAgentTeamScheduleTools(): any[] {
           properties: {
             action: {
               type: 'string',
-              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project'],
+              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project', 'reorder_projects'],
             },
             session_id: { type: 'string', description: 'Target chat id (must exist for move_to_project/remove_from_project).' },
-            project_id: { type: 'string', description: 'move_to_project: exact project id (from list_projects). Give project_id or project_name, not both.' },
-            project_name: { type: 'string', description: 'move_to_project: exact name, case-insensitive; fails if missing or ambiguous (then use project_id).' },
+            ordered_ids: { type: 'array', items: { type: 'string' }, description: 'reorder_projects: at least two project IDs in top-first order, or chat IDs with project_id. Pinned projects stay first. No membership changes.' },
+            computer: { type: 'string', description: 'Name or id of another computer. list/list_projects: only what lives there. create/create_project: with workspace, the project in that folder there, made if new. create without workspace: a chat there without a project.' },
+            project_id: { type: 'string', description: 'Exact ID from list_projects. create: start the chat in this project. Required to reorder chats. For move_to_project give project_id or project_name, not both.' },
+            project_name: { type: 'string', description: 'move_to_project and create: exact name, case-insensitive; fails if missing or ambiguous (then use project_id).' },
             supervision_id: { type: 'string', description: 'Supervision id for review decisions, supervised send/steer, unfollow, revise, pause, or resume.' },
             review_event_id: { type: 'string', description: 'Exact pending event id for an active-supervision review decision.' },
             decision: { type: 'string', enum: ['wait', 'continue', 'verified_complete', 'needs_user', 'failed'], description: 'Authoritative active-supervision review outcome. Only verified_complete may finalize success.' },
@@ -1407,7 +1415,7 @@ export function getAgentTeamScheduleTools(): any[] {
             min_review_interval_ms: { type: 'number', description: 'Minimum interval between model reviews. Default 15000ms.' },
             max_consecutive_no_progress: { type: 'number', description: 'Hard stop after this many no-progress reviews. Default 3.' },
             wait: { type: 'boolean', description: 'For send: wait for the full target reply. Default false (detached).' },
-            notify_origin: { type: 'boolean', description: 'Detached send: wake this chat with a "[thread reply]" message when the target finishes, so you can end your turn. Default true.' },
+            notify_origin: { type: 'boolean', description: 'Detached send: wake this chat on reply, failure or pause. Rejected or cancelled sends stay silent. Default true.' },
             requires_response: { type: 'boolean', description: 'For steer: whether the live worker should respond. Default true.' },
             history_limit: { type: 'number', description: 'For read: maximum recent messages, default 60, max 200.' },
             verbose: { type: 'boolean', description: 'read/status/list/find: include full per-message tool/process telemetry. Default false (role, time, content, files/media only).' },
@@ -1435,6 +1443,8 @@ export function getAgentTeamScheduleTools(): any[] {
                   objective: { type: 'string' },
                   acceptance_criteria: { type: 'string', description: 'Completion checks for this worker and its supervisor.' },
                   workspace: { type: 'string' },
+                  computer: { type: 'string' },
+                  project_id: { type: 'string' },
                   provider_id: { type: 'string' },
                   model: { type: 'string' },
                   reasoning_effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
@@ -1515,14 +1525,14 @@ export function getAgentTeamScheduleTools(): any[] {
           type: 'object',
           required: [],
           properties: {
-            limit: { type: 'number', description: 'Max jobs/tasks/managed threads/watches/events per section. Default 25.' },
+            limit: { type: 'number', description: 'Max rows per section, including agents and teams. Default 25. Agent/team counts include all matches.' },
             include_done: { type: 'boolean', description: 'Include completed/cancelled internal watches, not just active watches.' },
             depth: { type: 'string', enum: ['summary', 'full'], description: 'summary (default) caps produced output/results for a compact snapshot; full returns untruncated output for reading actual work product.' },
             agent_id: { type: 'string', description: 'Optional: focus the snapshot on a single agent (its jobs, tasks, recent runs, last output). Omits the teams section.' },
             include: {
               type: 'array',
               items: { type: 'string', enum: ['agents', 'teams', 'outputs'] },
-              description: 'Optional: narrow which extra sections to compute. Default is all. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
+              description: 'Optional: request extra sections. Default is none. "agents" = per-agent joined view, "teams" = team rollups, "outputs" = recent runs + last produced output per agent.',
             },
           },
         },

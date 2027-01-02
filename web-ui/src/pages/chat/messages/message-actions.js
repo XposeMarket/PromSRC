@@ -16,6 +16,7 @@ import { sanitizeChatMessageForDurableStorage, saveChatSessions } from '../sessi
 import { applyAutoSessionTitleOnce } from '../session/session-titles.js';
 import { renderChatMessages } from './timeline.js';
 import { copyTextToClipboard } from './generated-media.js';
+import { withoutFollowups } from '../../../cards/card-utils.js';
 import { sendChat } from '../composer/send.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
@@ -29,7 +30,7 @@ function cloneChatMessageForBranch(msg) {
 }
 
 function getMessageCopyText(msg) {
-  return String(msg?.content || '').trim();
+  return msg?.role === 'user' ? String(msg.content || '').trim() : withoutFollowups(msg?.content);
 }
 
 export function isVoiceAgentWorkerHandoffMessage(msg) {
@@ -236,6 +237,7 @@ async function forkConversationFromAssistantMessage(originalIndex, ev) {
     history: forkedHistory,
     processLog: [],
     creativeMode: normalizeCreativeMode(source.creativeMode),
+    computerName: source.computerName || '',
     canvasProjectRoot: normalizeCanvasPath(source.canvasProjectRoot) || null,
     canvasProjectLabel: source.canvasProjectLabel || null,
     canvasProjectLink: normalizeCanvasProjectLink(source.canvasProjectLink),
@@ -249,18 +251,23 @@ async function forkConversationFromAssistantMessage(originalIndex, ev) {
     updatedAt: Date.now(),
   };
   applyAutoSessionTitleOnce(forked, forkedHistory);
+  // Seed the backend session with the forked history. /api/chat builds context purely
+  // from the server-side session store (getSession(sessionId).history) and ignores the
+  // request `history` array, so without this the new session starts empty and the next
+  // turn behaves like a fresh chat with no prior context. It also works where its source does.
+  try {
+    await syncSessionHistoryToServerById(id, forkedHistory, { resetCompaction: true, from: source.id });
+  } catch (error) {
+    showToast('Could not fork this chat', error?.message || String(error), 'error');
+    return;
+  }
   window.chatSessions.unshift(forked);
   window.activeChatSessionId = id;
   setAgentSessionId(id);
   window.editingUserMessageIndex = -1;
   saveChatSessions();
   syncActiveChat();
-  // Seed the backend session with the forked history. /api/chat builds context purely
-  // from the server-side session store (getSession(sessionId).history) and ignores the
-  // request `history` array, so without this the new session starts empty and the next
-  // turn behaves like a fresh chat with no prior context.
   try {
-    await syncSessionHistoryToServerById(id, forkedHistory, { resetCompaction: true });
     if (source.id) {
       await fetch(`/api/sessions/${encodeURIComponent(id)}/resources/copy-from`, {
         method: 'POST',

@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { generationAlive } from './owner-generation';
 import { ProcessRunStore } from './store';
 import { ProcessSupervisor } from './supervisor';
 import type { ProcessRunRecord } from './types';
@@ -44,8 +45,48 @@ async function predecessor(root: string): Promise<void> {
   process.exit(0); // C still running: the gateway is gone mid-command
 }
 
+// A run whose gateway is gone and whose PID now belongs to another program. The
+// OS is asked in the background: never a synchronous process start on the main
+// thread, and nothing is retired until the answer is in.
+async function recycledPid(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'process-recycled-'));
+  const childProcess = require('node:child_process');
+  const { execFile, execFileSync, spawnSync } = childProcess;
+  let blocking = 0;
+  childProcess.execFileSync = (...args: unknown[]) => { blocking++; return execFileSync(...args); };
+  childProcess.spawnSync = (...args: unknown[]) => { blocking++; return spawnSync(...args); };
+  // Hold the OS answer until the "not known yet" checks are done: ps on Linux
+  // can answer before the replacement is ready, PowerShell on Windows cannot.
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  childProcess.execFile = (file: string, args: string[], options: object, done: (...result: unknown[]) => void) => execFile(file, args, options, (...result: unknown[]) => { void released.then(() => done(...result)); });
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const gone = { id: crypto.randomUUID(), pid: other.pid!, start: Date.now() - 600_000 };
+    const store = new ProcessRunStore(root);
+    const at = new Date().toISOString();
+    store.writeRecord({ runId: 'run_0000000000000004', ownerGeneration: gone, command: 'x', cwd: root, mode: 'foreground', shell: 'powershell', shellCommand: 'x', state: 'running', startedAt: at, updatedAt: at, stdoutBytes: 0, stderrBytes: 0, outputPreview: '', outputSeq: 0 } as ProcessRunRecord);
+    const first = generationAlive(gone);
+    assert.equal(blocking, 0, 'checking another gateway started a process on the main thread');
+    assert.equal(first, 'uncertain', 'nothing is known until the OS answers');
+    const replacement = new ProcessSupervisor(new ProcessRunStore(root), { discoveryMs: 50 });
+    await replacement.ready();
+    assert.equal(replacement.get('run_0000000000000004')?.state, 'running', 'a run was retired on a guess');
+    release();
+    const retired = await replacement.wait('run_0000000000000004', { timeoutMs: 30_000 });
+    assert.equal(retired?.reason, 'gateway_exit', 'a recycled PID kept an old run alive');
+    assert.equal(generationAlive(gone), false);
+    assert.equal(blocking, 0);
+  } finally {
+    Object.assign(childProcess, { execFile, execFileSync, spawnSync });
+    other.kill();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 async function main(): Promise<void> {
   if (role === 'predecessor') return predecessor(rootArg);
+  await recycledPid();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'process-owner-'));
   fs.writeFileSync(path.join(root, 'held.cjs'), HELD_SCRIPT);
   const store = new ProcessRunStore(root);
@@ -105,7 +146,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(root, 'owner-exit'), '1');
     assert.equal(await childExit, 0, childErr);
     const retired = await replacement.wait(c, { timeoutMs: 20_000 });
-    assert.equal(retired?.reason, 'spawn_error', 'abandoned command retired after its gateway exits');
+    assert.equal(retired?.reason, 'gateway_exit', 'abandoned command retired after its gateway exits');
     assert.equal(replacement.get(c)?.state, 'exited');
     assert.equal(replacement.isCarried(c), false);
     await new Promise(r => setTimeout(r, 150));

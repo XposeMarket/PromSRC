@@ -1188,15 +1188,12 @@ window.openChatMoveToProjectPicker = function openChatMoveToProjectPicker(id) {
         }
       }));
       box.querySelector('[data-move-new]')?.addEventListener('click', () => {
-        const form = window.__pmProjectFolder?.mountMoveNewProjectForm;
-        if (!form) return;
-        box.innerHTML = '<div class="pm-move-project-title">New project</div><div class="pm-move-project-body"></div>';
-        form(box.querySelector('.pm-move-project-body'), {
-          prefix: 'chat-move',
-          onCancel: renderList,
-          create: async ({ name, workspacePath }) => {
-            const project = await _chatProjectsRequest('/api/projects', 'POST', { name, ...(workspacePath ? { workspacePath } : {}) });
+        close();
+        window.__promProjectSheets?.openNewProject({
+          create: async (wanted) => {
+            const project = await _chatProjectsRequest('/api/projects', 'POST', wanted);
             await moveTo(project?.id);
+            return project;
           },
         });
       });
@@ -1973,7 +1970,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
       <div class="priority-chat-topline">
         <div class="priority-chat-title-wrap">
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
-          <span class="priority-chat-title">${escHtml(title)}</span>
+          <span class="priority-chat-title">${escHtml(title)}</span>${chatComputerTag(s)}
         </div>
         <span class="priority-chat-time" title="${attention ? 'When it came back to you' : 'Last activity'}">${timeLabel}</span>
         <div class="priority-chat-actions" aria-label="Chat actions">
@@ -2055,7 +2052,7 @@ function renderChatSessionCard(s, options = {}) {
         <div class="job-item-title-wrap">
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s) || (options.projectNested && (s.chatModelRoute?.effective?.providerId || s.chatModelRoute?.providerId || s.lastModel?.providerId) ? renderPriorityProviderLogo(s) : '')}
-          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
+          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>${chatComputerTag(s)}
           ${attentionInline}
         </div>
       </div>
@@ -2065,6 +2062,8 @@ function renderChatSessionCard(s, options = {}) {
   `;
 }
 window.renderChatSessionCard = renderChatSessionCard;
+/** The other computer a chat works on. A project shows its own. */
+function chatComputerTag(s) { return s.computerName && !s.projectId ? ` <small class="project-computer-tag">${escHtml(s.computerName)}</small>` : ''; }
 
 function isTopLevelWebChatSession(s) {
   if (!s || typeof s !== 'object') return false;
@@ -2105,21 +2104,32 @@ function beginSidebarSessionDrag(event) {
     event.preventDefault();
     return;
   }
-  _sidebarDraggedSessionId = String(card?.dataset?.sessionId || '').trim();
+  _sidebarDraggedSessionId = String(card?.dataset?.sessionId || card?.dataset?.projectId || '').trim();
   _sidebarDraggedCard = card;
   if (!_sidebarDraggedSessionId) {
     event.preventDefault();
     return;
   }
   card.classList.add('is-dragging');
-  event.dataTransfer?.setData('text/plain', _sidebarDraggedSessionId);
+  // The split-pane drop zone treats any plain text payload as a chat ID.
+  event.dataTransfer?.setData(card.dataset.sessionId ? 'text/plain' : 'application/x-prometheus-project', _sidebarDraggedSessionId);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function sidebarDropAllowed(source, target) {
+  if (!source?.isConnected || !target?.isConnected || source === target) return false;
+  const from = source.closest('[data-project-chat-group]');
+  const to = target.closest('[data-project-chat-group]');
+  if (!from && !to) return source.dataset.sessionId !== target.dataset.sessionId;
+  if (!from || !to) return false;
+  if (source.dataset.sessionId) return from === to && !!target.dataset.sessionId;
+  return !target.dataset.sessionId && from.parentElement === to.parentElement
+    && from.classList.contains('pinned-project') === to.classList.contains('pinned-project');
 }
 
 function allowSidebarSessionDrop(event) {
   const card = event.currentTarget;
-  const targetId = String(card?.dataset?.sessionId || '').trim();
-  if (!_sidebarDraggedSessionId || !_sidebarDraggedCard || targetId === _sidebarDraggedSessionId) return;
+  if (!sidebarDropAllowed(_sidebarDraggedCard, card)) return;
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   card.classList.add('drag-over');
@@ -2273,10 +2283,10 @@ async function dropSidebarSession(event) {
   const target = event.currentTarget;
   const draggedId = _sidebarDraggedSessionId;
   const draggedCard = _sidebarDraggedCard;
-  const targetId = String(target?.dataset?.sessionId || '').trim();
+  const targetId = String(target?.dataset?.sessionId || target?.dataset?.projectId || '').trim();
   const sourceList = draggedCard?.parentElement;
   const targetList = target?.parentElement;
-  if (!draggedId || !draggedCard || !targetId || draggedId === targetId || !sourceList || !targetList) {
+  if (!draggedId || !targetId || !sidebarDropAllowed(draggedCard, target) || !sourceList || !targetList) {
     endSidebarSessionDrag();
     return;
   }
@@ -2300,13 +2310,24 @@ async function dropSidebarSession(event) {
       }
     }
 
-    const targetIds = sidebarSessionIdsInList(targetList).filter((id) => id !== draggedId);
+    const group = target.closest('[data-project-chat-group]');
+    const isProject = group && !target.dataset.sessionId;
+    const peers = isProject
+      ? Array.from(group.parentElement.children).filter(el => el.dataset.projectChatGroup && el.classList.contains('pinned-project') === group.classList.contains('pinned-project')).map(el => el.dataset.projectChatGroup)
+      : sidebarSessionIdsInList(targetList);
+    const targetIds = peers.filter(id => id !== draggedId);
     const targetRect = target.getBoundingClientRect?.();
     let insertionIndex = targetIds.indexOf(targetId);
     if (insertionIndex < 0) insertionIndex = targetIds.length;
     if (targetRect && event.clientY > targetRect.top + targetRect.height / 2) insertionIndex += 1;
     targetIds.splice(insertionIndex, 0, draggedId);
 
+    if (group) {
+      if (peers.some((id, i) => id !== targetIds[i])) {
+        await window.reorderProjectSidebar(targetIds, isProject ? undefined : group.dataset.projectChatGroup);
+      }
+      return;
+    }
     let orderedIds = targetIds;
     if (isMainSidebarMove) {
       const pinnedList = document.getElementById('pinned-chats-list');
@@ -2322,7 +2343,7 @@ async function dropSidebarSession(event) {
     renderSessionsList();
     if (_channelsViewOpen) renderChannelsList();
   } catch (error) {
-    if (typeof showToast === 'function') showToast('Could not reorder this thread', 'error');
+    if (typeof showToast === 'function') showToast('Could not save sidebar order', 'error');
   } finally {
     endSidebarSessionDrag();
   }
@@ -3649,10 +3670,53 @@ async function resolveApproval(id, decision) {
   loadSessionApprovals();
 }
 
+function renderQuickSystemStats(stats, cpu, ram, gpu) {
+  const panel = document.getElementById('quick-system-stats');
+  if (!panel) return;
+  const system = stats.system;
+  const windows = system?.memory_basis === 'windows_available';
+  if (!windows && system?.memory_basis !== 'mac_vm' && system?.memory_basis !== 'mac_including_cache') {
+    panel.textContent = `CPU ${cpu} • RAM ${ram} • GPU ${gpu}`;
+    return;
+  }
+  const row = (label, value, hint) => {
+    const line = document.createElement('span');
+    const number = document.createElement('strong');
+    number.textContent = value;
+    line.append(label, number);
+    if (hint) line.title = hint;
+    return line;
+  };
+  const pressure = system.memory_pressure;
+  const level = pressure === 'normal' ? 'Normal' : pressure === 'warning' ? 'Warning' : pressure === 'critical' ? 'Critical' : 'Unavailable';
+  const status = row('Memory pressure', level, windows
+    ? 'Windows reports a warning when available physical memory is low. This is not based on a fixed RAM percentage.'
+    : 'macOS measures how easily it can meet memory demand.');
+  status.dataset.pressure = pressure || 'unknown';
+  const includesCache = system.memory_basis === 'mac_including_cache';
+  const amount = fmtMemoryGb(system.memory_used_gb, system.memory_total_gb);
+  const hint = windows ? 'Physical RAM in use. Windows counts reclaimable standby pages as available.'
+    : includesCache ? 'The macOS breakdown is unavailable. This total includes reclaimable cache.'
+    : 'Estimated app, wired and compressed memory, excluding reclaimable cache.';
+  const used = row(includesCache ? 'RAM incl. cache' : 'RAM in use', `${amount} · ${ram}`, hint);
+  const app = Number(system.app_rss_mb);
+  const rss = app > 0 ? app : Number(stats.gateway_process?.rss_mb);
+  const lines = [status, used];
+  if (rss > 0) lines.push(row(app > 0 ? 'Prom + helpers' : 'Gateway only', `${rss.toFixed(0)} MB RSS`, app > 0
+    ? 'Resident memory of Prom and its child processes, including running tools. Shared pages can count more than once.'
+    : 'Resident memory of the gateway process only, not the whole desktop app.'));
+  // The raw fast path identifies hardware but does not measure utilization.
+  const gpuReading = windows && stats.fastPath ? '--%' : gpu;
+  panel.replaceChildren(...lines, row(`CPU ${cpu}`, `GPU ${gpuReading}`));
+}
+
 let systemStatsFetchInFlight = false;
 let lastSystemStatsOkAt = 0;
 async function loadSystemStats() {
   if (systemStatsFetchInFlight) return;
+  // No OS probes on a three-second loop for a closed System popover.
+  const panel = document.getElementById('quick-system-stats');
+  if (panel?.hasAttribute('popover') && !panel.matches(':popover-open')) return;
   systemStatsFetchInFlight = true;
   try {
     const stats = await api('/api/system-stats', { timeoutMs: 10000 });
@@ -3663,7 +3727,7 @@ async function loadSystemStats() {
     const gpuAvailable = !!stats?.gpu?.available;
     lastSystemStatsOkAt = Date.now();
 
-    setText('quick-system-stats', `CPU ${fmtPercent(cpu)} • RAM ${fmtPercent(ram)} • GPU ${gpuAvailable ? fmtPercent(gpu) : '--%'}`);
+    renderQuickSystemStats(stats, fmtPercent(cpu), fmtPercent(ram), gpuAvailable ? fmtPercent(gpu) : '--%');
 
     setText('sys-cpu', fmtPercent(cpu));
     setText('sys-ram', fmtPercent(ram));
@@ -4307,7 +4371,7 @@ async function reconcileStaleWorkingSessions() {
   if (!candidates.length || document.hidden) { _staleWorkingMisses.clear(); return; }
   let active;
   try {
-    const res = await fetch('/api/mobile/chat/runs', { cache: 'no-store' });
+    const res = await fetch('/api/mobile/chat/runs?view=ids', { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
     if (!Array.isArray(data?.activeSessionIds)) return;
@@ -4491,34 +4555,14 @@ function toggleTheme() {
 //   deleteSchedule, toggleSchedulePause, runScheduleNow
 
 // Boot sequence — deferred to wait for ES modules to load
-window.setupChatMessageScrollbarFade = window.setupChatMessageScrollbarFade || function setupChatMessageScrollbarFadeFallback() {
-  const messages = document.getElementById('chat-messages');
-  if (!messages || messages.dataset.scrollbarFadeBound === '1') return;
-  messages.dataset.scrollbarFadeBound = '1';
-  let fadeTimer = null;
-  const hideSoon = (delay = 560) => {
-    if (fadeTimer) clearTimeout(fadeTimer);
-    fadeTimer = setTimeout(() => {
-      messages.classList.remove('chat-scroller-active');
-      fadeTimer = null;
-    }, delay);
-  };
-  const reveal = () => {
-    messages.classList.add('chat-scroller-active');
-    hideSoon();
-  };
-  messages.addEventListener('scroll', reveal, { passive: true });
-  messages.addEventListener('wheel', reveal, { passive: true });
-  messages.addEventListener('touchmove', reveal, { passive: true });
-  messages.addEventListener('pointerdown', reveal);
-};
-
 window.addEventListener('DOMContentLoaded', () => {
   if (document.body.classList.contains('pm-mobile-active') && !window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled) return;
+  let modulesReady = Boolean(window.__PROM_DESKTOP_MODULES_READY);
   Promise.resolve(window.__PROM_DESKTOP_MODULES_READY || true).catch((err) => {
+    modulesReady = false;
     console.warn('[boot] desktop module preload failed:', err);
   }).finally(() => {
-    // Delay to ensure all <script type="module"> have executed and registered window.* exports
+    // Modules have settled. Keep the legacy grace only for missing exports.
     setTimeout(() => {
     const isRenderWorker = window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled === true;
     if (typeof applyTheme === 'function') applyTheme(getInitialTheme());
@@ -4534,6 +4578,9 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker && typeof refreshAll === 'function') refreshAll();
     if (!isRenderWorker && typeof updateQueuedPromptUI === 'function') updateQueuedPromptUI();
     if (!isRenderWorker) setInterval(checkStatus, 10000);
+    if (!isRenderWorker) document.getElementById('quick-system-stats')?.addEventListener('toggle', event => {
+      if (event.newState === 'open') loadSystemStats();
+    });
     if (!isRenderWorker) setInterval(() => {
       // Stats are only shown on screen; skip the 3s poll while hidden.
       if (document.visibilityState !== 'hidden') loadSystemStats();
@@ -4552,8 +4599,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!isRenderWorker) window.useAgentMode = true;
     if (typeof canvasInitDrop === 'function') canvasInitDrop();
     if (typeof chatFileUploadInit === 'function') chatFileUploadInit();
-    if (typeof setupChatMessageScrollbarFade === 'function') setupChatMessageScrollbarFade();
-    }, 200);
+    }, modulesReady && typeof window.connectWS === 'function' ? 0 : 200);
   });
 });
 // --- Integrations Tab ---------------------------------------------------------

@@ -116,7 +116,8 @@ try {
     assert(requests.includes(manifest.moduleOutputs[source]), `desktop initial boot did not request ${source}`);
   }
   assert.deepEqual(moduleErrors, [], 'production desktop module evaluation failed');
-  assert.deepEqual(missing.filter((pathname) => pathname.startsWith('/build/')), [], 'production desktop requested a missing hashed asset');
+  // The fixture has no WebSocket endpoint; everything else a launch asks for must exist.
+  assert.deepEqual(missing.filter((pathname) => pathname !== '/ws'), [], 'production desktop requested a missing file');
   await context.close();
   console.log(JSON.stringify({ desktopRequests: new Set(requests).size, buildRequests: new Set(requests.filter((item) => item.startsWith('/build/'))).size }, null, 2));
   console.log('Production desktop browser smoke passed.');

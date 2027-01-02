@@ -94,6 +94,13 @@ function numericId(value: any, field: string): string {
   return id;
 }
 
+/** Models often send the ids as "1,2" instead of a list. JSON numbers are refused: ids above 2^53 arrive already rounded. */
+export function postIdList(value: any): string[] {
+  if (typeof value === 'number') throw new Error('post_ids must be strings, not numbers: large IDs lose digits.');
+  const ids = Array.isArray(value) ? value : String(value || '').split(/[\s,]+/).filter(Boolean);
+  return ids.map((id: any) => numericId(id, 'post_ids')).slice(0, 100);
+}
+
 function optionalNumericId(value: any, field: string): string | undefined {
   const id = String(value || '').trim();
   if (!id) return undefined;
@@ -263,8 +270,7 @@ export async function executeXApiTool(name: string, args: any): Promise<{ succes
     }
 
     if (name === X_API_GET_POSTS_TOOL_NAME) {
-      const ids = Array.isArray(args?.post_ids || args?.tweet_ids) ? (args.post_ids || args.tweet_ids) : [];
-      const cleanIds = ids.map((id: any) => numericId(id, 'post_ids')).slice(0, 100);
+      const cleanIds = postIdList(args?.post_ids || args?.tweet_ids);
       if (!cleanIds.length) return { success: false, tool: name, error: 'post_ids is required.' };
       const data = await fetchXApi('/tweets', { query: { ids: cleanIds.join(','), ...postQuery(args) } });
       return { success: true, tool: name, data };

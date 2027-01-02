@@ -1,5 +1,7 @@
-import { getAgentById } from '../../config/config';
+import { getAgentById, getConfig } from '../../config/config';
 import type { TelegramChannelConfig, TelegramPersonaConfig } from './broadcaster';
+import { extractTelegramEmbeds, renderTelegramChunks, telegramHtmlToPlain } from './telegram-format';
+import { sendTelegramEmbed, TELEGRAM_PARSE_ERROR_RE } from './telegram-upload';
 import type { TelegramTeamRoomBridge } from './telegram-team-room-bridge';
 
 type TelegramUser = {
@@ -435,7 +437,7 @@ export class TelegramPersonaBotManager {
         seedFromSharedChatStore: true,
       });
       const reply = String(payload.result?.text || '').trim() || '(No response text returned.)';
-      await this.sendMessage(runtime, chatId, reply, message.message_thread_id);
+      await this.sendReply(runtime, chatId, reply, message.message_thread_id);
     } catch (err: any) {
       await this.sendMessage(runtime, chatId, `Agent error: ${String(err?.message || err)}`, message.message_thread_id);
     }
@@ -500,15 +502,29 @@ export class TelegramPersonaBotManager {
       .slice(0, 180);
   }
 
+  /** A finished agent reply: its text, then the workspace images and videos it embeds. */
+  private async sendReply(runtime: PersonaRuntime, chatId: number, reply: string, messageThreadId?: number): Promise<void> {
+    const { text, embeds } = extractTelegramEmbeds(reply, getConfig().getWorkspacePath());
+    await this.sendMessage(runtime, chatId, text, messageThreadId);
+    const uploader = {
+      apiBase: `https://api.telegram.org/bot${runtime.token}`,
+      sendText: async (id: number, body: string, threadId?: number) => {
+        await this.sendMessage(runtime, id, body, threadId);
+        return { sent: 1, total: 1 };
+      },
+    };
+    for (const embed of embeds) await sendTelegramEmbed(uploader, [chatId], embed, messageThreadId);
+  }
+
   private async sendMessage(runtime: PersonaRuntime, chatId: number, text: string, messageThreadId?: number): Promise<void> {
-    const chunks = this.chunkText(String(text || '').trim() || ' ');
-    for (const chunk of chunks) {
-      await this.apiCall(runtime.token, 'sendMessage', {
-        chat_id: chatId,
-        text: chunk,
-        message_thread_id: messageThreadId || undefined,
-        disable_web_page_preview: true,
-      });
+    for (const chunk of renderTelegramChunks(text, (source) => this.chunkText(source))) {
+      const target = { chat_id: chatId, message_thread_id: messageThreadId || undefined, disable_web_page_preview: true };
+      try {
+        await this.apiCall(runtime.token, 'sendMessage', { ...target, text: chunk, parse_mode: 'HTML' });
+      } catch (error) {
+        if (!TELEGRAM_PARSE_ERROR_RE.test(String(error))) throw error;
+        await this.apiCall(runtime.token, 'sendMessage', { ...target, text: telegramHtmlToPlain(chunk) });
+      }
     }
   }
 

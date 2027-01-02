@@ -4,15 +4,13 @@
  * Handles:
  *  - Sidebar: Projects tab, project cards, session dropdowns, edit mode
  *  - Right panel: compact project card (name, folder, Instructions, Notes) above Sources
- *  - New Project modal flow + onboarding message
  *  - Project/session deletion with workspace cleanup via API
  *
  * Depends on: api() from api.js, showToast/showConfirm from utils.js,
  *   toggleCanvas() from ChatPage.js, loadChatSessions() from ChatPage.js
  *
  * API surface (all on window.*):
- *   setSidebarTab('projects'), newProject(), confirmNewProject(),
- *   closeNewProjectModal(), toggleProjectsEditMode(),
+ *   setSidebarTab('projects'), newProject(), toggleProjectsEditMode(),
  *   filterProjects(q), setRightPanelTab(tab),
  *   saveProjectInstructions(), editProjectFolder(), openProjectContextInCanvas()
  */
@@ -20,6 +18,7 @@
 import { api } from '../api.js';
 import { showToast, showConfirm, timeAgo } from '../utils.js';
 import { renderProjectRailCard } from '../components/project-rail-card.js';
+import { canMoveProjects, openMoveProject, openNewProject } from '../chat/project-sheets.js';
 
 // ─── State ──────────────────────────────────────────────────────────────────
 let _projects = [];           // Array<ProjectRecord>
@@ -27,27 +26,9 @@ const _expandedProjectIds = new Set();
 let _projectsEditMode = false;
 let _currentRpTab = 'project'; // 'canvas' | 'project' | 'context'
 let _currentProjectSessionId = null; // session currently open in chat
-let _pendingProjectName = '';
-let _pendingProjectWorkspacePath = '';
 
 function projectPinned(project) {
-  return Number(project?.pinnedAt || 0) > 0 || localProjectPins().includes(String(project?.id || ''));
-}
-
-function localProjectPins() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem('prometheus_pinned_projects') || '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch { return []; }
-}
-
-function setLocalProjectPin(projectId, pinned) {
-  const ids = localProjectPins();
-  const id = String(projectId || '');
-  const index = ids.indexOf(id);
-  if (pinned && index < 0) ids.unshift(id);
-  if (!pinned && index >= 0) ids.splice(index, 1);
-  localStorage.setItem('prometheus_pinned_projects', JSON.stringify(ids));
+  return Number(project?.pinnedAt || 0) > 0;
 }
 
 function renderProjectStarIcon(filled) {
@@ -158,6 +139,14 @@ async function loadProjects() {
   }
 }
 
+window.reorderProjectSidebar = async function(ids, projectId) {
+  await api('/api/projects/reorder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, projectId }),
+  });
+  await loadProjects();
+};
+
 function projectImportedLogo(project) {
   const binding = project?.externalImport;
   if (!binding) return '';
@@ -169,7 +158,7 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   const id = escHtmlLocal(project.id);
   const importedLogo = projectImportedLogo(project);
   const importedClass = importedLogo ? ' imported-project' : '';
-  const children = !isOpen ? '' : (project.sessions || []).slice().sort((a, b) => projectSessionLastActivity(b) - projectSessionLastActivity(a)).map((session) => {
+  const children = !isOpen ? '' : (project.sessions || []).map((session) => {
     const cached = byId.get(String(session?.id || ''));
     // The project API is a snapshot. Prefer the live local session object so
     // working/unread/preview metadata changes appear in the sidebar without a
@@ -181,11 +170,11 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   }).join('');
   const folder = '<span class="project-chat-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></span>';
   return `<div class="project-chat-group${isOpen ? ' open' : ''}${pinned ? ' pinned-project' : ''}" data-project-chat-group="${id}">
-    <div class="job-item chat-session-item project-chat-row${importedClass}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row">
+    <div class="job-item chat-session-item project-chat-row${importedClass}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()">
       <span class="project-chat-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
       <button class="project-chat-new-btn" type="button" data-project-row-action="new-session" data-project-id="${id}" title="New chat in project" aria-label="New chat in project">+</button>
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
-      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span></div></div></div>
+      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
     </div>
     <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : children || '<div class="project-empty-session">No chats yet.</div>'}</div>
   </div>`;
@@ -193,14 +182,12 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
 
 window.renderProjectChatRows = function({ pinned = false, query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  const pins = new Set(localProjectPins());
   const groups = _projects.filter(project => !q || projectMatchesFilter(project, q)).map(project => {
     const id = String(project.id);
-    const isPinned = Number(project.pinnedAt || 0) > 0 || pins.has(id);
+    const isPinned = projectPinned(project);
     const projectTimestamp = projectLastActivity(project);
-    return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp,
-      order: isPinned ? Number(project.pinnedAt || 0) : projectTimestamp };
-  }).filter(group => !pinned || group.pinned).sort((a, b) => b.order - a.order);
+    return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp };
+  }).filter(group => !pinned || group.pinned).sort((a, b) => Number(b.pinned) - Number(a.pinned));
   // One request across expanded groups. Fetching from each closed row made each
   // response redraw the sidebar just to start the next hidden project's request.
   const visible = groups.flatMap(group => group.isOpen ? group.project.sessions || [] : []);
@@ -249,8 +236,8 @@ window.renderPriorityProjectGroups = function() {
             : '';
         }).join('');
       return `<section class="priority-project-group${collapsed ? ' is-collapsed' : ''}" data-priority-project-id="${projectId}">
-        <div class="priority-project-title project-chat-row${importedLogo ? ' imported-project' : ''}" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}" data-project-row-action="toggle-priority" title="${escHtmlLocal(project.workspacePath || project.externalImport?.sourcePath || project.name)}">
-          <div class="priority-project-title-name"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span>${projectName}</span></div>
+        <div class="priority-project-title project-chat-row${importedLogo ? ' imported-project' : ''}" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}" data-project-row-action="toggle-priority" title="${escHtmlLocal(window.__pmProjectFolder?.text(project) || project.externalImport?.sourcePath || project.name)}">
+          <div class="priority-project-title-name"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span>${projectName}</span>${computerTag(project)}</div>
           <span class="priority-project-time">${timeAgo(projectLastActivity(project))}</span>
           <button class="project-chat-new-btn priority-project-action" type="button" data-project-row-action="new-session" data-project-id="${projectId}" title="New chat in project" aria-label="New chat in project">+</button>
           <button class="project-chat-pin-btn priority-project-action${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${projectId}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
@@ -260,12 +247,9 @@ window.renderPriorityProjectGroups = function() {
     }).join('');
 };
 
-async function createProjectApi(name, workspacePath = '') {
-  return await api('/api/projects', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, ...(workspacePath ? { workspacePath } : {}) }),
-  });
+/** The computer a project lives on, when that is not this one. */
+function computerTag(project) {
+  return project.place ? ` <small class="project-computer-tag">${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
 }
 
 // Chats are kept by default; deleteSessions=true also deletes every chat in the project.
@@ -423,9 +407,9 @@ function renderProjectCard(p, options = {}) {
   return `
 <div class="project-card${projectClass}${isOpen ? ' open' : ''}${isActiveProject ? ' active-project' : ''}"
      id="proj-card-${p.id}">
-  <div class="project-card-header${options.sidebar ? ` job-item chat-session-item project-sidebar-row${projectRowState}` : ''}" data-project-action="toggle" data-project-id="${escHtmlLocal(p.id)}" title="${escHtmlLocal(p.workspacePath || p.externalImport?.sourcePath || p.name)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
+  <div class="project-card-header${options.sidebar ? ` job-item chat-session-item project-sidebar-row${projectRowState}` : ''}" data-project-action="toggle" data-project-id="${escHtmlLocal(p.id)}" title="${escHtmlLocal(window.__pmProjectFolder?.text(p) || p.externalImport?.sourcePath || p.name)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
      <div class="project-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></div>
-     <div class="job-item-head job-item-head--pinned project-row-content"><div class="job-item-title-wrap"><div class="job-item-title">${escHtmlLocal(p.name)}</div></div></div>
+     <div class="job-item-head job-item-head--pinned project-row-content"><div class="job-item-title-wrap"><div class="job-item-title">${escHtmlLocal(p.name)}${computerTag(p)}</div></div></div>
      <span class="project-sidebar-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
      <button class="project-card-add-btn" title="New chat in project" data-project-action="new-session" data-project-id="${escHtmlLocal(p.id)}">+</button>
      <button class="project-card-pin-btn${projectPinnedState ? ' active' : ''}" title="${projectPinnedState ? 'Unpin' : 'Pin'} project" aria-label="${projectPinnedState ? 'Unpin' : 'Pin'} project" data-project-action="pin-project" data-project-id="${escHtmlLocal(p.id)}">${renderProjectStarIcon(projectPinnedState)}</button>
@@ -500,23 +484,19 @@ window.toggleProjectPin = async function(projectId, event) {
   event?.stopPropagation?.();
   const project = _projects.find((item) => String(item?.id || '') === String(projectId || ''));
   if (!project) return;
-  const wasPinned = projectPinned(project);
-  const nextPinned = !wasPinned;
-  setLocalProjectPin(project.id, nextPinned);
+  const previous = project.pinnedAt;
+  const nextPinned = !projectPinned(project);
   project.pinnedAt = nextPinned ? Date.now() : undefined;
   window.renderSessionsList?.();
   try {
-    const updated = await api(`/api/projects/${encodeURIComponent(project.id)}`, {
+    await api(`/api/projects/${encodeURIComponent(project.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pinned: nextPinned }),
     });
-    project.pinnedAt = Number(updated?.pinnedAt || 0) || undefined;
-    setLocalProjectPin(project.id, !!project.pinnedAt);
-    window.renderSessionsList?.();
+    await loadProjects();
   } catch (error) {
-    project.pinnedAt = wasPinned ? Date.now() : undefined;
-    setLocalProjectPin(project.id, wasPinned);
+    project.pinnedAt = previous;
     window.renderSessionsList?.();
     showToast(error?.message || 'Could not update project pin', 'error');
   }
@@ -542,192 +522,12 @@ window.filterProjectSidebar = function(q) {
   renderProjectSidebarTree(q);
 };
 
-// ─── New Project modal ───────────────────────────────────────────────────────
-
-window.newProject = function() {
-  const modal = document.getElementById('new-project-modal');
-  if (modal) {
-    // The markup starts with inline display:none. Keep the modal functional
-    // even if the Projects stylesheet was cached or failed to load.
-    modal.classList.add('open');
-    modal.style.display = 'flex';
-  }
-  setTimeout(() => document.getElementById('new-project-name')?.focus(), 100);
-};
-
-window.closeNewProjectModal = function() {
-  const modal = document.getElementById('new-project-modal');
-  if (modal) {
-    modal.classList.remove('open');
-    modal.style.display = 'none';
-  }
-  const input = document.getElementById('new-project-name');
-  if (input) input.value = '';
-  _pendingProjectName = '';
-};
-
-window.confirmNewProject = async function() {
-  const input = document.getElementById('new-project-name');
-  const name = input?.value?.trim();
-  if (!name) { input?.focus(); return; }
-
-  _pendingProjectName = name;
-  const modal = document.getElementById('new-project-modal');
-  if (modal) { modal.classList.remove('open'); modal.style.display = 'none'; }
-  document.getElementById('project-directory-modal')?.classList.add('open');
-};
-
-window.closeProjectDirectoryModal = function() {
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  _pendingProjectWorkspacePath = '';
-  if (_pendingProjectName) {
-    const input = document.getElementById('new-project-name');
-    if (input) input.value = _pendingProjectName;
-    window.newProject();
-  }
-};
-
-function normalisePathForComparison(value) {
-  return String(value || '').trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-function pathIsInside(selectedPath, rootPath) {
-  const selected = normalisePathForComparison(selectedPath);
-  const root = normalisePathForComparison(rootPath);
-  return !!selected && !!root && (selected === root || selected.startsWith(`${root}/`));
-}
-
-async function createProjectFromPendingSetup(workspacePath = '') {
-  const name = _pendingProjectName;
-  if (!name) return;
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  document.getElementById('project-directory-permission-modal')?.classList.remove('open');
-  try {
-    const project = await createProjectApi(name, workspacePath);
-    _pendingProjectName = '';
-    _pendingProjectWorkspacePath = '';
-    const input = document.getElementById('new-project-name');
-    if (input) input.value = '';
-    showToast(`Project "${name}" created!`);
-    await loadProjects();
+window.newProject = () => openNewProject({
+  onCreated: async (project) => {
     _expandedProjectIds.add(project.id);
-    renderProjectsList();
-    await newProjectSession(project.id);
-  } catch (e) {
-    showToast('Failed to create project. Make sure the selected directory is allowed.', 'error');
-    console.error('createProject error:', e);
-  }
-}
-
-window.skipProjectDirectory = function() {
-  void createProjectFromPendingSetup('');
-};
-
-function getSelectedLocalPath(result) {
-  if (Array.isArray(result)) return String(result[0] || '').trim();
-  if (typeof result === 'string') return result.trim();
-  if (result && typeof result === 'object') {
-    if (Array.isArray(result.paths)) return String(result.paths[0] || '').trim();
-    return String(result.path || result.filePath || '').trim();
-  }
-  return '';
-}
-
-function updateProjectDirectoryPermissionSelection(selected) {
-  const value = String(selected || '').trim();
-  const pathEl = document.getElementById('project-directory-permission-path');
-  const allowButton = document.getElementById('project-directory-permission-allow');
-  if (pathEl) pathEl.value = value;
-  if (allowButton) allowButton.disabled = !value;
-}
-
-async function continueProjectDirectorySetup(value) {
-  const selected = String(value || '').trim();
-  if (!selected) {
-    showToast('Paste or choose a file or folder path first.', 'error');
-    return;
-  }
-  const configured = await api('/api/settings/paths');
-  const roots = [configured?.workspace_path, ...(Array.isArray(configured?.allowed_paths) ? configured.allowed_paths : [])];
-  if (roots.some((root) => pathIsInside(selected, root))) {
-    await createProjectFromPendingSetup(selected);
-    return;
-  }
-  _pendingProjectWorkspacePath = selected;
-  const pasteInput = document.getElementById('project-directory-path-input');
-  if (pasteInput) pasteInput.value = selected;
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  updateProjectDirectoryPermissionSelection(selected);
-  document.getElementById('project-directory-permission-modal')?.classList.add('open');
-}
-
-window.usePastedProjectDirectory = function() {
-  const value = document.getElementById('project-directory-path-input')?.value || '';
-  void continueProjectDirectorySetup(value).catch((error) => {
-    showToast(error?.message || 'Could not use that project path.', 'error');
-    console.error('pasted project path failed:', error);
-  });
-};
-
-window.updatePastedProjectDirectory = function(value) {
-  _pendingProjectWorkspacePath = String(value || '').trim();
-  updateProjectDirectoryPermissionSelection(_pendingProjectWorkspacePath);
-};
-
-async function selectProjectLocalPath() {
-  const bridge = window.prometheusFiles;
-  const select = bridge?.selectProjectPath
-    || bridge?.selectProjectFolder
-    || bridge?.selectCanvasFolder;
-  if (typeof select !== 'function') {
-    throw new Error('The native File Explorer picker is available only in the Prometheus Desktop app.');
-  }
-  return await select.call(bridge);
-}
-
-window.chooseProjectDirectory = async function() {
-  try {
-    const result = await selectProjectLocalPath();
-    const selected = getSelectedLocalPath(result);
-    if (!selected) return;
-    await continueProjectDirectorySetup(selected);
-  } catch (error) {
-    showToast(error?.message || 'Could not open File Explorer to select a project path.', 'error');
-    console.error('project directory selection failed:', error);
-  }
-};
-
-window.closeProjectDirectoryPermissionModal = function() {
-  document.getElementById('project-directory-permission-modal')?.classList.remove('open');
-  document.getElementById('project-directory-modal')?.classList.add('open');
-  _pendingProjectWorkspacePath = '';
-  updateProjectDirectoryPermissionSelection('');
-};
-
-window.allowProjectDirectory = async function() {
-  const selected = String(document.getElementById('project-directory-permission-path')?.value || _pendingProjectWorkspacePath || '').trim();
-  if (!selected) {
-    showToast('Choose a file or folder before allowing access.', 'error');
-    return;
-  }
-  try {
-    const configured = await api('/api/settings/paths');
-    const allowed = Array.isArray(configured?.allowed_paths) ? configured.allowed_paths : [];
-    await api('/api/settings/paths', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workspace_path: configured?.workspace_path || '',
-        allowed_paths: [...allowed, selected],
-        blocked_paths: Array.isArray(configured?.blocked_paths) ? configured.blocked_paths : [],
-      }),
-    });
-    await createProjectFromPendingSetup(selected);
-  } catch (error) {
-    showToast('Could not add the directory to allowed paths.', 'error');
-    console.error('project directory permission failed:', error);
-  }
-};
+    await window.newProjectSession(project.id);
+  },
+});
 
 // ─── Session management ──────────────────────────────────────────────────────
 
@@ -952,9 +752,9 @@ function renderRailCard({ focusFolder = false } = {}) {
   const textarea = host.querySelector('[data-project-card-instructions]');
   const draft = textarea?.value;
   const caret = textarea && document.activeElement === textarea ? [textarea.selectionStart, textarea.selectionEnd] : null;
-  const folderDraft = _railCard.folderOpen ? host.querySelector('[data-project-folder]')?.value : undefined;
+  const folderDraft = _railCard.folderOpen && host.querySelector('[data-project-folder]') ? window.__pmProjectFolder?.draft(host) : undefined;
   host.innerHTML = project
-    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.savingId === project.id })
+    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, canMove: _railCard.canMove, draft, saving: _railCard.savingId === project.id })
     : '';
   if (caret) { const next = host.querySelector('[data-project-card-instructions]'); next?.focus(); next?.setSelectionRange(...caret); }
   if (project && _railCard.folderOpen) mountFolderEditor(project, folderDraft, focusFolder);
@@ -1016,9 +816,9 @@ async function saveProjectFolder(projectId, workspacePath) {
   if (data?.error) throw new Error(data.error);
   const project = _projects.find((p) => p.id === projectId);
   // PATCH answers with the saved project; its workspacePath is the resolved folder.
-  if (project) project.workspacePath = String(data && typeof data === 'object' && 'id' in data ? (data.workspacePath || '') : workspacePath);
+  if (project) { project.workspacePath = String(data?.workspacePath || ''); project.place = data?.place; }
   window.refreshSourcePanel?.();
-  return project?.workspacePath || '';
+  return window.__pmProjectFolder?.text(project) || '';
 }
 
 // Link, change or unlink the project's folder inside the card.
@@ -1028,7 +828,7 @@ function mountFolderEditor(project, value, focus = false) {
   const field = window.__pmProjectFolder;
   if (!slot || !field) return;
   const projectId = project.id;
-  slot.innerHTML = `${field.html('proj-panel', value ?? project.workspacePath ?? '')}
+  slot.innerHTML = `${field.html('proj-panel', value ?? field.value(project))}
     <div class="pm-move-new-project-error" role="alert" hidden></div>
     <div class="prc-edit-foot"><small>Clear the path and save to unlink.</small><div class="prc-btns"><button type="button" class="prc-btn" data-folder-cancel>Cancel</button><button type="button" class="prc-btn is-primary" data-folder-save>Save</button></div></div>`;
   slot.hidden = false;
@@ -1117,6 +917,7 @@ async function handleRailCardAction(action) {
   switch (action) {
     case 'menu':
       _railCard.menuOpen = !_railCard.menuOpen;
+      if (_railCard.menuOpen) _railCard.canMove = await canMoveProjects();
       renderRailCard();
       if (_railCard.menuOpen) railCardHost()?.querySelector('.prc-menu button')?.focus();
       return;
@@ -1143,6 +944,10 @@ async function handleRailCardAction(action) {
       return;
     case 'change-folder':
       window.editProjectFolder();
+      return;
+    case 'move':
+      renderRailCard();
+      openMoveProject(project);
       return;
     case 'unlink-folder':
       renderRailCard();

@@ -3,6 +3,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from '../state-file-quarantine';
 import { isPidAlive } from '../runtime/recovery-claims';
+import { PolledRows } from '../polled-rows';
 
 /** Cron, task, agent and team sessions. A timer turn cannot run in these. */
 export function isAutomatedSessionId(sessionId: unknown): boolean {
@@ -178,7 +179,11 @@ export function recoverStrandedMainChatTimers(
   return recovered;
 }
 
+// Set when a load's result is not simply what the file says: the next read must load again.
+let loadIncomplete = false;
+
 export function loadStore(): TimerStoreData {
+  loadIncomplete = false;
   const p = getTimerStorePath();
   if (!fs.existsSync(p)) return defaultStore();
   try {
@@ -195,12 +200,13 @@ export function loadStore(): TimerStoreData {
       if (storeLocked) saveStore(store);
       else {
         // A busy lock is not a damaged file: this read is already recovered, and the next one saves it.
-        try { mutateTimerStore(() => undefined); } catch (err: any) { console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
+        try { mutateTimerStore(() => undefined); } catch (err: any) { loadIncomplete = true; console.warn('[MainChatTimers] recovery not saved yet:', err?.message || err); }
       }
     }
     return store;
   } catch (err) {
     // Preserve the damaged file before the next save replaces it with defaults.
+    loadIncomplete = true;
     quarantineCorruptStateFile(p, 'MainChatTimers', err);
     return defaultStore();
   }
@@ -238,23 +244,38 @@ export function mutateTimerStore<T>(fn: (store: TimerStoreData, save: () => void
   }
 }
 
+/**
+ * Timers that are not completed or cancelled. The runner asks for these every
+ * few seconds. A running timer is never served from memory: whether it needs
+ * recovery depends on its owner process, not on the file.
+ */
+const openTimerRows = new PolledRows<MainChatTimer>();
+function loadOpenTimers(): MainChatTimer[] {
+  return openTimerRows.read(getTimerStorePath(), 'open',
+    () => loadStore().timers.filter((timer) => !['completed', 'cancelled'].includes(timer.status)),
+    (timers) => !loadIncomplete && !timers.some((timer) => timer.status === 'running'));
+}
+
 export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: boolean }): MainChatTimer[] {
   const sessionId = String(filter?.sessionId || '').trim();
   const includeDone = filter?.includeDone === true;
-  return loadStore().timers
+  return (includeDone ? loadStore().timers : loadOpenTimers())
     .filter((timer) => !sessionId || timer.sessionId === sessionId)
-    .filter((timer) => includeDone || !['completed', 'cancelled'].includes(timer.status))
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
+}
+
+function isDue(timer: MainChatTimer, nowMs: number): boolean {
+  return (timer.status === 'pending' || timer.status === 'due_waiting')
+    // Command wakes wait for exit, not the placeholder time.
+    && (!timer.origin?.processRunId || timer.origin.processExited === true)
+    && Date.parse(timer.dueAt) <= nowMs;
 }
 
 export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
   const nowMs = now.getTime();
-  return loadStore().timers
-    .filter((timer) => timer.status === 'pending' || timer.status === 'due_waiting')
-    // A command-exit wake waits for the exit, not for its placeholder time (process/exit-wake.ts).
-    .filter((timer) => !timer.origin?.processRunId || timer.origin.processExited === true)
-    .filter((timer) => new Date(timer.dueAt).getTime() <= nowMs)
-    .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
+  return loadOpenTimers()
+    .filter(timer => isDue(timer, nowMs))
+    .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
 }
 
 /**
@@ -262,7 +283,7 @@ export function getDueMainChatTimers(now: Date = new Date()): MainChatTimer[] {
  * owner. Returns null when the timer is no longer due (cancelled, or already
  * claimed by another gateway process); the caller must not run it then.
  */
-export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString()): MainChatTimer | null {
+export function claimMainChatTimerForRun(id: string, firedAt: string = new Date().toISOString(), expectedMode?: MainChatTimerMode): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
   return updateMainChatTimer(timerId, {
@@ -270,20 +291,31 @@ export function claimMainChatTimerForRun(id: string, firedAt: string = new Date(
     firedAt,
     ownerPid: timerOwnerPid,
     ownerStartedAt: timerOwnerStartedAt,
-  }, { onlyIfWaiting: true });
+  }, { onlyIfDue: true, expectedMode });
 }
 
 /**
  * `onlyIfWaiting`: null without a change once the timer has fired, finished or been cancelled.
  * `ifRunningSince`: unchanged unless this firing still runs, so a late retry cannot undo a newer change.
  */
-export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: { onlyIfWaiting?: boolean; ifRunningSince?: string } = {}): MainChatTimer | null {
+export function updateMainChatTimer(id: string, patch: Partial<MainChatTimer>, options: {
+  onlyIfWaiting?: boolean;
+  onlyIfDue?: boolean;
+  expectedMode?: MainChatTimerMode;
+  onlyIfEditable?: boolean;
+  ifRunningSince?: string;
+} = {}): MainChatTimer | null {
   const timerId = String(id || '').trim();
   if (!timerId) return null;
   return mutateTimerStore((store, save) => {
     const idx = store.timers.findIndex((timer) => timer.id === timerId);
     if (idx < 0) return null;
     const current = store.timers[idx];
+    // A due scan is only a hint. Recheck under the same lock as the claim;
+    // a mode change must go through the correct delivery path on the next tick.
+    if (options.onlyIfDue && !isDue(current, Date.now())) return null;
+    if (options.expectedMode && getMainChatTimerMode(current) !== options.expectedMode) return null;
+    if (options.onlyIfEditable && ['running', 'completed', 'cancelled'].includes(current.status)) return null;
     if (options.onlyIfWaiting && current.status !== 'pending' && current.status !== 'due_waiting') return null;
     if (options.ifRunningSince && (current.status !== 'running' || current.firedAt !== options.ifRunningSince)) return current;
     // A settling async timer turn must not undo an owner's cancellation.

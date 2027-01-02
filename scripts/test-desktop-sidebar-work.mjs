@@ -13,14 +13,19 @@ const catalogue = Array.from({length: 40}, (_, i) => ({id: `p${i}`, name: `Group
 const expanded = new Set();
 const requests = [], rows = [];
 const w = {chatSessions: [{id:'s3_24', title:'live'}], renderChatSessionCard(s) { rows.push(s.title); return s.title; }, ensureSidebarBranchMetadata(list) { requests.push(list.map(s=>s.id)); }};
-const ctx = vm.createContext({window:w, _projects:catalogue, _expandedProjectIds:expanded, escHtmlLocal:String, timeAgo:String, localStorage:{getItem:()=>null}});
-vm.runInContext(section(projects, 'function projectPinned(', 'function setLocalProjectPin(') + section(projects, 'function renderProjectStarIcon(', '// ─── Init') + section(projects, 'function projectImportedLogo(', '// The bell/priority rail') + section(projects, 'function projectLastActivity(', 'function renderProjectCard('), ctx);
+const ctx = vm.createContext({window:w, _projects:catalogue, _expandedProjectIds:expanded, escHtmlLocal:String, timeAgo:String, localStorage:{getItem:()=> '["p3"]'}});
+vm.runInContext(section(projects, 'function projectPinned(', '// ─── Init') + section(projects, 'function projectImportedLogo(', '// The bell/priority rail') + section(projects, 'function projectLastActivity(', 'function renderProjectCard('), ctx);
 assert.equal((w.renderProjectChatRows().match(/data-project-chat-group/g)||[]).length,40);
+assert.doesNotMatch(w.renderProjectChatRows(), /pinned-project/, 'old device pins cannot override a remote unpin');
 assert.equal(rows.length,0,'collapsed projects must not build hidden chat rows');
 assert.equal(requests.length,0,'collapsed projects must not request Git state');
+// The gateway returns sidebar order, not raw activity order. Keep even an older
+// project chat ahead of the most recent one, without dropping its live metadata.
+catalogue[3].sessions.reverse();
+catalogue[3].sessions.splice(1, 0, catalogue[3].sessions.pop());
 expanded.add('p3'); expanded.add('p5');
 w.renderProjectChatRows({query:'title3_1'});
-assert.equal(rows.length,25); assert.equal(rows[0],'live'); assert.equal(requests.length,1); assert.equal(requests[0].length,25);
+assert.equal(rows.length,25); assert.equal(rows[0],'live'); assert.equal(rows[1],'title3_0'); assert.equal(requests.length,1); assert.equal(requests[0].length,25);
 rows.length=requests.length=0; w.renderProjectChatRows();
 assert.equal(rows.length,50); assert.equal(requests.length,1); assert.equal(requests[0].length,50);
 expanded.clear(); rows.length=requests.length=0; w.renderProjectChatRows(); assert.equal(rows.length+requests.length,0);

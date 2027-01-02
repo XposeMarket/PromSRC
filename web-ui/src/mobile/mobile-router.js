@@ -16,8 +16,6 @@ import {
   searchMobileChatSessions,
 } from './mobile-api.js';
 import {
-  loadMobileGatewaySessionGroups,
-  searchMobileGatewaySessions,
   parseTargetNamespacedId,
   targetNamespacedId,
   bindMobileSessionTarget,
@@ -29,6 +27,7 @@ import {
   getPendingGatewayPair,
   onGatewayCatalogChanged,
 } from './mobile-gateway-catalog.js';
+import { loadMobileGatewaySessionGroups, searchMobileGatewaySessions } from './mobile-gateway-sessions.js';
 import { connectWS, ensureWSConnected } from '../ws.js';
 import {
   buildMobileSettingsHandoffUrl,
@@ -316,6 +315,8 @@ function _repairNamespacedChatRoute(page, arg) {
     if (getGateway(parsed.gatewayId)) return arg;
     const bound = getMobileSessionTarget(parsed.targetId);
     if (!bound?.gatewayId) return arg;
+    // A different computer can own a chat with the very same local id.
+    if (parsed.gatewayId !== bound.gatewayId && parsed.gatewayId !== bound.previousGatewayId) return arg;
     const recoveredGateway = resolveMobileSessionGateway(parsed.targetId, { fallbackToCurrentGateway: false });
     if (!recoveredGateway?.gatewayId || recoveredGateway.gatewayId === parsed.gatewayId) return arg;
 

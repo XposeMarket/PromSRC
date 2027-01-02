@@ -40,6 +40,8 @@ async function main(): Promise<void> {
     const originalRename = fs.promises.rename;
     let renameAttempts = 0;
     (fs.promises as any).rename = async (from: string, to: string) => {
+      // tsx saves its compiled files with the same call.
+      if (path.basename(String(to)) !== 'rename-retry.json') return originalRename(from, to);
       renameAttempts += 1;
       if (renameAttempts < 3) {
         const error: any = new Error('simulated Windows file lock');

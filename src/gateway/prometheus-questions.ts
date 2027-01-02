@@ -25,6 +25,9 @@ export interface PrometheusQuestionAnswer {
 }
 
 export interface PrometheusQuestionRecord {
+  parkedRuntimeId?: string;
+  resumeAdmitted?: boolean;
+  resumeOwner?: 'waiter' | 'recovery' | 'terminal';
   id: string;
   sessionId: string;
   taskId?: string;
@@ -221,6 +224,16 @@ function normalizeAnswers(record: PrometheusQuestionRecord, answers: any): Prome
   });
 }
 
+// Antivirus and open readers on Windows can briefly block an atomic replacement.
+function replaceQuestionFile(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; } catch (err) {
+      if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(String((err as NodeJS.ErrnoException).code))) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 * 2 ** attempt);
+    }
+  }
+}
+
 export class PrometheusQuestionQueue {
   private records: Map<string, PrometheusQuestionRecord> = new Map();
   private callbacks: Map<string, (answers: { answers: PrometheusQuestionAnswer[]; generalOther?: string }) => void> = new Map();
@@ -261,13 +274,26 @@ export class PrometheusQuestionQueue {
     } as PrometheusQuestionRecord;
   }
 
-  private readDiskRecords(): PrometheusQuestionRecord[] {
-    const p = this.storePath();
-    if (!fs.existsSync(p)) return [];
-    this.diskMtimeMs = fs.statSync(p).mtimeMs;
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-    const raws = Array.isArray(parsed?.questions) ? parsed.questions : [];
-    return raws.map((raw: any) => this.normalizeRawRecord(raw)).filter(Boolean) as PrometheusQuestionRecord[];
+  private readDiskRecords(recoverCorrupt = false): PrometheusQuestionRecord[] {
+    const file = this.storePath();
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    const text = fs.readFileSync(file, 'utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+      if (!Array.isArray(parsed?.questions)) throw new SyntaxError('Invalid questions store');
+    } catch (err) {
+      // Only a new card under the writer mutex may replace a malformed store.
+      // Never reset on a read error or resurrect answers from a stale cache.
+      if (!recoverCorrupt || !(err instanceof SyntaxError)) throw new Error('Invalid questions store');
+      replaceQuestionFile(file, `${file}.corrupt-${crypto.randomUUID()}`);
+      console.warn('[PrometheusQuestions] Preserved a malformed questions file before creating a new store.');
+      return [];
+    }
+    const records = parsed.questions.map((raw: unknown) => this.normalizeRawRecord(raw)).filter(Boolean);
+    this.diskMtimeMs = stat.mtimeMs;
+    return records;
   }
 
   /**
@@ -280,6 +306,12 @@ export class PrometheusQuestionQueue {
    */
   syncFromDisk(force = false): void {
     try {
+      // A waiter claim can fail even after an answer was saved. Retry without
+      // requiring another disk change; the normal waiter poll drives this path.
+      for (const id of this.callbacks.keys()) {
+        const record = this.records.get(id);
+        if (record?.status === 'answered') this.settleAnswer(record);
+      }
       const p = this.storePath();
       if (!fs.existsSync(p)) return;
       if (!force && fs.statSync(p).mtimeMs === this.diskMtimeMs) return;
@@ -295,6 +327,9 @@ export class PrometheusQuestionQueue {
       this.records.set(record.id, record);
       return;
     }
+    if (record.parkedRuntimeId) local.parkedRuntimeId = record.parkedRuntimeId;
+    if (record.resumeOwner) local.resumeOwner = record.resumeOwner;
+    if (record.resumeAdmitted) local.resumeAdmitted = true;
     if (local.status !== 'pending' || record.status === 'pending') return;
     Object.assign(local, {
       status: record.status,
@@ -303,29 +338,86 @@ export class PrometheusQuestionQueue {
       resolvedAt: record.resolvedAt,
       resolvedBy: record.resolvedBy,
     });
-    const resolveCb = this.callbacks.get(local.id);
+    if (record.status === 'answered') return this.settleAnswer(local);
     const cancelCb = this.cancelCallbacks.get(local.id);
     this.clearWaiters(local.id);
-    if (record.status === 'answered') resolveCb?.({ answers: local.answers || [], generalOther: local.generalOther });
-    else cancelCb?.();
+    cancelCb?.();
   }
 
-  private persistDurableRecords(): void {
+  private settleAnswer(record: PrometheusQuestionRecord): void {
+    const callback = this.callbacks.get(record.id);
+    let claimed = false;
+    if (callback) {
+      try { claimed = this.takeAnswer(record); } catch {
+        console.warn('[PrometheusQuestions] Waiter claim pending:', record.id);
+        return;
+      }
+    }
+    this.clearWaiters(record.id);
+    if (claimed) callback?.({ answers: record.answers || [], generalOther: record.generalOther });
+  }
+
+  // SQLite's immediate transaction is a process-scoped mutex released even on crash.
+  // Keep questions.json as the only source of answers, including during warm handoff.
+  private change(id: string, update: (current?: PrometheusQuestionRecord) => PrometheusQuestionRecord | null, creating = false): PrometheusQuestionRecord | null {
+    const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+    const file = this.storePath();
+    const lock = new Database(`${file}.lock.sqlite`, { timeout: 1000 });
     try {
-      // Fold in records another gateway process wrote so this write never
-      // deletes a card it does not know about.
-      try { for (const record of this.readDiskRecords()) this.mergeDiskRecord(record); } catch {}
-      const records = [...this.records.values()]
-        .filter((record) => record.status === 'pending' || Date.now() - new Date(record.resolvedAt || record.createdAt).getTime() < 24 * 60 * 60 * 1000);
-      const p = this.storePath();
-      const tmp = `${p}.tmp-${process.pid}-${Date.now()}`;
-      fs.writeFileSync(tmp, JSON.stringify({ questions: records }, null, 2), 'utf-8');
-      fs.renameSync(tmp, p);
-      try { this.diskMtimeMs = fs.statSync(p).mtimeMs; } catch {}
-    } catch (err: any) {
-      console.warn('[PrometheusQuestions] Failed to persist questions:', err?.message || err);
+      const result = lock.transaction(() => {
+        const records = this.readDiskRecords(creating).map(row => this.records.get(row.id)?.status === 'expired' && row.status === 'pending'
+          ? this.records.get(row.id)! : row);
+        const current = records.find(row => row.id === id);
+        const next = update(current);
+        if (!next) return { records, next };
+        const keep = records.filter(row => row.id !== id && (row.status === 'pending'
+          || (row.parkedRuntimeId && row.status === 'answered' && !row.resumeAdmitted)
+          || Date.now() - Date.parse(row.resolvedAt || row.createdAt) < 86400000));
+        const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+        try {
+          fs.writeFileSync(tmp, JSON.stringify({ questions: [...keep, next] }, null, 2), { mode: 0o600, flush: true });
+          replaceQuestionFile(tmp, file);
+        } finally { fs.rmSync(tmp, { force: true }); }
+        return { records, next };
+      }).immediate();
+      // Invoke waiter callbacks only after the durable rename and lock release.
+      for (const row of result.records) this.mergeDiskRecord(row);
+      if (result.next) this.mergeDiskRecord(result.next);
+      return result.next;
+    } finally { lock.close(); }
+  }
+
+  park(id: string, runtimeId: string): boolean {
+    return !!this.change(id, row => row?.status === 'pending' && (!row.parkedRuntimeId || row.parkedRuntimeId === runtimeId)
+      ? { ...row, parkedRuntimeId: runtimeId } : null);
+  }
+
+  // A remote waiter and the replacement gateway must not both consume an answer.
+  private takeAnswer(record: PrometheusQuestionRecord): boolean {
+    if (!record.parkedRuntimeId) return true;
+    return !!this.change(record.id, row => row?.status === 'answered' && !row.resumeAdmitted
+      && (!row.resumeOwner || row.resumeOwner === 'waiter')
+      ? { ...row, resumeOwner: 'waiter', resumeAdmitted: true } : null);
+  }
+
+  async drainResumes(admit: (record: PrometheusQuestionRecord, requestId: string) => Promise<'admitted' | 'retry' | 'terminal'>): Promise<void> {
+    for (const row of this.listAll()) {
+      if (!row.parkedRuntimeId || row.resumeAdmitted || row.status !== 'answered' || row.kind || row.loginHandoff
+        || row.taskId || row.originType !== 'main_chat' || this.hasResolveCallback(row.id)) continue;
+      try {
+        // Bind the delivery route before any async work. Runtime claims serialize recovery workers.
+        const owned = row.resumeOwner === 'recovery' ? row : this.change(row.id, current =>
+          current?.status === 'answered' && !current.resumeAdmitted && (current.resumeOwner !== 'waiter'
+            || (Date.now() - Date.parse(current.resolvedAt || '') > 30000 && !hasLiveQuestionSessionOwner(current)))
+            ? { ...current, resumeOwner: 'recovery' } : null);
+        if (!owned) continue;
+        const result = await admit(owned, `question-resume-${row.id}`);
+        if (result !== 'retry') this.change(row.id, current => current?.resumeOwner === 'recovery' && !current.resumeAdmitted
+          ? { ...current, resumeAdmitted: true, resumeOwner: result === 'terminal' ? 'terminal' : 'recovery' } : null);
+      } catch (error) { console.warn('[PrometheusQuestions] Resume pending:', row.id, error); }
     }
   }
+
 
   private loadDurableRecords(): void {
     try {
@@ -369,8 +461,7 @@ export class PrometheusQuestionQueue {
       createdAt: new Date().toISOString(),
       status: 'pending',
     };
-    this.records.set(id, record);
-    this.persistDurableRecords();
+    this.change(id, () => record, true);
     console.log(`[PrometheusQuestions] Created question ${id} for session ${record.sessionId}`);
     return record;
   }
@@ -410,12 +501,9 @@ export class PrometheusQuestionQueue {
 
   onResolve(id: string, callback: (answers: { answers: PrometheusQuestionAnswer[]; generalOther?: string }) => void): void {
     const record = this.records.get(id);
-    if (record && record.status === 'answered') {
-      callback({ answers: record.answers || [], generalOther: record.generalOther });
-      return;
-    }
     this.callbacks.set(id, callback);
-    this.ensureWaiterPoll();
+    if (record?.status === 'answered') this.settleAnswer(record);
+    if (this.callbacks.has(id)) this.ensureWaiterPoll();
   }
 
   onCancel(id: string, callback: () => void): void {
@@ -447,20 +535,12 @@ export class PrometheusQuestionQueue {
   }
 
   submit(id: string, answers: PrometheusQuestionAnswer[], generalOther = '', resolvedBy = 'user'): PrometheusQuestionRecord | null {
-    const record = this.records.get(id);
-    if (!record || record.status !== 'pending') return null;
-    record.status = 'answered';
-    record.answers = answers;
-    record.generalOther = String(generalOther || '').trim().slice(0, 2000) || undefined;
-    record.resolvedAt = new Date().toISOString();
-    record.resolvedBy = resolvedBy;
-
-    const cb = this.callbacks.get(id);
-    if (cb) {
-      cb({ answers: record.answers || [], generalOther: record.generalOther });
-      this.callbacks.delete(id);
-    }
-    this.cancelCallbacks.delete(id);
+    const record = this.change(id, row => row?.status === 'pending' && this.records.get(id)?.status !== 'expired'
+      ? { ...row, status: 'answered', answers,
+          resumeOwner: row.parkedRuntimeId && (this.hasResolveCallback(id) || hasLiveQuestionSessionOwner(row)) ? 'waiter' : undefined,
+          generalOther: String(generalOther || '').trim().slice(0, 2000) || undefined,
+          resolvedAt: new Date().toISOString(), resolvedBy } : null);
+    if (!record) return null;
 
     try {
       appendAuditEntry({
@@ -475,25 +555,12 @@ export class PrometheusQuestionQueue {
       });
     } catch {}
 
-    this.persistDurableRecords();
     return record;
   }
 
   cancel(id: string, resolvedBy = 'user'): PrometheusQuestionRecord | null {
-    // A draining gateway may have created or settled this card since boot.
-    this.syncFromDisk(true);
-    const record = this.records.get(id);
-    if (!record || record.status !== 'pending') return null;
-    record.status = 'cancelled';
-    record.resolvedAt = new Date().toISOString();
-    record.resolvedBy = resolvedBy;
-    const cancelCb = this.cancelCallbacks.get(id);
-    this.callbacks.delete(id);
-    this.cancelCallbacks.delete(id);
-    this.steerCallbacks.delete(id);
-    if (cancelCb) cancelCb();
-    this.persistDurableRecords();
-    return record;
+    return this.change(id, row => row?.status === 'pending' && this.records.get(id)?.status !== 'expired'
+      ? { ...row, status: 'cancelled', resolvedBy, resolvedAt: new Date().toISOString() } : null);
   }
 }
 
@@ -574,7 +641,7 @@ export function submitPrometheusQuestionResponse(input: SubmitPrometheusQuestion
   // The waiter may register just after a fast mobile answer on an older
   // gateway. Its foreground runtime is still alive, so sending a fallback
   // prompt would queue a second turn behind the original completed answer.
-  if (!kindResolver && !hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
+  if (!resolved.parkedRuntimeId && !kindResolver && !hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
     resumePrompt = [
       `The pending Prometheus question "${resolved.id}" was answered after its original chat turn was interrupted.`,
       `Original question prompt: ${resolved.prompt}`,

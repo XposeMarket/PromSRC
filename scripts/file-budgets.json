@@ -31,9 +31,9 @@
       "web-ui/vendor/"
     ],
     "largeFiles": {
-      "web-ui/src/styles/mobile.css": 19077,
-      "web-ui/src/mobile/mobile-chat-page-runtime.js": 9554,
-      "web-ui/src/styles/components.css": 9533,
+      "web-ui/src/styles/mobile.css": 18580,
+      "web-ui/src/mobile/mobile-chat-page-runtime.js": 8843,
+      "web-ui/src/styles/components.css": 9084,
       "web-ui/src/mobile/mobile-voice-realtime-runtime.js": 7025,
       "web-ui/src/pages/TeamsPage.js": 6380,
       "web-ui/index.html": 5957,

@@ -4,9 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 
 // Real session store, goal runner, restart checkpoints and leases. No live gateway/model.
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-empty-'));
+const root = process.env.GOAL_TEST_ROOT || fs.mkdtempSync(path.join(os.tmpdir(), 'goal-empty-'));
 process.env.PROMETHEUS_DATA_DIR = root;
+process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
 process.env.PROMETHEUS_APP_ROOT = root;
+/** The gateway that took over, as its own process on the same data. */
+async function replacement(sid: string) {
+  const session: typeof import('./session') = require('./session');
+  const goals: typeof import('./main-chat-goals') = require('./main-chat-goals');
+  const runner: typeof import('./routes/chat/pipeline/goal-runner') = require('./routes/chat/pipeline/goal-runner');
+  let turns = 0;
+  await new Promise<void>(resolve => {
+    runner.configureGoalRunnerDependencies({ activeMainChatGoalRuns: new Set<string>(),
+      broadcastMainChatGoalState: (_: string, event: string) => { if (event === 'runner_idle') resolve(); },
+      runInteractiveTurn: async (prompt: string) => { turns++; assert.match(prompt, /receipt-77/); goals.handleMainChatGoalCommand(sid, '/goal done'); return { type: 'execute', text: 'done' }; },
+      attachRuntimeProcessEntriesToLatestAssistant: () => {}, delayMs: async () => {} } as any);
+    assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), [sid]);
+    assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
+  });
+  assert.equal(turns, 1);
+  assert.ok(session.flushSession(sid));
+}
 async function main() {
   const session: typeof import('./session') = require('./session');
   const goals: typeof import('./main-chat-goals') = require('./main-chat-goals');
@@ -39,7 +57,7 @@ async function main() {
     let idle!: () => void;
     const done = new Promise<void>(resolve => { idle = resolve; });
     runner.configureGoalRunnerDependencies({ activeMainChatGoalRuns: active,
-      broadcastMainChatGoalState: (_: string, event: string, data: any) => { events.push({ event, data }); if (event === 'runner_idle') idle(); },
+      broadcastMainChatGoalState: (_: string, event: string, data: any) => { events.push({ event, data }); if (event === 'runner_idle') idle(); if (event === 'handed_over') setTimeout(idle, 50); },
       runInteractiveTurn: async (prompt: string) => {
         prompts.push(prompt);
         if (prompts.length > 5) throw new Error('runaway continuation');
@@ -214,7 +232,67 @@ async function main() {
   assert.match(next, /\[thread reply\] is the label I want/, 'the user can type receipt-looking text');
   assert.match(fs.readFileSync(path.join(__dirname, 'routes/chat/pipeline/interactive-turn.ts'), 'utf8'), /if \(turnOrigin\.channel !== 'system' &&[^\n]*\n\s*const activeGoal/, 'automation never adds requirements');
   assert.doesNotMatch(next, /recoverable runtime/);
+  // What the owner asks for from the new gateway while the turn still runs here holds when that turn saves.
+  for (const [command, turns, status] of [['/goal pause', 1, 'paused'], ['/goal revise Verify invoices', 2, 'done']] as const) {
+    reset();
+    const told = await run(n => {
+      if (n === 1) runner.runForwardedMainChatGoalCommand(sid, command);
+      else goals.handleMainChatGoalCommand(sid, '/goal done');
+      return progress;
+    });
+    assert.equal(told.prompts.length, turns, command);
+    assert.equal(told.state.status, status, command);
+  }
+  // After a restart this process only finishes its running turn: the Goal moves to the new gateway, once, or stays when none answers.
+  const broadcaster: typeof import('./comms/broadcaster') = require('./comms/broadcaster');
+  const bridge: typeof import('./runtime/gateway-handoff-bridge') = require('./runtime/gateway-handoff-bridge');
+  const { GatewayHandoffClient } = require('./runtime/gateway-handoff-client') as typeof import('./runtime/gateway-handoff-client');
+  const onDisk = () => JSON.parse(fs.readFileSync(path.join(require('../config/config').getConfig().getConfigDir(), 'sessions', `${sid}.json`), 'utf8')).mainChatGoal;
+  reset();
+  process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS = '50';
+  const drain = () => bridge.beginGatewayHandoffHost({ reason: 'test' });
+  let host: Awaited<ReturnType<typeof drain>>;
+  let free = 0;
+  const watchOwner = () => { if (!registry.listLiveRuntimes().some((r: any) => r.sessionId === sid && r.status === 'running')) free++; };
+  const alone = await run(async n => {
+    if (n === 1) { host = await drain(); setTimeout(watchOwner, 5); setTimeout(watchOwner, 30); return progress; }
+    goals.handleMainChatGoalCommand(sid, '/goal done');
+    return progress;
+  });
+  assert.equal(free, 0, 'the chat never looks free between the turn and the handover');
+  assert.deepEqual(alone.delays, [], 'no pause and no summary while this process may exit');
+  assert.equal(alone.prompts.length, 2, 'no new gateway answered: the Goal goes on here');
+  // Stop while it waits for the new gateway is still the owner's stop; a watchdog is not.
+  process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS = '400';
+  reset();
+  setTimeout(() => registry.abortLiveRuntime(registry.listLiveRuntimes().find((r: any) => r.sessionId === sid).id, 'operator_abort'), 100);
+  const stopped = await run(() => progress);
+  assert.equal(stopped.prompts.length, 0);
+  assert.equal(stopped.state.status, 'paused');
+  assert.equal(stopped.events.at(-1).event, 'runner_idle');
+  process.env.PROMETHEUS_GATEWAY_HANDOFF_GOAL_WAIT_MS = '10000';
+  const seen: string[] = [];
+  const client = new GatewayHandoffClient({
+    manifest: { version: 1, hostPid: process.pid, processStartedAt: 1, socketPath: host!.socketPath, startedAt: 1, reason: 'test', runtimeIds: [] },
+    adapter: { syncHostRuntimes: () => {}, upsertHostRuntime: () => {}, deleteHostRuntime: () => {}, hostDrained: () => {}, hostLost: () => {}, log: () => {},
+      broadcast: () => {}, sessionFlushed: (id: string) => { seen.push(`${id}:${onDisk().status}`); } } as any,
+  });
+  assert.ok(await client.connect());
+  reset();
+  const moved = await run(() => progress);
+  assert.equal(moved.prompts.length, 0, 'a gateway that is ending starts no new Goal turn');
+  assert.equal(onDisk().status, 'restarting');
+  assert.equal(moved.events.at(-1).event, 'handed_over', 'nothing after it: the chat must not look idle');
+  assert.equal(registry.listLiveRuntimes().some((r: any) => r.sessionId === sid), false);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(seen.includes(`${sid}:restarting`), 'saved before the new gateway is told');
+  const child = require('node:child_process').spawnSync(process.execPath, [...process.execArgv, __filename, sid], { env: { ...process.env, GOAL_TEST_ROOT: root }, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(onDisk().status, 'done');
+  client.close();
+  host!.stop();
+  assert.ok(broadcaster.isGatewayDraining());
   console.log('Goal empty recovery: worker + steer, progress, backoff, exhaustion, manual/lease/wait guards and restart passed');
 }
 const timeout = setTimeout(() => { console.error('runner stalled'); process.exit(1); }, 60000);
-main().then(() => { clearTimeout(timeout); fs.rmSync(root, { recursive: true, force: true }); process.exit(0); }, err => { console.error(err); process.exit(1); });
+(process.env.GOAL_TEST_ROOT ? replacement(process.argv.at(-1)!) : main().then(() => fs.rmSync(root, { recursive: true, force: true }))).then(() => { clearTimeout(timeout); process.exit(0); }, err => { console.error(err); process.exit(1); });

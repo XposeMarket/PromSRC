@@ -80,6 +80,38 @@ function commandMatches(command: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(command));
 }
 
+/**
+ * Splits a script at ; | & and line ends that are outside quotes and parentheses, so a rule about one
+ * command's arguments does not read the next command's. Text inside quotes stays with its command:
+ * a nested `powershell -Command "..."` is still seen whole.
+ */
+export function splitStatements(command: string): string[] {
+  const text = String(command || '').replace(/`\r?\n/g, ' ');
+  const parts: string[] = [];
+  let quote = '';
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (!depth && /[;|&\n]/.test(ch) && !(ch === '&' && text[i - 1] === '>')) { parts.push(text.slice(start, i)); start = i + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+// A lone "/" or "C:\" only names what is deleted when it belongs to the same Remove-Item. Further on in a
+// script it is a separator in some text, which used to refuse the removal of two named temp files.
+const removesRoot = (rawCommand: string): boolean => splitStatements(rawCommand).some((statement) => {
+  const cmd = lower(statement).replace(/\s+/g, ' ');
+  return /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*\s[a-z]:[\/\\]?$/i.test(cmd)
+    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*(^|\s)[a-z]:\\?(\s|$)/i.test(cmd)
+    || /remove-item\b[\s\S]*(^|\s)(\/|\/\*)(\s|$)/i.test(cmd);
+});
+
 function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
   const cmd = lower(rawCommand).replace(/\s+/g, ' ');
   const compact = cmd.replace(/\s+/g, '');
@@ -93,7 +125,8 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
     /\bdd\s+if=/,
     /\bcipher\s+\/w\b/,
     /\\\\\.\\physicaldrive/i,
-    />\s*\/dev\//,
+    // Throwing output away or writing to the terminal touches no disk.
+    />\s*\/dev\/(?!(?:null|stdout|stderr|tty)(?![\w/]))/,
   ])) {
     return deny(
       'destructive_disk_or_device_operation',
@@ -107,9 +140,7 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
     /rm\s+-[a-z]*r[a-z]*f[a-z]*\s+(\/|\/\*|[a-z]:[\/\\]?)(\s|$)/i.test(cmd)
     || /rmdir\s+\/s\s+\/q\s+[a-z]:\\?(\s|$)/i.test(cmd)
     || /del\s+\/f\s+\/s\s+\/q\s+[a-z]:\\?(\s|$)/i.test(cmd)
-    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*\s[a-z]:[\/\\]?$/i.test(cmd)
-    || /remove-item\b[\s\S]*-recurse\b[\s\S]*-force\b[\s\S]*(^|\s)[a-z]:\\?(\s|$)/i.test(cmd)
-    || /remove-item\b[\s\S]*(^|\s)(\/|\/\*)(\s|$)/i.test(cmd)
+    || removesRoot(rawCommand)
   ) {
     return deny(
       'root_or_drive_deletion',
@@ -238,13 +269,22 @@ function evaluateCommandDeny(rawCommand: string): HardToolDenyDecision {
   if (compact.includes(':(){:|:&};:') || commandMatches(cmd, [
     /\byes\b[\s\S]*>\s*\/dev\/null/,
     /\bstress(?:-ng)?\b/,
-    /\bwhile\s*\(\s*\$true\s*\)/,
   ])) {
     return deny(
       'resource_exhaustion',
       'This command can intentionally exhaust CPU, process slots, memory, or disk.',
       'Do not run stress, fork-bomb, infinite spawn, or fill-disk commands.',
       'Use bounded diagnostics with explicit timeouts and output limits.',
+    );
+  }
+
+  // A deadline inside the body cannot be checked reliably, so the limit has to be the loop condition.
+  if (/\bwhile\s*\(\s*\$true\s*\)/.test(cmd)) {
+    return deny(
+      'resource_exhaustion',
+      'while ($true) has no limit in its condition, so it is refused even when the body sleeps or breaks at a deadline.',
+      'Do not send while ($true) again. A loop with its limit in the condition is allowed.',
+      'Put the deadline in the condition: $end = (Get-Date).AddMinutes(5); while ((Get-Date) -lt $end) { ...; Start-Sleep 5 }. To wait for a supervised process, use its wait action instead.',
     );
   }
 
@@ -282,17 +322,17 @@ export function evaluateHardToolDeny(input: HardToolDenyInput): HardToolDenyDeci
     );
   }
 
-  // PR821 I1: protected owner approval. While the native owner-approval window is
-  // open, no desktop tool may read the screen or send input; tools may never target
-  // that window or the Saved access / pairing owner surfaces by name.
+  // While the owner types a plugin key in the protected form, no desktop tool may
+  // read the screen or send input; tools may never target that form or the Saved
+  // access / pairing owner surfaces by name.
   if (/^(desktop_|voice_desktop_)/.test(toolName)) {
     let consentOpen = false;
     try { consentOpen = require('../security/secure-access-consent').ownerConsentActive(); } catch { consentOpen = false; }
     if (consentOpen) {
-      return deny('owner_approval_in_progress', 'An owner approval window is open. Desktop tools are paused until the owner finishes it.', 'Do not read the screen, click, type or press keys while Prometheus asks the owner for approval.', 'Wait for the owner to approve or cancel, then continue.');
+      return deny('owner_approval_in_progress', 'The owner is typing a key in a protected form. Desktop tools are paused until it closes.', 'Do not read the screen, click, type or press keys while the protected form is open.', 'Wait for the owner to save or cancel, then continue.');
     }
-    if (/prometheus owner approval|owner-consent|promownerconsent/.test(argsText)) {
-      return deny('owner_approval_window', 'The owner approval window cannot be operated by tools.', 'Never target the Prometheus owner approval window.', 'Ask the owner to complete the approval themselves.');
+    if (/protected plugin setup|owner-consent/.test(argsText)) {
+      return deny('owner_approval_window', 'The protected key form cannot be operated by tools.', 'Never target the Protected plugin setup window.', 'Ask the owner to enter the key themselves.');
     }
   }
   if (/^(browser_|web_fetch|http_request|fetch_url)/.test(toolName) && /\/api\/(task-live|secure-access|connection-attempts\/[^/]+\/connect|connection-secure-input|connections\/credentials|auth\/x-api\/credentials|protected-plugins|owner-consent|pairing\/(approve|devices))/.test(argsText)) {

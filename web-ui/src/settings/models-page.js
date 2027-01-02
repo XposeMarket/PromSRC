@@ -409,6 +409,15 @@ function renderMain() {
   return skSection({ id: 'model-section-defaults', title: 'Main chat', hint: 'Defaults for new chats' }) + skCard(rows.join(''), { cls: 'sk-main' });
 }
 
+function renderAstraPreference() {
+  if (!connectedProviders().includes('openai_codex')) return '';
+  return skCard(skRow({
+    label: 'Low verbosity',
+    desc: 'Shorter Astra replies through ChatGPT only. Reasoning effort stays the same.',
+    control: skSwitch({ checked: $('settings-astra-low-verbosity')?.checked !== false, label: 'Low verbosity', attrs: 'data-astra-concise' }),
+  }));
+}
+
 function presetButton() {
   const t = deps.templates();
   const active = t.list.find((item) => item.id === t.activeId);
@@ -459,7 +468,7 @@ export function render() {
   // an install with saved model choices keeps showing them (as unavailable).
   const showRows = setUpProviders().length > 0 || hasSavedModels();
   root.innerHTML = '<p class="sk-lede">Choose what Prometheus runs on. Anything you don\'t set here uses your main chat model.</p>'
-    + sectionLinks(showRows) + (showRows ? renderMain() : '') + renderAccounts() + (showRows ? renderJobs() : '');
+    + sectionLinks(showRows) + (showRows ? renderMain() : '') + renderAstraPreference() + renderAccounts() + (showRows ? renderJobs() : '');
   const segmented = root.querySelector('[data-seg="main-reasoning"]');
   if (segmented) {
     const wrap = document.createElement('div');
@@ -742,6 +751,15 @@ function onSeg(event) {
 function onSwitch(event) {
   const el = event.target;
   if (el.matches('[data-bg-compact]')) return changePreparation('backgroundCompaction', event.detail.checked);
+  if (el.matches('[data-astra-concise]')) {
+    const box = $('settings-astra-low-verbosity');
+    if (!box) return;
+    if (!fieldOriginals.has(box.id)) fieldOriginals.set(box.id, box.checked);
+    box.checked = event.detail.checked;
+    tracker.track('astra-concise', 'Low verbosity', fieldOriginals.get(box.id), box.checked);
+    deps.onChange?.();
+    return;
+  }
   if (el.matches('[data-main-fast]')) { writeFast(defFor('main'), event.detail.checked); return; }
   const goal = el.getAttribute('data-goal-toggle');
   if (goal) {

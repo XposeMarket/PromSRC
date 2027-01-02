@@ -33,7 +33,7 @@ type RunInteractiveTurn = (
   attachments?: any,
   modelOverride?: string,
   /** syntheticTimer marks a real timer turn; routing never trusts the "[Timer fired]" text itself. */
-  flags?: { syntheticTimer?: boolean; mainChatUsageNotice?: boolean; usagePauseId?: string },
+  flags?: { syntheticTimer?: boolean; mainChatUsageNotice?: boolean; usagePauseId?: string; predecessorRuntimeId?: string },
 ) => Promise<{ type: string; text: string; thinking?: string; toolResults?: any[]; artifacts?: any[] }>;
 
 export interface TimerSteerRequest {
@@ -305,6 +305,9 @@ export class MainChatTimerRunner {
         if (timer.origin?.usagePause) {
           if (this.runningTimerId || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
+        } else if (timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId) {
+          // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
+          if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
         // One timer turn at a time. The rest wait for the next pass.
         if (this.runningTimerId) continue;
@@ -358,8 +361,9 @@ export class MainChatTimerRunner {
     const firedAt = new Date().toISOString();
     // Claim it for this process. Null means it is no longer due: cancelled, or
     // already running in another gateway process (warm handoff). Do not run it.
-    if (!claimMainChatTimerForRun(timer.id, firedAt)) return;
-    await this.runTimerTurn(timer, firedAt);
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'run');
+    if (!claimed) return;
+    await this.runTimerTurn(claimed, firedAt);
   }
 
   /** Run an already-claimed timer as its own chat turn. */
@@ -410,7 +414,10 @@ export class MainChatTimerRunner {
         undefined,
         undefined,
         undefined,
-        resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume } : { syntheticTimer: true },
+        resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume }
+          : timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId
+            ? { syntheticTimer: true, predecessorRuntimeId: timer.origin.predecessorRuntimeId }
+            : { syntheticTimer: true },
       );
       const text = String(result?.text || '').trim();
       if (abortSignal.aborted) {
@@ -473,8 +480,9 @@ export class MainChatTimerRunner {
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 
     const firedAt = new Date().toISOString();
-    const claimed = claimMainChatTimerForRun(timer.id, firedAt);
-    if (!claimed) return true; // cancelled, or another gateway owns it
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'run');
+    if (!claimed) return true; // no longer eligible or already claimed
+    timer = claimed;
 
     let result: TimerSteerResult;
     try {
@@ -555,8 +563,9 @@ export class MainChatTimerRunner {
   /** `notify` timers: post the reminder and push it. No model call. */
   private async fireReminder(timer: MainChatTimer): Promise<void> {
     const firedAt = new Date().toISOString();
-    const claimed = claimMainChatTimerForRun(timer.id, firedAt);
+    const claimed = claimMainChatTimerForRun(timer.id, firedAt, 'notify');
     if (!claimed) return;
+    timer = claimed;
     const text = `⏰ Reminder: ${timer.instruction}`;
     const message: TimerReminderMessage = {
       role: 'assistant',

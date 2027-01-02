@@ -172,6 +172,8 @@ async function testTransaction(): Promise<void> {
   assert.equal(repaired.compacted, true, 'one repair can recover a rejected outline');
   assert.equal(repairCalls, 2);
   assert.ok(repairs[1].includes('500 output tokens'));
+  assert.ok(repairs[1].startsWith(repairs[0]), 'repair keeps the entire source, handoff and original output target');
+  assert.match(repairs[1], /sections_or_content:missing_heading_1/);
   let repeatedCalls = 0;
   let rejectedCommits = 0;
   const rejected = await runCompactionTransaction({

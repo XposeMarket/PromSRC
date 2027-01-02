@@ -371,6 +371,16 @@ export function _dedupeMobileUserTurns(thread) {
 // duplicates already saved in the phone's thread cache.
 const PM_MOBILE_DUPLICATE_REPLY_MIN_CHARS = 40;
 const PM_MOBILE_DUPLICATE_REPLY_WINDOW_MS = 30 * 60 * 1000;
+// One chat runs one turn at a time, so two copies whose work overlaps are one
+// turn. This identifies timer and other gateway-started turns, which have no
+// request id.
+function _mobileReplyWorkOverlaps(previous, current) {
+  const a = Number(previous.workStartedAt);
+  const b = Number(current.workStartedAt);
+  const end = Math.min(Number(previous.workEndedAt || 0), Number(current.workEndedAt || 0));
+  return a > 0 && b > 0 && Math.max(a, b) < end;
+}
+
 function _mobileAdjacentRepliesAreSameTurn(previous, current) {
   if (previous?.role !== 'ai' || current?.role !== 'ai') return false;
   if (previous.streaming === true || current.streaming === true) return false;
@@ -381,10 +391,15 @@ function _mobileAdjacentRepliesAreSameTurn(previous, current) {
   if (previousRequest && currentRequest && previousRequest !== currentRequest) return false;
   const savedId = row => row.messageId && !String(row.messageId).startsWith('mobile-request:');
   if (savedId(previous) && savedId(current) && previous.messageId !== current.messageId) return false;
-  if (!previousRequest && !currentRequest && !(previous.messageId && previous.messageId === current.messageId)) return false;
+  const previousGoal = String(previous.goalTurnId || '').trim();
+  const currentGoal = String(current.goalTurnId || '').trim();
+  if (previousGoal && currentGoal && previousGoal !== currentGoal) return false;
+  const sameWork = _mobileReplyWorkOverlaps(previous, current);
+  if (!sameWork && !previousRequest && !currentRequest && !(previous.messageId && previous.messageId === current.messageId)) return false;
   const previousText = _mobileMessageCopyText(previous).replace(/\s+/g, ' ').trim();
   if (previousText.length < PM_MOBILE_DUPLICATE_REPLY_MIN_CHARS) return false;
   if (previousText !== _mobileMessageCopyText(current).replace(/\s+/g, ' ').trim()) return false;
+  if (sameWork) return true;
   const previousAt = Number(previous.timestamp || 0);
   const currentAt = Number(current.timestamp || 0);
   return !(previousAt > 0 && currentAt > 0 && Math.abs(previousAt - currentAt) > PM_MOBILE_DUPLICATE_REPLY_WINDOW_MS);

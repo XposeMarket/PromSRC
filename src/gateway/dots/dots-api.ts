@@ -219,6 +219,22 @@ export async function listDots(signal?: AbortSignal): Promise<DotInfo[]> {
   return data.items.map(parseDot).filter((dot: DotInfo | null): dot is DotInfo => !!dot);
 }
 
+// Keep raw positions even for deleted or empty messages. They delimit the requested
+// history window but must never appear in a chat. Display timestamps stay in ms.
+export interface DotPosition { id: string; at: number; subMs: number }
+export function compareDotTime(a: DotPosition, b: DotPosition): number {
+  return a.at - b.at || a.subMs - b.subMs;
+}
+
+function roomRow(raw: any) {
+  const message = parseDotMessage(raw);
+  const stamp = String(raw?.created_at || '');
+  const at = message?.at ?? (Date.parse(stamp) || 0);
+  const fraction = stamp.match(/\.\d{3}(\d{1,6})/)?.[1] || '';
+  const subMs = Number(fraction.padEnd(6, '0'));
+  return { id: String(raw?.id || '').trim(), at, subMs, message };
+}
+
 /** Newest `limit` messages of a dot's room, oldest first. */
 export async function listRoomMessages(roomId: string, limit = 30, signal?: AbortSignal): Promise<DotMessage[]> {
   return (await listRoomPage(roomId, limit, signal)).messages;
@@ -232,10 +248,9 @@ export async function listRoomPage(roomId: string, limit: number, signal?: Abort
   if (!Array.isArray(data?.items)) throw new DotsApiError('Unexpected Dot history format.');
   const items: any[] = data.items;
   const next = data.next_cursor;
-  const messages = items.map(parseDotMessage)
-    .filter((msg: DotMessage | null): msg is DotMessage => !!msg)
-    .sort((a: DotMessage, b: DotMessage) => a.at - b.at);
-  return { messages, count: items.length, cursor: typeof next === 'string' && next.length <= 4096 ? next : '' };
+  const rows = items.map(roomRow).sort(compareDotTime);
+  const messages = rows.flatMap(row => row.message ? [row.message] : []);
+  return { rows, messages, count: items.length, cursor: typeof next === 'string' && next.length <= 4096 ? next : '' };
 }
 
 /**

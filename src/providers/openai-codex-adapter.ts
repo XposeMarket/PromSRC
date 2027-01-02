@@ -233,7 +233,8 @@ function parseUsage(usage: any): ModelUsage | undefined {
     || usage.prompt_tokens_details?.cached_tokens
     || 0,
   );
-  const totalTokens = Number(usage.total_tokens || (inputTokens + outputTokens + reasoningTokens));
+  // Reasoning is a breakdown of output_tokens, not additional tokens.
+  const totalTokens = Number(usage.total_tokens) || inputTokens + outputTokens;
   return {
     inputTokens,
     outputTokens,
@@ -639,6 +640,9 @@ export class OpenAICodexAdapter implements LLMProvider {
       // Precedence: options.think (per-call override) → config reasoning_effort → default 'medium'.
       const cfgRoot = getConfig().getConfig() as any;
       const codexCfg = cfgRoot?.llm?.providers?.openai_codex || {};
+      if (/^gpt-\d+(?:\.\d+)?-astra(?:-|$)/i.test(requestedModel) && codexCfg.astra_low_verbosity !== false) {
+        body.text = { verbosity: 'low' };
+      }
       const configuredSpeed = options?.speed || codexCfg.speed || (codexCfg.fast_mode === true ? 'fast' : 'standard');
       if (normalizeSpeed('openai_codex', requestedModel, configuredSpeed) === 'fast') body.service_tier = 'priority';
       const configuredEffort = typeof codexCfg.reasoning_effort === 'string' ? codexCfg.reasoning_effort.trim() : '';

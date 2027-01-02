@@ -69,6 +69,29 @@ async function main(): Promise<void> {
     return h as Harness;
   }
 
+  // A queued restart resumes its own plan, never as a steer into unrelated work.
+  {
+    let busy = true;
+    const flags: any[] = [];
+    const runner = new MainChatTimerRunner({
+      hasSteerableTurn: () => busy,
+      steerActiveTurn: () => assert.fail('plan resume must not become a steer'),
+      runInteractiveTurn: async (...args) => { flags.push(args[9]); return { type: 'final', text: 'checked' }; },
+    });
+    const timer = store.createMainChatTimer({ sessionId: 'chat_restart', instruction: 'Verify', dueAt: past(), origin: { restartQueueKey: 'queue:chat_restart:1', predecessorRuntimeId: 'prior' } });
+    await runner.tick();
+    assert.equal(flags.length, 0);
+    busy = false;
+    await runner.tick();
+    await waitFor(() => statusOf(timer.id) === 'completed', 'plan resume');
+    assert.deepEqual(flags, [{ syntheticTimer: true, predecessorRuntimeId: 'prior' }]);
+    const plain = store.createMainChatTimer({ sessionId: 'chat_restart', instruction: 'Verify', dueAt: past(), origin: { predecessorRuntimeId: 'untrusted' } });
+    await runner.tick();
+    await waitFor(() => statusOf(plain.id) === 'completed', 'ordinary timer');
+    assert.deepEqual(flags[1], { syntheticTimer: true });
+    runner.dispose();
+  }
+
   // 1. Mode parsing and storage stay inside the existing `delivery` record.
   assert.equal(store.parseMainChatTimerModeArg(undefined), undefined);
   assert.equal(store.parseMainChatTimerModeArg('notify'), 'notify');
@@ -79,6 +102,38 @@ async function main(): Promise<void> {
   assert.deepEqual(store.withMainChatTimerMode({ telegram: true, mode: 'notify' }, 'run'), { telegram: true });
   assert.equal(store.withMainChatTimerMode({ mode: 'notify' }, 'run'), undefined);
   assert.equal(store.getMainChatTimerMode({ delivery: undefined }), 'run');
+
+  // A timer can change after the due scan (including while another chat is posting).
+  for (const route of ['notify', 'steer', 'turn']) {
+    const h = harness({ steerable: route === 'steer' });
+    const original = store.createMainChatTimer({ sessionId: 'chat_race', instruction: 'old text', dueAt: past(),
+      delivery: route === 'notify' ? { mode: 'notify' } : undefined });
+    const stale = store.getDueMainChatTimers().find(t => t.id === original.id)!;
+    const fire = async () => {
+      const runner = h.runner as any;
+      if (route === 'notify') await runner.fireReminder(stale);
+      else if (route === 'steer') runner.trySteerIntoActiveTurn(stale);
+      else await runner.fireTimer(stale);
+    };
+    store.updateMainChatTimer(original.id, { dueAt: new Date(Date.now() + 3600000).toISOString() });
+    await fire();
+    assert.equal(statusOf(original.id), 'pending');
+    store.updateMainChatTimer(original.id, { dueAt: past().toISOString(), delivery: route === 'notify' ? undefined : { mode: 'notify' } });
+    await fire();
+    assert.equal(statusOf(original.id), 'pending');
+    assert.equal(h.events.length, 0);
+    store.updateMainChatTimer(original.id, { instruction: 'new text', delivery: original.delivery });
+    await fire();
+    assert.match(h.reminders[0]?.message.content ?? h.steers[0]?.message ?? h.turns[0], /new text/);
+    assert.equal(store.updateMainChatTimer(original.id, { status: 'pending' }, { onlyIfEditable: true }), null);
+    if (route === 'steer') h.consume(['ev_1']);
+    assert.equal(statusOf(original.id), 'completed');
+    h.runner.dispose();
+  }
+  const cancelled = store.createMainChatTimer({ sessionId: 'chat_cancelled', instruction: 'not again', dueAt: past() });
+  store.cancelMainChatTimer(cancelled.id);
+  assert.equal(store.updateMainChatTimer(cancelled.id, { status: 'pending' }, { onlyIfEditable: true }), null);
+
 
   // 2. notify: posts + pushes, never calls the model, even while a turn is running.
   {

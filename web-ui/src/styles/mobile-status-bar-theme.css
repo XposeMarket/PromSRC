@@ -14,7 +14,7 @@
 
 /* Keep the document backdrop itself on the live mobile palette. This is the
    layer iOS samples around the translucent standalone status area. */
-html:has(body.pm-mobile-active),
+html:has(> body.pm-mobile-active),
 body.pm-mobile-active {
   background-color: var(--pm-mobile-native-chrome-color, var(--pm-bg, #0b0b0d)) !important;
 }

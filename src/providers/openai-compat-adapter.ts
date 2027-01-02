@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage, ProviderID } from './LLMProvider';
 import { responsesTurnAnchor } from './responses-turn-anchor';
-import { pruneHistoryImages } from './history-image-prune';
+import { isToolObservationMessage, pruneHistoryImages } from './history-image-prune';
 import { contentToString, splitOnCacheMarker, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
 import { appendsInstructionsAfterInput, hasReasoningCapabilityPolicy, isOpenAIResponsesFamily, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed, requiresOpenAIResponses } from './reasoning-capabilities';
@@ -33,6 +33,19 @@ function sanitizeCacheMarkers(messages: ChatMessage[]): ChatMessage[] {
     return m;
   });
   return touched ? out : messages;
+}
+
+// Chat Completions needs every result of a tool round right after its calls, but
+// a tool's picture is added as a user message as soon as that tool finishes.
+function toolResultsBeforeObservations(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let held: ChatMessage[] = [];
+  for (const message of messages) {
+    if (message.role === 'tool') out.push(message);
+    else if (message.role === 'user') held.push(message);
+    else { out.push(...held, message); held = []; }
+  }
+  return [...out, ...held];
 }
 
 // Map Prometheus-internal think hints → OpenAI-style reasoning_effort literal.
@@ -159,7 +172,7 @@ function supportsOpenAIResponsesReasoning(model: string): boolean {
   return isOpenAIResponsesFamily(model);
 }
 
-function parseUsage(data: any): ModelUsage | undefined {
+function parseUsage(data: any, provider: ProviderID): ModelUsage | undefined {
   const usage = data?.usage;
   if (!usage || typeof usage !== 'object') return undefined;
   const inputTokens = Number(usage.prompt_tokens || usage.input_tokens || 0);
@@ -178,7 +191,8 @@ function parseUsage(data: any): ModelUsage | undefined {
     || usage.input_tokens_details?.cached_tokens
     || 0,
   );
-  const totalTokens = Number(usage.total_tokens || (inputTokens + outputTokens + reasoningTokens));
+  // OpenAI includes reasoning in completion tokens. Other compatible APIs can report it separately.
+  const totalTokens = Number(usage.total_tokens) || inputTokens + outputTokens + (provider === 'openai' ? 0 : reasoningTokens);
   return {
     inputTokens,
     outputTokens,
@@ -337,7 +351,7 @@ export class OpenAICompatAdapter implements LLMProvider {
     }
 	    const body: any = {
 	      model,
-	      messages: finalMessages,
+	      messages: toolResultsBeforeObservations(finalMessages),
 	      temperature: options?.temperature ?? 0.25,
 	      max_tokens: options?.max_tokens ?? 512,
 	      stream: !!options?.onToken,
@@ -373,15 +387,15 @@ export class OpenAICompatAdapter implements LLMProvider {
       body.tools = cappedTools;
       const cfgRoot2 = getConfig().getConfig() as any;
       const configuredToolChoice = String(cfgRoot2?.llm?.providers?.[this.id]?.tool_choice || '').trim();
-      const lastMsgRole = finalMessages[finalMessages.length - 1]?.role;
+      const lastMsg = finalMessages[finalMessages.length - 1];
       if (configuredToolChoice === 'auto') {
         // User opted in to auto — let model decide whether to call a tool or speak first.
         // After a tool result the model always needs 'auto' to write a final reply.
         body.tool_choice = 'auto';
       } else {
         // Default: force 'required' on the first user turn so the model acts immediately,
-        // then 'auto' after tool results so it can write a final reply.
-        body.tool_choice = lastMsgRole === 'user' ? 'required' : 'auto';
+        // then 'auto' after tool results (and their pictures) so it can write a final reply.
+        body.tool_choice = lastMsg?.role === 'user' && !isToolObservationMessage(lastMsg) ? 'required' : 'auto';
       }
     }
 
@@ -414,7 +428,7 @@ export class OpenAICompatAdapter implements LLMProvider {
         ? recoverLocalToolCalls(contentToString(choice?.message?.content ?? ''), choice?.message?.tool_calls, options?.tools)
         : choice?.message?.tool_calls,
     };
-	    return { message, usage: parseUsage(data), ...(choice?.finish_reason === 'length' ? { stopReason: 'max_tokens' } : {}) };
+	    return { message, usage: parseUsage(data, this.id), ...(choice?.finish_reason === 'length' ? { stopReason: 'max_tokens' } : {}) };
 	  }
 
 	  private async streamChatCompletions(body: any, options?: ChatOptions): Promise<ChatResult> {
@@ -470,7 +484,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	          if (!data || data === '[DONE]') continue;
 	          try {
 	            const event = JSON.parse(data);
-	            if (event.usage) usage = parseUsage(event);
+	            if (event.usage) usage = parseUsage(event, this.id);
 	            if (event.choices?.[0]?.finish_reason === 'length') truncated = true;
                 const delta = event.choices?.[0]?.delta || {};
 	            const textDelta = delta.content || '';
@@ -860,7 +874,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	              }
 	            }
 	            if (type === 'response.completed') {
-	              usage = parseUsage(event.response);
+	              usage = parseUsage(event.response, this.id);
 	              sawCompleted = true;
 	              const outputs = Array.isArray(event.response?.output) ? event.response.output : [];
 	              outputs.forEach((item: any, index: number) => {
@@ -981,7 +995,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 
 	    const data = await this.post(this.config.chatCompletionsPath || '/v1/chat/completions', body);
     const content = data.choices?.[0]?.message?.content ?? '';
-    return { response: contentToString(content), usage: parseUsage(data) };
+    return { response: contentToString(content), usage: parseUsage(data, this.id) };
   }
 
 	  async listModels(): Promise<ModelInfo[]> {

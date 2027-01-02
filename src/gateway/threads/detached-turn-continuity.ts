@@ -9,6 +9,8 @@ export interface DurableDetachedTurn {
   queuedAt: number;
   steers: string[];
   supervisionId?: string;
+  /** Only an explicit true on this receipt may wake its owner after pre-start recovery. */
+  notifyOrigin?: boolean;
   notifyOnComplete: boolean;
   notifyOnFailure: boolean;
 }

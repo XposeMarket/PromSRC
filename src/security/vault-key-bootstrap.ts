@@ -51,8 +51,11 @@ function readKeyLineSync(): string {
  * the Electron-managed desktop gateway, or a launcher that opts in with
  * PROMETHEUS_VAULT_KEY_STDIN=1 (PR preview gateways). Worker pools use the same
  * check to forward the key to their forked children.
+ * PROMETHEUS_VAULT_KEY_STDIN=0 wins: a coding agent launched by the gateway inherits the
+ * managed flag, but nothing pipes a key to it (external-agents/child-env.ts).
  */
 export function isStdinVaultKeyMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.PROMETHEUS_VAULT_KEY_STDIN === '0') return false;
   return env.PROMETHEUS_ELECTRON_MANAGED === '1' || env.PROMETHEUS_VAULT_KEY_STDIN === '1';
 }
 

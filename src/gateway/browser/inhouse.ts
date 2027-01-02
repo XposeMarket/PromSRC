@@ -14,7 +14,7 @@
 
 import { getInHouseBrowserRpcConfig } from './chrome.js';
 import { InHouseBrowserSession, BrowserSessionMetadata } from './types.js';
-import { inHouseSessions, mainBrowserProfileDirectoryPreferences } from './state.js';
+import { inHouseSessions, invalidateBrowserScreenshot, mainBrowserProfileDirectoryPreferences } from './state.js';
 import { resolveSessionId } from './extraction.js';
 import { inAppBrowserPolicyPayload } from './inapp-browser-settings.js';
 
@@ -123,6 +123,10 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
   const cfg = getInHouseBrowserRpcConfig();
   if (!cfg) {
     throw new Error('Prometheus in-house browser is only available in the Electron desktop app.');
+  }
+  // A reload can replace the document without changing its URL or tab id.
+  if (payload.sessionId && ['open', 'navigate', 'select-tab', 'new-tab', 'close-tab', 'viewport'].includes(route)) {
+    invalidateBrowserScreenshot(payload.sessionId);
   }
   const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : inHouseRouteTimeoutMs(route);
   const controller = typeof AbortController === 'function' ? new AbortController() : null;

@@ -101,10 +101,39 @@ if (!__pmChat.mobileRecoveryUncertainSince || typeof __pmChat.mobileRecoveryUnce
 export let receipts = null;
 export const mobileChatSteerSnapshotWriteQueues = new Map();
 
+// The runtime already keys by (gateway, session). Its legacy UI dictionaries
+// use a raw id, so park their entries when two computers have the same local id.
+const threadOwners = new Map();
+const parkedThreads = new Map();
+export function selectMobileThreadOwner(sid, gatewayId) {
+  const bound = getMobileSessionTarget(sid);
+  const previous = threadOwners.get(sid) || bound?.gatewayId;
+  threadOwners.set(sid, gatewayId);
+  if (!previous || previous === gatewayId || previous === bound?.previousGatewayId && gatewayId === bound.gatewayId) return;
+  const old = {};
+  const key = `${gatewayId}::${sid}`;
+  const next = parkedThreads.get(key) || {};
+  for (const field of ['threads', 'historyPagination', 'attachments', 'activeRuns', 'queuedPrompts', 'toolProgressBySession', 'mainChatGoals', 'goalDetailsOpen', 'backgroundSpawnLanes']) {
+    const records = __pmChat[field];
+    if (!records) continue;
+    if (Object.hasOwn(records, sid)) old[field] = records[sid];
+    if (Object.hasOwn(next, field)) records[sid] = next[field];
+    else delete records[sid];
+  }
+  parkedThreads.set(`${previous}::${sid}`, old);
+  parkedThreads.delete(key);
+  __pmChat.drawerRunSessionIds.delete(sid);
+}
+
+export function mobileThreadCacheKey(sid) {
+  const gatewayId = threadOwners.get(sid);
+  return gatewayId && gatewayId !== getMobileSessionTarget(sid)?.gatewayId ? `${gatewayId}::${sid}` : sid;
+}
+
 export const mobileChatRuntimeAdapter = createMobileChatRuntimeAdapter({
   defaultSessionId: MOBILE_CHAT_SESSION_ID,
   getState: () => __pmChat,
-  getSessionTarget: getMobileSessionTarget,
+  getSessionTarget: sid => threadOwners.has(sid) ? { gatewayId: threadOwners.get(sid) } : getMobileSessionTarget(sid),
   getActiveGatewayId,
   loadHistoryPage: loadMobileChatHistoryPage,
   mergeHistory: _mergeMobileSessionThreadWithLocal,

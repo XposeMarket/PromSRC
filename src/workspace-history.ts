@@ -153,6 +153,7 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: 
       return;
     }
 
+    let parentReady = false;
     for (const entry of entries) {
       if (capped) return;
       const src = path.join(dir, entry.name);
@@ -175,7 +176,11 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: 
         capped = true;
         return;
       }
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      // Only materialize a directory when its first included file is copied.
+      if (!parentReady) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        parentReady = true;
+      }
       fs.copyFileSync(src, dest);
       fileCount += 1;
       sizeBytes += stat.size;

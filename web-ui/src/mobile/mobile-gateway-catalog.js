@@ -46,6 +46,7 @@ export function setGatewayNickname(id, value) {
   _emitCatalogChanged({ type: 'nickname_changed', gatewayId: id });
 }
 const FILTER_KEY = 'pm_mobile_gateway_filter_v1';
+const COMPUTERS_KEY = 'pm_mobile_gateway_computers_v1';
 const ACTIVE_KEY = 'pm_mobile_active_gateway_v1';
 const SESSION_TARGETS_KEY = 'pm_mobile_session_targets_v1';
 const PENDING_GATEWAY_PAIR_KEY = 'pm_mobile_pending_gateway_pair_v1';
@@ -208,6 +209,7 @@ export function normalizeGatewayDescriptor(raw = {}, { origin = '', legacy = fal
   return {
     gatewayId: id,
     name: String(raw.name || raw.gatewayName || raw.hostname || 'Prometheus gateway').trim().slice(0, 120),
+    hostname: String(raw.hostname || '').trim().slice(0, 120),
     platform: String(raw.platform || raw.os || 'unknown').trim().slice(0, 40),
     architecture: String(raw.architecture || raw.arch || '').trim().slice(0, 40),
     version: String(raw.version || 'unknown').trim().slice(0, 80),
@@ -277,9 +279,67 @@ export function setActiveGatewayId(gatewayId) {
   return id;
 }
 
+/** The computers that work for a gateway, as it last said. */
+function _computersOf(gatewayId) {
+  const list = _readJson(COMPUTERS_KEY, {})?.[gatewayId];
+  return Array.isArray(list) ? list : [];
+}
+export function rememberComputers(gatewayId, list) {
+  if (!Array.isArray(list) || !getGateway(gatewayId)) return;
+  const next = list.slice(0, 50).map(({ id, name, host, online }) => ({ id: String(id || ''), name: String(name || '').slice(0, 120), host: String(host || '').slice(0, 120), online: online === true })).filter(({ id }) => id && !id.includes(','));
+  if (JSON.stringify(next) === JSON.stringify(_computersOf(gatewayId))) return;
+  const all = _readJson(COMPUTERS_KEY, {});
+  if (next.length) all[gatewayId] = next; else delete all[gatewayId];
+  _writeJson(COMPUTERS_KEY, all);
+  _emitCatalogChanged({ type: 'computers_changed', gatewayId });
+}
+
+const _plainName = (value) => String(value || '').trim().toLowerCase().replace(/\.local$/, '');
+/** The paired gateway that runs on this very computer: by what the computer calls itself. Older programs only send the name it was given. */
+function _pairedWith(computer, home, entries) {
+  const fits = (item, entry) => (item.host ? _plainName(item.host) === _plainName(entry.hostname || entry.name) : [entry.hostname, entry.name, gatewayDisplayName(entry)].map(_plainName).includes(_plainName(item.name)));
+  const found = entries.filter((entry) => entry.gatewayId !== home.gatewayId && fits(computer, entry));
+  // Two that fit the same one cannot be told apart, so neither is taken for it.
+  return found.length === 1 && _computersOf(home.gatewayId).filter((item) => fits(item, found[0])).length === 1 ? found : [];
+}
+
+/**
+ * What someone chooses from, in the drawer and for a new chat: every paired computer,
+ * and those that work for one of them. One that is both is shown once.
+ */
+export function loadGatewayViews(entries = loadGatewayCatalog()) {
+  const views = entries.map((entry) => ({ ...entry, uses: [] }));
+  for (const home of entries) {
+    for (const computer of _computersOf(home.gatewayId)) {
+      const same = _pairedWith(computer, home, entries).map((entry) => views.find((view) => view.gatewayId === entry.gatewayId));
+      const use = { gatewayId: home.gatewayId, computer: computer.id };
+      const status = computer.online && home.status === MOBILE_GATEWAY_STATUS.ONLINE ? MOBILE_GATEWAY_STATUS.ONLINE : MOBILE_GATEWAY_STATUS.OFFLINE;
+      if (same.length === 1) {
+        same[0].uses.push(use);
+        if (status === MOBILE_GATEWAY_STATUS.ONLINE) same[0].status = status;
+      } else views.push({ gatewayId: `${home.gatewayId}#${computer.id}`, name: computer.name, status, worksFor: home.gatewayId, uses: [use] });
+    }
+  }
+  return views;
+}
+
+/** Where a chat on that computer is kept, and the computer it works on when that is another one. */
+export function chatTargetOf(viewId) {
+  const uses = loadGatewayViews().find((view) => view.gatewayId === viewId)?.uses || [];
+  return uses.find((use) => isCurrentGateway(getGateway(use.gatewayId))) || uses[0] || { gatewayId: viewId, computer: '' };
+}
+
+/** The computer a new chat starts on: the only one the list shows, when its chats are kept here. Otherwise this one. */
+export function newChatView() {
+  const here = loadGatewayCatalog().find(isCurrentGateway)?.gatewayId;
+  const { mode, gatewayIds } = getGatewayFilter();
+  const only = mode === 'selected' && gatewayIds.length === 1 ? gatewayIds[0] : '';
+  return only && chatTargetOf(only).gatewayId === here ? only : here;
+}
+
 export function getGatewayFilter() {
   const raw = _readJson(FILTER_KEY, { mode: 'all', gatewayIds: [] });
-  const entries = loadGatewayCatalog();
+  const entries = loadGatewayViews();
   const ids = Array.isArray(raw?.gatewayIds)
     ? raw.gatewayIds.map(String).filter((id) => entries.some((entry) => entry.gatewayId === id))
     : [];
@@ -288,7 +348,7 @@ export function getGatewayFilter() {
 }
 
 export function setGatewayFilter(gatewayIds = []) {
-  const entries = loadGatewayCatalog();
+  const entries = loadGatewayViews();
   const ids = [...new Set((Array.isArray(gatewayIds) ? gatewayIds : [gatewayIds]).map(String))]
     .filter((id) => entries.some((entry) => entry.gatewayId === id));
   const value = ids.length && ids.length < entries.length
@@ -302,9 +362,15 @@ export function setGatewayFilter(gatewayIds = []) {
 export function filterGatewayEntries(entries = loadGatewayCatalog(), filter = getGatewayFilter()) {
   if (!filter || filter.mode === 'all') return entries.slice();
   const ids = new Set(Array.isArray(filter.gatewayIds) ? filter.gatewayIds : []);
-  return entries.filter((entry) => ids.has(entry.gatewayId));
+  const chosen = entries.filter((entry) => ids.has(entry.gatewayId));
+  // Chats that used a chosen computer are kept by the gateway it works for. `computers` limits that gateway to them.
+  const uses = loadGatewayViews().filter((view) => ids.has(view.gatewayId)).flatMap((view) => view.uses);
+  for (const entry of entries) {
+    const computers = uses.filter((use) => use.gatewayId === entry.gatewayId).map((use) => use.computer).sort();
+    if (computers.length && !ids.has(entry.gatewayId)) chosen.push({ ...entry, computers });
+  }
+  return chosen;
 }
-
 // Session visibility is deliberately stricter than the user-selected view
 // filter. A target may remain in the catalog while it is suspect, offline, or
 // revoked, but its chats must not remain selectable in an aggregate view.
@@ -326,7 +392,9 @@ function _replaceGatewayIds(values, oldIds, newId) {
   const next = [];
   const seen = new Set();
   for (const value of Array.isArray(values) ? values : []) {
-    const id = oldIds.has(String(value)) ? newId : String(value || '').trim();
+    // A computer's choice is named after the gateway it works for.
+    const [owner, ...rest] = String(value || '').trim().split('#');
+    const id = oldIds.has(owner) ? [newId, ...rest].join('#') : String(value || '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
     next.push(id);
@@ -354,6 +422,14 @@ function _migrateGatewayReferences(oldIds, nextGateway) {
     try { _storage()?.setItem(ACTIVE_KEY, nextId); } catch {}
   }
 
+  const computers = _readJson(COMPUTERS_KEY, {});
+  for (const id of oldIds) {
+    if (!computers[id]) continue;
+    computers[nextId] ||= computers[id];
+    delete computers[id];
+    _writeJson(COMPUTERS_KEY, computers);
+  }
+
   const filter = _readJson(FILTER_KEY, null);
   if (filter && typeof filter === 'object' && Array.isArray(filter.gatewayIds)) {
     _writeJson(FILTER_KEY, {
@@ -367,7 +443,7 @@ function _migrateGatewayReferences(oldIds, nextGateway) {
   if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) {
     for (const [sessionId, binding] of Object.entries(bindings)) {
       if (!binding || typeof binding !== 'object' || !oldIds.has(String(binding.gatewayId || ''))) continue;
-      bindings[sessionId] = { ...binding, gatewayId: nextId, origin: nextOrigin || normalizeGatewayOrigin(binding.origin) };
+      bindings[sessionId] = { ...binding, previousGatewayId: binding.gatewayId, gatewayId: nextId, origin: nextOrigin || normalizeGatewayOrigin(binding.origin) };
       bindingsChanged = true;
     }
   }
@@ -493,6 +569,8 @@ export function forgetGateway(gatewayId) {
   if (next.length === entries.length) return false;
   saveGatewayCatalog(next);
   _remove(nicknameKey(id));
+  const computers = _readJson(COMPUTERS_KEY, {});
+  if (computers[id]) { delete computers[id]; _writeJson(COMPUTERS_KEY, computers); }
   setGatewayToken(id, '');
   if (String(_readJson(ACTIVE_KEY, '') || '') === id) _remove(ACTIVE_KEY);
   _emitCatalogChanged({ type: 'gateway_forgotten', gatewayId: id });
@@ -509,6 +587,7 @@ export function bindMobileSessionTarget(sessionId, gatewayId, { path = '', start
   const gateway = getGateway(gid);
   all[sid] = {
     gatewayId: gid,
+    ...(existing?.previousGatewayId ? { previousGatewayId: existing.previousGatewayId } : {}),
     // Keep the origin alongside the immutable id so a refreshed catalog can
     // recover an already-open chat even when the gateway id was regenerated.
     origin: normalizeGatewayOrigin(gateway?.origin || existing?.origin || ''),
@@ -918,182 +997,6 @@ export async function refreshGatewayStatuses({ gatewayIds = null } = {}) {
     ? loadGatewayCatalog().filter((entry) => gatewayIds.includes(entry.gatewayId))
     : loadGatewayCatalog();
   return Promise.all(entries.map((entry) => probeGateway(entry).catch(() => getGateway(entry.gatewayId) || entry)));
-}
-
-async function _loadOnlineSelectedGatewayEntries() {
-  const selected = filterGatewayEntries(loadGatewayCatalog());
-  if (!selected.length) return [];
-  await refreshGatewayStatuses({ gatewayIds: selected.map((entry) => entry.gatewayId) });
-  return filterOnlineGatewayEntries(filterGatewayEntries(loadGatewayCatalog()));
-}
-
-async function _loadGatewayActiveSessionIds(entry) {
-  try {
-    const status = await gatewayFetchJson(entry, '/api/mobile/chat/runs?view=ids');
-    return {
-      known: Array.isArray(status?.activeSessionIds),
-      ids: new Set(
-        (Array.isArray(status?.activeSessionIds) ? status.activeSessionIds : [])
-          .map((id) => String(id || '').trim())
-          .filter(Boolean),
-      ),
-    };
-  } catch {
-    return { known: false, ids: new Set() };
-  }
-}
-
-async function _readGatewayCatalog(entry, state = 'active', limit = 50) {
-  const params = new URLSearchParams({ state, limit: String(limit), offset: '0' });
-  try {
-    const response = await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`);
-    return {
-      gateway: entry,
-      sessions: Array.isArray(response?.sessions) ? response.sessions : [],
-      agents: Array.isArray(response?.agents) ? response.agents : [],
-      tasks: Array.isArray(response?.tasks) ? response.tasks : [],
-      total: Number(response?.total || 0) || 0,
-      errors: [],
-    };
-  } catch (catalogError) {
-    // Keep older one-gateway installs usable while they upgrade. The legacy
-    // fallback is still target-scoped and read-only, but may require the
-    // gateway's existing account session; it never receives a query token.
-    const legacyParams = new URLSearchParams({ scope: 'all', includeAutomated: '1', state, limit: String(limit), offset: '0' });
-    const [sessions, agents, tasks] = await Promise.allSettled([
-      gatewayFetchJson(entry, `/api/sessions?${legacyParams.toString()}`),
-      gatewayFetchJson(entry, '/api/agents'),
-      gatewayFetchJson(entry, '/api/bg-tasks?mobile=1'),
-    ]);
-    const map = (result, field) => result.status === 'fulfilled'
-      ? (Array.isArray(result.value) ? result.value : (Array.isArray(result.value?.[field]) ? result.value[field] : []))
-      : [];
-    return {
-      gateway: entry,
-      sessions: map(sessions, 'sessions'),
-      agents: map(agents, 'agents'),
-      tasks: map(tasks, 'tasks'),
-      errors: [catalogError, sessions, agents, tasks]
-        .filter((result) => result?.status === 'rejected' || result?.message || result?.reason)
-        .map((result) => String(result?.message || result?.reason?.message || result?.reason || 'read failed')),
-    };
-  }
-}
-
-export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, state = 'active' } = {}) {
-  // Re-probe on every session page request. This intentionally makes the
-  // aggregate view fail closed instead of relying on a stale 30-second list
-  // cache or an old "online" dot.
-  const selected = await _loadOnlineSelectedGatewayEntries();
-  const pages = await Promise.all(selected.map(async (entry) => {
-    const activeSessionIdsPromise = _loadGatewayActiveSessionIds(entry);
-    try {
-      const params = new URLSearchParams({ state, limit: String(limit), offset: String(offset) });
-      let result;
-      try {
-        result = await gatewayFetchJson(entry, `/api/mobile/gateway/catalog?${params.toString()}`);
-      } catch (catalogError) {
-        const legacyParams = new URLSearchParams({ scope: 'all', includeAutomated: '1', state, limit: String(limit), offset: String(offset) });
-        result = await gatewayFetchJson(entry, `/api/sessions?${legacyParams.toString()}`);
-      }
-      const activeRunStatus = await activeSessionIdsPromise;
-      const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
-      return {
-        ...result,
-        gateway: entry,
-        activeSessionIds: activeRunStatus.known ? activeRunStatus.ids : null,
-        sessions: sessions.map((session) => ({
-          ...session,
-          targetSessionId: String(session.id || '').trim(),
-          gatewayId: entry.gatewayId,
-          gatewayName: entry.name,
-          id: targetNamespacedId(entry.gatewayId, session.id),
-          activeRun: session.activeRun === true || activeRunStatus.ids.has(String(session.id || '').trim()),
-          activeRunKnown: activeRunStatus.known,
-        })),
-      };
-    } catch (error) {
-      return { gateway: entry, sessions: [], total: 0, error: String(error?.message || error || 'Gateway unavailable') };
-    }
-  }));
-  const sessions = pages.flatMap((page) => page.sessions || []).sort((a, b) => Number(b.lastMessageAt || b.lastActiveAt || 0) - Number(a.lastMessageAt || a.lastActiveAt || 0));
-  return { scope: 'all-gateways', sessions, total: sessions.length, offset, hasMore: false, gateways: pages };
-}
-loadMobileGatewaySessionPage.loadPage = loadMobileGatewaySessionPage;
-
-export async function loadMobileGatewaySessionGroups(options = {}) {
-  if (!isMobileGatewayCatalogEnabled()) return null;
-  const page = await loadMobileGatewaySessionPage(options);
-  return { sessions: page.sessions, mobile: page.sessions, mobilePage: page, channels: [], pageSize: options.limit || 20, state: options.state || 'active', activeChannel: 'all' };
-}
-
-export async function loadMobileGatewayPinnedSessions({ state = 'active' } = {}) {
-  const safeState = ['active', 'settled', 'all'].includes(String(state)) ? String(state) : 'active';
-  // Pinned chats cannot be inferred from the ordinary bounded session page.
-  // A pinned thread may be much older than the newest chats, so ask each live
-  // selected gateway to apply its durable pinned filter before pagination.
-  const selected = await _loadOnlineSelectedGatewayEntries();
-  const pages = await Promise.all(selected.map(async (entry) => {
-    try {
-      const params = new URLSearchParams({
-        scope: 'all',
-        includeAutomated: '1',
-        state: safeState,
-        limit: '200',
-        offset: '0',
-        pinned: '1',
-      });
-      const result = await gatewayFetchJson(entry, `/api/sessions?${params.toString()}`);
-      const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
-      return sessions
-        .filter((session) => Number(session?.pinnedAt || 0) > 0)
-        .map((session) => ({
-          ...session,
-          targetSessionId: String(session.id || '').trim(),
-          gatewayId: entry.gatewayId,
-          gatewayName: entry.name,
-          id: targetNamespacedId(entry.gatewayId, session.id),
-        }));
-    } catch (error) {
-      console.warn('[mobile gateways] Failed to load pinned sessions', entry?.gatewayId, error);
-      return [];
-    }
-  }));
-  return pages.flat().sort((a, b) =>
-    Number(b.pinnedAt || 0) - Number(a.pinnedAt || 0)
-    || Number(b.lastMessageAt || b.lastActiveAt || 0) - Number(a.lastMessageAt || a.lastActiveAt || 0));
-}
-
-export async function searchMobileGatewaySessions(query, { limit = 100, mode = 'content', state = 'active' } = {}) {
-  const q = String(query || '').trim();
-  if (!q) return [];
-  const selected = await _loadOnlineSelectedGatewayEntries();
-  const results = await Promise.all(selected.map(async (entry) => {
-    try {
-      const params = new URLSearchParams({ q, limit: String(limit), mode: mode === 'title' ? 'title' : 'content', scope: 'all', includeAutomated: '1', state });
-      const response = await gatewayFetchJson(entry, `/api/sessions/search?${params.toString()}`);
-      return (Array.isArray(response?.sessions) ? response.sessions : []).map((session) => ({
-        ...session,
-        gatewayId: entry.gatewayId,
-        gatewayName: entry.name,
-        targetSessionId: String(session.id || '').trim(),
-        id: targetNamespacedId(entry.gatewayId, session.id),
-      }));
-    } catch { return []; }
-  }));
-  return results.flat().slice(0, limit);
-}
-
-export async function loadMobileGatewayOverview() {
-  if (!isMobileGatewayCatalogEnabled()) return { disabled: true, gateways: [], sessions: [], agents: [], tasks: [] };
-  const selected = filterGatewayEntries(loadGatewayCatalog());
-  const results = await Promise.all(selected.map((entry) => _readGatewayCatalog(entry).catch((error) => ({ gateway: entry, sessions: [], agents: [], tasks: [], errors: [String(error?.message || error)] }))));
-  return {
-    gateways: results,
-    sessions: results.flatMap((result) => (result.sessions || []).map((item) => ({ ...item, gatewayId: result.gateway.gatewayId, gatewayName: result.gateway.name, targetSessionId: item.id, id: targetNamespacedId(result.gateway.gatewayId, item.id) }))),
-    agents: results.flatMap((result) => (result.agents || []).map((item) => ({ ...item, gatewayId: result.gateway.gatewayId, gatewayName: result.gateway.name, id: targetNamespacedId(result.gateway.gatewayId, item.id) }))),
-    tasks: results.flatMap((result) => (result.tasks || []).map((item) => ({ ...item, gatewayId: result.gateway.gatewayId, gatewayName: result.gateway.name, id: targetNamespacedId(result.gateway.gatewayId, item.id) }))),
-  };
 }
 
 export async function revokeGateway(gatewayId) {

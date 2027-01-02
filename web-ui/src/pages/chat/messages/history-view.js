@@ -1,14 +1,16 @@
 // Markup for chat history, the live message and the shared composer.
+import { replyOwner } from '../../../cards/card-utils.js';
 import { renderAgentPet } from '../../../components/agent-pets.js';
 import { escHtml } from '../../../utils.js';
 import { isManualCompactRow, isManualCompactStatusRow } from '../../../features/chat/core/manual-compact.js';
 import { usagePauseHtml } from '../../../features/chat/usage-pause.js';
-import { automationTriggerLabel } from '../../../features/chat/core/automation-trigger.js';
+import { automationTriggerLabel, goalCommandReplyText, peerChatMessageLabel } from '../../../features/chat/core/automation-trigger.js';
 import { isAgentOwnedChatSession } from '../../../features/chat/core/file-change-ownership.js';
 import { desktopManualCompact, desktopTimelineEntries, desktopTimelineRowSignature } from '../runtime.js';
 import { findPendingPrometheusQuestionForSession, renderInlinePrometheusQuestion } from '../approvals/questions.js';
 import { getChatSessionById, isInternalChatMessage } from '../session/session-store.js';
 import { getSessionStreamState, isSessionThinking } from '../stream/stream-state.js';
+import { MOUNTED_ROW_ATTR } from '../../../features/chat/timeline/keyed-dom.js';
 import { renderAssistantWorkTimer } from './work-timer.js';
 import { isVoiceAgentWorkerHandoffMessage, renderMessageActions, renderUserEditComposer } from './message-actions.js';
 import { renderAssistantContent, renderReactSteps, renderUserMessageContent } from './message-content.js';
@@ -21,12 +23,12 @@ import {
 } from './rich-artifacts.js';
 import { renderFileChanges } from './file-changes.js';
 import {
-  desktopWorkflowTraceEntriesForMessage, mergeLiveTraceProcessEntries, renderCapturedChatSteerTrace,
+  completedAssistantTrace, desktopWorkflowTraceEntriesForMessage, mergeLiveTraceProcessEntries, renderCapturedChatSteerTrace,
   renderCompletedAssistantTraceDrawer, renderLiveTurnTrace,
 } from '../stream/live-trace.js';
 import { collapseDuplicateAssistantMessageEntries } from '../session/history-merge.js';
 import { getRuntimePlanItems } from '../progress-panel.js';
-import { renderInlineApprovalRequest, renderStreamingApprovals } from '../approvals/approvals.js';
+import { renderStreamingApprovals, renderTimelineApproval } from '../approvals/approvals.js';
 
 function extractGoalContinuationDirective(content) {
   const text = String(content || '').replace(/\r\n/g, '\n').trim();
@@ -79,6 +81,40 @@ export function renderBackgroundAgentWorkflowAvatar(identity) {
   return renderAgentPet(identity?.agentId || identity?.name || 'agent', { size: 20, state: identity?.status === 'running' ? 'working' : 'idle' });
 }
 
+// While no resumed answer exists, a checkpoint may be the only row carrying
+// this turn's trace. Show the event, not the recovery instructions, background
+// receipts or tool output. Never rewrite durable history or a resumed answer
+// that inherited checkpoint metadata during reconciliation.
+function desktopRestartNotice(msg) {
+  if (msg?.role !== 'assistant' && msg?.role !== 'ai') return '';
+  const text = String(msg.content || '').trimStart();
+  if (/^\[Interrupted by gateway restart\](?:\r?\nRuntime:|\s*$)/i.test(text)) {
+    return 'A gateway restart interrupted this turn. Progress was saved.';
+  }
+  const planned = /^\[Hot restart checkpoint: planned by this chat\]\r?\n([^\r\n]*)/i.exec(text);
+  if (!planned) return '';
+  if (/^Gateway (?:process restarted|restart successful)\b/i.test(planned[1])) return 'Gateway restarted.';
+  if (/^Gateway restart initiated\b/i.test(planned[1]) || msg.messageKind === 'restart_checkpoint') {
+    return 'Planned gateway restart. Progress was saved.';
+  }
+  return '';
+}
+
+// Only these can give an answer an inline visual, which changes its row class.
+const MAY_HOLD_VISUAL_RE = /```(?:chart|svg|html|mermaid)|\{\{card:|visual-block/;
+
+// options.mountedRows (from mountedTimelineRows) lets a row that is already on
+// screen, unchanged, answer with an empty shell. The reconcile keeps a mounted
+// row whose signature matches whatever markup it is given, so building that
+// markup for every settled turn on every render was thrown away.
+function mountedRowShell(msg, { mounted, rowKey, signature, index, rowClass }) {
+  if (!mounted || mounted.tagName !== 'DIV' || mounted.signature !== signature || mounted.index !== String(index)) return '';
+  // Approvals fade with time, steered turns keep a running clock.
+  if (msg.approvalRequest || msg.questionRequest || msg._backgroundAgentLive || msg._steerTimerAnchor) return '';
+  if (mounted.className !== rowClass || MAY_HOLD_VISUAL_RE.test(String(msg.content || ''))) return '';
+  return `<div class="${escHtml(rowClass)}" data-chat-message-index="${index}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(signature)}" ${MOUNTED_ROW_ATTR}></div>`;
+}
+
 export function renderVisibleChatHistoryHtml(history = [], options = {}) {
   const sourceEntries = Array.isArray(options.entries)
     ? options.entries
@@ -87,11 +123,16 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     .filter((entry) => !isInternalChatMessage(entry.msg))
     .filter((entry) => !(options.hideSideChatBoundary !== false && entry.msg?.sideChatBoundary === true));
 
+  const keyCounts = new Map();
+  if (options.mountedRows) for (const { key } of visibleHistory) keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+
   return visibleHistory.map(({ msg, originalIndex, key, signature }) => {
     // The status row is not an answer: only the existing compaction break.
     if (isManualCompactStatusRow(msg)) return desktopManualCompact.renderStatusRow(msg, originalIndex, key, signature);
     const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
     if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
+    const peerLabel = peerChatMessageLabel(msg);
+    if (peerLabel) return `<div class="msg-shell user peer-message" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><details class="msg-bubble-stack"><summary class="workflow-transition-label">${escHtml(peerLabel)}</summary><div class="msg-body">${renderUserMessageContent(msg)}</div></details></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
     const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
@@ -105,12 +146,25 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const isWorkerHandoff = isUser && isVoiceAgentWorkerHandoffMessage(msg);
     const workflowLabel = workflowTransitionLabel(msg);
     const isEditingThisUserMessage = !options.readonly && isUser && window.editingUserMessageIndex === originalIndex;
-    const userContentHtml = isEditingThisUserMessage
+    const rowKey = String(key || `message:${originalIndex}`);
+    const rowSignature = `${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`;
+    const rowClass = (visual) => `msg-shell ${displayRole}${visual ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${String(msg.workflowPart)}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}`;
+    const shell = options.mountedRows && keyCounts.get(key) === 1 && mountedRowShell(msg, {
+      mounted: options.mountedRows.get(rowKey), rowKey, signature: rowSignature, index: originalIndex, rowClass: rowClass(false),
+    });
+    if (shell) return shell;
+    let traceOnce = null;
+    const trace = () => (traceOnce ||= completedAssistantTrace(msg));
+    const restartNotice = desktopRestartNotice(msg);
+    const userContentHtml = !isUser ? '' : isEditingThisUserMessage
       ? renderUserEditComposer(msg, originalIndex)
       : (isGoalMsg
         ? renderGoalContinuationMessage(msg)
         : `${isWorkerHandoff ? '<div class="msg-role voice-handoff-role">Voice Agent to Worker</div>' : ''}${renderUserMessageContent(msg)}`);
-    const assistantApprovalHtml = !isUser ? renderInlineApprovalRequest(msg.approvalRequest) : '';
+    const renderSessionId = String(options.sessionId || window.activeChatSessionId || '').trim();
+    // The active chat's waiting approval sits above the message box, like a question.
+    const docked = options.readonly !== true && !isSideBoundary && renderSessionId === String(window.activeChatSessionId || '').trim();
+    const assistantApprovalHtml = !isUser ? renderTimelineApproval(msg.approvalRequest, docked) : '';
     // Pending questions are owned by the composer popover. Keep the history
     // copy out of the message stream so the prompt has one stable, actionable
     // surface directly above the composer. Answered, cancelled and expired
@@ -120,11 +174,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     // renders nothing here.
     const questionStatus = msg.questionRequest ? String(msg.questionRequest.status || 'pending').toLowerCase() : '';
     const isPendingQuestionMsg = questionStatus === 'pending';
-    const renderSessionId = String(options.sessionId || window.activeChatSessionId || '').trim();
-    const suppressDockedQuestion = (isPendingQuestionMsg
-      && !isSideBoundary
-      && options.readonly !== true
-      && renderSessionId === String(window.activeChatSessionId || '').trim())
+    const suppressDockedQuestion = (isPendingQuestionMsg && docked)
       || (!!questionStatus && !isPendingQuestionMsg);
     if (suppressDockedQuestion && !msg.content && !msg.approvalRequest) return '';
     // A finished approval leaves no row behind (no empty bubble and no
@@ -132,13 +182,15 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     if (!isUser && msg.approvalRequest && !assistantApprovalHtml && !msg.questionRequest
       && !String(msg.content || '').trim()
       && !(msg.processEntries?.length || msg.liveTraceEntries?.length || msg.toolCalls?.length || msg.steps?.length || msg.attachments?.length)) return '';
-    const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
-    const assistantContentHtml = !isUser
-      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : ''}`
-      : userContentHtml;
+    const questionCard = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
+    const assistantQuestionHtml = questionCard && `<div class="ask-box">${questionCard}</div>`;
+    const assistantBody = restartNotice
+      ? `<div class="unified-live-progress" data-restart-notice>${escHtml(restartNotice)}</div>`
+      : (!isUser && msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(goalCommandReplyText(msg.content), msg) : '');
+    const assistantContentHtml = isUser ? userContentHtml : `${assistantApprovalHtml}${assistantQuestionHtml}${assistantBody}`;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })
-      : (!isUser ? (renderCapturedChatSteerTrace(msg) || renderCompletedAssistantTraceDrawer(msg)) : '');
+      : (!isUser ? (renderCapturedChatSteerTrace(msg) || renderCompletedAssistantTraceDrawer(msg, trace)) : '');
     const liveProgressHtml = !isUser && options.live === true && !liveTraceHtml && !String(msg?.content || '').trim()
       && Array.isArray(msg?.liveProgressLines) && msg.liveProgressLines.length
       ? `<div class="unified-live-progress">${msg.liveProgressLines.map((line) => `<div>• ${escHtml(line)}</div>`).join('')}</div>`
@@ -149,7 +201,7 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const assistantWorkTimerHtml = !isUser
       ? (options.live === true
         ? renderAssistantWorkTimer(null, { active: true, startedAt: Number(msg?.workStartedAt || msg?.timestamp || Date.now()) })
-        : renderAssistantWorkTimer(msg, { active: msg?._steerTimerAnchor === true }))
+        : renderAssistantWorkTimer(msg, { active: msg?._steerTimerAnchor === true, trace }))
       : '';
     const assistantStatusDividerHtml = assistantWorkTimerHtml
       ? '<div class="assistant-status-divider" aria-hidden="true"></div>'
@@ -160,9 +212,11 @@ export function renderVisibleChatHistoryHtml(history = [], options = {}) {
       ? `<div class="msg-role">${channelTag}</div>`
       : '';
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
-    const actionsHtml = options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
+    const reply = !restartNotice && !isUser && !options.live && !msg.streaming && !msg._backgroundAgentLive && assistantContentHtml.includes('pc-questions')
+      ? replyOwner(renderSessionId, msg) : '';
+    const actionsHtml = restartNotice || options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
-    <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
+    <div${reply} class="${escHtml(rowClass(hasVisualContent))}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(rowKey)}" data-chat-row-signature="${escHtml(rowSignature)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
         <div class="msg-bubble-stack">
           ${renderWorkflowTransitionLabelHtml(msg, workflowLabel)}
@@ -289,7 +343,7 @@ export function renderSessionThinkingBodyHtml(sessionId) {
   // Transport/setup diagnostics are not conversation content. Match mobile:
   // keep the three-dot placeholder until reasoning, tools or an answer arrive.
   const liveTraceHtml = renderLiveTurnTrace(st.liveTraceEntries || [], { streaming: true });
-  const liveApprovalsHtml = renderStreamingApprovals(st.pendingApprovals || []);
+  const liveApprovalsHtml = renderStreamingApprovals(st.pendingApprovals || [], sessionId === window.activeChatSessionId);
   const hasPlan = !!getRuntimePlanItems(st.runtimeProgressState).length;
   const answerStarted = !!(st.finalResponseStarted || String(st.streamingAIText || '').trim());
   const showAnswerText = answerStarted && !!String(st.streamingAIText || '');

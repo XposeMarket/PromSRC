@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { getConfig } from '../../config/config';
+import { PolledRows } from '../polled-rows';
 
 export type InternalWatchTargetType = 'file' | 'task' | 'scheduled_job' | 'event_queue';
 export type InternalWatchStatus = 'active' | 'matched' | 'timed_out' | 'cancelled' | 'failed';
@@ -188,6 +189,16 @@ function loadStore(): InternalWatchStoreData {
   }
 }
 
+const activeWatchRows = new PolledRows<InternalWatch>();
+function loadActiveWatches(): InternalWatch[] {
+  const p = getWatchStorePath();
+  try {
+    return activeWatchRows.read(p, 'active', () => parseStore(fs.readFileSync(p, 'utf-8')).watches.filter((watch) => watch.status === 'active'));
+  } catch {
+    return []; // missing or unreadable, as loadStore
+  }
+}
+
 function saveStore(store: InternalWatchStoreData): void {
   const dir = getWatchDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -323,14 +334,14 @@ export function createInternalWatch(input: {
 export function listInternalWatches(filter?: { sessionId?: string; includeDone?: boolean }): InternalWatch[] {
   const sessionId = String(filter?.sessionId || '').trim();
   const includeDone = filter?.includeDone === true;
-  return loadStore().watches
+  return (includeDone ? loadStore().watches : loadActiveWatches())
     .filter((watch) => !sessionId || watch.origin.sessionId === sessionId)
     .filter((watch) => includeDone || watch.status === 'active')
     .sort((a, b) => new Date(a.expiresAt).getTime() - new Date(b.expiresAt).getTime());
 }
 
 export function getActiveInternalWatches(): InternalWatch[] {
-  return loadStore().watches.filter((watch) => watch.status === 'active');
+  return loadActiveWatches();
 }
 
 export function updateInternalWatch(id: string, patch: Partial<InternalWatch>): InternalWatch | null {

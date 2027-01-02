@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
-import { execFile } from 'child_process';
+import { portAccepts, probeListeningSocket, waitForPort } from '../../process/listening-socket';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
@@ -13,7 +13,7 @@ import { agentProcessAccessError, filterRunsForAgent } from './../../process/use
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import { cancelProcessExitWakes, wakeChatOnProcessExit } from './../../process/exit-wake';
 import { onRuntimeSteerQueued } from './../../live-runtime-registry';
-import type { ProcessRunExit } from './../../process/types';
+import type { ProcessRunExit, ProcessRunRecord } from './../../process/types';
 import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
 import { executeAgentBuilderTool } from './../agent-builder-integration';
@@ -24,6 +24,7 @@ import { getCreativeMode, normalizeCreativeMode, setCreativeMode } from './../..
 import { type CodeEvidenceFile } from './../../code-evidence';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { executeTool } from '../execute-tool-again';
+import { DEV_SOURCE_PATCHSET_OPS, WORKSPACE_PATCHSET_OPS, unusablePatchsetOps } from '../patchset-ops';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS } from '../file-tool-limits';
 import { devServerProcesses } from '../tool-call-support';
 import { getPostSourceEditInstructionForSession } from '../dev-edit-instructions';
@@ -139,6 +140,9 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const patchResults: Array<{ filename: string; op: string; ok: boolean; result?: string; error?: string }> = [];
         const patchSnapshots: Array<ReturnType<typeof snapshotPreMutation>> = [];
         const patchEvidenceFiles: CodeEvidenceFile[] = [];
+        // An edit that can never run is refused before the first one is applied.
+        const unusable = unusablePatchsetOps(patchEdits, WORKSPACE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `No files changed: ${unusable}`, error: true };
         for (const edit of patchEdits) {
           const pFilename = edit?.filename ?? edit?.path ?? edit?.file ?? args.filename ?? args.path ?? args.file;
           const pOp = normalizeWorkspacePatchOp(edit?.op ?? edit?.action ?? edit?.type ?? inferWorkspacePatchOp(edit));
@@ -148,11 +152,6 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             continue;
           }
           try {
-            const supportedPatchOps = new Set(['find_replace', 'replace_lines', 'insert_after', 'delete_lines', 'write_file', 'create_file', 'rename_file']);
-            if (!supportedPatchOps.has(pOp)) {
-              patchResults.push({ filename: String(pFilename), op: pOp, ok: false, error: `Unsupported patchset op: ${pOp}` });
-              continue;
-            }
             const resolvedPOp = pOp;
             const r = await executeTool(resolvedPOp, { filename: pFilename, old_path: pFilename, ...edit }, workspacePath, deps, sessionId);
             const snapshots = [
@@ -561,6 +560,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const normalizedPatchsetArgs = normalizeDevSourcePatchsetArgs(args);
         const edits = Array.isArray(normalizedPatchsetArgs.edits) ? normalizedPatchsetArgs.edits : [];
         if (!edits.length) return { name, args, result: 'ERROR: edits[] is required.', error: true };
+        const unusable = unusablePatchsetOps(edits, DEV_SOURCE_PATCHSET_OPS);
+        if (unusable) return { name, args, result: `ERROR: No files changed: ${unusable}`, error: true };
         const projectRoot = resolveProjectRootForSourceAccess();
         const results: string[] = [];
         const touched = new Set<string>();
@@ -1439,6 +1440,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               ? 300_000
               : parsedNoOutput;
           }
+          // With a port, return once it answers, so the next call in the same block can use it.
+          const port = Number(args.port) || 0;
+          const waitsForPort = Number.isInteger(port) && port > 0 && port < 65536;
+          const stopped = () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted);
+          const portTaken = waitsForPort && await portAccepts(port);
           const run = await getProcessSupervisor().spawn({
             command: normalizedCmd,
             cwd: commandCwd.cwd,
@@ -1452,16 +1458,27 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             toolCallId: deps.toolCallId,
             workspacePath,
             trackWorkspaceChanges: shouldTrackTerminalWorkspaceChanges(normalizedCmd),
+            cancellation: deps.abortSignal,
           });
           let wakeNote = '';
           if (wakeOnExit) {
             try { wakeNote = `\n${armExitWake(run.runId)}`; }
             catch (err: any) { wakeNote = `\nStarted, but the wake was not set: ${err?.message || err}`; }
           }
+          let portNote = '';
+          if (portTaken) portNote = `\nWARNING: port ${port} was already in use before this started, so a page there may belong to another process.`;
+          else if (port && !waitsForPort) portNote = `\nPort ${port} is not a valid port (1-65535), so start did not wait for it.`;
+          else if (waitsForPort) {
+            const outcome = await waitForPort(port, () => stopped() || getProcessSupervisor().get(run.runId)?.state === 'exited');
+            portNote = outcome === 'listening' ? `\nListening on port ${port}.`
+              : stopped() ? `\nStopped waiting for port ${port}. The process may still be running.`
+              : outcome === 'ended' ? `\nWARNING: the process exited before port ${port} opened. Read its log.`
+                : `\nPort ${port} is not open yet after 10s. The process is still running.`;
+          }
           return {
             name,
             args,
-            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${wakeNote}`,
+            result: `Started supervised process ${run.runId} cwd=${commandCwd.displayCwd}\n${normalizedCmd}${portNote}${wakeNote}`,
             error: false,
             extra: { runId: run.runId, workspacePath: run.record.workspacePath, workspaceChangeSource: 'terminal' },
           };
@@ -1490,37 +1507,18 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
               health = { healthy: false, url: healthUrl, latency_ms: Date.now() - started, error: String(error?.cause?.message || error?.message || error) };
             }
           }
-          let portOwner: any = null;
-          if (process.platform === 'win32' && Number(args.port) > 0) {
-            try {
-              const wantedPort = Math.floor(Number(args.port));
-              const output = await new Promise<string>((resolve) => {
-                execFile('netstat.exe', ['-ano', '-p', 'tcp'],
-                  { encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
-                  (error, stdout) => resolve(error ? '' : String(stdout || '')));
-              });
-              for (const line of output.split(/\r?\n/)) {
-                const fields = line.trim().split(/\s+/);
-                if (fields.length < 5) continue;
-                if (fields[3] !== 'LISTENING') continue;
-                const local = fields[1];
-                const separator = local.lastIndexOf(':');
-                if (separator < 0 || Number(local.slice(separator + 1)) !== wantedPort) continue;
-                portOwner = {
-                  LocalAddress: local.slice(0, separator).replace(/^\[|\]$/g, ''),
-                  LocalPort: wantedPort,
-                  OwningProcess: Number(fields[4]),
-                };
-                break;
-              }
-            } catch {}
-          }
+          // With only a port, "/" is a guess: a WebSocket server answers 426 and an API 404.
+          // Any reply shows the service is listening; only a given health_url can judge its health.
+          const answeredGuess = !String(args.health_url || '').trim() && Number(health?.status) > 0 && Number(health.status) < 500;
+          const portOwner = await probeListeningSocket(Number(args.port));
           return { name, args, result: JSON.stringify({
             process: run,
+            ...(run.state === 'exited' && run.durationMs != null ? { summary: `Finished in ${(run.durationMs / 1000).toFixed(1)}s` }
+              : run.launcherExit ? { summary: 'Launcher exited. Output pipes remain open under supervision.' } : {}),
             service_health: health,
             listening_socket: portOwner,
             recent_output: { stdout: log.stdout.slice(-2000), stderr: log.stderr.slice(-2000), stdout_bytes: log.stdoutBytes, stderr_bytes: log.stderrBytes },
-            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
+            verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : answeredGuess ? 'running_and_listening' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
           }, null, 2), error: false };
         }
         return { name, args, result: JSON.stringify({ runs: filterRunsForAgent(supervisor.list(Number(args.limit || 20)), sessionId) }, null, 2), error: false };
@@ -1548,10 +1546,12 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           catch (err: any) { return { name, args, result: String(err?.message || err), error: true, extra: { runId } }; }
         }
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
-        const observation = await boundedProcessWait<ProcessRunExit>({
+        const observation = await boundedProcessWait<ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> }>({
           timeoutMs: waitMs,
           cancellation: deps.abortSignal,
-          subscribe: (complete, fail) => supervisor.observeExit(runId, complete, fail),
+          subscribe: (complete, fail) => args.wait_for === 'supervision'
+            ? supervisor.observeExit(runId, complete, fail)
+            : supervisor.observeCommand(runId, complete, fail),
           interrupt: finished() ? undefined : { subscribe: (stop) => onRuntimeSteerQueued(sessionId, stop) },
           onProgress: (elapsedMs) => deps.sendSSE?.('tool_progress', {
             toolCallId: deps.toolCallId, action: name, name, phase: 'waiting',
@@ -1584,13 +1584,23 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           };
         }
         const exit = observation.value;
+        if ('launcher' in exit) {
+          const { code, signal, durationMs } = exit.launcher;
+          return {
+            name, args, error: code !== 0 || !!signal,
+            result: `Launcher exited in ${(durationMs / 1000).toFixed(1)}s (${signal || 'code ' + code}). Output pipes remain open. Supervision continues for ${runId}. Use wait_for="supervision" to wait for closure.\n${supervisor.log(runId, 4000)}`,
+            extra: { runId, launcherExit: exit.launcher, stillRunning: true },
+          };
+        }
         cancelProcessExitWakes(runId, sessionId);
+        const duration = supervisor.get(runId)?.durationMs;
+        const elapsed = duration == null ? '' : ` Finished in ${(duration / 1000).toFixed(1)}s`;
         const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
           name,
           args,
-          result: `${runId} [${outcome.label}]\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
+          result: `${runId} [${outcome.label}]${elapsed}\n${capCommandOutput(output, { maxChars: args.maxChars ?? args.max_chars, runId }) + ((exit as any).stdoutTruncated || (exit as any).stderrTruncated ? `\n[Capture limited; full log: workspace_run(action:"log", runId:"${runId}", offset_bytes:0)]` : '') || '(no output)'}`,
           error: !outcome.ok,
           extra: {
             runId,

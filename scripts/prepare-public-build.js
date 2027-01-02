@@ -2,6 +2,7 @@
 
 const childProcess = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -235,6 +236,19 @@ function copyVendorFile(srcRel, destRel) {
   copyFileForPublicBuild(src, path.join(OUT_ROOT, 'vendor', destRel));
 }
 
+// CodeMirror and jsQR are published as readable source only. Ship them minified,
+// below the license lines they start with.
+function minifyVendorFile(srcRel, destRel) {
+  const source = fs.readFileSync(path.join(ROOT, srcRel), 'utf8');
+  const { code } = require('esbuild').transformSync(source, {
+    loader: path.extname(srcRel).slice(1),
+    minify: true,
+    target: ['chrome120', 'safari16.4'],
+    banner: source.match(/^(?:\/\/.*\r?\n)*/)[0].trim(),
+  });
+  writeFileIfChanged(path.join(OUT_ROOT, 'vendor', destRel), code);
+}
+
 function writeLocalFontCss() {
   const fontsDir = path.join(OUT_STATIC, 'fonts');
   mkdirp(fontsDir);
@@ -263,14 +277,14 @@ function writeLocalFontCss() {
 }
 
 function copyPublicWebVendorAssets() {
-  copyVendorFile('node_modules/codemirror/lib/codemirror.css', 'codemirror/codemirror.min.css');
-  copyVendorFile('node_modules/codemirror/theme/material-darker.css', 'codemirror/theme/material-darker.min.css');
-  copyVendorFile('node_modules/codemirror/lib/codemirror.js', 'codemirror/codemirror.min.js');
+  minifyVendorFile('node_modules/codemirror/lib/codemirror.css', 'codemirror/codemirror.min.css');
+  minifyVendorFile('node_modules/codemirror/theme/material-darker.css', 'codemirror/theme/material-darker.min.css');
+  minifyVendorFile('node_modules/codemirror/lib/codemirror.js', 'codemirror/codemirror.min.js');
   for (const mode of ['javascript', 'xml', 'css', 'htmlmixed', 'markdown', 'python']) {
-    copyVendorFile(`node_modules/codemirror/mode/${mode}/${mode}.js`, `codemirror/mode/${mode}/${mode}.min.js`);
+    minifyVendorFile(`node_modules/codemirror/mode/${mode}/${mode}.js`, `codemirror/mode/${mode}/${mode}.min.js`);
   }
   copyVendorFile('node_modules/marked/marked.min.js', 'marked/marked.min.js');
-  copyVendorFile('node_modules/jsqr/dist/jsQR.js', 'jsqr/jsQR.js');
+  minifyVendorFile('node_modules/jsqr/dist/jsQR.js', 'jsqr/jsQR.js');
   copyVendorFile('node_modules/dompurify/dist/purify.min.js', 'dompurify/purify.min.js');
   copyVendorFile('web-ui/vendor/fabric/fabric.min.js', 'fabric/fabric.min.js');
   copyVendorFile('node_modules/gif.js/dist/gif.js', 'gif/gif.js');
@@ -278,7 +292,11 @@ function copyPublicWebVendorAssets() {
   copyVendorFile('node_modules/@iconify/iconify/dist/iconify.min.js', 'iconify/iconify.min.js');
   copyVendorFile('node_modules/@lottiefiles/lottie-player/dist/lottie-player.js', 'lottie-player/lottie-player.js');
   copyVendorFile('node_modules/chart.js/dist/chart.umd.js', 'chart/chart.umd.js');
-  copyVendorFile('web-ui/vendor/prom-viz/prom-viz.js', 'prom-viz/prom-viz.js');
+  // The inline chat Viz Kit is a standalone script outside the app bundler.
+  // Compact its public copy without renaming the API or changing the HELP source.
+  const viz = fs.readFileSync(path.join(SRC_WEB_UI, 'vendor/prom-viz/prom-viz.js'), 'utf8');
+  const { code } = require('esbuild').transformSync(viz, { minifyWhitespace: true, charset: 'utf8', legalComments: 'inline' });
+  writeFileIfChanged(path.join(OUT_ROOT, 'vendor/prom-viz/prom-viz.js'), code);
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.js', 'maplibre/maplibre-gl.js');
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.css', 'maplibre/maplibre-gl.css');
   copyVendorFile('node_modules/mermaid/dist/mermaid.min.js', 'mermaid/mermaid.min.js');
@@ -296,9 +314,36 @@ function copyPublicWebVendorAssets() {
 // reference to a non-public skill fails the build so the fix is explicit.
 const skillPolicy = require('./public-skill-policy');
 
+function removeStale(dir, wantedDir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const wanted = path.join(wantedDir, entry.name);
+    if (!fs.existsSync(wanted)) rmrf(path.join(dir, entry.name));
+    else if (entry.isDirectory()) removeStale(path.join(dir, entry.name), wanted);
+  }
+}
+
+// Build and check the bundle in a temporary folder, then copy it over the last
+// one and remove what is left over. Emptying the shipped folder first lost
+// skills whenever the build was stopped partway or failed the scan.
 function bundleSkills() {
+  const staged = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-skill-bundle-'));
+  try {
+    const summary = stageSkills(staged);
+    if (!summary) return;
+    const destSkills = path.join(ROOT, 'generated', 'bundled-skills');
+    mkdirp(destSkills);
+    for (const file of listFiles(staged)) {
+      writeFileIfChanged(path.join(destSkills, path.relative(staged, file)), fs.readFileSync(file));
+    }
+    removeStale(destSkills, staged);
+    console.log(summary);
+  } finally {
+    rmrf(staged);
+  }
+}
+
+function stageSkills(destSkills) {
   const srcSkills = path.join(ROOT, 'workspace', 'skills');
-  const destSkills = path.join(ROOT, 'generated', 'bundled-skills');
   const srcManifests = path.join(srcSkills, '.manifests');
 
   if (!fs.existsSync(srcSkills)) {
@@ -315,9 +360,6 @@ function bundleSkills() {
     );
   }
   const hiddenIds = new Set(skills.filter((skill) => skill.visibility !== 'public').map((skill) => skill.id));
-
-  rmrf(destSkills);
-  mkdirp(destSkills);
 
   const problems = [];
   let count = 0;
@@ -369,7 +411,7 @@ function bundleSkills() {
     );
   }
 
-  console.log(`[prepare-public-build] Bundled ${count} public skills to generated/bundled-skills (${hiddenIds.size} personal/dev skills kept out)`);
+  return `[prepare-public-build] Bundled ${count} public skills to generated/bundled-skills (${hiddenIds.size} personal/dev skills kept out)`;
 }
 
 function buildPublicWebUi() {

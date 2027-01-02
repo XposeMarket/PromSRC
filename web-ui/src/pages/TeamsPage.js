@@ -1,5 +1,3 @@
-import { renderContentReview } from '../components/ContentReview.js';
-
 /**
  * TeamsPage.js — F3e Extract
  *
@@ -20,6 +18,7 @@ import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/
 const roomTools = createRoomToolObserver('teams', api);
 import { renderAgentPet, renderAgentPetStack, rememberAgentPets } from '../components/agent-pets.js';
 import { escHtml, renderMd, bgtToast, timeAgo, showToast, showConfirm } from '../utils.js';
+import { renderDesktopApproval } from '../features/approvals/desktop-approval.js';
 import { wsEventBus } from '../ws.js';
 import { applyToolActivityEvent } from '../tool-activity.js';
 import { takePastedFiles } from '../features/chat/clipboard-files.js';
@@ -105,14 +104,6 @@ let teamRunAbortInFlightByTeam = {}; // teamId -> true while Pause is requesting
 let teamChatApprovalsByTeam = {}; // teamId -> inline approval cards shown in team chat
 let unifiedDesktopChatRendererPromise = null;
 
-function encodeTeamInlineJsString(value) {
-  return JSON.stringify(String(value ?? ''))
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 function normalizeTeamChatApproval(input = {}, fallback = {}) {
   const source = input && typeof input === 'object' ? input : {};
   const id = String(source.id || source.approvalId || fallback.id || fallback.approvalId || '').trim();
@@ -121,14 +112,6 @@ function normalizeTeamChatApproval(input = {}, fallback = {}) {
   const toolName = String(source.toolName || fallback.toolName || '').trim();
   const approvalKind = String(source.approvalKind || fallback.approvalKind || '').trim();
   const command = String(source.command || toolArgs.command || fallback.command || '').trim();
-  const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
-  const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
-  const isCommand = toolName === 'run_command';
-  const title = approvalKind === 'elevated_command' ? 'Administrator command'
-    : isDevSource ? 'Dev source edit approval'
-    : isFinalAction ? 'Final action approval'
-      : isCommand ? 'Command approval'
-        : toolName ? `${toolName.replace(/_/g, ' ')} approval` : 'Approval required';
   return {
     ...fallback,
     ...source,
@@ -138,7 +121,6 @@ function normalizeTeamChatApproval(input = {}, fallback = {}) {
     toolName,
     toolArgs,
     approvalKind,
-    title,
     action: String(source.action || source.summary || fallback.action || fallback.summary || '').trim(),
     reason: String(source.reason || fallback.reason || '').trim(),
     command,
@@ -150,69 +132,10 @@ function normalizeTeamChatApproval(input = {}, fallback = {}) {
     commandBoundary: source.commandBoundary || fallback.commandBoundary || null,
     devSourceEdit: source.devSourceEdit || fallback.devSourceEdit || null,
     finalAction: source.finalAction || fallback.finalAction || null,
-    oneShot: source.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isFinalAction,
+    oneShot: source.oneShot === true || fallback.oneShot === true || approvalKind === 'elevated_command',
     status: String(source.status || fallback.status || 'pending').toLowerCase(),
     agentId: String(source.agentId || fallback.agentId || '').trim(),
   };
-}
-
-function teamApprovalRiskLevel(score) {
-  const n = Number(score || 0);
-  if (n >= 7) return 'high';
-  if (n >= 4) return 'medium';
-  return 'low';
-}
-
-function renderTeamInlineApprovalCard(input = {}) {
-  const approval = normalizeTeamChatApproval(input);
-  if (!approval.id) return '';
-  const status = String(approval.status || 'pending').toLowerCase();
-  const pending = status === 'pending';
-  const statusLabel = status === 'rejected' ? 'denied' : status;
-  if (!pending) {
-    return typeof window.promApprovalResolvedReceipt === 'function'
-      ? window.promApprovalResolvedReceipt({ ...approval, resolvedAt: approval.resolvedAt || input.resolvedAt }, statusLabel)
-      : '';
-  }
-  const idArg = encodeTeamInlineJsString(approval.id);
-  const approveEndpoint = encodeTeamInlineJsString(`/api/approvals/${approval.id}/approve`);
-  const denyEndpoint = encodeTeamInlineJsString(`/api/approvals/${approval.id}/deny`);
-  const isDevSource = approval.approvalKind === 'dev_source_edit' || approval.toolName === 'request_dev_source_edit';
-  const isFinalAction = approval.approvalKind === 'final_action' || approval.toolName === 'request_final_action_approval';
-  const isOneShot = approval.oneShot === true || approval.approvalKind === 'elevated_command' || isDevSource || isFinalAction;
-  const technicalText = approval.command || approval.scopedAction || approval.action;
-  const sourceFiles = Array.isArray(approval.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-  const sourceDirs = Array.isArray(approval.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
-  const boundary = approval.commandBoundary || null;
-  const boundaryScope = String(boundary?.scope || '').trim();
-  const boundaryPaths = Array.isArray(boundary?.externalPaths) ? boundary.externalPaths.filter(Boolean) : [];
-  return `<div class="chat-approval-card chat-approval-card-${teamApprovalRiskLevel(approval.riskScore)} chat-approval-card-${escHtml(statusLabel)}" data-approval-id="${escHtml(approval.id)}">
-    <div class="chat-approval-head">
-      <div>
-        <div class="chat-approval-kicker">${pending ? 'Approval needed' : 'Approval result'}</div>
-        <div class="chat-approval-title">${escHtml(approval.title)}</div>
-      </div>
-      <div class="chat-approval-badges">
-        <span class="chat-approval-status chat-approval-status-${escHtml(statusLabel)}">${escHtml(statusLabel)}</span>
-        ${pending ? `<span class="chat-approval-risk" title="Risk score ${escHtml(String(approval.riskScore ?? 0))} of 10">${escHtml(teamApprovalRiskLevel(approval.riskScore))} risk</span>` : ''}
-      </div>
-    </div>
-    ${renderContentReview(approval)}
-    ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
-    ${boundaryScope && boundaryScope !== 'workspace' ? `<div class="chat-approval-scope"><span>Boundary</span>${escHtml(boundaryScope.replace(/_/g, ' '))}${boundary?.reason ? `<br>${escHtml(String(boundary.reason))}` : ''}</div>` : ''}
-    ${boundaryPaths.length ? `<div class="chat-approval-scope"><span>External paths</span>${boundaryPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${sourceFiles.length ? `<div class="chat-approval-scope"><span>Files</span>${sourceFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${sourceDirs.length ? `<div class="chat-approval-scope"><span>Workspace docs</span>${sourceDirs.map((dir) => escHtml(String(dir))).join('<br>')}</div>` : ''}
-    ${technicalText ? `<details class="chat-approval-technical"><summary>Technical details</summary><pre class="chat-approval-command">${escHtml(technicalText)}</pre></details>` : ''}
-    ${pending
-      ? `<div class="chat-approval-actions">
-          <button class="chat-approval-btn chat-approval-approve" type="button" onclick="resolveTeamInlineApproval(${idArg}, 'approve', ${approveEndpoint})">Approve</button>
-          <button class="chat-approval-btn chat-approval-deny" type="button" onclick="resolveTeamInlineApproval(${idArg}, 'deny', ${denyEndpoint})">Reject</button>
-          ${isOneShot ? '' : `<button class="chat-approval-link" type="button" onclick="resolveTeamInlineApproval(${idArg}, 'approve_session', ${approveEndpoint}, 'session')">Trust this session</button>
-          <button class="chat-approval-link" type="button" onclick="resolveTeamInlineApproval(${idArg}, 'approve_always', ${approveEndpoint}, 'always')">Always allow</button>`}
-        </div>`
-      : `<div class="chat-approval-resolved">This request was ${escHtml(statusLabel)}.</div>`}
-  </div>`;
 }
 
 function getTeamApprovalSessionIds(teamId) {
@@ -273,7 +196,7 @@ function renderTeamChatApprovals(teamId) {
   const list = (Array.isArray(teamChatApprovalsByTeam[teamId]) ? teamChatApprovalsByTeam[teamId] : [])
     .filter((item) => item && item.id && String(item.status || 'pending') === 'pending');
   if (!list.length) return '';
-  return `<div class="chat-live-approvals">${list.map(renderTeamInlineApprovalCard).join('')}</div>`;
+  return `<div class="chat-live-approvals">${list.map((item) => renderDesktopApproval(item, { resolver: 'resolveTeamInlineApproval', boxed: true })).join('')}</div>`;
 }
 
 async function resolveTeamInlineApproval(id, action, endpoint, grantScope = '') {

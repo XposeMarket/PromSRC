@@ -7,7 +7,7 @@ import {
   createTimelineEntries,
   createWeightedTimelineController,
 } from '../web-ui/src/features/chat/timeline/weighted-timeline.js';
-import { reconcileKeyedTimelinePanes, reconcileKeyedTimelineRows } from '../web-ui/src/features/chat/timeline/keyed-dom.js';
+import { MOUNTED_ROW_ATTR, mountedTimelineRows, reconcileKeyedTimelinePanes, reconcileKeyedTimelineRows } from '../web-ui/src/features/chat/timeline/keyed-dom.js';
 import { createAdaptiveStreamScheduler } from '../web-ui/src/features/chat/timeline/adaptive-stream-scheduler.js';
 import { createDesktopTimelineView } from '../web-ui/src/features/chat/timeline/desktop-timeline-view.js';
 
@@ -169,6 +169,47 @@ function messages(count, { rich = false } = {}) {
   const shifted = reconcileKeyedTimelineRows(root, '<article data-chat-row-key="shift" data-chat-row-signature="1" data-msg-index="24"><button data-msg-index="24">Copy</button></article>');
   assert.equal(shifted.updated, 1, 'cursor prepends must refresh index-bearing row controls');
   assert.equal(root.querySelector('button').getAttribute('data-msg-index'), '24');
+}
+
+{
+  // A renderer may send an empty shell for a row that is already on screen.
+  const { document } = parseHTML('<!doctype html><html><body><main id="root"></main></body></html>');
+  const root = document.getElementById('root');
+  const row = (key, sig, body, extra = '') => `<div class="msg-shell" data-chat-message-index="0" data-chat-row-key="${key}" data-chat-row-signature="${sig}"${extra}>${body}</div>`;
+  const shell = (key, sig) => row(key, sig, '', ` ${MOUNTED_ROW_ATTR}`);
+  root.innerHTML = row('a', 1, 'A') + row('b', 1, 'B') + row('dup', 1, 'one') + row('dup', 1, 'two');
+  const [a, b] = root.children;
+  const mounted = mountedTimelineRows(root);
+  assert.equal(mounted.get('a').signature, '1');
+  assert.equal(mounted.get('dup'), null, 'a repeated key is never offered for reuse');
+  // Adoption moves live content between rows; a kept row must never be a donor.
+  const adoptRow = (current, next) => current.textContent === 'A' && next.textContent === 'A';
+  const kept = reconcileKeyedTimelineRows(root, shell('a', 1) + row('b', 2, 'B2') + row('c', 1, 'A'), { adoptRow });
+  assert.equal(root.children[0], a);
+  assert.equal(a.textContent, 'A', 'the mounted content survives its empty shell');
+  assert.equal(a.hasAttribute(MOUNTED_ROW_ATTR), false);
+  assert.equal(root.children[1], b);
+  assert.deepEqual([kept.shells, kept.reused, kept.updated, kept.created], [1, 1, 1, 1]);
+  // Unknown or outdated shells change nothing; the caller renders in full instead.
+  const before = root.innerHTML;
+  for (const html of [shell('gone', 1), shell('a', 2), row('b', 3, 'B3') + shell('gone', 1)]) {
+    assert.equal(reconcileKeyedTimelineRows(root, html, { adoptRow }).missing, true);
+    assert.equal(root.innerHTML, before, 'a blank row must never reach the page');
+  }
+}
+
+{
+  // Rows kept in memory but not painted never pay for a fingerprint.
+  let read = 0;
+  const messages = Array.from({ length: 150 }, (_, i) => ({ messageId: `lazy-${i}`, role: 'user', get content() { read += 1; return `m${i}`; } }));
+  const controller = createWeightedTimelineController({ surface: 'desktop' });
+  const picked = controller.select('lazy', createTimelineEntries(messages), { followTail: true });
+  read = 0;
+  assert.equal(picked.paintEntries.map((entry) => entry.signature).length, 96);
+  const painted = read;
+  assert.ok(painted > 0);
+  picked.materializedEntries.forEach((entry) => entry.signature);
+  assert.ok(read > painted, 'unpainted rows are fingerprinted only when asked');
 }
 
 {

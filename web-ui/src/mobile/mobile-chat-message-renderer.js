@@ -1,7 +1,9 @@
 import { usagePauseHtml } from '../features/chat/usage-pause.js';
-import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
+import { automationTriggerLabel, goalCommandReplyText, peerChatMessageLabel, scheduledTriggerClock } from '../features/chat/core/automation-trigger.js';
+import { formatMobileChatTime } from './mobile-format.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { replyOwner } from '../cards/card-utils.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
 import { pendingStatusMarkup } from './mobile-ttft-state.js';
 import { highlightMobileVoiceMarkdown } from './mobile-voice-markdown-highlight.js';
@@ -35,7 +37,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       ICONS,
       __pmChat,
       _collectMessageMedia,
-      _getPendingApprovalsForSession,
       _hasPendingImageGeneration,
       _isMobileVoiceAgentWorkerHandoff,
       _isMobileVoiceTraceTurn,
@@ -45,7 +46,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       _normalizeMobileMedia,
       _renderBrowseCard,
       _renderChatAttachmentPreviews,
-      _renderMobileApprovalCard,
+      _renderMobileApprovalReceipt,
       _renderMobileChatErrorPresentation,
       _renderMobileFileChanges,
       _renderMobileGeneratedImageLoadingCard,
@@ -55,7 +56,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       _renderMobileMediaGallery,
       _renderMobileMessageActions,
       _renderMobileProductCarousel,
-      _renderMobileQuestionCard,
       _renderMobileRichArtifacts,
       _renderMobileSkillReferencedMarkdown,
       _renderMobileThreadLinkArtifacts,
@@ -73,13 +73,14 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       || typeof globalThis.window?.DOMPurify?.sanitize !== 'function';
     const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m)) + (pendingMd ? ':pending-md' : '');
     const trigger = automationTriggerLabel(m, __pmChat.activeSessionId);
-    if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div></div>`;
+    const time = (trigger && scheduledTriggerClock(m, formatMobileChatTime)) || m.time;
+    const revealTime = time ? `<span class="pm-reveal-time" aria-hidden="true">${escapeHtml(time)}</span>` : '';
+    if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div>${revealTime}</div>`;
     const workflowLabel = _mobileWorkflowTransitionLabel(m);
     const attachments = Array.isArray(m.body?.attachments) ? m.body.attachments : [];
     const attachmentHtml = attachments.length
       ? _renderChatAttachmentPreviews(attachments, false, m.role === 'user')
       : '';
-    const revealTime = m.time ? `<span class="pm-reveal-time" aria-hidden="true">${escapeHtml(m.time)}</span>` : '';
     if (m.role === 'user') {
       const isWorkerHandoff = _isMobileVoiceAgentWorkerHandoff(m);
       const isEditing = __pmChat.editingMessageIndex === msgIndex;
@@ -91,6 +92,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
         : `<div class="pm-bubble">${isWorkerHandoff ? '<span class="pm-sender pm-handoff-sender">Voice Agent to Worker</span>' : ''}${isAttachmentOnlyPlaceholder ? '' : `<div class="markdown-body">${_renderMobileSkillReferencedMarkdown(m.body.text, m.body.selectedSkillRefs || m.selectedSkillRefs)}</div>`}</div>`;
       // Editing borrows the bottom composer; keep the original bubble visible.
       const contentHtml = `${attachmentHtml}${userBubbleHtml}`;
+      const peerLabel = peerChatMessageLabel(m);
+      if (peerLabel) return `<div class="pm-msg from-user pm-peer-message" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:peer`)}"><details><summary class="pm-workflow-transition-label">${escapeHtml(peerLabel)}</summary>${contentHtml}</details>${revealTime}</div>`;
       return `<div class="pm-msg from-user${isEditing ? ' editing' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:${isEditing ? 'editing' : 'view'}`)}">
         ${workflowLabel && !isWorkerHandoff ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
         ${contentHtml}${isEditing || isManualCompactCommandRow(m) ? '' : _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
@@ -118,12 +121,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const preferTrace = !sheet && (!m.streaming || m._pmFinalReceived || m._done) && m._pmTraceExpanded !== false && globalThis.document?.documentElement?.dataset?.chatActivity === 'expanded';
     inner += _renderMobileWorkTimer(m, { expanded: preferTrace ? true : sheet?.expanded });
     if (inner) inner += statusDividerHtml;
-    const renderedApprovalIds = new Set();
-    if (m.approvalRequest) {
-      const approvalId = String(m.approvalRequest.id || '').trim();
-      if (approvalId) renderedApprovalIds.add(approvalId);
-      inner += _renderMobileApprovalCard(m.approvalRequest, { compact: false });
-    }
+    // A waiting approval has the message box's place; only its receipt belongs in the thread.
+    if (m.approvalRequest) inner += _renderMobileApprovalReceipt(m.approvalRequest);
     if (m.questionRequest) {
       // Pending questions are owned by the composer popover: never render the
       // card inline too. Only a question-only placeholder row is hidden; a row
@@ -131,8 +130,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // can see what the question is about.
       if (isPendingMobileQuestion(m.questionRequest)) {
         if (isMobileQuestionOnlyRow(m)) return '';
-      } else {
-        inner += _renderMobileQuestionCard(m.questionRequest);
       }
     }
     const hasLiveTraceEntries = Array.isArray(m.liveTraceEntries) && m.liveTraceEntries.length > 0;
@@ -197,7 +194,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Voice uses the same Markdown and typography as every other answer.
       // Highlight words in the rendered text, never in the Markdown source:
       // splitting source Markdown into spans breaks links, lists, and emphasis.
-      const answerHtml = _renderMobileMarkdown(b.text, m);
+      const answerHtml = _renderMobileMarkdown(goalCommandReplyText(b.text), m);
       const voiceHtml = realtimeVoiceSpeaking
         ? highlightMobileVoiceMarkdown(answerHtml, m.voiceRealtimeProgress)
         : (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || answerHtml;
@@ -237,15 +234,6 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
         </button>
       `).join('')}</div>`;
     }
-    const activeApprovals = messageIsLive && !sheet
-      ? _getPendingApprovalsForSession(__pmChat.activeSessionId).filter((approval) => {
-          const approvalId = String(approval?.id || '').trim();
-          return !approvalId || !renderedApprovalIds.has(approvalId);
-        })
-      : [];
-    if (activeApprovals.length) {
-      inner += `<div class="pm-chat-approvals-inline">${activeApprovals.map((approval) => _renderMobileApprovalCard(approval, { compact: true })).join('')}</div>`;
-    }
     if (b.browseState) inner += _renderBrowseCard(b.browseState);
     inner += _renderMobileRichArtifacts(b.text && !m.content ? { ...m, content: b.text } : m);
     inner += renderConnectionChatCards(m);
@@ -264,7 +252,9 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);
     const owner = sheet?.agentId ? ` data-pm-background-agent-message="${escapeHtml(sheet.agentId)}" data-pm-background-segment="${escapeHtml(sheet.segmentKey)}"` : '';
-    return `<div${owner} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
+    const reply = !sheet?.agentId && !messageIsLive && inner.includes('pc-questions')
+      ? replyOwner(sheet?.sessionId || __pmChat.activeSessionId, m, window.__pmMobileActiveGatewayId) : '';
+    return `<div${owner}${reply} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
       ${workflowLabel ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
       <div class="pm-bubble">${inner}</div>${sheet?.actionsHtml ?? _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
   }

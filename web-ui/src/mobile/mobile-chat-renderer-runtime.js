@@ -33,10 +33,12 @@ import { captureKeyedScrollState, reconcileKeyedTimelineRows } from '../features
 import { readerScroll } from '../features/chat/timeline/reader-scroll.js';
 import { patchStreamingBlocks, setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
 import { wsEventBus } from '../ws.js';
-import { _pmCssEscape, _wireMobileProcessRunActions, _pmApprovalTitle } from './chat/approval-copy.js';
+import { _pmCssEscape, _pmHumanApproval, _wireMobileProcessRunActions } from './chat/approval-copy.js';
+import { askEsc } from '../features/approvals/ask-card.js';
+import { questionChoice, questionHead, questionKey, questionWrite, renderQuestionChoice } from '../features/chat/questions/question-ask.js';
 import {
-  _captureMobileApprovalDetailsState, _getPendingApprovalsForSession, _renderMobileApprovalCard, _renderMobileApprovalSheet,
-  _wireMobileApprovalActionButton, _restoreMobileApprovalDetailsState, _linkMobileApprovalToBackgroundLane,
+  _getPendingApprovalsForSession, _renderMobileApprovalCard, _renderMobileApprovalReceipt, _renderMobileApprovalSheet,
+  _wireMobileApprovalActionButton, _linkMobileApprovalToBackgroundLane,
   _mobileApprovalVisibleSessionId, _mobileBackgroundSpawnIdFromSessionId, _normalizeMobileApproval, _updateMobilePendingApproval,
   _upsertMobilePendingApproval,
 } from './chat/approvals.js';
@@ -863,68 +865,49 @@ export function createMobileChatRendererRuntime() {
 
   function _renderMobileQuestionCard(item) {
     const q = _normalizeMobileQuestion(item);
-    if (!q.id || !q.questions.length) return '';
-    // Submission is optimistic: remove the card before the network round-trip
-    // so the stream never leaves an answered card behind while the agent resumes.
-    if (q.status === 'submitting') return '';
-    const pending = q.status === 'pending';
-    const questionCount = q.questions.length;
-    const requestedIndex = Number(q.currentIndex);
-    const currentIndex = Number.isFinite(requestedIndex)
-      ? Math.max(0, Math.min(questionCount - 1, Math.floor(requestedIndex)))
-      : 0;
-    const currentQuestion = q.questions[currentIndex];
-    const isLastQuestion = currentIndex === questionCount - 1;
+    // Submission is optimistic and an answered question leaves nothing behind.
+    if (!q.id || !q.questions?.length || q.status !== 'pending') return '';
+    const total = q.questions.length;
+    const index = Math.max(0, Math.min(total - 1, Math.floor(Number(q.currentIndex) || 0)));
     // Furthest step reached; the forward arrow never skips past it.
-    const maxIndex = Math.max(currentIndex, Math.min(questionCount - 1, Math.floor(Number(item?.maxIndex) || 0)));
-    const chevron = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-    // Escape the inline JS id arg for use inside a double-quoted onclick
-    // attribute. escapeHtml turns the quotes into entities that decode back to
-    // a valid JS string literal in the browser.
-    const idJson = escapeHtml(JSON.stringify(q.id));
-    const answerMap = new Map((q.answers || []).map((a) => [String(a?.id || ''), a || {}]));
-    const visibleQuestions = pending ? [currentQuestion] : q.questions;
-    const blocks = visibleQuestions.map((qq) => {
-      const ans = answerMap.get(qq.id) || {};
-      if (!pending) {
-        const sel = Array.isArray(ans.selected) ? ans.selected : [];
-        const txt = [sel.join(', '), String(ans.text || ''), ans.other ? `Other: ${ans.other}` : ''].filter(Boolean).join(' · ') || 'No answer';
-        return `<div class="pm-q-block"><div class="pm-q-label">${escapeHtml(qq.label)}</div><div class="pm-q-answered">${escapeHtml(txt)}</div></div>`;
-      }
-      const opts = (qq.options || []).map((opt) => `<button type="button" class="pm-q-opt" data-pm-q-opt="${escapeHtml(opt)}" aria-pressed="false" onclick="_mobileQuestionToggleOption(this, '${escapeHtml(qq.mode)}')"><span class="pm-q-check" aria-hidden="true"></span><span class="pm-q-opt-label">${escapeHtml(opt)}</span></button>`).join('');
-      const textArea = qq.mode === 'text'
-        ? `<textarea class="pm-q-input" enterkeyhint="enter" autocomplete="off" autocapitalize="sentences" data-pm-q-text="1" rows="3" placeholder="Type your answer" aria-label="${escapeHtml(qq.label)}"></textarea>`
-        : '';
-      const otherArea = qq.allowOther && qq.mode !== 'text'
-        ? `<div class="pm-q-other-row">
-            <button type="button" class="pm-q-other-toggle" aria-expanded="false" aria-pressed="false" onclick="_mobileQuestionToggleOther(this)"><span class="pm-q-check" aria-hidden="true"></span><span>Other…</span></button>
-            <textarea class="pm-q-input" enterkeyhint="enter" autocomplete="off" autocapitalize="sentences" data-pm-q-other="1" rows="2" placeholder="Type another answer" aria-label="Other answer for ${escapeHtml(qq.label)}" hidden></textarea>
-          </div>`
-        : '';
-      return `<div class="pm-q-block" data-pm-q="${escapeHtml(qq.id)}" data-pm-q-mode="${escapeHtml(qq.mode)}">
-        <div class="pm-q-label">${escapeHtml(qq.label)}</div>
-        ${opts ? `<div class="pm-q-opts">${opts}</div>` : ''}
-        ${textArea}
-        ${otherArea}
-      </div>`;
-    }).join('');
-    return `<div class="pm-question-card pm-question-${escapeHtml(q.status)}" data-pm-q-card="${escapeHtml(q.id)}" data-pm-q-index="${currentIndex}" data-pm-q-max="${maxIndex}" data-pm-q-total="${questionCount}">
-      ${pending && questionCount > 1 ? `<div class="pm-q-head"><button type="button" class="pm-q-nav" data-pm-q-nav="-1" aria-label="Previous question" onclick="_mobileQuestionNav(this, -1)"${currentIndex > 0 ? '' : ' disabled'}>${chevron('m15 18-6-6 6-6')}</button><span class="pm-q-progress" aria-label="Question ${currentIndex + 1} of ${questionCount}"><span class="pm-q-progress-current">${currentIndex + 1}</span><span class="pm-q-progress-total">/${questionCount}</span></span><button type="button" class="pm-q-nav" data-pm-q-nav="1" aria-label="Next question" onclick="_mobileQuestionNav(this, 1)"${currentIndex < maxIndex ? '' : ' disabled'}>${chevron('m9 18 6-6-6-6')}</button></div>` : ''}
-      ${blocks}
-      ${pending && q.loginHandoff
-        ? `<div class="pm-q-login"><span class="pm-q-login-origin">${escapeHtml(String(q.loginHandoff.url || ''))}</span><button type="button" class="pm-q-login-open" onclick="_pmOpenLoginHandoff(${idJson}, ${escapeHtml(JSON.stringify(String(q.loginHandoff.browserSessionId || q.sessionId || '')))}, ${escapeHtml(JSON.stringify(String(q.loginHandoff.site || '')))})">Open &amp; log in</button><span class="pm-q-login-note">You log in yourself. Prometheus never sees your password.</span></div>`
-        : ''}
-      ${pending
-        ? `<div class="pm-q-actions"><button type="button" class="pm-q-submit" data-pm-q-submit="1" onclick="_submitMobileQuestion(${idJson})">${isLastQuestion ? 'Submit answer' : 'Next question'}</button><button type="button" class="pm-q-cancel" onclick="_cancelMobileQuestion(${idJson})">Cancel</button></div>`
-        : ''}
-    </div>`;
+    const maxIndex = Math.max(index, Math.min(total - 1, Math.floor(Number(item?.maxIndex) || 0)));
+    const qq = q.questions[index];
+    const required = qq.required !== false;
+    const js = (value) => askEsc(JSON.stringify(String(value ?? '')));
+    const id = js(q.id);
+    const submitLabel = index === total - 1 ? 'Submit' : 'Next';
+    const className = 'pm-question-card';
+    const attrs = `data-pm-q-card="${askEsc(q.id)}" data-pm-q-index="${index}" data-pm-q-max="${maxIndex}" data-pm-q-total="${total}"`;
+    const blockAttrs = `data-pm-q="${askEsc(qq.id)}" data-pm-q-mode="${askEsc(qq.mode)}" data-pm-q-required="${required}"`;
+    const options = (keys) => (qq.options || []).map((option, i) => `<button type="button" class="ask-opt pm-q-opt" data-pm-q-opt="${askEsc(option)}" aria-pressed="false" onclick="_mobileQuestionToggleOption(this, '${askEsc(qq.mode)}')">${keys ? questionKey(i) : ''}<span>${askEsc(option)}</span></button>`).join('');
+
+    const choice = questionChoice(q, qq);
+    if (choice) {
+      const login = q.loginHandoff || {};
+      return renderQuestionChoice(q, choice, {
+        attrs, className,
+        act: (button) => (button.open
+          ? `onclick="_mobileQuestionOpenLogin(this, ${js(login.browserSessionId || q.sessionId)}, ${js(login.site)})"`
+          : `data-pm-q-choice="${askEsc(button.option)}" onclick="_mobileQuestionChoose(this);_submitMobileQuestion(${id})"`),
+        fields: `<div ${blockAttrs}>${options(false)}</div>`,
+      });
+    }
+
+    const labelId = `pm-q-label-${q.id}`;
+    const field = (attr, placeholder, label) => `<textarea enterkeyhint="enter" autocomplete="off" autocapitalize="sentences" ${attr}="1" rows="1" placeholder="${placeholder}" aria-label="${askEsc(label)}"></textarea>`;
+    const write = qq.mode === 'text' ? field('data-pm-q-text', 'Type your answer', qq.label)
+      : qq.allowOther ? field('data-pm-q-other', 'Something else', `Your own answer for ${qq.label}`) : '';
+    const nav = (delta, on) => `data-pm-q-nav="${delta}" onclick="_mobileQuestionNav(this, ${delta})"${on ? '' : ' disabled'}`;
+    return `<div class="ask-card ${className}" ${attrs} role="group" aria-labelledby="${askEsc(labelId)}">`
+      + questionHead({ label: qq.label, labelId, index, total, stepClass: 'pm-q-progress', prev: nav(-1, index > 0), next: nav(1, index < maxIndex), close: `data-pm-q-cancel onclick="_cancelMobileQuestion(${id})"` })
+      + `<div class="ask-block" ${blockAttrs}>${qq.options?.length ? `<div class="ask-opts">${options(true)}</div>` : ''}`
+      + `<div class="ask-foot">${questionWrite(write)}<button type="button" class="ask-btn ask-yes${required ? ' is-waiting' : ''}" data-pm-q-submit="${submitLabel}" onclick="_submitMobileQuestion(${id})">${required ? submitLabel : 'Skip'}</button></div></div></div>`;
   }
-  
+
   const _renderChatMessageHtml = createMobileChatMessageRenderer(() => ({
     ICONS,
     __pmChat,
     _collectMessageMedia,
-    _getPendingApprovalsForSession,
     _hasPendingImageGeneration,
     _isMobileVoiceAgentWorkerHandoff,
     _isMobileVoiceTraceTurn,
@@ -935,7 +918,7 @@ export function createMobileChatRendererRuntime() {
     _normalizeMobileMedia,
     _renderBrowseCard,
     _renderChatAttachmentPreviews,
-    _renderMobileApprovalCard,
+    _renderMobileApprovalReceipt,
     _renderMobileChatErrorPresentation,
     _renderMobileFileChanges,
     _renderMobileGeneratedImageLoadingCard,
@@ -945,7 +928,6 @@ export function createMobileChatRendererRuntime() {
     _renderMobileMediaGallery,
     _renderMobileMessageActions,
     _renderMobileProductCarousel,
-    _renderMobileQuestionCard,
     _renderMobileRichArtifacts,
     _renderMobileSkillReferencedMarkdown,
     _renderMobileThreadLinkArtifacts,
@@ -1692,9 +1674,7 @@ export function createMobileChatRendererRuntime() {
     const openTraceDrawers = new Set();
     const openTraceGroups = {};
     const closedTraceGroups = new Set();
-    const openTerminals = {};
     const stableImageNodes = new Map();
-    const approvalDetails = _captureMobileApprovalDetailsState(threadEl);
     const questionDrafts = _captureMobileQuestionDraftState(document);
     try {
       threadEl.querySelectorAll('img[src]').forEach((node) => {
@@ -1728,15 +1708,6 @@ export function createMobileChatRendererRuntime() {
         } else {
           closedTraceGroups.add(key);
         }
-      });
-      threadEl.querySelectorAll('[data-process-approval-host][data-terminal-open="1"]').forEach((host) => {
-        const approvalId = String(host.getAttribute('data-process-approval-host') || '').trim();
-        if (!approvalId || !host.parentElement) return;
-        const toggle = host.parentElement.querySelector?.('[data-pm-process-action="load-approval"]') || null;
-        openTerminals[approvalId] = {
-          host,
-          toggleText: toggle?.textContent || 'Close terminal',
-        };
       });
     } catch {}
     const timelineKey = `mobile:main:${sid}`;
@@ -1826,16 +1797,7 @@ export function createMobileChatRendererRuntime() {
         if (closedTraceGroups.has(key)) d.removeAttribute('open');
         else if (openTraceGroups[key]) d.setAttribute('open', '');
       });
-      _restoreMobileApprovalDetailsState(threadEl, approvalDetails);
       _restoreMobileQuestionDraftState(document, questionDrafts);
-      Object.entries(openTerminals).forEach(([approvalId, snapshot]) => {
-        const nextHost = threadEl.querySelector(`[data-process-approval-host="${_pmCssEscape(approvalId)}"]`);
-        if (!nextHost || !snapshot?.host) return;
-        nextHost.replaceWith(snapshot.host);
-        snapshot.host.dataset.terminalOpen = '1';
-        const toggle = snapshot.host.parentElement?.querySelector?.('[data-pm-process-action="load-approval"]');
-        if (toggle) toggle.textContent = snapshot.toggleText || 'Close terminal';
-      });
     } catch {}
     threadEl.querySelectorAll('[data-pm-approval-action][data-pm-approval-id]').forEach(_wireMobileApprovalActionButton);
     _wireMobileProcessRunActions(threadEl);
@@ -2171,6 +2133,13 @@ export function createMobileChatRendererRuntime() {
     if (!nextEl) return false;
     const currentClass = String(currentEl.className || '');
     const nextClass = String(nextEl.className || '');
+    // The final paint keeps the live row. Transfer ownership when its questions become interactive.
+    if (nextEl.hasAttribute('data-reply-message') || currentEl.hasAttribute('data-reply-message')) {
+      for (const key of ['replySession', 'replyMessage', 'replyGateway']) {
+        if (nextEl.dataset[key] == null) delete currentEl.dataset[key];
+        else currentEl.dataset[key] = nextEl.dataset[key];
+      }
+    }
     const currentStreaming = currentEl.getAttribute('data-streaming') === '1';
     const nextStreaming = nextEl.getAttribute('data-streaming') === '1';
     const sameMessageShell = currentEl.getAttribute('data-msg-index') === nextEl.getAttribute('data-msg-index')
@@ -2212,7 +2181,6 @@ export function createMobileChatRendererRuntime() {
       const closedProc = new Set();
       const openTraceGroups = {};
       const closedTraceGroups = new Set();
-      const openTerminals = {};
       const stableVisionPreviews = {};
       const stableImageNodes = new Map();
       const stableTraceSummaryLabels = {};
@@ -2239,7 +2207,6 @@ export function createMobileChatRendererRuntime() {
       );
       let stablePendingImageBatch = null;
       let stableThinkingDots = null;
-      const approvalDetails = _captureMobileApprovalDetailsState(currentEl);
       const questionDrafts = _captureMobileQuestionDraftState(currentEl);
       try {
         currentEl.querySelectorAll('[data-pm-live-vision-preview]').forEach((node) => {
@@ -2284,15 +2251,6 @@ export function createMobileChatRendererRuntime() {
           } else {
             closedTraceGroups.add(key);
           }
-        });
-        currentEl.querySelectorAll('[data-process-approval-host][data-terminal-open="1"]').forEach((host) => {
-          const approvalId = String(host.getAttribute('data-process-approval-host') || '').trim();
-          if (!approvalId || !host.parentElement) return;
-          const toggle = host.parentElement.querySelector?.('[data-pm-process-action="load-approval"]') || null;
-          openTerminals[approvalId] = {
-            host,
-            toggleText: toggle?.textContent || 'Close terminal',
-          };
         });
       } catch {}
       const mediaOutsideAnswer = [currentBubble, nextBubble].some((bubble) => Array.from(
@@ -2374,16 +2332,7 @@ export function createMobileChatRendererRuntime() {
           if (closedTraceGroups.has(key)) d.removeAttribute('open');
           else if (openTraceGroups[key]) d.setAttribute('open', '');
         });
-        _restoreMobileApprovalDetailsState(currentEl, approvalDetails);
         _restoreMobileQuestionDraftState(currentEl, questionDrafts);
-        Object.entries(openTerminals).forEach(([approvalId, snapshot]) => {
-          const nextHost = currentEl.querySelector(`[data-process-approval-host="${_pmCssEscape(approvalId)}"]`);
-          if (!nextHost || !snapshot?.host) return;
-          nextHost.replaceWith(snapshot.host);
-          snapshot.host.dataset.terminalOpen = '1';
-          const toggle = snapshot.host.parentElement?.querySelector?.('[data-pm-process-action="load-approval"]');
-          if (toggle) toggle.textContent = snapshot.toggleText || 'Close terminal';
-        });
       } catch {}
     }
     const patchedEl = threadEl.querySelector(`[data-msg-index="${msgIndex}"]`) || nextEl;
@@ -3153,7 +3102,7 @@ function _renderMobileAgentChatBubble(message, options = {}) {
     inner += _renderMobileThreadLinkArtifacts(turnPresentation);
     inner += _renderMobileGoalCompletionReport(turnPresentation.goalCompletionReport);
     if (message?.approvalRequest) {
-      inner += `<div class="pm-chat-approvals-inline">${_renderMobileApprovalCard(message.approvalRequest, { compact: false })}</div>`;
+      inner += `<div class="pm-chat-approvals-inline">${_renderMobileApprovalCard(message.approvalRequest, { boxed: true })}</div>`;
     }
     if (hasPendingImageGeneration) {
       inner += _renderMobileGeneratedImageLoadingCard();
@@ -4071,7 +4020,7 @@ function _renderMobileBackgroundSpawnPanel(lane, planHtml, processHtml) {
     : null;
   if (approval) {
     return `${_renderMobileBackgroundSpawnPrompt(lane)}
-      <div class="pm-background-spawn-approval">${_renderMobileApprovalCard(approval, { compact: false })}</div>`;
+      <div class="pm-background-spawn-approval">${_renderMobileApprovalCard(approval, { boxed: true })}</div>`;
   }
   return `${_renderMobileBackgroundSpawnPrompt(lane)}${planHtml}${processHtml}`;
 }
@@ -4412,7 +4361,7 @@ function _renderMobileBackgroundSpawnDock(dock, sessionId = __pmChat.activeSessi
         : _mobileTraceToolSummary(entries)))
       : '';
     const latestText = pendingApproval
-      ? `Approval needed: ${_pmApprovalTitle(lane.approvalRequest)}`
+      ? _pmHumanApproval(lane.approvalRequest).title
       : _mobileBackgroundText(finalText, errorText, traceSummary, lane.task) || 'Working in parallel...';
     const isRunning = !['completed', 'failed', 'timed_out'].includes(status);
     const processHtml = entries.length
@@ -4898,6 +4847,7 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
         _mobileBackgroundPrompts,
       );
     },
+    _renderMobileGroupedTrace,
     hydrateBackgroundLane: _hydrateMobileBackgroundSpawnLane,
     _mobileBackgroundSpawnPromptFromMessage,
     _mobileParseBackgroundStatus,

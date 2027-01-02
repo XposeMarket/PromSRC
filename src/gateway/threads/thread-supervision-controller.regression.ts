@@ -62,6 +62,49 @@ try {
     assert.equal(supervisionApi.getThreadSupervision(initial.id)?.finalVerificationReason, terminal.finalVerificationReason);
   }
 
+  // The poll looks up a saved target without blocking the gateway on the chat
+  // folder, and a poll that is stopped while it waits does nothing more.
+  {
+    makeSession('owner_poll', 'Poll owner');
+    makeSession('target_poll', 'Poll target');
+    const watched = supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_poll', targetSessionId: 'target_poll', objective: 'Watch' });
+    const before = supervisionApi.getThreadSupervision(watched.id);
+    let reviews = 0;
+    const poller = new controllerApi.ActiveThreadSupervisionController({ runInteractiveTurn: async () => { reviews++; return { type: 'chat', text: '' }; } });
+    const stopped = poller.tick();
+    poller.stop();
+    await stopped;
+    assert.deepEqual(supervisionApi.getThreadSupervision(watched.id), before, 'a stopped poll wrote a supervision');
+    assert.equal(reviews, 0, 'a stopped poll started a review');
+
+    const running = runtimeApi.registerLiveRuntime({ kind: 'main_chat', label: 'Poll target', sessionId: 'target_poll' });
+    const sessionDir = path.dirname(sessionApi.getSessionPath('target_poll'));
+    const { mkdirSync, existsSync } = fs;
+    const blocking: string[] = [];
+    const watch = (call: string, target: unknown) => { if (String(target).startsWith(sessionDir)) blocking.push(`${call} ${target}`); };
+    (fs as any).mkdirSync = (...args: any[]) => { watch('mkdirSync', args[0]); return (mkdirSync as any)(...args); };
+    (fs as any).existsSync = (target: any) => { watch('existsSync', target); return existsSync(target); };
+    try { await poller.tick(); } finally { Object.assign(fs, { mkdirSync, existsSync }); }
+    assert.equal(supervisionApi.getThreadSupervision(watched.id)?.lastObservedRuntimeState, 'running', 'the poll did not observe the target');
+    assert.deepEqual(blocking, [], 'the poll blocked on the chat folder');
+    runtimeApi.finishLiveRuntime(running);
+    supervisionApi.updateThreadSupervision(watched.id, { status: 'cancelled' });
+
+    // A chat deleted while the poll waits for the disk stays deleted, and its supervision fails.
+    const doomed = supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_poll', targetSessionId: 'target_poll', objective: 'Watch' });
+    const { lstat } = fs.promises;
+    (fs.promises as any).lstat = async (...args: any[]) => {
+      const stat = await (lstat as any)(...args);
+      if (String(args[0]).endsWith('target_poll.json')) sessionApi.deleteSession('target_poll');
+      return stat;
+    };
+    try { await poller.tick(); } finally { fs.promises.lstat = lstat; }
+    assert.equal(supervisionApi.getThreadSupervision(doomed.id)?.status, 'failed', 'a deleted chat is still supervised');
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(sessionApi.sessionExists('target_poll'), false, 'the poll brought a deleted chat back');
+    assert.equal(reviews, 0);
+  }
+
   makeSession('owner_restart', 'Restart owner');
   makeSession('target_restart', 'Restart target');
   let restarted = supervisionApi.createThreadSupervision({
@@ -615,11 +658,39 @@ try {
   assert.equal(supervisionApi.getThreadSupervision(blocked.id)?.status, 'blocked');
   assert.equal(supervisionApi.getThreadSupervision(blocked.id)?.finalVerificationState, 'escalated');
 
+  // A supervision that waits for a chat that never speaks again still ends at
+  // its time limit, and only then: not while the chat works or a review runs.
+  makeSession('owner_limit', 'Limit owner');
+  const limited = (target: string, maxElapsedMs: number) => {
+    makeSession(target, target);
+    return supervisionApi.createThreadSupervision({ ownerSessionId: 'owner_limit', targetSessionId: target, objective: target, maxElapsedMs });
+  };
+  const [silent, within, working, reviewed] = [limited('target_silent', 1_000), limited('target_within', 60_000), limited('target_working', 1_000), limited('target_reviewed', 1_000)];
+  supervisionApi.updateThreadSupervision(reviewed.id, { reviewInFlight: true });
+  const limitRuntime = runtimeApi.registerLiveRuntime({ kind: 'main_chat', label: 'working target', sessionId: 'target_working' });
+  let clock = Date.now();
+  const limitController = new controllerApi.ActiveThreadSupervisionController({ now: () => clock, runInteractiveTurn: async () => ({ type: 'chat', text: 'not used' }) });
+  const statuses = () => [silent, within, working, reviewed].map(({ id }) => supervisionApi.getThreadSupervision(id)!.status);
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['active', 'active', 'active', 'active']);
+  const released = supervisionApi.waitForThreadSupervisionUpdate({ ownerSessionId: 'owner_limit', supervisionId: silent.id, timeoutMs: 20_000 });
+  clock += 5_000;
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['blocked', 'active', 'active', 'active']);
+  assert.equal((await released as any)?.supervision?.status, 'blocked', 'a parked supervisor must be released');
+  assert.equal(supervisionApi.getThreadSupervision(silent.id)!.finalVerificationState, 'budget_exhausted');
+  runtimeApi.finishLiveRuntime(limitRuntime);
+  await limitController.tick();
+  await limitController.tick();
+  assert.deepEqual(statuses(), ['blocked', 'active', 'blocked', 'active']);
+  const notices = sessionApi.getSession('owner_limit').history.filter((item: any) => item.messageKind === 'managed_thread_event');
+  assert.equal(notices.length, 2, 'the owner is told once for each');
+
   console.log('PASS: active Prometheus supervision persistence, review cycles, verification, follow-up safeguards, controls, and restart recovery');
 } finally {
   const resolved = path.resolve(tempRoot);
   const tempBase = path.resolve(os.tmpdir());
-  if (resolved.startsWith(`${tempBase}${path.sep}`)) fs.rmSync(resolved, { recursive: true, force: true });
+  if (resolved.startsWith(`${tempBase}${path.sep}`)) await fs.promises.rm(resolved, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 }
 

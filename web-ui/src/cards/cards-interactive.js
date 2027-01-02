@@ -149,10 +149,40 @@ function renderWriting(id, spec, st) {
   return shell('writing', id, spec, `<div class="pc-head"><span class="pc-kicker">${esc(label)}</span>${spec?.title ? `<span class="pcx-title">${esc(spec.title)}</span>` : ''}<button type="button" class="pc-icon-btn" data-pc-act="copy" title="Copy">${ICON.copy}<span>${st.copied ? 'Copied' : 'Copy'}</span></button></div>${subject}<div class="pc-writing-body">${esc(text)}</div>${renderWritingMedia(media)}<div class="pc-writing-foot"><span class="pc-muted">${words} words · ${text.length} characters${media.length ? ` · ${media.length} attached` : ''}</span><span class="pc-chips"><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} shorter.">Shorter</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more casual.">More casual</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more formal.">More formal</button></span></div>`);
 }
 
+// Validate the group as a unit. Dropping a bad step must never turn a review
+// into a one-tap send. Only plain, visible strings can be single answers.
+function replyQuestions(questions) {
+  if (!Array.isArray(questions) || !questions.length || questions.length > 5) return [];
+  const plain = (s, limit) => typeof s === 'string' && s.length <= limit && !/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(s) ? s.trim() : '';
+  const single = questions.length === 1;
+  const result = [];
+  for (const question of questions) {
+    const text = plain(question?.text, 240);
+    const choices = question?.choices;
+    if (!text || !Array.isArray(choices) || choices.length < 2 || choices.length > 3) return [];
+    const labels = new Set();
+    const answers = [];
+    for (const choice of choices) {
+      const label = plain(single ? choice : choice?.label, 80);
+      const reply = single ? label : plain(choice?.reply, 320);
+      if (!label || !reply || /^\//.test(reply) || labels.has(label.toLowerCase())) return [];
+      labels.add(label.toLowerCase());
+      answers.push({ label, reply });
+    }
+    result.push({ text, choices: answers });
+  }
+  return result;
+}
+
 function renderFollowups(id, spec) {
-  const items = (Array.isArray(spec) ? spec : spec?.items || []).map((x) => String(typeof x === 'string' ? x : x?.prompt || x?.label || '')).filter(Boolean).slice(0, 6);
-  if (!items.length) return '';
-  return `<div class="pc-followups" data-pc-id="${esc(id)}">${items.map((p) => `<button type="button" class="pc-followup" data-pc-act="send" data-prompt="${esc(p)}"><span>${esc(p)}</span><span aria-hidden="true">↗</span></button>`).join('')}</div>`;
+  const questions = replyQuestions(spec?.questions);
+  const source = Array.isArray(spec) ? spec : spec?.items;
+  const labels = new Set(questions.flatMap(q => q.choices.map(c => c.label.toLowerCase())));
+  const items = (Array.isArray(source) ? source : []).map(x => typeof x === 'string' ? x : x?.prompt || x?.label)
+    .filter(x => typeof x === 'string' && x.trim() && !labels.has(x.trim().toLowerCase())).slice(0, 6);
+  if (!items.length && !questions.length) return '';
+  const prompt = questions.length ? `<div class="pc-questions" data-card-json="${encodeCardData(questions)}" hidden></div>` : '';
+  return `<div class="pc-followups" data-pc-id="${esc(id)}">${prompt}${items.map((p) => `<button type="button" class="pc-followup" data-pc-act="send" data-prompt="${esc(p)}"><span>${esc(p)}</span><span aria-hidden="true">↗</span></button>`).join('')}</div>`;
 }
 
 function renderReminder(id, spec, st) {
@@ -175,7 +205,10 @@ function parseConvertText(body) {
 /** Render one fenced card. `state` is the persisted per-card state object. */
 export function renderInteractiveCard(kind, id, body, state = {}) {
   let raw = parseCardBody(body);
-  if (kind === 'followups' && !raw) raw = { items: lines(body) };
+  if (kind === 'followups' && !raw) {
+    if (/^\s*[{[]/.test(body)) return ''; // Never turn broken JSON into tappable prompts.
+    raw = { items: lines(body) };
+  }
   if (kind === 'writing' && !raw) raw = { text: String(body || '').trim() };
   if (kind === 'calculator' && (raw == null || typeof raw !== 'object')) raw = { expression: String(body || '').trim() };
   if (kind === 'convert' && (raw == null || typeof raw !== 'object')) raw = parseConvertText(body);

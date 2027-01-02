@@ -20,6 +20,21 @@ import { registerConnectorApiRequestTool } from '../_runtime/api-request.js';
 const CONNECTOR_ID = 'stripe';
 const DISPLAY_NAME = 'Stripe';
 
+// Stripe API units, not locale display rules: ISK and UGX still send 500 for 5.
+// HUF and TWD payout restrictions don't change balance or charge precision.
+// https://docs.stripe.com/currencies#special-cases
+const ZERO_DECIMALS = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+const THREE_DECIMALS = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+
+function formatAmount({ amount, currency }: { amount: number; currency: string }): string {
+  const code = String(currency || '').toUpperCase();
+  if (!Number.isSafeInteger(amount) || !/^[A-Z]{3}$/.test(code)) return '(amount unavailable)';
+  if (ZERO_DECIMALS.has(code)) return `${amount} ${code}`;
+  const decimals = THREE_DECIMALS.has(code) ? 3 : 2;
+  const digits = String(Math.abs(amount)).padStart(decimals + 1, '0');
+  return `${amount < 0 ? '-' : ''}${digits.slice(0, -decimals)}.${digits.slice(-decimals)} ${code}`;
+}
+
 function getStripe(): StripeConnector | undefined {
   return getLiveConnector<StripeConnector>(CONNECTOR_ID);
 }
@@ -65,10 +80,10 @@ const stripeExtension: PrometheusExtensionDefinition = {
         const balance = await stripe.getBalance();
         const lines: string[] = ['Stripe Account Balance:'];
         for (const entry of balance.available || []) {
-          lines.push(`  Available: ${(entry.amount / 100).toFixed(2)} ${String(entry.currency).toUpperCase()}`);
+          lines.push(`  Available: ${formatAmount(entry)}`);
         }
         for (const entry of balance.pending || []) {
-          lines.push(`  Pending: ${(entry.amount / 100).toFixed(2)} ${String(entry.currency).toUpperCase()}`);
+          lines.push(`  Pending: ${formatAmount(entry)}`);
         }
         return toolOk(lines.join('\n'));
       },
@@ -117,8 +132,7 @@ const stripeExtension: PrometheusExtensionDefinition = {
         return toolOk(
           charges
             .map((c: any) => {
-              const amt = ((c.amount || 0) / 100).toFixed(2);
-              return `${c.id}: ${amt} ${(c.currency || 'usd').toUpperCase()} | ${c.status} | ${c.description || 'no desc'} | ${new Date(c.created * 1000).toLocaleDateString()}`;
+              return `${c.id}: ${formatAmount(c)} | ${c.status} | ${c.description || 'no desc'} | ${new Date(c.created * 1000).toLocaleDateString()}`;
             })
             .join('\n'),
         );

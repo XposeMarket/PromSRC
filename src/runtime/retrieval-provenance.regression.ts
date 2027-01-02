@@ -36,6 +36,17 @@ async function main() {
   assert.throws(()=>reviewContextReceipt(manifest.id,{relevance:'invalid' as any,reason:''},root));
   const trace=boundRetrievalTrace({source:'auto',state:'available',thresholds:{},candidateCount:200,truncated:false,candidates:Array.from({length:200},()=>({sourceId:'token=secret-value',source:'auto',selected:false,reason:'token=secret-value',matchedTerms:['token=secret-value']}))});
   assert.equal(trace.truncated,true); assert.ok(!JSON.stringify(trace).includes('secret-value'));
+  // Exercise an exact fit and a one-character overflow after escaping.
+  const item = { sourceId: 'abc', source: 'auto', selected: false, reason: 'a"b\\c' };
+  const prefix = Array.from({ length: 20 }, () => ({ ...item, reason: 'a'.repeat(225) }));
+  const room = 6000 - JSON.stringify([...prefix, item]).length;
+  assert.ok(room > 0 && room + item.reason.length < 240);
+  for (const extra of [0, 1]) {
+    const candidates = [...prefix, { ...item, reason: item.reason + 'b'.repeat(room + extra) }];
+    const bounded = boundRetrievalTrace({ source: 'auto', state: 'available', thresholds: {}, candidateCount: candidates.length, truncated: false, candidates });
+    assert.equal(bounded.truncated, extra === 1);
+    assert.equal(JSON.stringify(bounded.candidates), JSON.stringify(extra ? prefix : candidates));
+  }
   configureContextReceipts({enabled:false},root); assert.equal(recordContextReceiptOutcome({sessionId:'session',gatewayTurnId:'turn',status:'completed'},root).joined,0);
   configureContextReceipts({enabled:true},root);
   console.log('retrieval provenance regression PASS');

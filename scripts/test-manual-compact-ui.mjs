@@ -219,8 +219,7 @@ for (const status of ['skipped', 'failed']) {
     mergeSlashCommandSkillIds: () => [],
     normalizeSelectedSkillIds: () => [],
     selectedComposerSkillIds: [],
-    desktopNewChatContext: {},
-    isDesktopNewChatDraft: () => false,
+    startDesktopNewChat: async () => true,
     ensureActiveChatSessionExists: () => {},
     getChatSessionById: () => ({ id: 's1', history: h.threads.s1 }),
     // Reaching the send lock proves the ordinary send path was entered.

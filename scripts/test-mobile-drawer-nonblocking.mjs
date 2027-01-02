@@ -45,7 +45,7 @@ try {
       }
       return originalFetch(input, options);
     };
-    const { createMobileShell } = await import('/module.js');
+    const { createMobileShell, openDrawer } = await import('/module.js');
     createMobileShell({
       activeTab: 'chat',
       onNavigate() {},
@@ -54,6 +54,7 @@ try {
       loadSessions: async () => ({ sessions: [{ id: 'desktop-chat', title: 'Desktop chat', channel: 'mobile' }] }),
       searchSessions: async () => [],
     });
+    openDrawer();
   });
   await page.getByText('Desktop chat', { exact: true }).waitFor({ timeout: 3000 });
   const sessionList = await page.locator('#pm-mobile-session-list').innerText();

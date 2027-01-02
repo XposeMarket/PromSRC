@@ -11,6 +11,7 @@ import { normalizeSessionSnooze, type SessionSnooze } from './session-snooze';
 import fs from 'fs';
 import { cancelMainChatGoalTimers } from './timers/timer-store';
 import { quarantineCorruptStateFile, writeFileAtomicSync } from './state-file-quarantine';
+import { buildSessionSnapshot, forgetSessionSnapshot, runSessionSnapshot, type SessionSnapshot } from './session-snapshot';
 import { getLastAssistantModel, normalizeSessionModelRef, SESSION_LAST_MODEL_VERSION, type SessionModelRef } from './session-last-model';
 import path from 'path';
 import { getConfig } from '../config/config';
@@ -434,7 +435,13 @@ export interface Session {
    * first message, immutable after. Never coexists with externalImport.
    */
   externalAgent?: ExternalAgentBinding;
+  /** Set when this chat works on another computer. A project it is in goes before this. */
+  computer?: SessionComputer;
 }
+
+/** Another computer the owner joined, and the folder a chat works in there. */
+export interface SessionComputer { id: string; folder: string }
+const normalizeSessionComputer = (value: any): SessionComputer | undefined => (typeof value?.id === 'string' && value.id && typeof value.folder === 'string' && value.folder ? { id: value.id, folder: value.folder } : undefined);
 
 export interface SessionMutationScope {
   allowedFiles?: string[];
@@ -477,6 +484,7 @@ export interface SessionSummary {
   externalImport?: Pick<ExternalImportBinding, 'version' | 'source' | 'continuation' | 'sourceResume' | 'importedAt'>;
   /** Live connected agent (Codex, ...). Never carries anything from the agent's auth. */
   externalAgent?: ExternalAgentSummary;
+  computer?: SessionComputer;
 }
 
 export interface SessionSearchResult extends SessionSummary {
@@ -495,6 +503,8 @@ export interface SessionListOptions {
   state?: 'active' | 'settled' | 'all';
   /** Return only sessions that are currently pinned. */
   pinnedOnly?: boolean;
+  /** Return only these sessions. */
+  only?: Set<string>;
   // When true and a first-party chat channel is requested, also include
   // automated scheduled-task sessions (auto_*, stored under 'system'). This
   // lets each client surface those shared threads in its primary chat list.
@@ -615,8 +625,8 @@ function estimateSessionCacheBytes(session: Session): number {
   }
 }
 
-function setSessionCacheWeight(sessionId: string, session: Session): void {
-  const next = estimateSessionCacheBytes(session);
+function setSessionCacheWeight(sessionId: string, session: Session, known?: number): void {
+  const next = known ?? estimateSessionCacheBytes(session);
   const previous = sessionCacheWeights.get(sessionId) || 0;
   sessionCacheWeights.set(sessionId, next);
   sessionCacheEstimatedBytes += next - previous;
@@ -632,6 +642,9 @@ function refreshDirtySessionCacheWeights(force = false): void {
   if (!force && now - sessionCacheLastMeasuredAt < SESSION_CACHE_REMEASURE_MIN_INTERVAL_MS) return;
   for (const sessionId of sessionCacheDirty) {
     const session = sessions.get(sessionId);
+    // A queued save weighs the session as it writes it. Walking a 20 MB chat
+    // here as well, on a cache hit, held the gateway for another 70 ms.
+    if (session && sessionCacheWeights.has(sessionId) && (sessionSaveTimers.has(sessionId) || pendingSessionSnapshots.has(sessionId))) continue;
     if (session) setSessionCacheWeight(sessionId, session);
     else sessionCacheDirty.delete(sessionId);
   }
@@ -645,6 +658,15 @@ function deleteCachedSession(sessionId: string): void {
   sessionCacheEstimatedBytes -= sessionCacheWeights.get(sessionId) || 0;
   sessionCacheWeights.delete(sessionId);
   if (sessionCacheEstimatedBytes < 0) sessionCacheEstimatedBytes = 0;
+  forgetSessionSnapshot(sessionId);
+}
+
+/** A background save that is already being written must not land after its session was deleted or handed over. */
+function discardInFlightSave(sessionId: string): void {
+  pendingSessionSnapshots.delete(sessionId);
+  const revision = Number(sessionSaveRevisions.get(sessionId) || 0) + 1;
+  sessionSaveRevisions.set(sessionId, revision);
+  sessionPersistedRevisions.set(sessionId, revision);
 }
 
 /**
@@ -661,7 +683,7 @@ export function evictSessionFromCache(id: string): boolean {
     clearTimeout(timer);
     sessionSaveTimers.delete(sessionId);
   }
-  pendingSessionSnapshots.delete(sessionId);
+  discardInFlightSave(sessionId);
   const existed = sessions.has(sessionId);
   deleteCachedSession(sessionId);
   return existed;
@@ -746,11 +768,14 @@ function sessionIndexPath(): string {
   return resolveConfinedStoragePath(SESSION_DIR, '_index.json', { label: 'session index' });
 }
 
+let scrubSecretsOnce: ((text: string) => string) | null = null;
+
 function scrubPersistedText(value: string | undefined | null): string {
   const text = String(value || '');
   try {
-    const { scrubSecrets } = require('../security/vault');
-    return scrubSecrets(text);
+    // Called for every trace row of every save: look the module up once.
+    scrubSecretsOnce ??= require('../security/vault').scrubSecrets as (text: string) => string;
+    return scrubSecretsOnce(text);
   } catch {
     return text;
   }
@@ -1225,6 +1250,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     voiceRoom: input?.voiceRoom && typeof input.voiceRoom === 'object' ? input.voiceRoom as VoiceRoomMetadata : null,
     externalImport: normalizeOptionalIndexField(() => normalizeExternalImportSummary(input?.externalImport), undefined),
     externalAgent: normalizeExternalAgentSummary(input?.externalAgent),
+    computer: normalizeSessionComputer(input?.computer),
   };
 }
 
@@ -1512,6 +1538,7 @@ function buildSessionSummary(session: Session): SessionSummary {
         }
       : undefined,
     externalAgent: session.externalImport ? undefined : summarizeExternalAgentBinding(session.externalAgent),
+    computer: normalizeSessionComputer(session.computer),
   };
 }
 
@@ -1609,6 +1636,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       voiceRoom: data?.voiceRoom && typeof data.voiceRoom === 'object' ? data.voiceRoom as VoiceRoomMetadata : null,
       externalImport: normalizeExternalImport(data?.externalImport),
       externalAgent: data?.externalImport ? undefined : summarizeExternalAgentBinding(normalizeExternalAgentBinding(data?.externalAgent)),
+      computer: normalizeSessionComputer(data?.computer),
     };
   } catch {
     return null;
@@ -1724,7 +1752,12 @@ async function reconcileSessionIndex(staleIds: string[], indexMtimeMs: number): 
       if (loadSessionIndex().summaries[id]) continue;
       let mtimeMs = 0;
       try {
-        mtimeMs = (await fs.promises.stat(getSessionPath(id))).mtimeMs;
+        // One stat per file. The confined-path check costs eight synchronous
+        // calls, for hundreds of files that are almost all skipped below; the
+        // few that changed still go through it when they are read.
+        const stat = await fs.promises.lstat(path.join(SESSION_DIR, name));
+        if (!stat.isFile()) continue;
+        mtimeMs = stat.mtimeMs;
       } catch {
         continue;
       }
@@ -1832,7 +1865,8 @@ export function listSessionSummaries(channel?: Session['channel']): SessionSumma
 export function listSessionSummaries(options: SessionListOptions): SessionListPage;
 export function listSessionSummaries(input?: Session['channel'] | SessionListOptions): SessionSummary[] | SessionListPage {
   const options = typeof input === 'object' && input !== null ? input : { channel: input };
-  const sorted = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const all = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state, options.pinnedOnly === true);
+  const sorted = options.only ? all.filter((summary) => options.only!.has(summary.id)) : all;
   if (typeof input !== 'object' || input === null) return sorted;
 
   const limit = Number.isFinite(Number(options.limit))
@@ -1915,6 +1949,8 @@ export function searchSessionSummaries(
     includeAutomated?: boolean;
     limit?: number;
     includeContent?: boolean;
+    /** Search only these sessions. */
+    only?: Set<string>;
     maxContentScanFiles?: number;
     maxContentScanBytes?: number;
     maxContentFileBytes?: number;
@@ -1926,7 +1962,8 @@ export function searchSessionSummaries(
   const limit = Number.isFinite(Number(options.limit))
     ? Math.max(1, Math.min(200, Math.floor(Number(options.limit))))
     : 80;
-  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state);
+  const summaries = getSortedSessionSummaries(options.channel, options.includeAutomated, options.scope, options.state)
+    .filter((summary) => !options.only || options.only.has(summary.id));
   const results: SessionSearchResult[] = [];
   const titleMatchedIds = new Set<string>();
 
@@ -2029,6 +2066,13 @@ export function getSessionSummaryById(id: string): SessionSummary | null {
 export function sessionExists(id: string): boolean {
   const sessionId = String(id || '').trim();
   return isSafeStorageId(sessionId) && fs.existsSync(getSessionPath(sessionId));
+}
+
+/** Whether a chat is saved on disk, without holding up the caller. False can also mean the disk could not answer. */
+export async function sessionFileExists(id: string): Promise<boolean> {
+  const sessionId = String(id || '').trim();
+  if (!isSafeStorageId(sessionId)) return false;
+  return fs.promises.lstat(path.join(SESSION_DIR, `${sessionId}.json`)).then((stat) => stat.isFile(), () => false);
 }
 
 /** A chat that is already in memory, or undefined. Never reads disk or fills the cache. */
@@ -2750,7 +2794,8 @@ export function getSession(id: string): Session {
 
   if (fs.existsSync(filePath)) {
     try {
-      const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const data = JSON.parse(raw);
       // One-time heal for chats damaged by the old desktop re-append bug:
       // replies duplicated/moved after later turns. The merge path only heals
       // on the next desktop save, so untouched chats stayed broken on disk.
@@ -2821,9 +2866,10 @@ export function getSession(id: string): Session {
         chatModelRoute: normalizeChatModelRoute(data.chatModelRoute),
         externalImport: normalizeExternalImport(data.externalImport),
         externalAgent: data.externalImport ? undefined : normalizeExternalAgentBinding(data.externalAgent),
+        computer: normalizeSessionComputer(data.computer),
       };
       sessions.set(sessionId, session);
-      setSessionCacheWeight(sessionId, session);
+      setSessionCacheWeight(sessionId, session, raw.length);
       touchSessionCache(sessionId);
       pruneSessionCache();
       healOrphanedManualCompactions(sessionId, session.history, () => saveSession(sessionId));
@@ -3720,6 +3766,7 @@ function deleteSessionStorage(id: string): boolean {
     clearTimeout(existing);
     sessionSaveTimers.delete(sessionId);
   }
+  discardInFlightSave(sessionId);
   const filePath = getSessionPath(sessionId);
   if (fs.existsSync(filePath)) {
     try {
@@ -3871,6 +3918,23 @@ export function setSessionExternalAgent(id: string, binding: ExternalAgentBindin
   return session.externalAgent;
 }
 
+/** Where a chat works when that is another computer. Never creates a chat that does not exist. */
+export function getSessionComputer(id: string): SessionComputer | undefined {
+  const sessionId = String(id || '').trim();
+  if (!sessionId) return undefined;
+  const cached = sessions.get(sessionId);
+  if (cached) return cached.computer;
+  return sessionExists(sessionId) ? getSession(sessionId).computer : undefined;
+}
+
+export function setSessionComputer(id: string, computer: SessionComputer | null): void {
+  getSession(id).computer = normalizeSessionComputer(computer);
+  flushSession(id);
+}
+
+/** Every listed chat that has a computer of its own. */
+export const sessionsWithComputer = (): SessionSummary[] => Object.values(loadSessionIndex().summaries).filter((summary) => summary.computer);
+
 export function cleanupSessions(nowMs: number = Date.now()): { deleted: number; scanned: number } {
   ensureSessionDir();
   let deleted = 0;
@@ -3912,6 +3976,7 @@ export function cleanupSessions(nowMs: number = Date.now()): { deleted: number; 
   return { deleted, scanned };
 }
 
+/** Everything but the history, which is scrubbed message by message as it is written. */
 function scrubSession(session: Session): Session {
   return {
     ...session,
@@ -3928,30 +3993,54 @@ function scrubSession(session: Session): Session {
     externalImport: session.externalImport ? scrubPersistedData(session.externalImport) : session.externalImport,
     // Live connected-agent binding: agent id, folder, upstream session id and last turn status only.
     externalAgent: normalizeExternalAgentBinding(session.externalAgent),
-    history: session.history.map(msg => ({
-      ...msg,
-      content: scrubPersistedText(msg.content),
-      toolLog: msg.toolLog ? scrubPersistedText(msg.toolLog) : msg.toolLog,
-      visibleReasoningSummary: msg.visibleReasoningSummary
-        ? scrubPersistedText(msg.visibleReasoningSummary)
-        : msg.visibleReasoningSummary,
-      commentaryContext: msg.commentaryContext
-        ? scrubPersistedText(msg.commentaryContext).slice(0, MAX_PERSISTED_COMMENTARY_CONTEXT_CHARS)
-        : msg.commentaryContext,
-      historicalEvents: Array.isArray(msg.historicalEvents)
-        ? scrubPersistedData(msg.historicalEvents).slice(0, 500)
-        : msg.historicalEvents,
-      processEntries: Array.isArray(msg.processEntries)
-        ? msg.processEntries.slice(-MAX_PERSISTED_PROCESS_ENTRIES).map((entry) => ({
-            ...entry,
-            content: entry?.content ? scrubPersistedText(String(entry.content)) : entry?.content,
-          }))
-        : msg.processEntries,
-      liveTraceEntries: Array.isArray(msg.liveTraceEntries)
-        ? msg.liveTraceEntries.slice(-MAX_PERSISTED_LIVE_TRACE_ENTRIES)
-        : msg.liveTraceEntries,
-    })),
   };
+}
+
+function scrubHistoryMessage(msg: ChatMessage): ChatMessage {
+  return {
+    ...msg,
+    content: scrubPersistedText(msg.content),
+    toolLog: msg.toolLog ? scrubPersistedText(msg.toolLog) : msg.toolLog,
+    visibleReasoningSummary: msg.visibleReasoningSummary
+      ? scrubPersistedText(msg.visibleReasoningSummary)
+      : msg.visibleReasoningSummary,
+    commentaryContext: msg.commentaryContext
+      ? scrubPersistedText(msg.commentaryContext).slice(0, MAX_PERSISTED_COMMENTARY_CONTEXT_CHARS)
+      : msg.commentaryContext,
+    historicalEvents: Array.isArray(msg.historicalEvents)
+      ? scrubPersistedData(msg.historicalEvents).slice(0, 500)
+      : msg.historicalEvents,
+    processEntries: Array.isArray(msg.processEntries)
+      ? msg.processEntries.slice(-MAX_PERSISTED_PROCESS_ENTRIES).map((entry) => ({
+          ...entry,
+          content: entry?.content ? scrubPersistedText(String(entry.content)) : entry?.content,
+        }))
+      : msg.processEntries,
+    liveTraceEntries: Array.isArray(msg.liveTraceEntries)
+      ? msg.liveTraceEntries.slice(-MAX_PERSISTED_LIVE_TRACE_ENTRIES)
+      : msg.liveTraceEntries,
+  };
+}
+
+function sessionSnapshotSteps(id: string, session: Session): Generator<void, SessionSnapshot, void> {
+  return buildSessionSnapshot(id, scrubSession(session) as unknown as Record<string, unknown>, session.history, scrubHistoryMessage);
+}
+
+/** Longest stretch a background save works before it lets the gateway answer. */
+const SESSION_SNAPSHOT_SLICE_MS = 12;
+
+/** Null when a newer save, a flush or a deletion overtook this one. */
+async function buildSessionSnapshotInSlices(id: string, session: Session, revision: number): Promise<SessionSnapshot | null> {
+  const steps = sessionSnapshotSteps(id, session);
+  let sliceStartedAt = performance.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - sliceStartedAt < SESSION_SNAPSHOT_SLICE_MS) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (Number(sessionSaveRevisions.get(id) || 0) !== revision) return null;
+    sliceStartedAt = performance.now();
+  }
 }
 
 function resolveSessionPersistenceIdleWaiters(): void {
@@ -3990,7 +4079,9 @@ async function drainSessionSnapshots(): Promise<void> {
       latest.lastAssistantAt = getLastAssistantTimestamp(latest.history);
       applyAutoSessionTitleOnce(latest);
       ensureSessionDir();
-      const sessionJson = JSON.stringify(scrubSession(latest));
+      const snapshot = await buildSessionSnapshotInSlices(id, latest, revision);
+      if (!snapshot) continue;
+      if (sessions.get(id) === latest) setSessionCacheWeight(id, latest, snapshot.weight);
       const index = updateSessionSummaryInMemory(latest);
       const indexWriteRevision = ++sessionIndexRevision;
       const indexJson = JSON.stringify(index);
@@ -4000,7 +4091,7 @@ async function drainSessionSnapshots(): Promise<void> {
       const indexTempPath = `${indexPath}.${process.pid}.${indexWriteRevision}.tmp`;
       try {
         await Promise.all([
-          fs.promises.writeFile(sessionTempPath, sessionJson, 'utf-8'),
+          fs.promises.writeFile(sessionTempPath, snapshot.chunks),
           fs.promises.writeFile(indexTempPath, indexJson, 'utf-8'),
         ]);
         if (Number(sessionSaveRevisions.get(id) || 0) !== revision) continue;
@@ -4058,14 +4149,15 @@ export function flushSession(id: string): boolean {
   sessionSaveRevisions.set(id, revision);
   const session = sessions.get(id);
   if (!session) return false;
-  setSessionCacheWeight(id, session);
   session.lastAssistantAt = getLastAssistantTimestamp(session.history);
   applyAutoSessionTitleOnce(session);
   ensureSessionDir();
   try {
     // Compact JSON, matching the async snapshot path. Pretty-printing a 20 MB
     // thread roughly doubles serialize + write time on the shutdown path.
-    writeFileAtomicSync(getSessionPath(id), JSON.stringify(scrubSession(session)));
+    const snapshot = runSessionSnapshot(sessionSnapshotSteps(id, session));
+    setSessionCacheWeight(id, session, snapshot.weight);
+    writeFileAtomicSync(getSessionPath(id), snapshot.chunks);
   } catch (err) {
     console.warn(`[session] Failed to flush session ${id}:`, err);
     return false;

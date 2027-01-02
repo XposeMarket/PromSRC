@@ -409,6 +409,11 @@ async function renderModels(content, page) {
       setSectionStatus(page, models.length ? `${models.length} model(s) found.` : (r.error || 'No models found.'), models.length ? 'ok' : 'warn');
     } catch (err) { setSectionStatus(page, err.message, 'error'); }
   });
+  page.addEventListener('change', event => {
+    if (event.target.id !== 'pm-model-openai_codex') return;
+    const options = page.querySelector('#pm-astra-options');
+    if (options) options.hidden = !/^gpt-\d+(?:\.\d+)?-astra(?:-|$)/i.test(event.target.value);
+  });
   page.querySelector('#pm-test-model')?.addEventListener('click', async () => {
     setSectionStatus(page, 'Testing provider...');
     try {
@@ -449,6 +454,9 @@ function buildProviderPayload(page, currentLlm) {
   providers[provider] = { ...(providers[provider] || {}) };
   const cfg = providers[provider];
   const model = val(page, modelInputId(provider));
+  if (provider === 'openai_codex' && page.querySelector('#pm-astra-concise')) {
+    cfg.astra_low_verbosity = boolValue(page, 'pm-astra-concise');
+  }
   if (model) cfg.model = model;
   const endpoint = val(page, endpointInputId(provider));
   if (endpoint) cfg.endpoint = endpoint;
@@ -506,6 +514,7 @@ function renderProviderFields(provider, cfg = {}) {
     return `
       ${field('Model', select(modelId, modelOptions(provider, modelsForProvider(provider, cfg.model || 'gpt-6.1-sol')), cfg.model || 'gpt-6.1-sol'))}
       ${field('Reasoning Effort', select(effortId, codexEfforts, cfg.reasoning_effort || ''))}
+      <div id="pm-astra-options" ${/^gpt-\d+(?:\.\d+)?-astra(?:-|$)/i.test(cfg.model) ? '' : 'hidden'}>${toggleRow('pm-astra-concise', 'Low verbosity', cfg.astra_low_verbosity !== false, 'Shorter Astra responses across chats. Reasoning effort stays the same.')}</div>
       ${codexEfforts.some(e => e.value === 'persistent') ? `<small class="ep-cost">Persistent ∞: ${PERSISTENT_NOTE}</small>` : ''}
       ${supportsFastSpeed(provider, cfg.model || 'gpt-6.1-sol') ? field('Speed', select(`pm-speed-${provider}`, [{value:'standard',label:'Standard'},{value:'fast',label:'Fast'}], cfg.speed || (cfg.fast_mode === true ? 'fast' : 'standard'))) : ''}
       <div class="pm-settings-callout">Connect or disconnect the ChatGPT account from Credentials/Auth controls on desktop if OAuth needs renewal.</div>
@@ -986,7 +995,7 @@ function renderChannelForm(page, status) {
   const form = page.querySelector('#pm-channel-form');
   const guide = page.querySelector('#pm-channel-guide');
   if (statusEl) statusEl.innerHTML = `<div class="pm-settings-channel">
-    <div><strong>${escapeHtml(channel[0].toUpperCase() + channel.slice(1))}</strong><span>${cfg.enabled ? 'Enabled' : 'Disabled'}${cfg.connected ? ' · connected' : ''}</span></div>
+    <div><strong>${escapeHtml(channel[0].toUpperCase() + channel.slice(1))}</strong><span>${cfg.enabled ? 'Enabled' : 'Disabled'}${cfg.pollProblem ? ` · ${escapeHtml(cfg.pollProblem.summary)}` : cfg.connected ? ' · connected' : ''}</span></div>
     <span class="pm-pill ${cfg.enabled ? 'active' : 'gray'}">${cfg.enabled ? 'on' : 'off'}</span>
   </div>`;
   if (channel === 'telegram' && form) {

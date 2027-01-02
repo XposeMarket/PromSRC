@@ -4,7 +4,7 @@ import { applyMobileDraftModelRouteToSession, resetMobileDraftModelRoute } from 
 import {
   MOBILE_CHAT_SESSION_ID, createMobileChatSessionId, createMobileChatSession, updateMobileChatSessionHistory, mobileGatewayFetch,
 } from '../mobile-api.js';
-import { PM_MOBILE_LAST_CHAT_SESSION_KEY, __pmChat, _markMobileSessionRunning } from './state.js';
+import { PM_MOBILE_LAST_CHAT_SESSION_KEY, __pmChat, _markMobileSessionRunning, mobileThreadCacheKey } from './state.js';
 import { __pmRealtimeAgent, __pmVoice, _notifyMobileChatVoiceUpdate } from './voice/state.js';
 import { _restoreTemporaryMobileSubagentVoiceProfile } from './voice/subagent-profile.js';
 import { _clearMobileActiveRun } from './active-run.js';
@@ -27,7 +27,7 @@ export function _isMobileChatSessionVisibleToUser(sessionId) {
 export function _rememberMobileLastChatSession(sessionId) {
   const sid = String(sessionId || '').trim();
   if (!sid || sid === MOBILE_CHAT_SESSION_ID) return;
-  try { localStorage.setItem(PM_MOBILE_LAST_CHAT_SESSION_KEY, sid); } catch {}
+  try { localStorage.setItem(PM_MOBILE_LAST_CHAT_SESSION_KEY, mobileThreadCacheKey(sid)); } catch {}
 }
 
 export function _readMobileLastChatSession() {
@@ -195,6 +195,7 @@ export async function _ensureDurableMobileVoiceSession({ title = 'Mobile chat', 
       await updateMobileChatSessionHistory(sid, _mobileHistoryForServer(draftThread), { resetCompaction: true });
     }
   } catch (err) {
+    if (window.__pmMobileNewChatComputer) throw err;
     const msg = String(err?.message || err || '');
     if (!/409|already exists|exists/i.test(msg)) {
       console.warn('[mobile voice] failed to create durable voice session:', err);

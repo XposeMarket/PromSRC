@@ -6,6 +6,8 @@ export interface ToolCapabilityMetadata {
   credentialUse: boolean;
   /** False means the tool was not explicitly classified and must fail closed. */
   known: boolean;
+  /** Said in the audit log instead of the usual sentence, where that sentence would be untrue. */
+  reason?: string;
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -175,6 +177,8 @@ interface ActionToolCapabilities {
   read?: readonly string[];
   write?: readonly string[];
   destructive?: readonly string[];
+  /** For tools whose "read" actions only skip this gate because they have a stricter one. */
+  readReason?: string;
 }
 
 /**
@@ -196,14 +200,14 @@ interface ActionToolCapabilities {
  *   stored state (internal_watch list, thread supervision_wait) is a write.
  */
 const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>> = Object.freeze({
-  problem_reports: { read: ['list'], write: ['dismiss'], destructive: ['clear'] },
+  problem_reports: { read: ['list'], write: ['close', 'reopen', 'dismiss'], destructive: ['clear'] },
   startup_setting: { read: ['get'], write: ['set'] },
   prometheus_thread_ops: {
     read: ['list', 'find', 'search', 'read', 'status', 'supervisions', 'list_projects'],
     // supervision_wait leases the pending review and updates its counters.
     write: ['supervision_wait', 'create', 'create_and_ping', 'create_and_forget', 'create_and_supervise', 'create_many', 'send', 'steer',
       'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'open', 'unsettle', 'follow', 'unfollow', 'review_decision',
-      'revise_supervision', 'pause_supervision', 'resume_supervision', 'create_project', 'move_to_project', 'remove_from_project'],
+      'revise_supervision', 'pause_supervision', 'resume_supervision', 'create_project', 'move_to_project', 'remove_from_project', 'reorder_projects'],
   },
   task_control: {
     read: ['list', 'latest', 'get', 'list_approvals'],
@@ -231,6 +235,20 @@ const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>>
   connection_ops: { read: ['discover', 'status', 'list', 'list_connections'], destructive: ['disconnect'] },
   mcp_server_manage: { read: ['list', 'status', 'list_tools', 'oauth_status'] },
   secure_access: { read: ['status', 'list'] },
+  // run, copy, bring, forget, allow, add and clear have their own owner approval, which no
+  // permission mode can skip or give, so they get no second card here. run asks once per
+  // computer, until the owner turns that off; move_project works under that same yes. cancel, end
+  // and disallow only take away. What a computer is for is a note that allows nothing. Lifting a
+  // pause asks the owner.
+  computer_ops: {
+    read: ['list', 'status', 'run', 'allow', 'disallow', 'add', 'clear', 'cancel', 'end', 'move_project'], write: ['remove', 'copy', 'bring', 'forget', 'settings'],
+    readReason: 'Works with another computer. Joining it, running commands there and clearing a job each need the owner\'s own approval.',
+  },
+  // The owner's own yes for that screen comes first, and no permission mode can skip or give it.
+  computer_screen: {
+    read: ['see', 'browser_see', 'browser_open', 'browser_scroll', 'scroll', 'focus', 'browser_close', 'done', 'click', 'type', 'key', 'drag', 'open', 'browser_click', 'browser_type', 'browser_key', 'browser_run'],
+    readReason: 'Uses the screen of another computer, under the owner\'s own approval for that screen.',
+  },
   webhook_manage: { read: ['get'] },
 });
 
@@ -247,7 +265,7 @@ function resolveActionToolCapabilities(name: string, args?: Record<string, any>)
     return undefined; // supplied but not a string: the handler would stringify it
   }
   if (!action) return undefined;
-  if (spec.read?.includes(action)) return READ_ONLY;
+  if (spec.read?.includes(action)) return spec.readReason ? { ...READ_ONLY, reason: spec.readReason } : READ_ONLY;
   if (spec.destructive?.includes(action)) return DESTRUCTIVE;
   if (spec.write?.includes(action)) return LOCAL_WRITE;
   return undefined;

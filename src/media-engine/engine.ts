@@ -196,7 +196,10 @@ export async function reconcileProjectSpend(workspacePath: string, projectId: st
   let spent = 0;
   const actual = new Map<string, number>();
   for (const job of project.jobs) {
-    if (job.state !== 'done') continue;
+    if (job.state !== 'done') {
+      spent += job.billedUsd ?? 0;
+      continue;
+    }
     const model = getModel(job.modelId);
     const knownLive = model?.provider === 'fal' ? priceForModel(model, {
       durationSec: Number(job.input.durationSec) || undefined,
@@ -216,6 +219,7 @@ export async function reconcileProjectSpend(workspacePath: string, projectId: st
   if (Math.abs(spent - project.budget.spentUsd) < 0.0001
       && project.jobs.every((job) => job.state !== 'done' || job.actualUsd === actual.get(job.id))) return project;
   return mutateProject(workspacePath, projectId, 'budget.reconcile', (p) => {
+    if (p.version !== project.version) return; // Never overwrite an intervening charge.
     for (const job of p.jobs) if (actual.has(job.id)) job.actualUsd = actual.get(job.id);
     p.budget.spentUsd = spent;
   });
@@ -289,21 +293,36 @@ const MAX_JOB_MS = 30 * 60_000;
 function sleep(ms: number) { return new Promise((r) => setTimeout(r, ms)); }
 
 async function patchJob(workspacePath: string, projectId: string, jobId: string, patch: Partial<Job>, extra?: (p: VideoProject, job: Job) => void) {
-  return mutateProject(workspacePath, projectId, 'job', (p) => {
+  let updated: Job | undefined;
+  await mutateProject(workspacePath, projectId, 'job', (p) => {
     const job = p.jobs.find((j) => j.id === jobId);
-    if (!job) return;
-    Object.assign(job, patch, { updatedAt: Date.now() });
+    if (!job || (job.state !== 'queued' && job.state !== 'running')) return;
+    updated = Object.assign(job, patch, { updatedAt: Date.now() });
     extra?.(p, job);
   });
+  return updated;
 }
 
 async function finishJob(workspacePath: string, projectId: string, job: Job, model: MediaModelManifest, outputs: Array<{ url?: string; localPath?: string; mimeType?: string }>, raw?: unknown) {
+  // A provider receipt remains real even if cancellation wins the race to publish.
+  const billedUsd = model.provider === 'fal' ? falBilledUsd(raw) : undefined;
+  if (billedUsd !== undefined) {
+    await mutateProject(workspacePath, projectId, 'job.billing', p => {
+      const current = p.jobs.find(j => j.id === job.id);
+      if (!current || current.billedUsd !== undefined) return;
+      current.actualUsd = current.billedUsd = billedUsd;
+      p.budget.spentUsd = Math.round((p.budget.spentUsd + billedUsd) * 1000) / 1000;
+    });
+  }
+  const active = () => loadProject(workspacePath, projectId).jobs.some(j => j.id === job.id && j.state === 'running');
   const dir = mediaDir(workspacePath, projectId);
   const saved: Array<{ rel: string; durationSec?: number; poster?: string }> = [];
   for (let i = 0; i < outputs.length; i++) {
     const t = job.target as any;
     const base = `${t.shotId || t.characterId || (t.storyboardShotId ? `sb_${t.storyboardShotId}` : 'asset')}_${job.id}_${i}`;
-    const abs = await downloadOutput(outputs[i], dir, base, model.kind);
+    if (!active()) return;
+    const abs = await downloadOutput(outputs[i], dir, base, model.kind, active);
+    if (!active()) return;
     let poster: string | undefined;
     if (model.kind === 'video') {
       // Upscaled/lip-synced takes keep the clip; poster is best-effort.
@@ -311,13 +330,12 @@ async function finishJob(workspacePath: string, projectId: string, job: Job, mod
     }
     saved.push({ rel: toWorkspaceRel(workspacePath, abs), durationSec: model.kind !== 'image' ? await mediaDurationSec(abs) : undefined, poster });
   }
-  // Only successfully delivered outputs accrue spend; quote may predate a live price refresh.
-  const billedUsd = saved.length && model.provider === 'fal' ? falBilledUsd(raw) : undefined;
+  // Estimates only accrue on delivery. Explicit charges were recorded above.
   const actualUsd = billedUsd ?? (saved.length ? estimateCostUsd(model, { durationSec: Number(job.input.durationSec) || undefined,
     resolution: String(job.input.resolution || ''), aspectRatio: String(job.input.aspectRatio || ''), count: saved.length }) : 0);
   const perOutputUsd = saved.length ? actualUsd / saved.length : 0;
-  await patchJob(workspacePath, projectId, job.id, { state: 'done', actualUsd, ...(billedUsd === undefined ? {} : { billedUsd }) }, (p, j) => {
-    p.budget.spentUsd = Math.round((p.budget.spentUsd + actualUsd) * 1000) / 1000;
+  await patchJob(workspacePath, projectId, job.id, { state: 'done', actualUsd }, (p, j) => {
+    if (j.billedUsd === undefined) p.budget.spentUsd = Math.round((p.budget.spentUsd + actualUsd) * 1000) / 1000;
     const prompt = String(j.input.prompt || '');
     if (model.kind === 'audio') {
       // Generated audio (music / SFX) lands as project assets only.
@@ -378,7 +396,7 @@ export const IMAGE_CREDIT_FALLBACKS = ['openai/gpt-image', 'xai/grok-imagine-ima
  * Submit with rate-limit retry; image jobs whose provider is out of credits
  * fall back to the next configured image provider. Returns the model used.
  */
-export async function submitWithFallback(model: MediaModelManifest, input: ShotInput & { count?: number }, opts: { outputDir: string }): Promise<{ model: MediaModelManifest; result: Awaited<ReturnType<typeof submit>>; fallbackFrom?: string; firstError?: string }> {
+export async function submitWithFallback(model: MediaModelManifest, input: ShotInput & { count?: number }, opts: Parameters<typeof submit>[2]): Promise<{ model: MediaModelManifest; result: Awaited<ReturnType<typeof submit>>; fallbackFrom?: string; firstError?: string }> {
   try {
     return { model, result: await withRateLimitRetry(() => submit(model, input, opts)) };
   } catch (e) {
@@ -419,10 +437,16 @@ async function runJob(workspacePath: string, projectId: string, jobId: string, r
     let model = getModel(job.modelId);
     if (!model) { await failJob(workspacePath, projectId, jobId, `Model ${job.modelId} is no longer in the catalog.`, 'invalid_model'); return; }
 
+    if (job.state === 'queued' && !await patchJob(workspacePath, projectId, jobId, { state: 'running' })) return;
     if (!resume || !job.requestId) {
-      await patchJob(workspacePath, projectId, jobId, { state: 'running' });
       const input = job.input as unknown as ShotInput;
-      const sub = await submitWithFallback(model, { ...input, count: job!.count }, { outputDir: toWorkspaceRel(workspacePath, mediaDir(workspacePath, projectId)) });
+      const sub = await submitWithFallback(model, { ...input, count: job.count }, {
+        outputDir: toWorkspaceRel(workspacePath, mediaDir(workspacePath, projectId)),
+        assertActive() {
+          const current = loadProject(workspacePath, projectId).jobs.find(j => j.id === jobId);
+          if (current?.state !== 'running') throw new Error('Generation no longer active');
+        },
+      });
       const result = sub.result;
       if (sub.fallbackFrom) {
         model = sub.model;
@@ -436,7 +460,11 @@ async function runJob(workspacePath: string, projectId: string, jobId: string, r
         await finishJob(workspacePath, projectId, { ...job, requestId: result.requestId }, model, result.outputs || [], result.raw);
         return;
       }
-      await patchJob(workspacePath, projectId, jobId, { requestId: result.requestId, statusUrl: result.statusUrl, responseUrl: result.responseUrl });
+      const accepted = await patchJob(workspacePath, projectId, jobId, { requestId: result.requestId, statusUrl: result.statusUrl, responseUrl: result.responseUrl });
+      if (!accepted) {
+        if (result.requestId) await cancel(model, { requestId: result.requestId });
+        return;
+      }
     }
 
     const started = Date.now();
@@ -444,7 +472,7 @@ async function runJob(workspacePath: string, projectId: string, jobId: string, r
       await sleep(POLL_MS);
       p = loadProject(workspacePath, projectId);
       job = p.jobs.find((j) => j.id === jobId);
-      if (!job || job.state === 'canceled') return;
+      if (job?.state !== 'running') return;
       const state = await poll(model, { requestId: job.requestId!, statusUrl: job.statusUrl, responseUrl: job.responseUrl });
       if (state.state === 'pending') continue;
       if (state.state === 'failed') { await failJob(workspacePath, projectId, jobId, state.error, state.errorType); return; }
@@ -720,17 +748,16 @@ export async function generateStoryboards(workspacePath: string, projectId: stri
 }
 
 export async function cancelJob(workspacePath: string, projectId: string, jobId: string): Promise<boolean> {
-  const p = loadProject(workspacePath, projectId);
-  const job = p.jobs.find((j) => j.id === jobId);
-  if (!job || (job.state !== 'queued' && job.state !== 'running')) return false;
-  const model = getModel(job.modelId);
-  if (model && job.requestId) await cancel(model, { requestId: job.requestId });
-  await patchJob(workspacePath, projectId, jobId, { state: 'canceled' }, (proj, j) => {
-    if ('shotId' in j.target) {
-      const shot = proj.shots.find((s) => s.id === (j.target as any).shotId);
-      if (shot && shot.status === 'generating') shot.status = shot.takes.length ? 'ready' : 'draft';
-    }
+  const job = await patchJob(workspacePath, projectId, jobId, { state: 'canceled' }, (p, j) => {
+    if (!('shotId' in j.target)) return;
+    const { shotId } = j.target;
+    const shot = p.shots.find(s => s.id === shotId);
+    const active = p.jobs.some(x => 'shotId' in x.target && x.target.shotId === shotId && (x.state === 'running' || x.state === 'queued'));
+    if (shot?.status === 'generating' && !active) shot.status = shot.takes.length ? 'ready' : 'draft';
   });
+  if (!job) return false;
+  const model = getModel(job.modelId);
+  if (model && job.requestId) await cancel(model, { requestId: job.requestId }).catch(() => undefined);
   return true;
 }
 

@@ -212,6 +212,12 @@ function handle(message) {
       void runTurn(params.threadId, turnId, text, params.model);
       return undefined;
     }
+    case 'turn/steer':
+      if (!activeTurn || activeTurn.threadId !== params.threadId || activeTurn.turnId !== params.expectedTurnId) {
+        return fail('wrong active turn');
+      }
+      if (params.input[0].text === 'REFUSE') return fail('steer refused');
+      return reply({ turnId: activeTurn.turnId });
     case 'turn/interrupt':
       reply({});
       if (activeTurn && activeTurn.turnId === params.turnId) {

@@ -39,14 +39,15 @@ export function shortProjectPath(value) {
 
 /**
  * @param {{id:string,name?:string,workspacePath?:string,instructions?:string}} project
- * @param {{notes?:string|null, editing?:boolean, menuOpen?:boolean, menu?:boolean, draft?:string, saving?:boolean}} [options]
+ * @param {{notes?:string|null, editing?:boolean, menuOpen?:boolean, menu?:boolean, canMove?:boolean, draft?:string, saving?:boolean}} [options]
  *   menu: false hides the ⋯ menu (mobile uses its project settings sheet instead).
  *   draft: textarea text to keep across re-renders while editing.
  */
 export function renderProjectRailCard(project, options = {}) {
   if (!project?.id) return '';
-  const { notes = null, editing = false, menuOpen = false, menu = true, draft, saving = false } = options;
+  const { notes = null, editing = false, menuOpen = false, menu = true, canMove = false, draft, saving = false } = options;
   const folder = String(project.workspacePath || '').trim();
+  const { place } = project;
   const instructions = String(project.instructions || '').trim();
   const firstLine = instructions.split('\n').map((line) => line.trim()).find(Boolean) || '';
   const act = (name) => `data-project-card-action="${name}"`;
@@ -55,7 +56,9 @@ export function renderProjectRailCard(project, options = {}) {
   const head = `<div class="prc-head">${FOLDER_ICON}<b title="${esc(name)}">${esc(name)}</b>${menu
     ? `<button type="button" class="prc-icon" ${act('menu')} aria-label="Project actions" aria-haspopup="menu" aria-expanded="${menuOpen ? 'true' : 'false'}">⋯</button>`
     : ''}</div>`;
-  const path = folder
+  const path = place
+    ? `<button type="button" class="prc-path" ${act('change-folder')} title="${esc(place.folder)}">${esc(place.name || 'Another computer')} · ${esc(shortProjectPath(place.folder))}</button>`
+    : folder
     ? `<button type="button" class="prc-path" ${act('folder')} title="${esc(folder)}">${esc(shortProjectPath(folder))}</button>`
     : `<button type="button" class="prc-path is-empty" ${act('change-folder')}>No folder linked · Link one</button>`;
   const folderSlot = '<div class="prc-folder" data-project-folder-slot hidden></div>';
@@ -68,7 +71,7 @@ export function renderProjectRailCard(project, options = {}) {
     : `<button type="button" class="prc-row" ${act('instructions')}><span class="prc-k">Instructions</span><span class="prc-v" title="${esc(firstLine)}">${esc(firstLine || 'None yet')}</span><span class="prc-a">${instructions ? 'Edit' : 'Add'}</span></button>`;
   const notesRow = `<button type="button" class="prc-row is-last" ${act('notes')}><span class="prc-k">Notes</span><span class="prc-v">${esc(projectNotesLabel(notes))}</span><span class="prc-a">Open</span></button>`;
   const menuBlock = menu && menuOpen
-    ? `<div class="prc-menu" role="menu">${folder ? `<button type="button" role="menuitem" ${act('open-folder')}>Open folder in Files</button>` : ''}<button type="button" role="menuitem" ${act('change-folder')}>${folder ? 'Change folder…' : 'Link a folder…'}</button>${folder ? `<button type="button" role="menuitem" class="is-danger" ${act('unlink-folder')}>Unlink folder</button>` : ''}</div>`
+    ? `<div class="prc-menu" role="menu">${folder ? `<button type="button" role="menuitem" ${act('open-folder')}>Open folder in Files</button>` : ''}${canMove && (folder || place) ? `<button type="button" role="menuitem" ${act('move')}>Move to another computer…</button>` : ''}<button type="button" role="menuitem" ${act('change-folder')}>${folder || place ? 'Change folder…' : 'Link a folder…'}</button>${folder || place ? `<button type="button" role="menuitem" class="is-danger" ${act('unlink-folder')}>Unlink folder</button>` : ''}</div>`
     : '';
   return `<div class="project-rail-card" data-project-id="${esc(project.id)}">${head}${path}${folderSlot}${instructionsBlock}${notesRow}${menuBlock}</div>`;
 }

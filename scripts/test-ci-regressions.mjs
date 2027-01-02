@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, planRelated, testFilesOf, timingNotes } from './ci/run-regressions.mjs';
+import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, inspectGate, localJobs, relatedRegressions, planRelated, testFilesOf, timingNotes } from './ci/run-regressions.mjs';
 
 const require = createRequire(import.meta.url);
 const yaml = require('js-yaml');
@@ -19,6 +19,12 @@ const ok = (name) => { checks++; console.log(`ok ${checks} - ${name}`); };
 // 1. Manifest: valid, and every command points at a real npm script or file.
 const manifest = loadManifest();
 for (const entry of [...manifest.regressions, ...Object.values(manifest.setups)]) {
+  for (const key of ['related', 'fixtures']) {
+    for (const file of entry[key] ?? []) {
+      assert.ok(fs.statSync(path.join(repoRoot, file), { throwIfNoEntry: false })?.isFile(),
+        entry.name + ': stale ' + key + ' path ' + file);
+    }
+  }
   for (const command of commandsOf(entry)) {
     for (const part of command.split('&&').map((p) => p.trim())) {
       const npm = /^npm run(?: -s)? ([\w:.-]+)/.exec(part);
@@ -28,6 +34,11 @@ for (const entry of [...manifest.regressions, ...Object.values(manifest.setups)]
     }
   }
 }
+// Keep the standalone audit and the worker pool's independently runnable files identical.
+const mobileAudit = manifest.regressions.find(entry => entry.name === 'Verify mobile and desktop chat regression audit');
+assert.ok(mobileAudit, 'mobile regression audit must stay registered');
+assert.deepEqual(commandsOf(mobileAudit), pkg.scripts['test:mobile-regression-audit'].split(' && '),
+  'keep the complete mobile audit in the same order as its standalone npm script');
 ok(`manifest has ${manifest.regressions.length} valid regressions whose scripts and files exist`);
 
 assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x' }, { name: 'a', run: 'y' }] }), /duplicate regression name/);
@@ -35,6 +46,43 @@ assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', ru
 assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: ['x', ''] }] }), /empty command/);
 assert.throws(() => validateManifest({ setups: {}, regressions: [{ name: 'a', run: 'x', shard: 2 }] }), /unknown key "shard"/);
 ok('manifest validation rejects duplicates, unknown setups, empty commands and unknown keys');
+
+// Local selection must distinguish production dependencies from fixture filenames.
+const select = file => planRelated(manifest, [file]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+for (const [cpus, gib, serial, expected] of [[2,16,false,1],[16,2,false,1],[6,8,false,2],[16,16,false,3],[16,16,true,1]]) {
+  assert.equal(localJobs({ cpus, free: gib * 1024 ** 3, serial }), expected);
+}
+for (const bad of ['a', ['../unsafe'], ['scripts/*'], [null]]) {
+  assert.throws(() => validateManifest({regressions: [{name:'invalid', run:'x', fixtures:bad}]}), /exact repository paths/);
+}
+for (const workflow of ['pr-regression', 'storage-layout-contract']) {
+  assert.ok(select('.github/workflows/' + workflow + '.yml').includes('scripts/test-ci-passes.mjs'));
+}
+// A front-end module and a gateway module each select their own tests.
+// Construct file names without making this runner test a textual match itself.
+const mobileTest = ['scripts/test-mobile-composer', 'launcher.mjs'].join('-');
+const computerTest = ['src/gateway/computers/projects', 'regression.ts'].join('.');
+const mobileChecks = select(['web-ui/src/mobile/chat/composer/placement', 'js'].join('.'));
+const computerChecks = select(['src/gateway/computers/project-sync', 'ts'].join('.'));
+assert.ok(mobileChecks.includes(mobileTest) && !mobileChecks.includes(computerTest));
+assert.ok(computerChecks.includes(computerTest) && !computerChecks.includes(mobileTest));
+const html = select('web-ui/index.html');
+assert.ok(html.includes('scripts/test-desktop-chat-layout-contract.mjs'));
+assert.ok(!html.includes('src/gateway/coding/terminal-change-tracker.regression.ts'));
+assert.ok(select('src/gateway/coding/terminal-change-tracker.ts').includes('src/gateway/coding/terminal-change-tracker.regression.ts'));
+assert.ok(select('src/gateway/routes/chat/sessions.ts').includes('scripts/test-gateway-poll-load.cjs'));
+for (const file of ['scripts/test-desktop-sources-dock.mjs', 'scripts/test-desktop-sources-timeline.mjs', 'scripts/test-subagent-sources-scope.mjs']) {
+  assert.ok(select(file).includes(file));
+  assert.ok(select('web-ui/src/pages/chat/sources/source-panel.js').includes(file));
+}
+ok('real markup, gateway polling and changed Sources tests are selected without unrelated fixtures');
+
+const popoverTest = ['scripts/test-mobile-composer', 'popovers.mjs'].join('-');
+const sheetGeometry = ['web-ui/src/mobile/mobile-reasoning-sheet', 'geometry.js'].join('-');
+assert.ok(select(popoverTest).includes(popoverTest));
+assert.ok(select(sheetGeometry).includes(popoverTest));
+assert.ok(!select(['src/gateway/computers/project-sync', 'ts'].join('.')).includes(popoverTest));
+ok('mobile popover coverage follows sheet geometry without adding it to gateway-only changes');
 
 // 2. Workflow: matrix shards run the manifest; `verify` stays the single required gate.
 const workflow = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/pr-regression.yml'), 'utf8'));
@@ -88,6 +136,40 @@ const globToRegExp = (glob) => new RegExp(`^${glob.split('*').map((part) => part
 for (const dir of installDirs) assert.ok(cachePaths.some((glob) => globToRegExp(glob).test(dir)), `dependency cache misses ${dir} (add it to the cache path list)`);
 assert.match(restore.with.key, /hashFiles\('package-lock\.json'\)/);
 
+const storage = yaml.load(fs.readFileSync(path.join(repoRoot, '.github/workflows/storage-layout-contract.yml'), 'utf8'));
+for (const event of ['pull_request', 'push']) {
+  assert.ok(storage.on[event].paths.includes('scripts/ci/probe-sqlite.cjs'));
+}
+for (const job of [shardJob, storage.jobs['storage-layout']]) {
+  const probes = job.steps.filter(step => step.run?.includes('npm rebuild better-sqlite3'));
+  assert.equal(probes.length, 1);
+  assert.match(probes[0].run, /elif ! node scripts\/ci\/probe-sqlite\.cjs; then\s+npm rebuild better-sqlite3 --ignore-scripts=false\s+node scripts\/ci\/probe-sqlite\.cjs\s+fi/);
+  assert.ok(job.steps.indexOf(probes[0]) > job.steps.findIndex(step => step.run?.includes('npm ci')));
+}
+// Execute the actual Actions shell snippet with controlled dependency outcomes.
+if (process.platform !== 'win32' || process.env.CI_TEST_BASH) {
+  const script = shardJob.steps.find(step => step.run?.includes('npm rebuild better-sqlite3')).run;
+  assert.equal(script, storage.jobs['storage-layout'].steps.find(step => step.run?.includes('npm rebuild better-sqlite3')).run);
+  for (const [warm, repair, repaired, expected, trace, legacy] of [
+    [0, 1, 1, 0, 'P'], [1, 0, 0, 0, 'PRP'], [1, 1, 0, 1, 'PR'], [1, 0, 1, 1, 'PRP'],
+    [1, 0, 1, 0, 'R', true], [1, 1, 1, 1, 'R', true]
+  ]) {
+    const shell = [
+      'attempt=0',
+      'node() { printf P; attempt=$((attempt+1)); if [ "$attempt" = 1 ]; then return ' + warm + '; fi; return ' + repaired + '; }',
+      'npm() { printf R; return ' + repair + '; }', script,
+    ].join('\n');
+    const result = spawnSync(process.env.CI_TEST_BASH || 'bash', ['--noprofile', '--norc', '-ec', shell], {
+      cwd: legacy ? path.join(repoRoot, 'scripts') : repoRoot, encoding: 'utf8',
+    });
+    assert.equal(result.status, expected, result.error?.message || result.stderr);
+    assert.equal(result.stdout, trace);
+  }
+  ok('SQLite shell passed warm, repair, failure and legacy tag cases');
+} else {
+  console.log('skip: set CI_TEST_BASH to run SQLite shell cases on Windows');
+}
+
 const verify = workflow.jobs.verify;
 assert.ok(verify && !verify.name, 'job id `verify` must keep its default check name (branch protection requires "verify")');
 assert.match(String(verify.if), /always\(\)/, 'verify must run even when a shard fails (a skipped required check counts as passing)');
@@ -113,6 +195,23 @@ assert.deepEqual(parseShard('2/4'), { index: 2, count: 4 });
 for (const bad of ['0/4', '5/4', '2', 'a/b']) assert.throws(() => parseShard(bad));
 ok('shard plan covers every regression once, is deterministic and keeps setups together');
 
+// A panel edit must not build the backend merely because a server test
+// imports its own session module. A mixed edit must still run both suites.
+const panelDir = 'web-ui/src/pages/chat/browser/';
+const panelTest = ['scripts/test-browser-panel', 'routing.mjs'].join('-');
+const serverSession = 'src/gateway/' + 'session' + '.ts';
+const serverTests = select(serverSession);
+assert.ok(serverTests.length && !serverTests.includes(panelTest));
+for (const name of ['session', 'control']) {
+  const file = panelDir + name + '.js';
+  const selected = select(file);
+  assert.ok(selected.includes(panelTest));
+  assert.ok(!selected.includes('scripts/test-main-chat-restart-retrigger.mjs'));
+  const mixed = planRelated(manifest, [file, serverSession]).entries.flatMap(e => testFilesOf(e, pkg.scripts));
+  assert.ok(mixed.includes(panelTest) && serverTests.every(test => mixed.includes(test)));
+}
+ok('browser panel and server session tests stay independent');
+
 // 4. Runner semantics on fixture manifests (real child processes, quiet output).
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ci-runner-'));
 const sink = { write() { return true; } };
@@ -131,7 +230,6 @@ try {
       { name: 'last fails too', run: 'node -e "process.exit(1)"' },
     ],
   });
-  const started = Date.now();
   const run = await runSuite({ manifest: fixture, entries: fixture.regressions, label: 'fixture', cwd: temp, out: sink, err: sink });
   const status = Object.fromEntries(run.results.map((result) => [result.name, result.status]));
   assert.equal(status['first fails'], 'failed');
@@ -146,7 +244,9 @@ try {
   assert.equal(status.hangs, 'failed');
   assert.match(run.results.find((result) => result.name === 'hangs').detail, /timed out/);
   assert.equal(status['last fails too'], 'failed', 'entries after failures still run');
-  assert.ok(Date.now() - started < 30000, 'timeout must stop the hung command promptly');
+  const hung = run.results.find(result => result.name === 'hangs');
+  assert.match(hung.detail, /timed out/);
+  assert.ok(hung.seconds < 30, 'timeout must stop the hung command promptly');
   const summary = summarize(run);
   assert.equal(summary.verdict, 'FAIL');
   for (const name of ['first fails', 'blocked by bad setup', 'hangs', 'last fails too', 'setup: bad']) assert.ok(summary.text.includes(name), `summary lists ${name}`);
@@ -159,18 +259,18 @@ try {
     setups: fixture.setups,
     regressions: [
       ...fixture.regressions.map((entry) => ({ ...entry, name: `${entry.name} (jobs)` })),
-      // Fails while another process holds the file, passes alone.
-      { name: 'only alone', run: `node -e "const f=require('fs');if(f.existsSync('busy'))process.exit(1)"` },
-      { name: 'holds busy', run: `node -e "const f=require('fs');f.writeFileSync('busy','');setTimeout(()=>f.rmSync('busy'),1500)"`, seconds: 50 },
-      { name: 'marked alone', run: `node -e "const f=require('fs');f.appendFileSync('alone-runs','x');if(f.existsSync('busy'))process.exit(1)"`, alone: true, seconds: 40 },
+      // The parallel pool isolates TMPDIR. The serial retry inherits the supplied
+      // directory. No sleep or assumption about process startup speed is needed.
+      { name: 'only alone', run: `node -e "const p=process.env.TMPDIR===process.cwd();require('fs').appendFileSync('attempts',p?'S':'P');if(!p)process.exit(1)"` },
+      { name: 'marked alone', run: `node -e "require('fs').appendFileSync('alone-runs','x');if(process.env.TMPDIR!==process.cwd())process.exit(1)"`, alone: true, seconds: 40 },
     ],
   });
-  fs.writeFileSync(path.join(temp, 'busy'), '');
-  const parallel = await runSuite({ manifest: together, entries: together.regressions, label: 'jobs', jobs: 4, cwd: temp, out: { write: (chunk) => lines.push(String(chunk)) }, err: sink });
+  const parallel = await runSuite({ manifest: together, entries: together.regressions, label: 'jobs', jobs: 4, cwd: temp, env: { ...process.env, TMPDIR: temp }, out: { write: (chunk) => lines.push(String(chunk)) }, err: sink });
   const parallelStatus = Object.fromEntries(parallel.results.map((result) => [result.name.replace(' (jobs)', ''), result.status]));
   for (const [name, value] of Object.entries(status)) assert.equal(parallelStatus[name], value, `${name} is ${value} with or without jobs`);
   assert.equal(parallel.results.length, together.regressions.length + 2, 'every regression and setup reported exactly once');
   assert.equal(parallelStatus['only alone'], 'passed');
+  assert.equal(fs.readFileSync(path.join(temp, 'attempts'), 'utf8'), 'PS', 'one isolated failure followed by one serial retry');
   assert.equal(parallelStatus['marked alone'], 'passed');
   assert.equal(fs.readFileSync(path.join(temp, 'alone-runs'), 'utf8'), 'x', 'an alone entry runs once, after the others');
   assert.doesNotMatch(lines.join(''), /only when run alone[^\n]*marked alone/);
@@ -242,6 +342,14 @@ ok('ci:rebalance merges measured timings into setups and regressions');
       { name: 'eval', run: 'node ./evals/gateway-example.mjs' },
       { name: 'mobile', run: 'npx tsx --test apps/mobile/tests/example.test.ts' },
     ] };
+    put('package.json', JSON.stringify({ scripts }));
+    const changed = ['scripts/other.mjs', 'scripts/test-bot.mjs'];
+    assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs', root).covered, 'other');
+    assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs --different', root).covered, null);
+    assert.equal(inspectGate(fake, changed, 'node scripts/other.mjs && exit 1', root).covered, null);
+    const orphans = ['scripts/test-orphan.cjs', 'scripts/test-orphan.ts', 'electron/example.test.cjs'];
+    for (const file of orphans) put(file, '');
+    assert.deepEqual(inspectGate(fake, [...orphans, 'scripts/test-deleted.mjs', 'scripts/test-bot.mjs'], '', root).unregistered, orphans);
     const pick = (files) => relatedRegressions(fake, files, { root, scripts }).map((entry) => entry.name);
     assert.deepEqual(testFilesOf(fake.regressions[1], scripts), ['scripts/test-bot.mjs'], 'npm run scripts are followed transitively');
     assert.deepEqual(pick([`src/gateway/${mod}.ts`]), ['ledger'], 'import stem match');

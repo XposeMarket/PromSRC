@@ -99,9 +99,14 @@ function buildPrivateReport() {
       const owner = getToolCategory(name);
       return owner !== null && !categoryOwns(owner);
     });
-    if (category === 'prometheus_source_read') {
-      assert.ok(crossCategoryExceptions.every((name) => isToolAvailableForManifestCategory(name, category)));
-    } else {
+    for (const name of crossCategoryExceptions) {
+      assert.ok(isToolAvailableForManifestCategory(name, category), `${category} leaks ${name} owned by ${getToolCategory(name)}`);
+    }
+    if (category === 'desktop_automation') {
+      // Desktop shares the browser's final-action gate, not its login or interaction tools.
+      assert.equal(getCanonicalToolCategory('request_final_action_approval'), 'browser_automation');
+      assert.deepEqual(crossCategoryExceptions, ['request_final_action_approval'], 'desktop must share only the final-action gate');
+    } else if (category !== 'prometheus_source_read') {
       assert.deepEqual(crossCategoryExceptions, [], `${category} leaks tools owned by another category`);
     }
     return {

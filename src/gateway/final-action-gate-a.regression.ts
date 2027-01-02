@@ -54,6 +54,8 @@ const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 }
 let snapshotFacts: any = FULL_READ;
 // Reply identity the mock Electron names: undefined = the tab active when the request arrived; null = no identity; a string = that tab.
 let snapshotReplyTab: string | null | undefined;
+// The tab Electron's /state names as active; undefined = the mock answers nothing useful, as before.
+let electronTab: string | undefined;
 let snapshotDelayMs = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
@@ -72,6 +74,9 @@ const server = http.createServer((req, res) => {
       const state = opStates.get(body.opId);
       if (!state) { opStates.set(body.opId, 'fenced'); return reply({ state: 'unseen' }); }
       return reply({ state: state === 'fenced' ? 'unseen' : state });
+    }
+    if (route === 'state' && electronTab) {
+      return reply({ sessionId: body.sessionId, profile: 'main', attached: true, activeTabId: electronTab, url: 'http://127.0.0.1/popup.html', title: 'Sign in', tabs: [] });
     }
     if (route === 'snapshot') {
       // Electron names the view that captured this reply: the session's active tab when the request arrived.
@@ -694,6 +699,7 @@ async function main() {
     assert.match(String(blocked.results[0].details), /BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
     const unreadable = JSON.parse(await browserTools.browserRunSmokeSteps(SID, [{ click: 'button.primary' }]));
     assert.match(String(unreadable.results[0].details), /UNSUPPORTED FORM: Prometheus could not read what is at selector/);
+    assert.match(String(unreadable.results[0].details), /retry the same action/);
     assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no click for a protected or unreadable selector');
     const ok = JSON.parse(await browserTools.browserRunSmokeSteps(SID, [{ click: '#continue' }]));
     assert.equal(ok.ok, true, JSON.stringify(ok));
@@ -849,7 +855,10 @@ async function main() {
     // Frame rows on the page (scan count 0 does not hide them).
     snapshotFacts = FULL_READ;
     snapshotElements = [...SMALL_ELEMENTS, { ref: 8, role: 'a', tag: 'a', name: 'Ad', isInput: false, selector: '', frame: 'ads.example', bounds: box(900, 700) }];
-    assert.match(await run('browser_drag', { from_x: 50, from_y: 15, to_x: 250, to_y: 15 }), /could not read what is at \(50, 15\)/, 'drag ends too');
+    const refusedDrag = await run('browser_drag', { from_x: 50, from_y: 15, to_x: 250, to_y: 15 });
+    assert.match(refusedDrag, /could not read what is at \(50, 15\)/, 'drag ends too');
+    assert.match(refusedDrag, /retry the same action/);
+    assert.doesNotMatch(refusedDrag, /action:"click"/);
     // Main page at its element cap, ordinary row under the point.
     snapshotElements = [SMALL_ELEMENTS[0], ...Array.from({ length: 239 }, (_, i) => ({ ref: i + 2, role: 'a', tag: 'a', name: `Link ${i}`, isInput: false, selector: '', bounds: box(0, 5000 + i * 40) }))];
     assert.match(await run('browser_vision_click', { x: 50, y: 15 }), /could not read what is at \(50, 15\)/);
@@ -868,7 +877,9 @@ async function main() {
     const from = requests.length;
     assert.match(await run('browser_vision_type', { x: 50, y: 55, text: 'hi' }), /^ERROR: BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
     snapshotFacts = { ...FULL_READ, framesScanned: 1 };
-    assert.match(await run('browser_vision_type', { x: 500, y: 500, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    const refusedType = await run('browser_vision_type', { x: 500, y: 500, text: 'hi' });
+    assert.match(refusedType, /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    assert.doesNotMatch(refusedType, /action:"click"/);
     snapshotFacts = FULL_READ;
     assert.match(await run('browser_vision_type', { x: -5, y: 10, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: coordinates must be finite, non-negative/);
     assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no focus click, no text');
@@ -1083,6 +1094,42 @@ async function main() {
     }
   });
 
+
+  await check('a sign-in popup that becomes the active tab is observed after the click, and so is the page behind it when it closes', async () => {
+    const sess = liveSession();
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      // Electron moved to the popup; the gateway still believes t1.
+      snapshotReplyTab = 't2'; electronTab = 't2';
+      const clicked = await run('browser_click', { ref: 1, observe: 'snapshot' });
+      assert.match(clicked, /^Clicked @1/, clicked);
+      assert.match(clicked, /Page: Fixture/);
+      assert.equal(sess.activeTabId, 't2');
+      // The popup closed itself: back to t1, by a plain snapshot.
+      snapshotReplyTab = 't1'; electronTab = 't1';
+      assert.doesNotMatch(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR/);
+      assert.equal(sess.activeTabId, 't1');
+      // Electron does not confirm the tab the reply names: still refused, after one look and no loop.
+      snapshotReplyTab = 't2'; electronTab = 't1';
+      const from = requests.length;
+      assert.match(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR: In-house browser snapshot is not from the active tab/);
+      assert.deepEqual(routesOf(from), ['snapshot', 'state']);
+      assert.equal(sess.activeTabId, 't1');
+      // A tab that keeps changing is followed once, then refused.
+      snapshotReplyTab = 't3'; electronTab = 't3'; sess.activeTabId = 't1';
+      const again = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      for (let i = 0; i < 400 && !routesOf(again).includes('state'); i++) await sleep(1);
+      snapshotReplyTab = 't4';
+      await pending;
+      assert.ok(routesOf(again).filter((route) => route === 'snapshot').length <= 2, 'it followed more than once');
+    } finally {
+      resetSnapshotMock();
+      electronTab = undefined;
+      sess.activeTabId = 't1';
+    }
+  });
 
   await check('round 2 item 6: scroll and scroll-collect wheel input take the per-tab op slot', async () => {
     await publish();

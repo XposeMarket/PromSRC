@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { saveTokens } from '../auth/anthropic-oauth';
 import { getVault } from '../security/vault';
-import { AnthropicAdapter } from './anthropic-adapter';
+import { AnthropicAdapter, VOLATILE_TURN_CONTEXT_HEADER } from './anthropic-adapter';
 
 async function main(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'prom-anthropic-probe-'));
@@ -26,7 +26,11 @@ async function main(): Promise<void> {
       success: true, model: 'claude-fable-5-1', variant: 'matched-skill',
     });
     assert.equal(request.system[0].text, "You are Claude Code, Anthropic's official CLI for Claude.");
-    assert.match(request.system.at(-1).text, /Matched skill reference: imagegen/);
+    assert.equal(request.system.at(-1).text, 'Stable instructions');
+    const tail = request.messages.at(-1);
+    assert.equal(tail.role, 'user');
+    assert.equal(tail.content.at(-1).text, `${VOLATILE_TURN_CONTEXT_HEADER}\nMatched skill reference: imagegen`);
+    assert.equal(tail.content.at(-1).cache_control, undefined);
 
     globalThis.fetch = async () => Response.json({
       type: 'error',

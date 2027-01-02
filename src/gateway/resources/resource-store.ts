@@ -2108,6 +2108,14 @@ export class ResourceStore {
   getThreadResourceContent(threadId: string, resourceId: string, options: { maxChars?: number; versionId?: string } = {}): { resource: ResourceSummary; text?: string; version?: ResourceVersion } {
     const safeThreadId = assertSafeStorageId(threadId, 'thread');
     if (!RESOURCE_ID_RE.test(resourceId)) throw new Error('Invalid resource id.');
+    // Refresh only the requested journal. An unrelated read must not flush every running task.
+    if (pendingTaskJournalSyncs.size && !options.versionId) {
+      const prior = this.readState();
+      const linked = prior.links.some(item => item.threadId === safeThreadId && item.resourceId === resourceId && !item.detachedAt);
+      const taskId = linked && this.getResource(prior, resourceId).locator?.taskId;
+      const key = taskId && `${this.workspaceScope}|${taskId}`;
+      if (key && pendingTaskJournalSyncs.has(key)) runTaskJournalSyncs(true, key);
+    }
     const state = this.readState();
     const link = state.links.find((item) => item.threadId === safeThreadId && item.resourceId === resourceId && !item.detachedAt);
     if (!link) throw new Error('Resource is not attached to this thread.');
@@ -2573,6 +2581,38 @@ const pendingTaskJournalSyncs = new Map<string, TaskJournalResourceInput>();
 const lastTaskJournalSyncHashes = new Map<string, string>();
 let taskJournalSyncImmediate: NodeJS.Immediate | null = null;
 
+// Each sync dirties the registry, and saving it rewrites the whole file (35 MB)
+// on the gateway thread. While a task simply keeps running, its journal is
+// synced at most this often; the first sync and any status change go at once,
+// and the task's own file always has every line.
+const RUNNING_TASK_JOURNAL_SYNC_MS = 15_000;
+const lastTaskJournalSyncs = new Map<string, { at: number; status?: string }>();
+let taskJournalSyncTimer: NodeJS.Timeout | null = null;
+let taskJournalDeadline = 0;
+
+function taskJournalSyncWait(key: string, task: TaskJournalResourceInput, now: number): number {
+  const last = lastTaskJournalSyncs.get(key);
+  if (!last || task.status !== 'running' || last.status !== 'running') return 0;
+  const elapsed = now - last.at;
+  return elapsed < 0 ? 0 : Math.max(0, RUNNING_TASK_JOURNAL_SYNC_MS - elapsed);
+}
+
+function scheduleTaskJournalSyncs(): void {
+  let wait = Infinity;
+  const now = Date.now();
+  for (const [key, task] of pendingTaskJournalSyncs) wait = Math.min(wait, taskJournalSyncWait(key, task, now));
+  if (wait === 0) {
+    if (taskJournalSyncImmediate) return;
+    taskJournalSyncImmediate = setImmediate(runTaskJournalSyncs, true);
+    taskJournalSyncImmediate.unref?.();
+  } else if (wait !== Infinity && (!taskJournalSyncTimer || now + wait < taskJournalDeadline)) {
+    if (taskJournalSyncTimer) clearTimeout(taskJournalSyncTimer);
+    taskJournalDeadline = now + wait;
+    taskJournalSyncTimer = setTimeout(runTaskJournalSyncs, wait, true);
+    taskJournalSyncTimer.unref?.();
+  }
+}
+
 function taskJournalSyncKey(task: TaskJournalResourceInput): string {
   return `${path.resolve(task.workspacePath || getConfig().getWorkspacePath())}|${task.id}`;
 }
@@ -2585,11 +2625,25 @@ function taskJournalSyncHash(task: TaskJournalResourceInput): string {
 
 /** Run every queued task-journal sync now (also runs before the exit flush). */
 export function drainTaskJournalSyncs(): void {
+  runTaskJournalSyncs(false);
+}
+
+function runTaskJournalSyncs(dueOnly: boolean, requestedKey?: string): void {
   if (taskJournalSyncImmediate) clearImmediate(taskJournalSyncImmediate);
   taskJournalSyncImmediate = null;
-  const queued = Array.from(pendingTaskJournalSyncs.entries());
-  pendingTaskJournalSyncs.clear();
+  if (taskJournalSyncTimer) clearTimeout(taskJournalSyncTimer);
+  taskJournalSyncTimer = null;
+  const now = Date.now();
+  const queued = Array.from(pendingTaskJournalSyncs.entries())
+    .filter(([key, task]) => !dueOnly || key === requestedKey || taskJournalSyncWait(key, task, now) === 0);
+  for (const [key] of queued) pendingTaskJournalSyncs.delete(key);
   for (const [key, task] of queued) {
+    // A failed sync waits its turn too, instead of retrying on every step.
+    lastTaskJournalSyncs.delete(key);
+    lastTaskJournalSyncs.set(key, { at: now, status: task.status });
+    if (lastTaskJournalSyncs.size > MAX_TASK_JOURNAL_SYNC_HASHES) {
+      lastTaskJournalSyncs.delete(lastTaskJournalSyncs.keys().next().value as string);
+    }
     try {
       const hash = taskJournalSyncHash(task);
       if (lastTaskJournalSyncHashes.get(key) === hash) continue;
@@ -2604,6 +2658,7 @@ export function drainTaskJournalSyncs(): void {
       console.warn('[Resources] Task journal sync skipped:', redactResourceText(error?.message || error));
     }
   }
+  if (pendingTaskJournalSyncs.size) scheduleTaskJournalSyncs();
 }
 
 export function syncTaskJournalResource(task: TaskJournalResourceInput): void {
@@ -2616,8 +2671,5 @@ export function syncTaskJournalResource(task: TaskJournalResourceInput): void {
     console.warn('[Resources] Task journal sync skipped:', redactResourceText(error?.message || error));
     return;
   }
-  if (!taskJournalSyncImmediate) {
-    taskJournalSyncImmediate = setImmediate(drainTaskJournalSyncs);
-    taskJournalSyncImmediate.unref?.();
-  }
+  scheduleTaskJournalSyncs();
 }

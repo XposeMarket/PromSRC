@@ -17,6 +17,8 @@ import { enqueueAsyncAppend } from '../../runtime/async-file-queue';
 import { ProcessOutputBatcher } from './output-batcher';
 import { CompletionObservers } from './completion-observers';
 import { withNpmShimsOnPath } from './npm-shims';
+import { findWindowsBash } from './windows-bash';
+import { lastKnownWindowsCommandPath, refreshWindowsCommandPath } from './windows-command-path';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import { abandonWarmPowerShell, claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
 import type {
@@ -30,6 +32,8 @@ import type {
 } from './types';
 
 const MAX_PREVIEW_CHARS = 4000;
+/** How long output must stay quiet after a foreground command exits before the run settles without `close`. */
+const EXIT_QUIET_MS = 2_000;
 const configuredCaptureChars = Number(process.env.PROMETHEUS_PROCESS_CAPTURE_MAX_CHARS);
 const MAX_CAPTURE_CHARS = Number.isFinite(configuredCaptureChars)
   ? Math.max(64 * 1024, Math.min(16 * 1024 * 1024, Math.floor(configuredCaptureChars)))
@@ -95,38 +99,13 @@ function resolveShell(input: ProcessShell | undefined, command: string): Exclude
   return 'bash';
 }
 
-/**
- * Environment for agent commands. On Windows the gateway's PATH is frozen at
- * boot, so a tool installed afterwards (winget install ripgrep) stayed "not
- * recognized" until a full app restart. Re-read the persisted Machine + User
- * PATH (cached briefly) and append any entries the process PATH is missing.
- */
-let cachedCommandPath: { at: number; value: string } | null = null;
-function readPersistedWindowsPath(): string {
-  const now = Date.now();
-  if (cachedCommandPath && now - cachedCommandPath.at < 60_000) return cachedCommandPath.value;
-  let value = '';
-  try {
-    const query = (hive: string) => {
-      try {
-        const out = execSync(`reg query "${hive}" /v Path`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, windowsHide: true });
-        const match = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i);
-        return match ? match[1].trim().replace(/%([^%]+)%/g, (_m, key) => process.env[key] || `%${key}%`) : '';
-      } catch { return ''; }
-    };
-    value = [query('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'), query('HKCU\\Environment')]
-      .filter(Boolean).join(';');
-  } catch { value = ''; }
-  cachedCommandPath = { at: now, value };
-  return value;
-}
-
+/** Environment for agent commands: the gateway's own, plus saved Windows PATH entries it is missing. */
 export function resolveCommandEnv(): NodeJS.ProcessEnv {
   if (process.platform !== 'win32') return process.env;
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') || 'Path';
   const current = String(process.env[pathKey] || '');
   const seen = new Set(current.split(';').map((entry) => entry.trim().toLowerCase()).filter(Boolean));
-  const extra = readPersistedWindowsPath().split(';')
+  const extra = lastKnownWindowsCommandPath().split(';')
     .map((entry) => entry.trim())
     .filter((entry) => entry && !seen.has(entry.toLowerCase()) && (seen.add(entry.toLowerCase()), true));
   const merged = [current, ...extra].filter(Boolean).join(';');
@@ -206,7 +185,9 @@ function getShellInvocation(command: string, requestedShell?: ProcessShell, timi
       return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', command] };
     }
     if (shellKind === 'bash') {
-      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: process.env.PROMETHEUS_BASH_PATH || 'bash.exe', args: ['-lc', command] };
+      const bash = findWindowsBash(resolveCommandEnv());
+      if (!bash) throw new Error('Bash is not installed on this computer. Use shell "powershell" or "cmd", or install Git for Windows.');
+      return { requestedShell: normalizeShell(requestedShell), shellKind, shell: bash, args: ['-lc', command] };
     }
     return {
       requestedShell: normalizeShell(requestedShell),
@@ -422,7 +403,7 @@ export class ProcessSupervisor {
     if (!UNFINISHED_STATES.has(last.state)) { this.carried.delete(runId); return; }
     if (last.ownerGeneration?.id !== (record?.ownerGeneration ?? owner).id) return;
     try {
-      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'spawn_error' });
+      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'gateway_exit' });
       this.carried.delete(runId);
     } catch (error) { this.warnPersistenceFailure('retiring a command whose gateway exited', error); }
   }
@@ -517,6 +498,8 @@ export class ProcessSupervisor {
     const runId = `run_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const timing = new CommandTiming(runId);
     const startedAt = nowIso();
+    const pathRefresh = process.platform === 'win32' ? refreshWindowsCommandPath() : null;
+    if (pathRefresh) await pathRefresh;
     // Shell/terminal commands can invoke git status or other reads indirectly
     // (including npm scripts); disabling optional index refresh is harmless for
     // writes and prevents killed child reads from leaving index.lock behind.
@@ -671,9 +654,24 @@ export class ProcessSupervisor {
       if (kind === 'stdout') input.onStdoutChunk?.(text);
     };
 
-    child.stdout.setEncoding('utf8').on('data', (text) => onChunk('stdout', text));
-    child.stderr.setEncoding('utf8').on('data', (text) => onChunk('stderr', windowsPS ? timing.filterStderr(text) : text));
-    child.once('exit', () => timing.exited());
+    let lastChunkAt = 0;
+    // After the run settles, a surviving child's output is read and dropped, so its pipe never breaks.
+    // Quiet time counts from when a chunk is handled, so a slow consumer is not mistaken for silence.
+    child.stdout.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stdout', text); lastChunkAt = Date.now(); });
+    child.stderr.setEncoding('utf8').on('data', (text) => { if (!settled) onChunk('stderr', windowsPS ? timing.filterStderr(text) : text); lastChunkAt = Date.now(); });
+    child.once('exit', (code, signal) => {
+      timing.exited();
+      if (record.mode === 'foreground') settleAfterExit(code, signal);
+      else if (!settled && !forcedReason) {
+        const launcherExit = { code, signal, durationMs: Date.now() - Date.parse(startedAt) };
+        // Give normal pipe closure priority. Continuous descendant output must not extend this deadline.
+        setTimeout(() => {
+          if (settled || forcedReason) return;
+          updateRecord({ launcherExit });
+          for (const notify of this.launcherObservers.get(runId) ?? []) notify(launcherExit);
+        }, 500).unref();
+      }
+    });
     child.on('error', (err) => {
       stderrCapture.append(String(err?.message || err));
       forcedReason = 'spawn_error';
@@ -784,6 +782,24 @@ export class ProcessSupervisor {
         }
     };
     child.on('close', (code, signal) => { void finishRun(code, signal); });
+    // A foreground command is over when its process exits. A server it left running
+    // can hold the output pipes open, so `close` may never come: settle once output
+    // has been quiet for a moment instead of reporting a timeout. Supervised
+    // background runs keep following the pipes, because there the child is the point.
+    const settleAfterExit = (code: number | null, signal: NodeJS.Signals | null, waitMs = EXIT_QUIET_MS): void => {
+      const quiet = setTimeout(() => {
+        // Timers run before pending pipe reads: let a busy event loop drain first.
+        setImmediate(() => {
+          if (settled) return;
+          const remaining = lastChunkAt + EXIT_QUIET_MS - Date.now();
+          if (remaining > 0) return settleAfterExit(code, signal, remaining);
+          (child.stdout as any).unref?.();
+          (child.stderr as any).unref?.();
+          void finishRun(code, signal, true);
+        });
+      }, waitMs);
+      quiet.unref();
+    };
 
     const managed: ManagedProcessRun = {
       runId,
@@ -1052,6 +1068,27 @@ export class ProcessSupervisor {
     this.persistAndBroadcast(run.record, 'process_run_agent_input', { input: entry });
   }
 
+  private readonly launcherObservers = new Map<string, Set<(exit: NonNullable<ProcessRunRecord['launcherExit']>) => void>>();
+
+  /** Interactive waits can return early without completing the supervised run or its exit wakes. */
+  observeCommand(runId: string, complete: (value: ProcessRunExit | { launcher: NonNullable<ProcessRunRecord['launcherExit']> } | null) => void, fail: (error: unknown) => void): () => void {
+    const record = this.get(runId);
+    if (record?.state === 'running' && record.launcherExit) {
+      complete({ launcher: record.launcherExit });
+      return () => {};
+    }
+    const listeners = this.launcherObservers.get(runId) ?? new Set();
+    const notify = (launcher: NonNullable<ProcessRunRecord['launcherExit']>) => complete({ launcher });
+    listeners.add(notify);
+    this.launcherObservers.set(runId, listeners);
+    const stop = this.observeExit(runId, complete, fail);
+    return () => {
+      stop();
+      listeners.delete(notify);
+      if (!listeners.size) this.launcherObservers.delete(runId);
+    };
+  }
+
   private readonly completionObservers = new CompletionObservers<ProcessRunExit>();
 
   observeExit(runId: string, complete: (exit: ProcessRunExit | null) => void, fail: (error: unknown) => void): () => void {
@@ -1157,7 +1194,7 @@ export class ProcessSupervisor {
         state: 'exited',
         completedAt: record.completedAt || nowIso(),
         updatedAt: nowIso(),
-        terminationReason: record.terminationReason || 'spawn_error',
+        terminationReason: record.terminationReason || 'gateway_exit',
       };
       try {
         this.store.writeRecord(updated);
@@ -1182,8 +1219,9 @@ export function getProcessSupervisor(): ProcessSupervisor {
     supervisor = new ProcessSupervisor(new ProcessRunStore(root));
     // Have a warm powershell.exe ready before the first shell-path command.
     if (process.platform === 'win32') {
-      setImmediate(() => {
+      setImmediate(async () => {
         try {
+          await refreshWindowsCommandPath();
           prewarmPowerShell(
             process.env.PROMETHEUS_POWERSHELL_PATH || 'powershell.exe',
             resolveCommandEnv(),

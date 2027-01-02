@@ -24,7 +24,8 @@ const OPERATORS = ['equals', 'not_equals', 'contains', 'not_contains', 'exists',
 function list(value: unknown): string[] | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const arr = Array.isArray(value) ? value : String(value).split(',');
-  const out = arr.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 50);
+  const out = arr.map((v) => String(v || '').trim()).filter(Boolean);
+  if (out.length > 50) throw new Error('Trigger filter lists support at most 50 values.');
   return out.length ? out : undefined;
 }
 
@@ -32,9 +33,10 @@ function slug(value: string): string {
   return String(value || '').toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
 }
 
-function conditions(value: unknown): TriggerCondition[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.slice(0, 32).map((raw: any) => {
+function conditions(value: unknown): TriggerCondition[] {
+  if (!Array.isArray(value)) throw new Error('Trigger conditions must be an array. Use [] to clear them.');
+  if (value.length > 32) throw new Error('Trigger rule matcher supports at most 32 conditions.');
+  return value.map((raw: any) => {
     const operator = String(raw?.operator || raw?.op || 'equals').trim();
     if (!OPERATORS.includes(operator)) throw new Error(`Unknown condition operator "${operator}". Use one of: ${OPERATORS.join(', ')}.`);
     let field = String(raw?.field || '').trim();
@@ -52,17 +54,21 @@ export function buildTriggerRuleFromInput(input: Record<string, any>, existing: 
   if (!ACTION_KINDS.includes(kind)) throw new Error(`action_kind must be one of: ${ACTION_KINDS.join(', ')}.`);
 
   const matcherIn = (input.matcher && typeof input.matcher === 'object') ? input.matcher : {};
-  const endpointIds = list(input.endpoint_ids ?? input.endpoint_id ?? input.source_ids ?? matcherIn.sourceIds);
-  const sources = (list(input.sources ?? matcherIn.sources) as TriggerSourceKind[] | undefined) || (endpointIds ? ['webhook'] : undefined);
-  for (const s of sources || []) if (!SOURCES.includes(s)) throw new Error(`Unknown source "${s}". Use one of: ${SOURCES.join(', ')}.`);
-  const hasMatcherInput = ['endpoint_ids', 'endpoint_id', 'source_ids', 'sources', 'event_types', 'conditions', 'matcher'].some((k) => input[k] !== undefined);
-  const matcher = hasMatcherInput || !existing ? {
-    sources,
-    sourceIds: endpointIds,
-    eventTypes: list(input.event_types ?? matcherIn.eventTypes),
-    conditions: conditions(input.conditions ?? matcherIn.conditions),
-  } : existing.matcher;
-  if (!existing && !matcher.sources?.length && !matcher.sourceIds?.length && !matcher.eventTypes?.length) {
+  // PATCH only fields actually supplied. In particular, [] clears a filter;
+  // a conditions-only edit must not remove the endpoint or event scope.
+  const matcher = { ...existing?.matcher };
+  const ids = input.endpoint_ids ?? input.endpoint_id ?? input.source_ids ?? matcherIn.sourceIds;
+  const sources = input.sources ?? matcherIn.sources;
+  const events = input.event_types ?? matcherIn.eventTypes;
+  const predicates = input.conditions ?? matcherIn.conditions;
+  if (ids !== undefined) matcher.sourceIds = list(ids);
+  if (sources !== undefined) matcher.sources = list(sources) as TriggerSourceKind[] | undefined;
+  if (!existing && !matcher.sources?.length && matcher.sourceIds?.length) matcher.sources = ['webhook'];
+  if (events !== undefined) matcher.eventTypes = list(events);
+  if (predicates !== undefined) matcher.conditions = conditions(predicates);
+  for (const s of matcher.sources || []) if (!SOURCES.includes(s)) throw new Error(`Unknown source "${s}". Use one of: ${SOURCES.join(', ')}.`);
+  const scopeChanged = ids !== undefined || sources !== undefined || events !== undefined;
+  if ((!existing || scopeChanged) && !matcher.sources?.length && !matcher.sourceIds?.length && !matcher.eventTypes?.length) {
     throw new Error('A rule needs at least one of endpoint_ids, sources, or event_types so it does not match every event.');
   }
 

@@ -14,9 +14,14 @@
  * res.send(): an ETag from the app's `etag fn` over the uncompressed body, and
  * a bodiless 304 when If-None-Match matches. Vary is appended, never replaced,
  * so the CORS layer's `Vary: Origin` survives.
+ *
+ * Requests made directly from this machine (the desktop app) are not
+ * compressed: loopback has no bandwidth to save, and opening a long chat spent
+ * CPU compressing and then decompressing several MB on the same laptop.
  */
 import type express from 'express';
 import zlib from 'zlib';
+import { isDirectLoopbackRequest } from '../gateway-auth';
 
 export const JSON_COMPRESSION_MIN_BYTES = 16 * 1024;
 
@@ -71,7 +76,7 @@ export function sendJsonText(req: express.Request, res: express.Response, text: 
   if (!res.getHeader('Content-Type')) res.setHeader('Content-Type', 'application/json; charset=utf-8');
   const encoding = pickJsonResponseEncoding(req.headers['accept-encoding']);
   const raw = Buffer.from(text, 'utf8');
-  if (!encoding || req.method === 'HEAD' || raw.length < JSON_COMPRESSION_MIN_BYTES || res.headersSent || res.getHeader('Content-Encoding')) {
+  if (!encoding || req.method === 'HEAD' || raw.length < JSON_COMPRESSION_MIN_BYTES || res.headersSent || res.getHeader('Content-Encoding') || isDirectLoopbackRequest(req)) {
     // Express's own path: ETag, 304 and HEAD handling exactly as res.json() had them.
     res.send(text);
     return;
@@ -106,7 +111,7 @@ export function sendJsonText(req: express.Request, res: express.Response, text: 
 /** Middleware: routes keep calling res.json(); large bodies go through sendJsonText. */
 export function compressLargeJsonResponses(req: express.Request, res: express.Response, next: express.NextFunction): void {
   const encoding = pickJsonResponseEncoding(req.headers['accept-encoding']);
-  if (!encoding || req.method === 'HEAD') { next(); return; }
+  if (!encoding || req.method === 'HEAD' || isDirectLoopbackRequest(req)) { next(); return; }
   const originalJson = res.json.bind(res);
   res.json = ((body: any) => {
     let text: string;

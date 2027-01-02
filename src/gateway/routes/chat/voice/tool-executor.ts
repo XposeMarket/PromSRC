@@ -128,9 +128,9 @@ import { _skillsManager, _telegramChannel, _cronScheduler } from './dependencies
 
 export async function executeVoiceAgentTool(sessionId: string, name: string, args: Record<string, any>): Promise<string> {
   const workspacePath = getConfig().getWorkspacePath();
-  // PR821 I1: voice desktop tools pause while the native owner-approval window is open.
+  // Voice desktop tools pause while the owner types a key in the protected form.
   if (/^(voice_)?desktop_/.test(String(name || ''))) {
-    try { if (require('../../../../security/secure-access-consent').ownerConsentActive()) return voiceToolResult(false, 'Desktop tools are paused while the owner approves a protected action.'); } catch { /* module unavailable: no lock */ }
+    try { if (require('../../../../security/secure-access-consent').ownerConsentActive()) return voiceToolResult(false, 'Desktop tools are paused while the owner types a key in a protected form.'); } catch { /* module unavailable: no lock */ }
   }
   // Wrapper normalization (voice_ops/voice_browser/show_ui) produces internal
   // voice_* / show_* names that are not in the definition list; keep them here.
@@ -520,7 +520,7 @@ export async function executeVoiceAgentTool(sessionId: string, name: string, arg
           if (Number.isFinite(due.getTime())) patch.dueAt = due.toISOString();
         }
         if (patch.dueAt) patch.status = 'pending';
-        const updated = Object.keys(patch).length ? updateMainChatTimer(timerId, patch) : null;
+        const updated = Object.keys(patch).length ? updateMainChatTimer(timerId, patch, { onlyIfEditable: true }) : null;
         return voiceToolResult(!!updated, updated ? `Timer updated for ${new Date(updated.dueAt).toLocaleString()}.` : 'Timer update failed.', { timer: updated || undefined });
       }
       if (action === 'create') {

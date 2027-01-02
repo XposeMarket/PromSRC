@@ -24,11 +24,18 @@ import {
   findProjectBySessionId,
   getProject,
   listProjects,
+  listSidebarProjects,
+  reorderProjectSidebar,
   resolveAllowedProjectDirectory,
   type Project,
 } from '../projects/project-store';
+import { chatPlace, chatsLivingOn, checkedPlace, mayHandOver, placeOf, projectIn, putInProject } from '../computers/place';
+import { getComputerHome } from '../computers/runtime';
+import { computerName } from '../computers/tool-def';
+import { setSessionComputer } from '../session';
+import type { ProjectPlace } from '../projects/project-store';
 import { unsettleSessionSafely } from '../session-settlement';
-import { fireThreadCallbacks, registerThreadCallback } from '../session-wake';
+import { wakeThreadOrigin } from '../session-wake';
 import { resolveChatModelRouteSource, resolveConfiguredMainChatRouteSource, validateChatModelRoute } from '../chat/chat-model-route';
 import type { ResolvedTurnRouteSource } from '../chat/turn-route-snapshot';
 import { handleMainChatGoalCommand } from '../main-chat-goals';
@@ -271,6 +278,13 @@ function sessionSummaryWithRuntime(session: any): Record<string, any> {
   return { ...session, runtime: activeRuntimeForSession(session.id), chatModelRoute: sessionRouteState(session.id) };
 }
 
+/** The project of a chat, and the folder it works in when that is on another computer. */
+function livesIn(sessionId: string): Record<string, any> {
+  const project = findProjectBySessionId(sessionId);
+  const place = placeOf(sessionId);
+  return { ...(project ? { project: project.name } : {}), ...(place ? { computer: computerName(place.computer), folder: place.folder } : {}) };
+}
+
 // list/find are inventory calls. Full summaries embedded each session's live
 // progress log and route internals (~5KB per chat), flooding model context.
 // Return the fields a caller needs to pick a thread; use status/read for depth.
@@ -290,6 +304,7 @@ function compactSessionSummary(session: any): Record<string, any> {
     activeRun: !!(session.activeRun || runtime),
     ...(runtime ? { runtime: { id: runtime.id, kind: runtime.kind, status: runtime.status, startedAt: runtime.startedAt } } : {}),
     ...(getPendingDetachedRun(session.id) ? { queuedRun: true } : {}),
+    ...livesIn(session.id),
     ...(effective.providerId ? { model: `${effective.providerId}/${effective.model || ''}`, reasoning: effective.reasoningEffort } : {}),
   };
 }
@@ -334,6 +349,27 @@ function compactFileChanges(value: any): Record<string, any> | undefined {
   };
 }
 
+/** Default read/status shape of a live run. Its checkpoint journal holds every tool call and result of the turn. */
+function compactRuntime(runtime: any): Record<string, any> | null {
+  if (!runtime) return null;
+  const { recoveryData: _recoveryData, checkpoint, detail, ...rest } = runtime;
+  const text = (value: unknown) => typeof value === 'string' && value ? value.slice(0, 240) : undefined;
+  return {
+    ...rest,
+    detail: text(detail),
+    ...(checkpoint ? {
+      checkpoint: {
+        event: checkpoint.event,
+        phase: checkpoint.phase,
+        toolName: checkpoint.toolName,
+        message: text(checkpoint.message),
+        pendingSteerCount: checkpoint.pendingSteerCount,
+        updatedAt: checkpoint.updatedAt,
+      },
+    } : {}),
+  };
+}
+
 function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit = 40, verbose = false): Record<string, any> {
   const session = getSession(sessionId);
   const runtime = activeRuntimeForSession(sessionId);
@@ -366,7 +402,8 @@ function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit
     id: session.id,
     title: getSessionDisplayTitle(session),
     channel: session.channel,
-    workspace: session.workspace,
+    ...(placeOf(sessionId) ? {} : { workspace: session.workspace }),
+    ...livesIn(sessionId),
     createdAt: session.createdAt,
     lastActiveAt: session.lastActiveAt,
     pinnedAt: session.pinnedAt || null,
@@ -374,7 +411,7 @@ function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit
     settled: !!session.settledAt,
     chatModelRoute: sessionRouteState(sessionId),
     messageCount: session.history.length,
-    runtime,
+    runtime: verbose ? runtime : compactRuntime(runtime),
     mainChatGoal: session.mainChatGoal || null,
     ...(history ? { history } : {}),
   };
@@ -454,6 +491,7 @@ export function resumeDurableDetachedTurns(deps: PrometheusThreadOpsDeps): numbe
     }
     runDetached(deps, turn.ownerSessionId, turn.targetSessionId, turn.prompt, {
       supervisionId: turn.supervisionId,
+      notifyOrigin: turn.notifyOrigin,
       notifyOnComplete: turn.notifyOnComplete,
       notifyOnFailure: turn.notifyOnFailure,
       recovered: turn,
@@ -470,6 +508,7 @@ function runDetached(
   prompt: string,
   options: {
     supervisionId?: string;
+    notifyOrigin?: boolean;
     notifyOnComplete?: boolean;
     notifyOnFailure?: boolean;
     recovered?: DurableDetachedTurn;
@@ -477,6 +516,7 @@ function runDetached(
 ): void {
   if (!deps.runInteractiveTurn) throw new Error('Interactive turn runtime is unavailable.');
   const supervisionId = String(options.supervisionId || '').trim() || undefined;
+  const notifyOrigin = !supervisionId && options.notifyOrigin === true;
   const notifyOnComplete = options.notifyOnComplete === true;
   const notifyOnFailure = options.notifyOnFailure === true;
   const origin = {
@@ -497,7 +537,7 @@ function runDetached(
   // Accepted turns must survive a restart even before runtime admission.
   // Do not report the launch as queued if its receipt cannot be written.
   saveDurableDetachedTurn({ ownerSessionId, targetSessionId, prompt, queuedAt: pending.queuedAt,
-    steers: pending.steers, supervisionId, notifyOnComplete, notifyOnFailure });
+    steers: pending.steers, supervisionId, notifyOrigin, notifyOnComplete, notifyOnFailure });
   pendingDetachedRuns.set(targetSessionId, pending);
   // Defer one tick so a steer/interrupt issued in the same tool round (or just
   // after create/send) lands before the turn is handed to the runtime.
@@ -521,7 +561,7 @@ function runDetached(
     });
     removeDurableDetachedTurn(targetSessionId, pending.queuedAt);
     try {
-      return await deps.runInteractiveTurn!(
+      const result = await deps.runInteractiveTurn!(
         queuedPrompt,
         targetSessionId,
         (event: string, data: any) => updateLiveRuntimeCheckpoint(runtimeId, {
@@ -539,11 +579,14 @@ function runDetached(
         { runtimeId },
         origin,
       );
+      return result;
     } finally {
+      if (abortSignal.aborted || controller.signal.aborted) pending.cancelled = true;
       finishLiveRuntime(runtimeId);
     }
   };
   const settle = () => { startingDetachedSessions.delete(targetSessionId); };
+  let paused = false;
   void start().finally(settle).then((result: any) => {
     if (result?.cancelledBeforeStart) {
       deps.broadcastWS?.({
@@ -559,7 +602,17 @@ function runDetached(
     removeDurableDetachedTurn(targetSessionId, pending.queuedAt);
     const summary = String(result?.text || '').slice(0, 2000);
     const targetTitle = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
-    try { fireThreadCallbacks(targetSessionId, targetTitle, String(result?.text || '')); } catch { /* best effort */ }
+    const failed = !result || result.terminalFailure || result.usageLimitPaused || result.noResultFailure
+      || result.emptyResponseExhausted || /^\s*error:/i.test(summary);
+    if (pending.cancelled) {
+      deps.broadcastWS?.({ type: 'managed_thread_update', ownerSessionId, targetSessionId, supervisionId, status: 'cancelled' });
+      return;
+    }
+    if (failed && !supervisionId) {
+      paused = !!result?.usageLimitPaused;
+      throw new Error(paused ? 'Thread paused at usage limit.' : 'Thread failed to complete.');
+    }
+    if (notifyOrigin) wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, targetTitle, summary);
     if (notifyOnComplete) {
       deps.broadcastWS?.({
         type: 'managed_thread_turn_complete',
@@ -588,6 +641,10 @@ function runDetached(
     }
   }).catch((err: any) => {
     const error = String(err?.message || err);
+    if (notifyOrigin && !pending.cancelled && err?.name !== 'AbortError') {
+      const title = getSessionDisplayTitle(getSession(targetSessionId)) || 'The thread';
+      wakeThreadOrigin(ownerSessionId, targetSessionId, pending.queuedAt, title, '', paused ? 'paused' : 'failed');
+    }
     if (supervisionId) {
       const failed = updateThreadSupervision(supervisionId, {
         status: 'failed',
@@ -628,6 +685,7 @@ function createManagedThread(
   input: any,
   defaults: any,
   deps: PrometheusThreadOpsDeps,
+  { project, place }: Belongs = {},
 ): Record<string, any> {
   const title = String(input?.title || defaults?.title || 'New Prometheus thread').replace(/\s+/g, ' ').trim().slice(0, 80);
   const prompt = String(input?.prompt || input?.instruction || defaults?.prompt || '').trim();
@@ -637,7 +695,7 @@ function createManagedThread(
   const follow = launchMode === 'supervise';
   const requestedId = String(input?.session_id || input?.sessionId || '').trim();
   const targetSessionId = requestedId || `prom_${crypto.randomUUID()}`;
-  if (targetSessionId === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
+  checkNewThreadId(ownerSessionId, requestedId, { project, place });
   const requestedRoute = resolveManagedThreadModelRoute(input, defaults);
   const routeState = requestedRoute ? validateChatModelRoute(requestedRoute) : null;
   if (routeState && routeState.availability !== 'ready') {
@@ -656,9 +714,12 @@ function createManagedThread(
         ...(routeState!.effective.accountId ? { accountId: routeState!.effective.accountId } : {}),
       })
     : undefined;
-  const workspace = String(input?.workspace || defaults?.workspace || getWorkspace(ownerSessionId)).trim();
+  const workspace = String((place ? '' : input?.workspace || defaults?.workspace) || getWorkspace(ownerSessionId)).trim();
   if (workspace) setWorkspace(targetSessionId, workspace);
   flushSession(targetSessionId);
+  // Before its first turn, which already works in the project's folder.
+  if (project) putInProject(project, targetSessionId);
+  else if (place) setSessionComputer(targetSessionId, { id: place.computer, folder: place.folder });
 
   const supervision = follow && (objective || prompt)
     ? createThreadSupervision({
@@ -678,6 +739,8 @@ function createManagedThread(
   if (turnPrompt) {
     runDetached(deps, ownerSessionId, targetSessionId, turnPrompt, {
       supervisionId: supervision?.id,
+      // Work handed to another computer reports back to the chat that handed it over.
+      notifyOrigin: launchMode === 'ping' && Boolean(place) && (input?.notify_origin ?? defaults?.notify_origin) !== false,
       notifyOnComplete: launchMode === 'ping',
       notifyOnFailure: launchMode === 'ping',
     });
@@ -686,7 +749,8 @@ function createManagedThread(
   return {
     id: session.id,
     title,
-    workspace,
+    ...(place ? {} : { workspace }),
+    ...livesIn(targetSessionId),
     started: !!turnPrompt,
     mode: launchMode,
     route: MANAGED_THREAD_LAUNCH_ROUTES[launchMode],
@@ -819,11 +883,56 @@ function formatProjectCandidates(projects: Project[]): string {
   return projects.map((project) => `"${project.name}" (id ${project.id})`).join(', ');
 }
 
+/** The project of a new chat, and where it works when that is another computer. */
+type Belongs = { project?: Project; place?: ProjectPlace };
+const inThat = (project: Project): Belongs => ({ project, place: project.place });
+
+/**
+ * Where a new chat belongs: the named project, or the one in that folder on that
+ * computer, which is made when there is none yet. A computer without a folder is a
+ * chat there without a project. Nothing when none is given.
+ */
+async function homeForNewChat(ownerSessionId: string, input: any, defaults: any): Promise<Belongs> {
+  const value = (key: string): string => String(input?.[key] ?? defaults?.[key] ?? '').trim();
+  if (value('project_id') || value('project_name')) {
+    const project = resolveProjectLocator(value('project_id') ? { project_id: value('project_id') } : { project_name: value('project_name') });
+    const wanted = value('computer').toLowerCase();
+    if (wanted && ![project.place?.computer, project.place && computerName(project.place.computer)].some((name) => name?.toLowerCase() === wanted)) {
+      throw new Error(`The project ${project.name} does not live on ${value('computer')}. Give the project, or computer with workspace, not both.`);
+    }
+    await mayHandOver(ownerSessionId, project.place);
+    return inThat(project);
+  }
+  if (!value('computer')) return {};
+  if (value('workspace')) return inThat(await projectIn(value('computer'), value('workspace'), ownerSessionId));
+  const there = await chatPlace(value('computer'));
+  return { place: await checkedPlace(there.computer, there.folder, ownerSessionId) };
+}
+
+function checkNewThreadId(ownerSessionId: string, id: string, { project, place }: Belongs): void {
+  if (id && id === ownerSessionId) throw new Error('Cannot create work in the owner session itself.');
+  if (project && id && sessionExists(id) && findProjectBySessionId(id)?.id !== project.id) throw new Error(`Chat ${id} already exists outside ${project.name}. Leave session_id out to start a new one.`);
+  if (!project && place && id && sessionExists(id)) throw new Error(`Chat ${id} already exists. Leave session_id out to start a new one there.`);
+}
+
+/** Everything about a new chat that can be wrong, before any of several is started. */
+function checkNewThread(input: any, defaults: any): void {
+  normalizeManagedThreadLaunchMode(input, defaults);
+  const route = resolveManagedThreadModelRoute(input, defaults);
+  const state = route ? validateChatModelRoute(route) : null;
+  if (state && state.availability !== 'ready') throw new Error(`Requested thread model route is unavailable: ${state.error || 'Choose a configured provider, model, and account.'}`);
+}
+
 function requireExistingSessionId(args: any): string {
   const sessionId = String(args?.session_id || '').trim();
   if (!sessionId) throw new Error('session_id is required.');
   if (!sessionExists(sessionId)) throw new Error(`Session not found: ${sessionId}`);
   return sessionId;
+}
+
+/** The chats that live on a computer, by its name or id. */
+async function chatsOnNamed(computer: unknown): Promise<Set<string>> {
+  return chatsLivingOn([(await getComputerHome()).find(String(computer)).id]);
 }
 
 export async function executePrometheusThreadOps(
@@ -848,13 +957,16 @@ export async function executePrometheusThreadOps(
     // limit caps the chats listed per project; sessionCount always reports the full count.
     const perProject = Math.max(1, Math.min(200, Math.floor(Number(args?.limit)) || 20));
     let truncated = 0;
-    const projects = listProjects().map((project) => {
+    const wanted = String(args?.computer || '').trim().toLowerCase();
+    const all = listSidebarProjects();
+    const projects = all.filter((project) => !wanted || (project.place && [project.place.computer, computerName(project.place.computer)].some((name) => name.toLowerCase() === wanted))).map((project) => {
       const more = Math.max(0, project.sessions.length - perProject);
       if (more) truncated++;
       return {
         id: project.id,
         name: project.name,
         ...(project.workspacePath ? { workspacePath: project.workspacePath } : {}),
+        ...(project.place ? { computer: computerName(project.place.computer), folder: project.place.folder } : {}),
         ...(project.pinnedAt ? { pinnedAt: project.pinnedAt } : {}),
         sessionCount: project.sessions.length,
         sessions: project.sessions.slice(0, perProject).map((sess) => ({ id: sess.id, title: sess.title })),
@@ -868,9 +980,20 @@ export async function executePrometheusThreadOps(
     };
   }
 
+  if (action === 'reorder_projects') {
+    if (args.project_name !== undefined || !reorderProjectSidebar(args.ordered_ids, args.project_id)) {
+      throw new Error('Give distinct project IDs, or project_id and distinct chat IDs from that project.');
+    }
+    return { reordered: args.ordered_ids.length };
+  }
+
   if (action === 'create_project') {
     const title = String(args?.title || '').trim();
     if (!title) throw new Error('create_project requires a non-empty title.');
+    if (args?.computer) {
+      const there = await projectIn(String(args.computer), String(args?.workspace || ''), actorSessionId, title);
+      return { project: { id: there.id, name: there.name, computer: computerName(there.place!.computer), folder: there.place!.folder } };
+    }
     const workspace = resolveAllowedProjectDirectory(args?.workspace);
     const project = createProject(title, workspace);
     return { project: { id: project.id, name: project.name } };
@@ -904,6 +1027,8 @@ export async function executePrometheusThreadOps(
       channel: args?.channel || undefined,
       includeAutomated: args?.include_automated === true,
       state,
+      // A computer is asked about as a whole, whichever app its chats began in.
+      ...(args?.computer ? { only: await chatsOnNamed(args.computer), scope: 'all' as const } : {}),
       limit: Math.max(1, Math.min(200, Number(args?.limit) || 50)),
       offset: Math.max(0, Number(args?.offset) || 0),
     });
@@ -941,7 +1066,7 @@ export async function executePrometheusThreadOps(
           ? 'supervise'
           : undefined;
     const createArgs = launchMode ? { ...args, launch_mode: launchMode } : args;
-    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps) };
+    return { session: createManagedThread(ownerSessionId, createArgs, createArgs, deps, await homeForNewChat(actorSessionId, createArgs, undefined)) };
   }
 
   if (action === 'create_many' || action === 'start_many' || ['create_many_and_ping', 'create_many_and_forget', 'create_many_and_supervise'].includes(action)) {
@@ -955,7 +1080,16 @@ export async function executePrometheusThreadOps(
           ? 'supervise'
           : undefined;
     const defaults = launchMode ? { ...args, launch_mode: launchMode } : args;
-    const created = inputs.map((input: any) => createManagedThread(ownerSessionId, input, defaults, deps));
+    // All of them first, so none has started when one cannot.
+    const homes: Belongs[] = [];
+    for (const input of inputs) checkNewThread(input, defaults);
+    for (const input of inputs) homes.push(await homeForNewChat(actorSessionId, input, args));
+    const ids = inputs.map((input: any) => String(input?.session_id || input?.sessionId || '').trim());
+    ids.forEach((id: string, i: number) => {
+      checkNewThreadId(ownerSessionId, id, homes[i]);
+      if (id && ids.indexOf(id) !== i) throw new Error(`Two of the new threads have the session_id ${id}.`);
+    });
+    const created = inputs.map((input: any, i: number) => createManagedThread(ownerSessionId, input, defaults, deps, homes[i]));
     return { created, count: created.length };
   }
 
@@ -1103,7 +1237,9 @@ export async function executePrometheusThreadOps(
   if (targetSessionId === actorSessionId) throw new Error('Peer-thread operations cannot target the current owner session.');
   if (targetSessionId && !sessionExists(targetSessionId)) throw new Error(`Session not found: ${targetSessionId}`);
   if (isHiddenSupervisor && targetSessionId) {
-    const supervisionId = String(args?.supervision_id || args?.supervisionId || '').trim();
+    // A supervisor is bound to one supervision, so checking its chat needs no id. Messaging it still does.
+    const boundId = action === 'read' || action === 'status' ? hiddenSupervisionId : '';
+    const supervisionId = String(args?.supervision_id || args?.supervisionId || boundId).trim();
     if (hiddenSupervisionId && supervisionId !== hiddenSupervisionId) {
       throw new Error('The hidden supervision runtime may only target its own managed thread.');
     }
@@ -1112,6 +1248,8 @@ export async function executePrometheusThreadOps(
       throw new Error('The hidden supervision runtime may only target its own managed thread.');
     }
   }
+
+  if (['send', 'chat', 'steer', 'follow'].includes(action)) await mayHandOver(actorSessionId, placeOf(targetSessionId), deps.abortSignal?.signal);
 
   if (action === 'read' || action === 'status') {
     return {
@@ -1213,9 +1351,9 @@ export async function executePrometheusThreadOps(
       if (supervision) commitThreadSupervisionFollowUp(supervision.id, fingerprint);
       return { queued: false, completed: true, result };
     }
-    if (!supervision && args?.notify_origin !== false) registerThreadCallback(actorSessionId, targetSessionId);
     runDetached(deps, actorSessionId, targetSessionId, message, {
       supervisionId: supervision?.id,
+      notifyOrigin: args?.notify_origin !== false,
       notifyOnComplete: !supervision,
       notifyOnFailure: !supervision,
     });

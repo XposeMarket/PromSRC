@@ -274,12 +274,12 @@ export interface LiveRuntimePersistenceSink {
   delete(runtimeId: string, eventType: string, runtime?: LiveRuntimeSnapshot, extra?: Record<string, any>): void;
 }
 
-export type RemoteRuntimeControlOp = 'runtime_abort' | 'runtime_steer' | 'task_pause' | 'task_cancel';
+export type RemoteRuntimeControlOp = 'runtime_abort' | 'runtime_steer' | 'task_pause' | 'task_cancel' | 'goal_command';
 export type RemoteRuntimeControlForwarder = (
   hostPid: number,
   op: RemoteRuntimeControlOp,
   args: Record<string, unknown>,
-) => Promise<{ ok: boolean; error?: string }>;
+) => Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>;
 
 let livePersistenceSink: LiveRuntimePersistenceSink | null = null;
 let remoteRuntimeControlForwarder: RemoteRuntimeControlForwarder | null = null;
@@ -319,6 +319,16 @@ export async function confirmRemoteWorkerControl(id: string, op: 'runtime_abort'
   catch { return { ok: false, error: 'Worker control not confirmed. Check status before retrying.' }; }
 }
 
+
+/** Ask the previous gateway that still runs this chat's turn. Null when none does. */
+export async function confirmRemoteChatControl(sessionId: string, op: 'goal_command', args: Record<string, unknown>): Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> } | null> {
+  const record = Array.from(activeRuntimes.values()).find((runtime) => isRemoteRecord(runtime) && runtime.status === 'running'
+    && isSteerableChatRuntimeKind(runtime.kind) && String(runtime.sessionId || '') === sessionId);
+  if (!record) return null;
+  if (!remoteRuntimeControlForwarder || !isRemoteControlReachable(record)) return { ok: false, error: 'it does not answer' };
+  try { return await remoteRuntimeControlForwarder(Number(record.remoteHostPid), op, args); }
+  catch (error: any) { return { ok: false, error: String(error?.message || error) }; }
+}
 
 let remoteRuntimeControlReachable: ((hostPid: number) => boolean) | null = null;
 
@@ -377,6 +387,16 @@ function getRuntimeStateDir(): string {
 function getRuntimeLedgerPath(): string {
   return path.join(getRuntimeStateDir(), 'active-runtimes.json');
 }
+
+/** A cached registration isn't enough to retire a durable continuation. */
+export function hasPersistedChatRequest(sessionId: string, requestId: string): boolean {
+  const file = getRuntimeLedgerPath();
+  if (!fs.existsSync(file)) return false;
+  const ledger: RuntimeLedger = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return Object.values(ledger.runtimes).some(rt => rt.kind === 'main_chat'
+    && rt.sessionId === sessionId && rt.clientRequestId === requestId);
+}
+
 
 function getRuntimeEventsPath(): string {
   return path.join(getRuntimeStateDir(), 'runtime-events.ndjson');

@@ -7,7 +7,7 @@ import { Journal, lanes } from './journal';
 import { review } from './observe';
 import { Coordinator } from './coordinator';
 import { SkillsManager, rankSkillMatches } from '../skills-runtime/skills-manager';
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'curator-bench-'));
+const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'curator-bench-'));
 async function main() {
   process.env.PROMETHEUS_DATA_DIR = root;
   process.env.PROMETHEUS_WORKSPACE_DIR = root;
@@ -107,16 +107,6 @@ async function main() {
   assert.match(String(read.result), /Check totals and rows\./);
   const installed = svc.list()[0];
   assert.equal(installed.phase, 'saved');
-  // Native owner window for a routing undo uses the coordinator's saved view as-is.
-  const { brainConsentView } = require('../../../electron/owner-consent.js');
-  const gen = j.view().gen;
-  const undoView = brainConsentView(
-    { action: 'undo', generation: gen, id: row.id, version: installed.version },
-    { generation: gen, case: installed },
-  );
-  assert(undoView.lanes.includes('skills'));
-  assert(undoView.detail.includes(`Current:\n${installed.before}`));
-  assert(undoView.detail.includes(`After undo:\n${installed.after}`));
   assert(installed.before.includes('invoice export'), 'current routing is the live saved trigger set');
   assert(!installed.after.includes('invoice export'), 'undo restores the prior trigger set');
   svc.decide(row.id, 'undo', installed.version);

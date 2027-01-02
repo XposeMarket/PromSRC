@@ -215,9 +215,13 @@ export function defaultModelWorkerCount(totalMemBytes: number = modelWorkerMemor
 }
 const workerCount = envInt('PROMETHEUS_MODEL_WORKER_COUNT', defaultModelWorkerCount(), 1, 16);
 const idleTtlMs = envInt('PROMETHEUS_MODEL_WORKER_IDLE_TTL_MS', 60_000, 0, 30 * 60_000);
-// Two warm slots: one background call no longer forces the next user turn to
-// cold-boot a child process (~400-700ms before the provider request).
-const warmSlotCount = envInt('PROMETHEUS_MODEL_WORKER_WARM_SLOTS', Math.min(2, workerCount), 0, workerCount);
+// Keep a ready first turn on small machines without pinning a second
+// ~60–130 MiB child indefinitely. Concurrent calls still use the full pool;
+// on larger machines two warm slots hide a cold boot during background work.
+export function defaultWarmModelSlots(count: number, memoryBytes = modelWorkerMemoryBytes()): number {
+  return Math.min(count, memoryBytes > 0 && memoryBytes <= 8 * 1024 ** 3 ? 1 : 2);
+}
+const warmSlotCount = envInt('PROMETHEUS_MODEL_WORKER_WARM_SLOTS', defaultWarmModelSlots(workerCount), 0, workerCount);
 const maxQueued = envInt('PROMETHEUS_MODEL_WORKER_MAX_QUEUE', 12, 0, 100);
 const defaultTimeoutMs = envInt('PROMETHEUS_MODEL_WORKER_TIMEOUT_MS', 15 * 60_000, 1_000, 60 * 60_000);
 const startupTimeoutMs = envInt('PROMETHEUS_MODEL_WORKER_STARTUP_TIMEOUT_MS', 20_000, 1_000, 120_000);
@@ -447,14 +451,17 @@ function armSlotIdleTimer(slot: WorkerSlot): void {
     shuttingDown
     || idleTtlMs <= 0
     || isWarmSlot(slot)
-    || queue.length > 0
     || slot.task
     || slot.state !== 'ready'
     || !slot.child
   ) return;
   slot.idleTimer = setTimeout(() => {
     slot.idleTimer = undefined;
-    retireIdleSlot(slot);
+    // A reserved interactive slot may be idle while background work queues.
+    // It need not see another job after the queue drains. Keep its deadline
+    // alive even when the last waiter cancels or times out.
+    if (queue.length) armSlotIdleTimer(slot);
+    else retireIdleSlot(slot);
   }, idleTtlMs);
   slot.idleTimer.unref?.();
 }

@@ -307,7 +307,7 @@ function normalizeTurnPlanSource(input: any): MainChatGoalTurnPlan['source'] {
 function statusLine(goal: MainChatGoalState | null): string {
   if (!goal) return 'No active main-chat goal. Set one with /goal <objective>.';
   const bits = [
-    `Goal: ${goal.goal}`,
+    `Goal: ${oneLine(goal.goal, 160)}`,
     `Status: ${goal.lastVerdict === 'stopped' ? 'stopped' : goal.status}`,
     `Turns: ${goal.turnsUsed}`,
   ];
@@ -384,7 +384,7 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
       };
     });
     const running = next?.status === 'active';
-    const message = running ? `${revised ? 'Revised and resumed' : 'Resumed'} main-chat goal.\n${statusLine(next)}` : next ? statusLine(next) : 'No main-chat goal to resume.';
+    const message = running ? `${revised ? 'Revised and resumed' : 'Resumed'} main-chat goal.` : next ? statusLine(next) : 'No main-chat goal to resume.';
     return { handled: true, message, shouldStartRunner: running, goal: next };
   }
 
@@ -672,7 +672,8 @@ function buildFallbackGoalSummary(goal: MainChatGoalState, messages: ChatMessage
   ].filter(Boolean).join('\n');
 }
 
-export async function maybeSummarizeMainChatGoal(sessionId: string): Promise<MainChatGoalState | null> {
+/** `givenUp` is asked again before saving: a summary that comes back late must not touch a Goal that has moved on. */
+export async function maybeSummarizeMainChatGoal(sessionId: string, givenUp?: () => boolean): Promise<MainChatGoalState | null> {
   const policy = resolveMainChatGoalPolicy();
   const current = getMainChatGoal(sessionId);
   if (!current || current.status !== 'active') return current;
@@ -744,6 +745,7 @@ export async function maybeSummarizeMainChatGoal(sessionId: string): Promise<Mai
   } catch {
     summary = '';
   }
+  if (givenUp?.()) return null;
   if (!summary) summary = buildFallbackGoalSummary(current, recentMessages);
 
   return updateMainChatGoal(sessionId, (goal) => {

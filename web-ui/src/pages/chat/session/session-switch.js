@@ -756,6 +756,8 @@ function upsertAutomatedSession(as, opts = {}) {
         role: m.role === 'ai' ? 'assistant' : (m.role === 'assistant' ? 'assistant' : 'user'),
         content: String(m.content || ''),
         timestamp: Number(m.timestamp) || Date.now(),
+        workStartedAt: m.workStartedAt,
+        fileChanges: m.fileChanges,
         channel: String(m.channel || ''),
         channelLabel: String(m.channelLabel || ''),
       }))
@@ -793,7 +795,10 @@ function upsertAutomatedSession(as, opts = {}) {
 	  else window.chatSessions[existingIdx] = { ...window.chatSessions[existingIdx], ...nextSession };
   saveChatSessions();
   if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-  if (window.activeChatSessionId === as.id) renderChatMessages();
+  if (window.activeChatSessionId === as.id) {
+    renderChatMessages();
+    if (chatResourcesState.sessionId === as.id) loadChatResources({ sessionId: as.id, background: true });
+  }
   return true;
 }
 
@@ -835,9 +840,11 @@ export function syncChatTopbarTitle() {
     ? `Project · ${projectName}`
     : DEFAULT_CHAT_TOPBAR_SUBTITLE);
   if (contextTitleEl) contextTitleEl.textContent = sessionTitle;
-  if (contextProjectNameEl) contextProjectNameEl.textContent = projectName;
+  // Without a project, the other computer this chat works on.
+  const computer = !projectName && String(session?.computerName || '');
+  if (contextProjectNameEl) contextProjectNameEl.textContent = projectName || computer || '';
   if (contextProjectEl) {
-    const showProject = isProjectSession && Boolean(projectName);
+    const showProject = Boolean(computer) || (isProjectSession && Boolean(projectName));
     contextProjectEl.hidden = !showProject;
     contextProjectEl.setAttribute('aria-hidden', String(!showProject));
   }

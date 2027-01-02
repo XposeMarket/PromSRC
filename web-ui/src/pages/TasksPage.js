@@ -1,6 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
 import { mergeTaskHistory, syncTaskFilters } from '../features/tasks/task-filters.js';
-import { renderContentReview } from '../components/ContentReview.js';
 import { sendsChat } from '../features/chat/composer-keys.js';
 
 import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
@@ -26,9 +25,10 @@ import { preserveRequestCards } from '../features/tasks/preserve-request-cards.j
  */
 
 import { api, ENDPOINTS } from '../api.js';
+import { renderDesktopApproval } from '../features/approvals/desktop-approval.js';
+import { taskAskHtml, wireTaskAsks } from '../features/tasks/task-asks.js';
 import { goalFeed, goalCard, placeGoalColumns } from '../features/tasks/task-goals.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
-import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { nyRelTime, isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
@@ -98,7 +98,6 @@ function applyInbox(r) {
   bgtNeedsYouItems = Array.isArray(r.items) ? r.items : [];
   bgtDecisions = Array.isArray(r.decisions) ? r.decisions : [];
 }
-let bgtOriginalApprovalRenderer = null;
 let bgtNeedsYouAction = '';
 let bgtOpenTaskId = null;    // currently open panel task id
 window.bgtOpenTaskId = null;
@@ -453,64 +452,7 @@ async function bgtHandleColumnDrop(e, targetStatus) {
   await bgtMoveTaskToStatus(taskId, targetStatus);
 }
 
-// --- Needs you: video approvals, team escalation replies, live refresh ---------
-
-function renderVideoApprovalCard(item) {
-  const p = item.payload || {};
-  const id = escHtml(String(p.id || item.id || ''));
-  const usd = Number(p.quotedUsd || 0).toFixed(2);
-  return `<div class="chat-approval-card chat-approval-card-low"><div class="chat-approval-title">Paid video run: ~$${escHtml(usd)}</div><div class="chat-approval-body">${escHtml(String(p.summary || 'Approve the quoted cost to start generating.'))}</div>${renderContentReview(p)}<div class="chat-approval-actions"><button class="chat-approval-btn" onclick="bgtVideoApprovalDismiss('${id}')">Dismiss</button><button class="chat-approval-btn chat-approval-approve" onclick="bgtVideoApprovalApprove('${id}')">Approve</button></div></div>`;
-}
-
-function renderTeamEscalationCard(item) {
-  const p = item.payload || {};
-  const id = escHtml(String(item.id || ''));
-  const teamId = escHtml(String(p.teamId || ''));
-  const summary = escHtml(String(p.content || p.message || p.reason || 'Team needs your input.'));
-  return `<div class="chat-approval-card chat-approval-card-low"><div class="bgt-ny-message" role="button" tabindex="0" title="Show full message" onclick="this.classList.toggle('is-expanded')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.classList.toggle('is-expanded')}">${summary}</div><form class="bgt-team-reply" onsubmit="event.preventDefault();bgtTeamEscalationReply('${id}', this)"><input type="text" name="reply" placeholder="Reply to the team…" autocomplete="off" aria-label="Reply to the team" /><div class="chat-approval-actions"><button type="submit" class="chat-approval-btn chat-approval-approve">Send reply</button>${teamId ? `<button type="button" class="chat-approval-btn" onclick="window.openTeamBoard&&window.openTeamBoard('${teamId}')">Open team</button>` : ''}</div></form></div>`;
-}
-
-async function bgtVideoApprovalApprove(approvalId) {
-  try {
-    await api(`/api/video-approvals/${encodeURIComponent(approvalId)}/approve`, { method: 'POST', body: JSON.stringify({}), timeoutMs: 120000 });
-    bgtToast('Video run approved', 'Generation started.');
-  } catch (err) {
-    bgtToast('Could not approve', String(err?.message || err));
-  }
-  await refreshNeedsYouNow();
-}
-
-async function bgtVideoApprovalDismiss(approvalId) {
-  try {
-    await api(`/api/video-approvals/${encodeURIComponent(approvalId)}/dismiss`, { method: 'POST', body: JSON.stringify({}), timeoutMs: 8000 });
-  } catch (err) {
-    bgtToast('Could not dismiss', String(err?.message || err));
-  }
-  await refreshNeedsYouNow();
-}
-
-async function bgtTeamEscalationReply(itemId, form) {
-  const item = bgtNeedsYouItems.find((entry) => String(entry.id || '') === String(itemId));
-  const p = (item && item.payload) || {};
-  const text = String(form?.elements?.reply?.value || '');
-  let body;
-  try {
-    body = buildTeamReplyPayload({ text, memberId: p.memberId, memberLabel: p.memberLabel || p.teamName });
-  } catch (err) {
-    bgtToast('Reply not sent', String(err?.message || err));
-    return;
-  }
-  const teamId = String(p.teamId || '');
-  if (!teamId) { bgtToast('Reply not sent', 'This escalation has no team id.'); return; }
-  try {
-    await api(`/api/teams/${encodeURIComponent(teamId)}/chat`, { method: 'POST', body: JSON.stringify(body), timeoutMs: 120000 });
-    bgtToast('Reply sent', `Posted to ${p.teamName || 'the team'}.`);
-    if (form?.elements?.reply) form.elements.reply.value = '';
-  } catch (err) {
-    bgtToast('Reply failed', String(err?.message || err));
-  }
-  await refreshNeedsYouNow();
-}
+// --- Needs you: live refresh ---------------------------------------------------
 
 let bgtNeedsYouRefreshTimer = null;
 let bgtNeedsYouPollTimer = null;
@@ -533,10 +475,6 @@ function scheduleNeedsYouRefresh() {
   clearTimeout(bgtNeedsYouRefreshTimer);
   bgtNeedsYouRefreshTimer = setTimeout(() => { bgtNeedsYouRefreshTimer = null; refreshNeedsYouNow(); }, 300);
 }
-
-window.bgtVideoApprovalApprove = bgtVideoApprovalApprove;
-window.bgtVideoApprovalDismiss = bgtVideoApprovalDismiss;
-window.bgtTeamEscalationReply = bgtTeamEscalationReply;
 
 function startNeedsYouLive() {
   if (!bgtNeedsYouSubscribed) {
@@ -609,9 +547,8 @@ async function refreshBgTasks({ goals = true } = {}) {
   } else if (needsYouResult.status === 'rejected') {
     console.error('[BGT] needs-you refresh error:', needsYouResult.reason);
   }
-  if (bgtNeedsYouItems.some(item => ['question', 'browser_login', 'tool_approval', 'final_action_approval'].includes(item.kind))) {
-    const { prepareTaskQuestionCards, renderTaskOriginalApprovalCard } = await import('./ChatPage.js');
-    bgtOriginalApprovalRenderer = renderTaskOriginalApprovalCard;
+  if (bgtNeedsYouItems.some(item => ['question', 'browser_login'].includes(item.kind))) {
+    const { prepareTaskQuestionCards } = await import('./ChatPage.js');
     prepareTaskQuestionCards(bgtNeedsYouItems);
   }
   if (typeof window.refreshHeartbeatSummary === 'function') window.refreshHeartbeatSummary().catch(() => {});
@@ -656,84 +593,7 @@ async function loadTaskApprovals(taskId) {
   }
 }
 
-function bgtApprovalRiskLevel(score) {
-  const n = Number(score || 0);
-  if (n >= 7) return 'high';
-  if (n >= 4) return 'medium';
-  return 'low';
-}
-
-function normalizeTaskApproval(input = {}) {
-  const approval = input && typeof input === 'object' ? input : {};
-  const toolArgs = approval.toolArgs && typeof approval.toolArgs === 'object' ? approval.toolArgs : {};
-  const toolName = String(approval.toolName || '').trim();
-  const approvalKind = String(approval.approvalKind || '').trim();
-  const isDevSource = approvalKind === 'dev_source_edit' || toolName === 'request_dev_source_edit';
-  const isDevApply = approvalKind === 'dev_apply_live' || toolName === 'prom_apply_dev_changes';
-  const isFinalAction = approvalKind === 'final_action' || toolName === 'request_final_action_approval';
-  const isCommand = approvalKind === 'command' || approvalKind === 'elevated_command' || toolName === 'run_command';
-  const title = approvalKind === 'elevated_command' ? 'Administrator command'
-    : isDevSource ? 'Dev source edit approval'
-      : isDevApply ? 'Apply verified dev changes live'
-      : isFinalAction ? 'Final action approval'
-        : isCommand ? 'Command approval'
-          : toolName ? `${toolName.replace(/_/g, ' ')} approval` : 'Approval required';
-  return {
-    ...approval,
-    id: String(approval.id || approval.approvalId || '').trim(),
-    toolArgs,
-    toolName,
-    approvalKind,
-    title,
-    command: String(approval.command || toolArgs.command || '').trim(),
-    summary: String(approval.reason || approval.summary || approval.action || '').trim(),
-    oneShot: approval.oneShot === true || approvalKind === 'elevated_command' || isDevSource || isDevApply || isFinalAction,
-  };
-}
-
-function renderTaskApprovalCard(input = {}) {
-  if (bgtOriginalApprovalRenderer) return bgtOriginalApprovalRenderer(input);
-  const approval = normalizeTaskApproval(input);
-  if (!approval.id) return '';
-  const riskLevel = bgtApprovalRiskLevel(approval.riskScore);
-  const isOneShot = approval.oneShot === true;
-  const sourceFiles = Array.isArray(approval.devSourceEdit?.allowedFiles) ? approval.devSourceEdit.allowedFiles : [];
-  const sourceDirs = Array.isArray(approval.devSourceEdit?.allowedDirs) ? approval.devSourceEdit.allowedDirs : [];
-  const applyFiles = Array.isArray(approval.devApplyLive?.files) ? approval.devApplyLive.files : [];
-  const applyEdits = Array.isArray(approval.devApplyLive?.memberIds) ? approval.devApplyLive.memberIds : [];
-  const boundary = approval.commandBoundary || null;
-  const boundaryScope = String(boundary?.scope || '').trim();
-  const boundaryPaths = Array.isArray(boundary?.externalPaths) ? boundary.externalPaths.filter(Boolean) : [];
-  const technicalText = approval.command || approval.scopedAction || approval.action || '';
-  const approvalId = escHtml(approval.id);
-  return `<div class="chat-approval-card chat-approval-card-${riskLevel} chat-approval-card-pending" data-approval-id="${approvalId}">
-    <div class="chat-approval-head">
-      <div>
-        <div class="chat-approval-kicker">Approval needed</div>
-        <div class="chat-approval-title">${escHtml(approval.title)}</div>
-      </div>
-      <div class="chat-approval-badges">
-        <span class="chat-approval-status chat-approval-status-pending">pending</span>
-        <span class="chat-approval-risk">risk ${escHtml(String(approval.riskScore ?? 0))}</span>
-      </div>
-    </div>
-    ${approval.originLabel ? `<div class="chat-approval-scope"><span>Requested by</span>${escHtml(String(approval.originLabel))}</div>` : ''}
-    ${approval.summary ? `<div class="chat-approval-detail">${escHtml(approval.summary)}</div>` : ''}
-    ${boundaryScope && boundaryScope !== 'workspace' ? `<div class="chat-approval-scope"><span>Boundary</span>${escHtml(boundaryScope.replace(/_/g, ' '))}${boundary?.reason ? `<br>${escHtml(String(boundary.reason))}` : ''}</div>` : ''}
-    ${boundaryPaths.length ? `<div class="chat-approval-scope"><span>External paths</span>${boundaryPaths.slice(0, 8).map((item) => escHtml(String(item))).join('<br>')}</div>` : ''}
-    ${sourceFiles.length ? `<div class="chat-approval-scope"><span>Files</span>${sourceFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${sourceDirs.length ? `<div class="chat-approval-scope"><span>Workspace docs</span>${sourceDirs.map((dir) => escHtml(String(dir))).join('<br>')}</div>` : ''}
-    ${applyEdits.length ? `<div class="chat-approval-scope"><span>Verified edits</span>${escHtml(`${applyEdits.length} edit${applyEdits.length === 1 ? '' : 's'} · one shared restart`)}</div>` : ''}
-    ${applyFiles.length ? `<div class="chat-approval-scope"><span>Changed files</span>${applyFiles.map((file) => escHtml(String(file))).join('<br>')}</div>` : ''}
-    ${technicalText ? `<details class="chat-approval-technical"><summary>Technical details</summary><pre class="chat-approval-command">${escHtml(String(technicalText))}</pre></details>` : ''}
-    <div class="chat-approval-actions">
-      <button class="chat-approval-btn chat-approval-deny" type="button" onclick="bgtResolveApproval('${approvalId}', 'deny')">${approval.approvalKind === 'dev_apply_live' ? 'Keep verified, don’t restart' : 'Reject'}</button>
-      <button class="chat-approval-btn chat-approval-approve" type="button" onclick="bgtResolveApproval('${approvalId}', 'approve')">${approval.approvalKind === 'dev_apply_live' ? 'Apply live' : (isOneShot ? 'Approve' : 'Allow once')}</button>
-      ${isOneShot ? '' : `<button class="chat-approval-link" type="button" onclick="bgtResolveApproval('${approvalId}', 'approve', 'session')">Allow this session</button>
-      <button class="chat-approval-link" type="button" onclick="bgtResolveApproval('${approvalId}', 'approve', 'always')">Always allow</button>`}
-    </div>
-  </div>`;
-}
+const renderTaskApprovalCard = (approval, boxed = false) => renderDesktopApproval(approval, { resolver: 'bgtResolveApproval', boxed });
 
 function renderBgTasks() {
   const board = document.getElementById('bgt-board');
@@ -816,6 +676,11 @@ function renderBgTasks() {
 
   // If no tasks at all
   restoreRequestCards();
+  wireTaskAsks(board, needsYouEntries(bgtNeedsYouItems), {
+    open: ({ item, sessionId }) => (item?.payload?.teamId && window.openTeamBoard ? window.openTeamBoard(item.payload.teamId) : bgtOpenOriginChat(null, sessionId)),
+    done: refreshNeedsYouNow,
+    fail: (message) => bgtToast('That did not work', message),
+  });
   syncTaskFilters(board, byStatus, unloadedFinished);
   bindPlannedResumeButtons(board);
   board.querySelectorAll('[data-planned-chat-session]').forEach(button => {
@@ -890,25 +755,21 @@ function bgtNeedsYouEntryHTML(entry) {
   const item = entry.item || {};
   const payload = item.payload || {};
   const origin = String(entry.sessionId || '');
-  let body;
+  let card = '';
   if (entry.kind === 'final_action_approval' || entry.kind === 'tool_approval') {
-    body = renderTaskApprovalCard({ ...payload, sourceSessionId: origin });
+    card = renderTaskApprovalCard({ ...payload, sourceSessionId: origin });
   } else if (entry.kind === 'question' || entry.kind === 'browser_login') {
-    body = typeof window.renderInlinePrometheusQuestion === 'function' ? window.renderInlinePrometheusQuestion(payload) : '';
-  } else if (entry.kind === 'video_approval') {
-    body = renderVideoApprovalCard(item);
-  } else if (entry.kind === 'team_escalation') {
-    body = renderTeamEscalationCard(item);
-  } else {
-    body = `<p class="bgt-ny-summary">${escHtml(entry.summary || '')}</p>`;
+    card = window.renderInlinePrometheusQuestion?.(payload) || '';
   }
+  const ask = taskAskHtml(entry, card);
+  if (ask) return ask;
   return `<article class="bgt-ny-entry" data-kind="${escHtml(String(entry.kind || ''))}" data-ny-entry="${escHtml(String(entry.id || ''))}">
     <div class="bgt-ny-entry-head">
       <span class="bgt-ny-entry-title">${escHtml(entry.title || entry.kindLabel || '')}</span>
       <span class="bgt-ny-entry-kind">${escHtml(entry.kindLabel || '')}</span>
       ${origin ? `<button type="button" class="bgt-icon-btn" title="Open origin chat" aria-label="Open origin chat" onclick="bgtOpenOriginChat(event,'${escHtml(origin)}')">Chat</button>` : ''}
     </div>
-    ${body}
+    <p class="bgt-ny-summary">${escHtml(entry.summary || '')}</p>
   </article>`;
 }
 
@@ -956,7 +817,7 @@ function bgtSetPanelTab(tab) {
   body.querySelectorAll('[data-bgt-pane]').forEach(pane => { pane.style.display = pane.dataset.bgtPane === bgtPanelTab ? '' : 'none'; });
   const legacy = document.getElementById('bgt-chat-bar');
   if (legacy) legacy.hidden = bgtPanelTab === 'activity';
-  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd);
+  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd, false, async () => (await import('./chat/stream/live-trace.js')).renderLiveTurnTrace);
 }
 
 function bgtTabsHTML() {
@@ -1185,7 +1046,7 @@ async function bgtRefreshOpenPanel() {
   const restoreTurn = retainTurn(body);
   const restoreTools = rememberTaskTools(body);
   const approvalHTML = pendingApprovals.length > 0
-    ? `<div class="chat-live-approvals">${pendingApprovals.map(renderTaskApprovalCard).join('')}</div>`
+    ? `<div class="chat-live-approvals">${pendingApprovals.map((approval) => renderTaskApprovalCard(approval, true)).join('')}</div>`
     : '';
 
   body.innerHTML = `
@@ -1388,18 +1249,15 @@ async function bgtNeedsYouReply(itemId) {
   bgtOpenOriginChat(null, item.sessionId);
 }
 
-async function bgtResolveApproval(approvalId, action, grantScope = '') {
-  if (!approvalId || !action) return;
-  const endpoint = action === 'approve'
-    ? `/api/approvals/${approvalId}/approve`
-    : `/api/approvals/${approvalId}/deny`;
+async function bgtResolveApproval(approvalId, action, endpoint, grantScope = '') {
+  if (!approvalId || !endpoint) return;
   try {
     const result = await api(endpoint, { method: 'POST', body: JSON.stringify(grantScope ? { grantScope } : {}) });
     if (!result?.success) {
       showToast(result?.error || 'Could not resolve approval');
       return;
     }
-    bgtToast(action === 'approve' ? 'Approval granted' : 'Approval rejected', grantScope ? `Permission: ${grantScope}` : 'Task updated');
+    bgtToast(action === 'deny' ? 'Denied' : 'Allowed', '');
     await refreshBgTasks();
     await bgtRefreshOpenPanel();
   } catch (err) {

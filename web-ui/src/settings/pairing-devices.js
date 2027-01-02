@@ -4,6 +4,7 @@
  * Moved out of SettingsPage.js unchanged (file-size budget); SettingsPage keeps
  * the panel loader and the remote-access (Tailscale Funnel) controls.
  */
+import { renderAskCard } from '../features/approvals/ask-card.js';
 import { api } from '../api.js';
 import { escHtml, showToast } from '../utils.js';
 import { openSheet, skIcon } from './settings-kit.js';
@@ -156,27 +157,29 @@ export async function refreshPairingPending() {
       return;
     }
     const includesDesktop = typeof window.prometheusPairingAdmin?.request === 'function';
-    list.innerHTML = reqs.map(req => `
-      <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
-        <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
-          <div class="sk-name">${escHtml(req.deviceName || 'Phone')}</div>
-          <div class="sk-desc">${escHtml(_summarizeUA(req.userAgent))}${req.ipHint ? ` · ${escHtml(req.ipHint)}` : ''} · wants to pair</div>
-          <div class="sk-desc">${includesDesktop ? 'Allow includes viewing and controlling the whole desktop during this phone’s own Live View tasks.' : 'Allow pairs this phone without whole-desktop access.'}</div>
-        </div></div>
-        <div class="sk-ctl">
-          <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
-          <button type="button" class="sk-btn primary" data-pairing-action="approve" data-id="${escHtml(req.id)}">Allow</button>
-        </div>
-      </div>
-    `).join('');
+    list.innerHTML = reqs.map(req => {
+      const act = (action) => `data-pairing-action="${action}" data-id="${escHtml(req.id)}"`;
+      const home = req.home;
+      return `<div class="ask-box" data-pairing-req="${escHtml(req.id)}">${renderAskCard({
+        id: `pair:${req.id}`, title: home ? `Let ${home.name} use this computer?` : `Pair ${req.deviceName || 'this phone'}?`,
+        note: home ? 'Its owner’s chats can run commands and change files here. You can still start and continue chats here.'
+          : includesDesktop ? 'It can see and control this computer during its own Live View tasks.' : 'It can use Prometheus without screen access.',
+        rows: home ? [['Address', home.address]] : [['Device', _summarizeUA(req.userAgent)], ['Address', req.ipHint]].filter(([, value]) => value),
+        deny: { label: 'Deny', attrs: act('deny') }, allow: { label: 'Allow', attrs: act(home ? 'allow-home' : 'approve') },
+      })}</div>`;
+    }).join('');
 
     list.querySelectorAll('[data-pairing-action]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-id');
         const act = btn.getAttribute('data-pairing-action');
-        btn.disabled = true; btn.style.opacity = '0.6';
+        btn.disabled = true;
         try {
-          if (act === 'approve') {
+          if (act === 'allow-home') {
+            const answer = await api('/api/computers/self/allow', { method: 'POST', body: JSON.stringify({ requestId: id, sessionId: window.currentSessionId || '' }) });
+            if (answer?.approvalId) await api(`/api/approvals/${encodeURIComponent(answer.approvalId)}/approve`, { method: 'POST', body: '{}' });
+            showToast?.('Allowed', 'This computer is being added there.', 'success');
+          } else if (act === 'approve') {
             const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
             if (!ok?.success) throw new Error(ok?.error || 'Approve failed');
             if (includesDesktop && ok.desktopLive !== true) {
@@ -193,7 +196,7 @@ export async function refreshPairingPending() {
           await refreshPairedDevices();
         } catch (err) {
           showToast?.('Pairing action failed', err.message, 'error');
-          btn.disabled = false; btn.style.opacity = '';
+          btn.disabled = false;
         }
       });
     });
@@ -242,7 +245,6 @@ export async function refreshPairedDevices() {
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
           showToast?.(next ? 'Device enabled' : 'Device disabled', '', 'success');
         } else if (act === 'owner') {
-          // PR821 I2: granting opens the native owner-approval window (code typed by the owner).
           const next = btn.getAttribute('data-next') === 'true';
           const ok = await pairingAdminApi(`/api/pairing/devices/${encodeURIComponent(id)}/owner-approval`, { method: next ? 'POST' : 'DELETE', body: next ? JSON.stringify({}) : undefined });
           if (!ok?.success) throw new Error(ok?.error || 'Update failed');
@@ -270,7 +272,7 @@ export async function refreshPairedDevices() {
         const id = escHtml(d.id);
         const seen = d.lastSeenAt ? `last seen ${_pairingTimeAgo(d.lastSeenAt)}` : 'not used yet';
         const owner = enabled && window.prometheusOwnerConsent
-          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access. Asks for a code on this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
+          ? `<div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Owner approvals</div><div class="sk-desc">${d.ownerApproval ? 'This phone can save and approve protected access.' : 'Let this phone save and approve protected access without this computer.'}</div></div></div><div class="sk-ctl"><button type="button" class="sk-btn" data-device-action="owner" data-id="${id}" data-next="${d.ownerApproval ? 'false' : 'true'}">${d.ownerApproval ? 'Stop' : 'Allow'}</button></div></div>`
           : '';
         const sheet = openSheet({
           title: d.name || 'Device',

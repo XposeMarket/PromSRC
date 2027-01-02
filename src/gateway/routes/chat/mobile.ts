@@ -137,7 +137,8 @@ router.get('/api/mobile/chat/stream/:sessionId', requireSafeSessionParam, (req, 
     const reconciliation = reconcileMainChatTurn(sessionId);
     const after = Math.max(0, Math.floor(Number(req.query.after || 0)) || 0);
     const stream = reconciliation.stream;
-    const activeRuntime = reconciliation.runtime ? summarizeMobileRuntime(reconciliation.runtime) : null;
+    const journal = typeof req.query.journal === 'string' ? req.query.journal : undefined;
+    const activeRuntime = reconciliation.runtime ? summarizeMobileRuntime(reconciliation.runtime, { journal }) : null;
     const frames = stream
       ? stream.events
         .filter((frame) => Number(frame.seq || 0) > after)
@@ -184,7 +185,7 @@ router.get('/api/mobile/chat/runs', (req, res) => {
       res.json({ success: true, activeSessionIds });
       return;
     }
-    const runtimes = live.map(summarizeMobileRuntime)
+    const runtimes = live.map((runtime) => summarizeMobileRuntime(runtime))
       .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0));
     res.json({
       success: true,
@@ -285,7 +286,7 @@ router.get('/api/mobile/commands/models', async (_req, res) => {
 
 router.get('/api/mobile/commands/stop-targets', (_req, res) => {
   try {
-    res.json({ success: true, targets: listLiveRuntimes().filter(isLiveRunningRuntime).map(summarizeMobileRuntime) });
+    res.json({ success: true, targets: listLiveRuntimes().filter(isLiveRunningRuntime).map((runtime) => summarizeMobileRuntime(runtime)) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }

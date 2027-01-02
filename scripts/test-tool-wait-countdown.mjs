@@ -35,7 +35,20 @@ assert.equal(openToolWaitDeadline(open), t0 + 60000);
 const html = waitCountdownHtml(open, t0 + 18_000);
 assert.match(html, /class="pm-tool-wait-countdown"/);
 assert.match(html, /data-deadline="1060000"/);
-assert.match(html, /Waiting · 0:42 left/);
+assert.match(html, /Waiting · up to 0:42/);
+assert.doesNotMatch(waitCountdownHtml(open, t0), /Waiting/);
+assert.equal(toolWaitDeadline('workspace_run', { action: 'wait', wake_on_exit: true, timeout_ms: 900000 }, t0), 0);
+import { applyToolActivityEvent, toolActivitySummary } from '../web-ui/src/tool-activity.js';
+function commandLabel(result, extra = {}, action = 'run') {
+  const entries = [];
+  const payload = { action: 'workspace_run', args: { action }, toolCallId: 'cmd' };
+  applyToolActivityEvent(entries, 'call', payload);
+  applyToolActivityEvent(entries, 'result', { ...payload, result, extra });
+  return toolActivitySummary(entries);
+}
+assert.match(commandLabel('pending', { stillRunning: true }), /Still running in background/);
+assert.match(commandLabel('node x [still running] run=r'), /Still running in background/);
+assert.match(commandLabel('r [exit 0] Finished in 2.5s', {}, 'wait'), /Finished in 2.5s/);
 const done = [{ activity: { ...open[0].activity, kind: 'result', status: 'succeeded' } }];
 assert.equal(openToolWaitDeadline(done), 0);
 assert.equal(waitCountdownHtml(done, t0), '');

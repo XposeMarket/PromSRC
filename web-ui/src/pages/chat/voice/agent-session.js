@@ -26,7 +26,7 @@ import {
   getRealtimeWakeGate, logDesktopVoiceLatency, normalizeRealtimeWakePhrase, renderRealtimeWakeGateState, setRealtimeWakeGate,
   stopRealtimeVoicePlayback,
 } from './realtime-control.js';
-import { cleanVoiceSpeechText } from './speech-output.js';
+import { cleanVoiceSpeechText, cleanVoiceTranscriptText } from '../../../shared/voice-text.js';
 import { handleVoiceAgentRealtimeEvent, voiceAgentRealtimeFunctionCallBuffers } from './agent-events.js';
 import { startXaiRealtimeSession } from './xai-realtime.js';
 
@@ -940,13 +940,13 @@ function seedVoiceAgentRealtimeConversationHistory(dc, sessionId) {
       .filter((msg) => {
         const role = String(msg?.role || '');
         if (role !== 'user' && role !== 'ai' && role !== 'assistant') return false;
-        const text = cleanVoiceSpeechText(typeof msg?.content === 'string' ? msg.content : (msg?.content?.text || ''));
+        const text = cleanVoiceTranscriptText(typeof msg?.content === 'string' ? msg.content : (msg?.content?.text || ''));
         return !!text;
       })
       .slice(-12)
       .map((msg) => {
         const speaker = String(msg?.role || '') === 'user' ? 'User' : 'Prometheus';
-        const text = cleanVoiceSpeechText(typeof msg?.content === 'string' ? msg.content : (msg?.content?.text || '')).slice(0, 600);
+        const text = cleanVoiceTranscriptText(typeof msg?.content === 'string' ? msg.content : (msg?.content?.text || '')).slice(0, 600);
         return text ? `${speaker}: ${text}` : '';
       })
       .filter(Boolean);
@@ -1045,7 +1045,7 @@ function refreshRealtimeAgentChatSurface(sessionId) {
 
 function persistDesktopVoiceRoomTranscript(sessionId, role, content, turn) {
   const sid = String(sessionId || '').trim();
-  const text = cleanVoiceSpeechText(content);
+  const text = cleanVoiceTranscriptText(content);
   if (!sid || !text || !isDesktopVoiceRoomSession(sid)) return;
   const messageId = `desktop-voice-${sid}-${role}-${Number(turn?.timestamp || Date.now()) || Date.now()}`;
   if (turn?.voiceRoomPersistedMessageId === messageId && turn?.voiceRoomPersistedText === text) return;
@@ -1139,7 +1139,7 @@ export function updateRealtimeAgentChatTurn(sessionId, role, text, options = {})
 
 export function finalizeRealtimeAgentChatTurn(sessionId, role, text, { verifiedDisplay = false } = {}) {
   const sid = String(sessionId || window.activeChatSessionId || '').trim();
-  const content = verifiedDisplay ? text : cleanVoiceSpeechText(text);
+  const content = verifiedDisplay ? text : cleanVoiceTranscriptText(text);
   const key = role === 'user' ? 'desktopUserTurn' : 'desktopAssistantTurn';
   if (!content) {
     const sess = getChatSessionById(sid);
@@ -1229,11 +1229,11 @@ function shouldApplyCodexBridgeTranscriptFallback(event = {}) {
   if (type === 'handoff_request') return true;
   const user = type.startsWith('conversation.item.input_audio_transcription');
   const done = /(?:completed|\.done)$/.test(type);
-  const incoming = cleanVoiceSpeechText(extractRealtimeAgentEventText(event, { preferLongest: true }));
-  const live = cleanVoiceSpeechText(user
+  const incoming = cleanVoiceTranscriptText(extractRealtimeAgentEventText(event, { preferLongest: true }));
+  const live = cleanVoiceTranscriptText(user
     ? voiceAgentRealtimeTurn.liveUserTranscript
     : voiceAgentRealtimeTurn.liveAssistantTranscript);
-  const final = cleanVoiceSpeechText(user
+  const final = cleanVoiceTranscriptText(user
     ? voiceAgentRealtimeTurn.lastUserTranscript
     : voiceAgentRealtimeTurn.lastAssistantTranscript);
   // The WebRTC data channel is the low-latency source. App-server events are
@@ -1288,7 +1288,7 @@ export async function handleCodexV3HandoffRequest(event, sessionId) {
     sendCodexV3HandoffOutput(handoffId, 'Suppressed in quiet mode. Stay silent.');
     return;
   }
-  const transcript = cleanVoiceSpeechText(
+  const transcript = cleanVoiceTranscriptText(
     String(event?.active_transcript || event?.input_transcript || extractRealtimeAgentEventText(event, { preferLongest: true }) || ''),
   );
   if (!transcript) {

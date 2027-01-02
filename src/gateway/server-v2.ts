@@ -38,10 +38,15 @@ import {
   resolveAgentWorkspace,
 } from '../config/config';
 import { getVault } from '../security/vault';
+import { vaultWarmupWorkers } from './vault-warmup';
 import { getOllamaClient } from '../agents/ollama-client';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getWorkspace, setWorkspace, clearHistory, flushAllSessions, flushPendingSessionWrites, flushPendingChatAuditWrites, getChatAuditPersistenceStatus, getSessionPersistenceStatus, getSessionCacheStatus } from './session';
+import { stopAuditMaterializer } from './audit/materializer';
 import { stopAutoSettleScheduler } from './auto-settle';
-import { compactRuntimeStateOnStartup, flushLiveRuntimePersistence, getLiveRuntimePersistenceStatus, warmLiveRuntimePersistence, listLiveRuntimes, type LiveRuntimeSnapshot } from './live-runtime-registry';
+import { getPrometheusQuestionQueue } from './prometheus-questions';
+import { sessionExists, getSessionExternalAgent } from './session';
+import { evaluateRestartReplay } from './chat/restart-replay-guard';
+import { hasPersistedChatRequest, compactRuntimeStateOnStartup, flushLiveRuntimePersistence, getLiveRuntimePersistenceStatus, warmLiveRuntimePersistence, listLiveRuntimes, type LiveRuntimeSnapshot } from './live-runtime-registry';
 import { evaluateUpdatePreflight } from '../update/canonical-updater';
 import { runBootMd } from './boot';
 import { setupErrorResponseEndpoint } from './errors/error-response-endpoint-integrated';
@@ -185,6 +190,8 @@ import { router as projectsRouter } from './routes/projects.router';
 import { router as memoryRouter } from './routes/memory.router';
 import { router as pairingRouter } from './routes/pairing.router';
 import { router as ownerConsentRouter } from './routes/owner-consent.router';
+import { attachComputers, computersRouter, handOverComputers, stopComputers } from './computers/runtime';
+import { computersPageRouter } from './computers/routes';
 import { router as mcpOAuthCallbackRouter } from './routes/mcp-oauth-callback.router';
 import { router as connectorOAuthCallbackRouter } from './routes/connector-oauth-callback.router';
 import { router as chatgptBridgeRouter, setChatGPTBridgeFallbackCatalog } from './routes/chatgpt-bridge.router';
@@ -194,7 +201,7 @@ import { router as onboardingRouter } from './routes/onboarding.router';
 import { router as migrationRouter } from './routes/migration.router';
 import { router as importsRouter } from './routes/imports.router';
 import { router as externalAgentsRouter } from './routes/external-agents.router';
-import { shutdownExternalAgents } from './external-agents/registry';
+import { releaseExternalAgentsForHandoff, shutdownExternalAgents } from './external-agents/registry';
 import { router as processesRouter } from './routes/processes.router';
 import { router as processHygieneRouter } from './routes/process-hygiene.router';
 import { router as codingRouter } from './routes/coding.router';
@@ -203,6 +210,7 @@ import { router as voiceRouter } from './routes/voice.router';
 import { router as voiceProvidersRouter } from './routes/voice-providers.router';
 import { getCodexRealtimeBridge, shutdownCodexRealtimeBridge } from './realtime/codex-app-server-bridge';
 import { addCanvasFile, getCanvasContextBlock } from './routes/canvas-state';
+import { deferredMcpStartup } from './mcp-startup';
 import { getMCPManager } from './mcp-manager';
 import {
   buildTools, executeTool, _dispatchToAgent, initChatHelpers, buildPersonalityContext,
@@ -722,7 +730,7 @@ const heartbeatRunner = new HeartbeatRunner({
     handleChat(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter),
   getMainSessionId: () => getLastMainSessionId() || 'default',
   broadcast: broadcastWS,
-  deliverChannels: async (text: string) => { sendTeamNotificationToChannels(text); },
+  deliverChannels: async (text: string) => { sendTeamNotificationToChannels(text, undefined, true); },
   reviewAllTeams: async () => {
     const teams = listManagedTeams();
     let reviewed = 0; let failed = 0;
@@ -1081,8 +1089,10 @@ startupMark('routers initialized');
 // reached by an unpaired phone. Desktop administration is independently gated
 // inside pairingRouter and never accepts a paired-device credential.
 app.use('/', pairingRouter);
-// PR821 I1: HMAC-authenticated owner-approval lock from Electron main (no gateway credential).
+// HMAC-authenticated protected-entry lock from Electron main (no gateway credential).
 app.use('/', ownerConsentRouter);
+// The joining computer has no account here; each connection proves its own key (see computers/home.ts).
+app.use('/', computersRouter);
 app.use('/', mcpOAuthCallbackRouter);
 app.use('/', connectorOAuthCallbackRouter);
 // Trigger webhooks are called by external services (GitHub, Zapier, local
@@ -1107,6 +1117,7 @@ app.use('/', requireGatewayAuth, accountRouter);
 app.use('/', requireGatewayAuth, realtimeRouter);
 app.use('/', requireGatewayAuth, voiceRouter);
 app.use('/', requireGatewayAuth, voiceProvidersRouter);
+app.use('/', requireGatewayAuth, requireAccountAccess, computersPageRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, skillsRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, tasksRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, channelsRouter);
@@ -1200,6 +1211,7 @@ const xaiVoiceStreaming = attachXaiVoiceStreaming(server);
 const secureXaiVoiceStreaming = secureBundle ? attachXaiVoiceStreaming(secureBundle.server) : null;
 const openAiRealtimeProxy = attachOpenAiRealtimeProxy(server);
 const secureOpenAiRealtimeProxy = secureBundle ? attachOpenAiRealtimeProxy(secureBundle.server) : null;
+const computerSockets = [server, secureBundle?.server].filter((item) => !!item).map((item) => attachComputers(item!));
 // Post-listen warmups wait for the UI's first request burst to pause.
 server.on('request', () => noteGatewayRequest());
 server.on('upgrade', () => noteGatewayRequest());
@@ -1220,7 +1232,7 @@ setShutdownHooks({
   stopTelegram: () => { telegramChannel.stop(); telegramPersonaBots.stop().catch(() => {}); },
   stopCron: () => cronScheduler.stop(),
   stopAutoSettle: () => stopAutoSettleScheduler(),
-  stopTimers: () => mainChatTimerRunner.stop(),
+  stopTimers: () => { mcpStartup.pause(); mainChatTimerRunner.stop(); },
   stopInternalWatches: () => internalWatchRunner.stop(),
   stopHeartbeat: () => { heartbeatRunner.stop(); stopHeapPressureSampler(); },
   stopBrain: () => brainRunner.stop('gateway_restart'),
@@ -1228,6 +1240,7 @@ setShutdownHooks({
     stopThreadSupervisionRunner();
     shutdownCodexRealtimeBridge();
     return Promise.all([
+      stopComputers(),
       shutdownMemorySearchWorker(),
       shutdownMemoryIndexRefreshWorker(),
       shutdownContextBuildWorkerPool(),
@@ -1254,6 +1267,7 @@ setShutdownHooks({
     try { secureXaiVoiceStreaming?.close(); } catch {}
     try { openAiRealtimeProxy.close(); } catch {}
     try { secureOpenAiRealtimeProxy?.close(); } catch {}
+    for (const sockets of computerSockets) { try { sockets.close(); } catch {} }
   },
   closeHttpServer: () => new Promise<void>((resolve) => {
     try {
@@ -1289,6 +1303,7 @@ setShutdownHooks({
   // replacement gateway owns polling, scheduling, and supervision from here.
   stopSchedulersForHandoff: () => {
     draining = true;
+    mcpStartup.pause();
     try { telegramChannel.stop(); } catch {}
     try { telegramPersonaBots.stop().catch(() => {}); } catch {}
     try { cronScheduler.stop(); } catch {}
@@ -1297,14 +1312,19 @@ setShutdownHooks({
     try { internalWatchRunner.stop(); } catch {}
     try { heartbeatRunner.stop(); } catch {}
     try { brainRunner.suspendScheduling(); } catch {}
+    try { stopAuditMaterializer(); } catch {}
     try { stopThreadSupervisionRunner(); } catch {}
     try { shutdownCodexRealtimeBridge(); } catch {}
+    try { releaseExternalAgentsForHandoff(); } catch {}
+    // Awaited: the replacement reads the same records when it starts.
+    return handOverComputers();
   },
   // Release the listeners so the replacement can bind, but leave established
   // connections (in-flight chat SSE responses) alone: they end when their turn
   // ends. WebSocket clients are terminated so they reconnect to the replacement.
   hasListeningGateway: () => server.listening || !!secureBundle?.server.listening,
   closeListenersForHandoff: async () => {
+    mcpStartup.pause();
     // Release-only and honest: close each listener on its own so one timeout
     // cannot hide the other closing. Services stay up until the handoff commits
     // (finishListenerHandoff). Existing SSE responses are untouched.
@@ -1362,6 +1382,7 @@ setShutdownHooks({
     try {
       await reopen(server, PORT, HOST);
       if (secureBundle && httpsGateway) await reopen(secureBundle.server, httpsGateway.port, HTTPS_HOST);
+      if (!shuttingDown) mcpStartup.resume();
     } finally {
       setGatewayListenerReopenInProgress(false);
     }
@@ -1541,7 +1562,8 @@ async function startGatewayListeners(): Promise<void> {
     startHeapPressureSampler();
     // recoverSkillsIfEmpty() reads the catalog, so it must only run once the catalog
     // is loaded: after the sliced warm, or right away if a request already scanned it.
-    // The late fallback covers a warm that was cut short; by then a scan is harmless.
+    // The late fallback covers a warm that was cut short. It joins or restarts the sliced
+    // warm: on a busy startup a synchronous scan here froze the gateway for 40 s.
     const recoverSkillsAfterWarm = () => { try { recoverSkillsIfEmpty(); } catch {} };
     // The sliced warm still costs ~1.4s of event-loop time; start it once the
     // UI's first request burst has been served (a request that needs skills
@@ -1553,7 +1575,7 @@ async function startGatewayListeners(): Promise<void> {
       });
       if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     });
-    setTimeout(recoverSkillsAfterWarm, 30_000).unref?.();
+    setTimeout(() => { void skillsManager.ensureCatalogReady().then(recoverSkillsAfterWarm, () => {}); }, 30_000).unref?.();
     // The mobile model picker's first open after a restart used to pay a
     // ~1.5s cold build of the provider catalog. Build it once off the
     // critical path so the first picker open is served warm. The build is
@@ -1656,6 +1678,41 @@ async function startGatewayListeners(): Promise<void> {
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }
+    // The answer and pending intent share one atomic write. A lost HTTP response
+    // needs no client retry. Use the ordinary cross-process recovery claim and lease.
+    if (!skipInPreview('runtime-recovery')) void recoveryGate.then(async function drainAnswers() {
+      if (shuttingDown || draining) return;
+      try {
+        await getPrometheusQuestionQueue().drainResumes(async (card, requestId) => {
+          const { sessionId, parkedRuntimeId } = card;
+          if (shuttingDown || draining || !parkedRuntimeId) return 'retry';
+          if (!sessionExists(sessionId)) return 'terminal';
+          const admitted = () => hasPersistedChatRequest(sessionId, requestId);
+          const history = getHistory(sessionId, 80);
+          if (admitted() || history.some((row: any) => row.role === 'assistant'
+            && (row.clientRequestId || row._clientRequestId) === requestId)) return 'admitted';
+          const at = Date.parse(card.resolvedAt || '');
+          const expired = !Number.isFinite(at) || Date.now() - at > 86400000;
+          if (!expired && (isRuntimeHostedByLiveHandoffHost(listLiveRuntimes().find(rt => rt.id === parkedRuntimeId))
+            || listLiveRuntimes().some(rt => rt.sessionId === sessionId && (rt.kind === 'main_chat' || rt.kind === 'main_chat_goal')))) return 'retry';
+          if (expired || getSessionExternalAgent(sessionId) || !evaluateRestartReplay({ startedAt: at, interruptedAt: at, clientRequestId: requestId }, history).replay) {
+            const text = `Your answer to “${card.title}” was saved. The interrupted turn did not resume automatically. Send “continue” to pick it up.`;
+            addMessage(sessionId, { role: 'assistant', content: text, timestamp: Date.now() });
+            broadcastWS({ type: 'system_event', sessionId, source: 'question_recovery', text });
+            return 'terminal';
+          }
+          const message = `Continue the interrupted work using the answer to question ${card.id}. Do not repeat completed actions.\n${card.prompt}\nUser answers: ${JSON.stringify({ answers: card.answers, generalOther: card.generalOther })}`;
+          const continuation = { id: requestId, sessionId, clientRequestId: requestId, startedAt: at,
+            interruptedAt: at, recoveryData: { message, rootTurnId: parkedRuntimeId } };
+          const before = getLiveRuntimePersistenceStatus();
+          if (before.blocked || !retriggerInterruptedMainChat(continuation)) return 'retry';
+          await flushLiveRuntimePersistence();
+          const after = getLiveRuntimePersistenceStatus();
+          return !draining && !shuttingDown && !after.blocked && !after.ledgerDirty && after.failed === before.failed && admitted() ? 'admitted' : 'retry';
+        });
+      } catch (error) { console.warn('[runtime-recovery] Question continuation pending:', error); }
+      if (!draining && !shuttingDown) setTimeout(drainAnswers, 3000).unref();
+    });
     // New mobile turns start at listen: their recall waits for the workers itself.
     if (!shuttingDown && !draining && !skipInPreview('mobile-main-chat-queue')) {
       try { getChatRouterModule().startMobileMainChatQueue(() => !shuttingDown && !draining); }
@@ -1685,25 +1742,23 @@ async function startGatewayListeners(): Promise<void> {
     const persistedAccountRefresh = refreshPersistedSession();
     startupMark('persisted account refresh scheduled');
     persistedAccountRefresh.catch(() => {});
-    // Vault key derivation is valuable for later connector reads but is not a
-    // readiness dependency. PBKDF2 still consumes a full CPU core for roughly
-    // 20–30s on this workspace and can delay unrelated timers even though it is
-    // dispatched asynchronously. Keep it outside the first restart/health
-    // window; a hot replacement gets a longer idle grace period because another
-    // restart is most likely while the previous build/apply is still settling.
+    // Start after readiness, ahead of automatic MCP connections. Preserve explicit idle delays.
     const vaultWarmupDelayMs = isHotRestartBoot
-      // Hot restarts resume a turn within ~1.5 s, and every cold vault read on
-      // that turn is a ~150 ms synchronous PBKDF2 on the event loop. Warming on
-      // the libuv pool right away (concurrency 1, ~22 entries) keeps those
-      // reads off the resumed turn's critical path.
       ? Math.max(0, Number(process.env.PROMETHEUS_HOT_VAULT_WARMUP_DELAY_MS || 250))
-      : Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS || 15_000));
-    const vaultWarmupTimer = setTimeout(() => {
-      void getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync().then((vaultWarmup) => {
+      : process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS
+        ? Math.max(5_000, Number(process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS))
+        : 500;
+    if (!skipInPreview('mcp-servers')) mcpStartup.listen();
+    const vaultWarmupTimer = setTimeout(async () => {
+      try {
+        const workers = isHotRestartBoot || !process.env.PROMETHEUS_VAULT_WARMUP_DELAY_MS ? vaultWarmupWorkers() : 1;
+        const vaultWarmup = await getVault(CONFIG_DIR_PATH).prewarmDerivedKeysAsync(workers);
         console.log(`[Vault] Prewarmed ${vaultWarmup.warmed}/${vaultWarmup.entries} derived key(s) asynchronously after readiness.`);
-      }).catch((err: any) => {
+      } catch (err: any) {
         console.warn('[Vault] Async derived-key warmup failed:', err?.message || err);
-      });
+      } finally {
+        mcpStartup.warmed();
+      }
     }, vaultWarmupDelayMs);
     if (typeof (vaultWarmupTimer as any).unref === 'function') (vaultWarmupTimer as any).unref();
     // Give the listener a real scheduling window before BOOT/hooks begin. The
@@ -1799,6 +1854,9 @@ async function startGatewayListeners(): Promise<void> {
 void startGatewayListeners();
 startupMark('gateway listener startup scheduled after readiness warmup');
 
+const mcpStartup = deferredMcpStartup(async () => {
+  if (!shuttingDown && !draining) await getMCPManager().startEnabledServers({ startup: true });
+});
 let shuttingDown = false;
 // Warm handoff drain: deferred post-listen starters must not fire in a
 // process that has already given its listeners to a replacement.
@@ -1807,6 +1865,7 @@ let electronParentWatchdog: NodeJS.Timeout | null = null;
 async function gracefulShutdown(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  mcpStartup.pause();
   const shutdownT0 = Date.now();
   const shutdownMarks: Array<{ label: string; atMs: number }> = [];
   const shutdownMark = (label: string) => { shutdownMarks.push({ label, atMs: Date.now() - shutdownT0 }); };

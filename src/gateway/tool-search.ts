@@ -119,12 +119,18 @@ function listNativeCategoryTools(): ToolCatalogEntry[] {
 }
 
 const CATALOG_TTL_MS = 5_000;
+let externalCache: { at: number; entries: ToolCatalogEntry[] } | null = null;
 let catalogCache: { at: number; entries: ToolCatalogEntry[] } | null = null;
 
 function argSummary(parameters: any): string {
   const props = Object.keys(parameters?.properties || {});
   const required = new Set<string>(Array.isArray(parameters?.required) ? parameters.required : []);
-  return props.slice(0, 10).map((key) => (required.has(key) ? key : `${key}?`)).join(', ')
+  return props.slice(0, 10).map(key => {
+    const prop = parameters.properties[key];
+    const item = prop?.items?.type;
+    const array = prop?.type === 'array' ? `:${['string', 'integer', 'number', 'boolean', 'object'].includes(item) ? item : 'unknown'}[]` : '';
+    return `${key}${required.has(key) ? '' : '?'}${array}`;
+  }).join(', ')
     + (props.length > 10 ? ', ...' : '');
 }
 
@@ -134,8 +140,13 @@ function oneLine(text: string, max = 140): string {
 }
 
 export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalogEntry[] {
+  return collectCatalog(options.force, false);
+}
+
+function collectCatalog(force: boolean | undefined, externalOnly: boolean): ToolCatalogEntry[] {
   const now = Date.now();
-  if (!options.force && catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return catalogCache.entries;
+  if (!force && catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return catalogCache.entries;
+  if (externalOnly && externalCache && now - externalCache.at < CATALOG_TTL_MS) return externalCache.entries;
   const entries: ToolCatalogEntry[] = [];
   const seen = new Set<string>();
   const push = (entry: ToolCatalogEntry) => {
@@ -194,15 +205,23 @@ export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalog
     }
   } catch { /* composites dir may not exist */ }
 
+  // Native tools are appended last and never displace an external entry.
+  // A prompt summary must never seed the full search or dispatch cache.
+  if (externalOnly) {
+    externalCache = { at: now, entries };
+    return entries;
+  }
   try {
     for (const entry of listNativeCategoryTools()) push(entry);
   } catch { /* tool builder unavailable in isolated callers */ }
 
+  externalCache = null;
   catalogCache = { at: now, entries };
   return entries;
 }
 
 export function invalidateToolCatalog(): void {
+  externalCache = null;
   catalogCache = null;
 }
 
@@ -236,7 +255,7 @@ export function searchToolCatalog(query: string, limit = 8, catalog = buildToolC
 }
 
 /** Short prompt/status line: which groups are searchable right now. */
-export function summarizeToolCatalog(catalog = buildToolCatalog()): string {
+export function summarizeToolCatalog(catalog = collectCatalog(false, true)): string {
   // Native category tools are already described by the [TOOLS] category menu.
   const external = catalog.filter((entry) => entry.source !== 'native');
   if (!external.length) return '';
@@ -375,6 +394,11 @@ export async function handleToolSearchTool(
   const missing = required.filter((key) => callArgs?.[key] === undefined || callArgs?.[key] === null || callArgs?.[key] === '');
   if (missing.length) {
     return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}. Pass them as tool_call({"name":"${entry.name}","arguments":{...}}).`, error: true };
+  }
+  if (entry.source === 'connector') {
+    const invalid = Object.keys(entry.parameters?.properties || {}).find(key => entry.parameters.properties[key]?.type === 'array'
+      && callArgs?.[key] !== undefined && !Array.isArray(callArgs[key]));
+    if (invalid) return { name, args, result: `${entry.name}: ${invalid} must be a JSON array, even for a single item. Arguments: ${argSummary(entry.parameters)}.`, error: true };
   }
   if (entry.source === 'native') {
     // Native tools are loaded, not proxied: the model then calls the tool by its

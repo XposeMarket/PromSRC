@@ -35,7 +35,7 @@ assert.match(describePendingGatewayRestart([]), /No gateway restart is queued/);
 // 2. Queue: persisted, drain active, turn-scoped fields stripped.
 const first = queueGatewayRestart({
   ctx: { ...baseCtx, taskId: 'task_1', taskInitiatedTool: 'gateway_restart' } as any,
-  requester: { sessionId: 'chat_a', reason: 'Deploy A', continuation: 'verify HEAD', requestedAt: 1 },
+  requester: { sessionId: 'chat_a', reason: 'Deploy A', continuation: 'verify HEAD', predecessorRuntimeId: 'runtime_a', requestedAt: 1 },
 });
 assert.equal(first.merged, false);
 assert.ok(fs.existsSync(file));
@@ -93,6 +93,8 @@ const wakeA = timers.find((t) => t.sessionId === 'chat_a');
 const wakeB = timers.find((t) => t.sessionId === 'chat_b');
 assert.match(wakeA.instruction, /restarted before your queued restart fired/);
 assert.match(wakeA.instruction, /Continue with: verify HEAD/);
+assert.equal(wakeA.origin.predecessorRuntimeId, 'runtime_a');
+assert.equal(wakeB.origin.predecessorRuntimeId, undefined);
 assert.match(wakeB.instruction, /Verify the gateway is healthy/);
 assert.ok(!fs.existsSync(file), 'stale record cleared');
 
@@ -145,7 +147,7 @@ const flakyDeps = {
   hasTimer: (key: string) => timers.some((t) => t.origin?.restartQueueKey === key),
 };
 const ranCtx = { ...baseCtx, timestamp: 600_000, queuedRestart: { id: 'q2', requestedAt: 0, requesters: [
-  { sessionId: 'chat_x', reason: 'r', requestedAt: 0 }, { sessionId: 'chat_y', reason: 'r', requestedAt: 0 },
+  { sessionId: 'chat_x', reason: 'r', requestedAt: 0 }, { sessionId: 'chat_y', reason: 'r', predecessorRuntimeId: 'runtime_y', requestedAt: 0 },
 ] } } as any;
 assert.equal(scheduleQueuedRestartContinuations(ranCtx, flakyDeps, 700_000), 1);
 assert.deepEqual(readPendingWakeups().map((w) => w.sessionId), ['chat_y'], 'undelivered wake-up persisted separately');
@@ -156,6 +158,7 @@ failSession = '';
 assert.equal(scheduleQueuedRestartContinuations(null, flakyDeps, 800_000), 1);
 assert.deepEqual(timers.map((t) => t.sessionId).sort(), ['chat_x', 'chat_y']);
 assert.match(timers.find((t) => t.sessionId === 'chat_y').instruction, /queued has now run/);
+assert.equal(timers.find(t => t.sessionId === 'chat_y').origin.predecessorRuntimeId, 'runtime_y');
 assert.deepEqual(readPendingWakeups(), [], 'wake-ups cleared after delivery');
 assert.deepEqual(readPendingGatewayRestart()?.requesters.map((r) => r.sessionId), ['chat_new'], 'new restart still queued');
 assert.equal(scheduleQueuedRestartContinuations(ranCtx, flakyDeps, 900_000), 0, 'idempotent: no duplicate wake-ups');

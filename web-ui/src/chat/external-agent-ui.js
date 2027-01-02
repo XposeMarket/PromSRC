@@ -18,6 +18,8 @@ const st = {
   agents: [],
   loadedAt: 0,
   loading: null,
+  target: '', // origin of the computer new chats go to; '' is the one serving this page
+  computer: 0, // bumped when that computer changes; older answers are dropped
   choice: { id: 'prometheus', cwd: '' },
   folders: new Map(),
   bindings: new Map(), // sessionId -> externalAgent summary | null
@@ -63,21 +65,50 @@ export function onExternalAgentsChange(fn) {
 export async function loadExternalAgents(force = false) {
   if (!force && st.loadedAt && Date.now() - st.loadedAt < 30_000) return st.agents;
   if (st.loading) return st.loading;
+  const computer = st.computer;
   st.loading = (async () => {
+    let agents = [];
     try {
       const data = await call('/api/external-agents');
-      st.agents = Array.isArray(data?.agents) ? data.agents : [];
-    } catch {
-      st.agents = [];
-    } finally {
-      st.loadedAt = Date.now();
-      st.loading = null;
-    }
+      agents = Array.isArray(data?.agents) ? data.agents : [];
+    } catch { /* none */ }
+    if (computer !== st.computer) return st.loading || st.agents;
+    st.agents = agents;
+    st.loadedAt = Date.now();
+    st.loading = null;
     if (st.choice.id !== 'prometheus' && !selectableAgents().some((a) => a.id === st.choice.id)) st.choice = { id: 'prometheus', cwd: '' };
     notify();
     return st.agents;
   })();
   return st.loading;
+}
+
+/** Which computer the cached agents and folders belong to. */
+export function agentComputer() { return st.computer; }
+
+function targetOrigin() {
+  const origin = typeof window === 'undefined' ? '' : String(window.__pmMobileActiveGatewayOrigin || '');
+  return origin && origin !== window.location.origin ? origin : '';
+}
+
+/** True while the cached agents and folders belong to a computer that is no longer selected. */
+export function agentComputerChanged() { return targetOrigin() !== st.target; }
+
+/** Another computer: drop its predecessor's agents, folders, choice and answers still on the way. */
+export function resetAgentComputer() {
+  st.target = targetOrigin();
+  st.computer += 1;
+  st.loading = null;
+  st.loadedAt = 0;
+  st.agents = [];
+  st.folders.clear();
+  // Keep the agent only once the new computer confirms it has it.
+  const { computer, choice: { id } } = st;
+  setAgentChoice('prometheus');
+  return loadExternalAgents(true).then((agents) => {
+    if (computer === st.computer && st.choice.id === 'prometheus' && selectableAgents().some((agent) => agent.id === id)) setAgentChoice(id);
+    return agents;
+  });
 }
 
 /** Agents you can START a new chat with. Contacts (OpenAI Dots) have one ongoing chat each, opened from the sidebar. */
@@ -107,12 +138,13 @@ export function agentFieldForNewChat() {
 
 export async function loadAgentFolders(id, { fresh = false } = {}) {
   if (!fresh && st.folders.has(id)) return st.folders.get(id);
+  const computer = st.computer;
   let folders = [];
   try {
     const data = await call(`/api/external-agents/${encodeURIComponent(id)}/folders`);
     folders = Array.isArray(data?.folders) ? data.folders : [];
   } catch { folders = []; }
-  st.folders.set(id, folders);
+  if (computer === st.computer) st.folders.set(id, folders);
   return folders;
 }
 
@@ -155,7 +187,7 @@ function collectAnswers(el, req) {
   const answers = {};
   for (const q of (req.detail?.questions || [])) {
     const picked = [...el.querySelectorAll(`input[name="ea-q-${CSS.escape(req.requestId)}-${CSS.escape(q.id)}"]:checked`)];
-    const typed = el.querySelector(`input[data-ea-q="${CSS.escape(q.id)}"]`);
+    const typed = el.querySelector(`[data-ea-q="${CSS.escape(q.id)}"]`);
     const values = picked.length ? picked.map((input) => input.value) : (typed?.value.trim() ? [typed.value.trim()] : []);
     if (values.length) answers[q.id] = values;
   }
@@ -163,7 +195,13 @@ function collectAnswers(el, req) {
 }
 
 export function showExternalAgentRequest(req, sessionId) {
-  if (!req?.requestId || st.cards.has(req.requestId)) return;
+  if (!req?.requestId) return;
+  const shown = st.cards.get(req.requestId);
+  if (shown) {
+    // The chat page was rebuilt around it: keep the same card and whatever was typed.
+    if (shown.painted && !shown.el.isConnected) void loadCard().then((card) => { if (st.cards.get(req.requestId) === shown) card.cardHost().appendChild(shown.el); }).catch(() => {});
+    return;
+  }
   const el = document.createElement('section');
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-label', req.title || 'Agent request');
@@ -171,7 +209,8 @@ export function showExternalAgentRequest(req, sessionId) {
     const btn = event.target.closest('[data-ea-option]');
     if (!btn) return;
     const optionId = btn.getAttribute('data-ea-option');
-    el.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    const buttons = [...el.querySelectorAll('button:not(:disabled)')];
+    buttons.forEach((b) => { b.disabled = true; });
     const err = el.querySelector('.ea-card-error');
     try {
       const data = await call(`/api/external-agents/requests/${encodeURIComponent(req.requestId)}/respond`, {
@@ -181,7 +220,7 @@ export function showExternalAgentRequest(req, sessionId) {
       if (data && data.success === false) throw new Error(data.error || 'Not sent.');
       removeExternalAgentRequest(req.requestId);
     } catch (error) {
-      el.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      buttons.forEach((b) => { b.disabled = false; });
       if (err) { err.hidden = false; err.textContent = String(error?.message || error).replace(/^API \d+:\s*/, ''); }
     }
   });
@@ -190,8 +229,9 @@ export function showExternalAgentRequest(req, sessionId) {
   loadOrFallback(el, agentName(req.agentId), (card) => {
     el.className = card.cardClass();
     el.innerHTML = card.cardHtml(req);
+    card.wireCard(el);
     card.cardHost().appendChild(el);
-    el.scrollIntoView?.({ block: 'nearest' });
+    st.cards.get(req.requestId).painted = true;
   }, () => st.cards.get(req.requestId)?.el === el);
 }
 
@@ -280,8 +320,11 @@ function showMissingSession(sessionId) {
   document.body.appendChild(section);
   loadOrFallback(section, agentName(st.bindings.get(String(sessionId))?.agentId), (card) => {
     section.className = card.cardClass();
-    section.innerHTML = card.missingHtml();
-    section.querySelector('button').addEventListener('click', async (event) => {
+    section.innerHTML = card.missingHtml(agentName(st.bindings.get(String(sessionId))?.agentId));
+    section.addEventListener('click', async (event) => {
+      const choice = event.target.closest('[data-ea-recovery]')?.dataset.eaRecovery;
+      if (choice === 'later') section.remove();
+      if (choice !== 'start') return;
       event.target.disabled = true;
       try {
         const data = await call(`/api/external-agents/sessions/${encodeURIComponent(sessionId)}/new-upstream`, { method: 'POST', body: {} });
@@ -290,7 +333,7 @@ function showMissingSession(sessionId) {
         section.remove();
         await loadSessionBinding(sessionId, true);
         notify();
-      } catch (error) { section.querySelector('[role=status]').textContent = error.message; event.target.disabled = false; }
+      } catch (error) { const line = section.querySelector('[role=status]'); line.hidden = false; line.textContent = error.message; event.target.disabled = false; }
     });
     card.cardHost().appendChild(section);
     section.hidden = false;

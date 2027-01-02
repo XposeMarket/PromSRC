@@ -28,26 +28,16 @@ const generatedCss = [
 ].join('\n');
 const generatedDesktop = read('generated/public-web-ui/index.html');
 
-// Mobile popover contract: every gesture is isolated in capture phase, and a
-// delayed iOS click cannot activate a Brain Card after the picker closes.
-assert.match(pages, /installMobileContextPopoverGuard/);
-assert.match(pages, /document\.addEventListener\('pointerdown', onPointerDown, true\)/);
-assert.match(pages, /document\.addEventListener\('touchstart', onPointerDown, \{ capture: true, passive: false \}\)/);
-assert.match(pages, /document\.addEventListener\('click', onClick, true\)/);
-assert.match(pages, /document\.addEventListener\('pointerup', shieldPointerUp, true\)/);
-assert.match(pages, /body\.classList\.add\('pm-mobile-context-popover-open'\)/);
+// New project opens in its own sheet over everything. The picker under it is gone.
 assert.match(css, /\.pm-chat-target-popover-scrim[^\n]*z-index: 10039/);
-assert.match(css, /\.pm-new-chat-context-dock[^\n]*z-index: 10040/);
 assert.match(css, /\.pm-attach-sheet \{[\s\S]{0,120}z-index: 10060/);
-assert.match(css, /body\.pm-mobile-context-popover-open \.pm-chat-body \{ pointer-events: none !important; \}/);
 assert.match(pages, /setActiveGatewayId\(pendingGatewayId\)/);
 assert.match(pages, /setMobileActiveGatewayTarget\(pendingGatewayId\)/);
-assert.match(pages, /targetPopover\?\.dataset\?\.popoverType === 'target'/);
-assert.match(pages, /targetPopover\?\.dataset\?\.popoverType === 'project'/);
+// Computer and project are picked with the phone's own list, tapped directly.
+assert.match(pages, /nativeTargetPicker = attachNativePicker\(targetChip,/);
+assert.match(pages, /nativeProjectPicker = attachNativePicker\(projectChip,/);
 assert.match(pages, /preserveComposerFocusOnPointer\(micBtn, 'dictation'\)/, 'chat dictation must preserve the focused composer without a focus-stealing haptic proxy');
 assert.match(pages, /const bindContextTrigger = \(button, activate\) =>/);
-assert.match(pages, /eventIsInHigherLayer/);
-assert.match(pages, /targetPopover\.dataset\?\.popoverType === 'target'/);
 assert.match(pages, /function dismissNewChatContextDock\(\)/);
 assert.match(pages, /dismissNewChatContextDock\(\);/);
 assert.match(css, /--pm-mobile-chrome-top-offset: 16px/);
@@ -196,7 +186,8 @@ assert.match(voiceMedia, /debugPlayback\('underrun'/);
 assert.match(voiceMedia, /droppedChunks/);
 assert.match(voiceMedia, /usableBytes = bytes\.length - \(bytes\.length % 2\)/);
 
-assert.match(generatedVoiceMedia, /installMobileContextPopoverGuard/);
+assert.doesNotMatch(generatedVoiceMedia, /installMobileContextPopoverGuard|pm-mobile-context-popover-open/);
+assert.match(generatedVoiceMedia, /openNewProjectSheet\(/);
 assert.match(generatedVoiceMedia, /realtime-agent-live-camera-frame-associated/);
 assert.match(generatedVoiceMedia, /asyncReader\(\{ force: true, reason, turnId \}\)/);
 assert.match(generatedVoiceMedia, /realtime-agent-live-camera-attachment-visible/);
@@ -226,7 +217,6 @@ assert.match(generatedVoiceMedia, /dismissNewChatContextDock/);
 assert.match(generatedVoiceMedia, /pm-chat-slash-loading/);
 assert.match(generatedVoicePage, /_startMobileRealtimeLiveCameraVision\('voice_page_camera_opened'\)/);
 assert.match(generatedVoicePage, /_sendMobileRealtimeAgentCameraSnapshot\(/);
-assert.match(generatedCss, /body\.pm-mobile-context-popover-open \.pm-chat-body/);
 assert.match(generatedCss, /--pm-mobile-chrome-top-offset: 16px/);
 assert.match(generatedCss, /--pm-mobile-context-chip-top: calc\(/);
 assert.doesNotMatch(generatedDesktop, /id="gateway-status-pill"/);

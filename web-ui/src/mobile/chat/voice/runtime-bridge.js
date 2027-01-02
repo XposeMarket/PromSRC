@@ -70,7 +70,7 @@ import {
   _uploadMobileChatAttachments, _upsertMobileVoiceWorkgroup,
 } from '../renderer-bridge.js';
 import {
-  _pmApprovalCanSave, _pmApprovalTechnicalText, _pmHasProcessRun, _pmHumanApproval, _pmIsCommandApproval,
+  _pmApprovalCanSave, _pmHasProcessRun, _pmHumanApproval, _pmIsCommandApproval,
   _pmLoadApprovalProcessRun, _wireMobileProcessRunActions,
 } from '../approval-copy.js';
 
@@ -486,6 +486,7 @@ function _detectProvider(...args) { return _mobileVoiceRuntimeInvoke('_detectPro
 function _serverVoiceFallback(...args) { return _mobileVoiceRuntimeInvoke('_serverVoiceFallback', args); }
 function _isRealtimeConnected(...args) { return _mobileVoiceRuntimeInvoke('_isRealtimeConnected', args); }
 function _loadServerVoiceCatalog(...args) { return _mobileVoiceRuntimeInvoke('_loadServerVoiceCatalog', args); }
+export function _cleanVoiceTranscriptText(...args) { return _mobileVoiceRuntimeInvoke('_cleanVoiceTranscriptText', args); }
 export function _cleanVoiceSpeechText(...args) { return _mobileVoiceRuntimeInvoke('_cleanVoiceSpeechText', args); }
 export function _normalizeVoiceEchoText(...args) { return _mobileVoiceRuntimeInvoke('_normalizeVoiceEchoText', args); }
 function _isLikelyMobileVoiceSelfEcho(...args) { return _mobileVoiceRuntimeInvoke('_isLikelyMobileVoiceSelfEcho', args); }
@@ -587,7 +588,6 @@ export const mobileVoicePageContext = Object.freeze(Object.defineProperties({}, 
   "_setReadyVoiceState": { enumerable: true, get: () => (...args) => { try { return __pmVoice.setReadyVoiceState?.(...args); } catch {} } },
   "_nowTime": { enumerable: true, get: () => _nowTime },
   "_pmApprovalCanSave": { enumerable: true, get: () => _pmApprovalCanSave },
-  "_pmApprovalTechnicalText": { enumerable: true, get: () => _pmApprovalTechnicalText },
   "_pmHasProcessRun": { enumerable: true, get: () => _pmHasProcessRun },
   "_pmHumanApproval": { enumerable: true, get: () => _pmHumanApproval },
   "_pmIsCommandApproval": { enumerable: true, get: () => _pmIsCommandApproval },

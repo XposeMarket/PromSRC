@@ -5,15 +5,15 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const sourcePath = path.join(root, 'web-ui/src/mobile/mobile-gateway-catalog.js');
-const generatedPath = path.join(root, 'generated/public-web-ui/static/mobile/mobile-gateway-catalog.js');
+const sourcePath = path.join(root, 'web-ui/src/mobile/mobile-gateway-sessions.js');
+const generatedPath = path.join(root, 'generated/public-web-ui/static/mobile/mobile-gateway-sessions.js');
 const source = fs.readFileSync(sourcePath, 'utf8');
 const generated = fs.readFileSync(generatedPath, 'utf8');
 
 assert.equal(generated, source, 'generated mobile gateway catalog must stay synchronized with source');
 
 const startMarker = 'export async function loadMobileGatewayPinnedSessions';
-const endMarker = 'export async function searchMobileGatewaySessions';
+const endMarker = 'loadMobileGatewaySessionGroups.loadPinned';
 const start = source.indexOf(startMarker);
 const end = source.indexOf(endMarker, start);
 assert.ok(start >= 0 && end > start, 'pinned-session loader must exist before gateway search');
@@ -32,6 +32,8 @@ const context = {
   URLSearchParams,
   console,
   _loadOnlineSelectedGatewayEntries: async () => gateways,
+  _limitToComputers: (params) => params,
+  _checkLimited: (result) => result,
   targetNamespacedId: (gatewayId, sessionId) => `${gatewayId}::${sessionId}`,
   gatewayFetchJson: async (entry, requestPath) => {
     requests.push({ gatewayId: entry.gatewayId, requestPath });

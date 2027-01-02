@@ -354,6 +354,7 @@ export function sessionStubFromServer(s) {
     externalImport: normalizeExternalImportSummary(s.externalImport),
     projectId: projectId || null,
     projectName: projectId ? (String(s.projectName || '').trim() || null) : null,
+    computerName: String(s.computerName || ''),
     source: projectId ? 'project' : (channel !== 'web' ? channel : undefined),
     automated: channel !== 'web',
     _needsServerLoad: true,
@@ -408,6 +409,7 @@ export function mergeServerSessionSummaries(summaries) {
         source: serverStub.source || existing.source,
         projectId: serverStub.projectId || existing.projectId || null,
         projectName: serverStub.projectName || existing.projectName || null,
+        computerName: serverStub.computerName,
         automated: existing.automated || serverStub.automated,
         creativeMode: existing.creativeMode ?? serverStub.creativeMode,
         canvasProjectRoot: existing.canvasProjectRoot || serverStub.canvasProjectRoot,
@@ -528,6 +530,7 @@ export async function _loadSessionFromServer(id, options = {}) {
     sess.creativeMode = normalizeCreativeMode(s.creativeMode);
     sess.projectId = String(s.projectId || sess.projectId || '').trim() || null;
     sess.projectName = String(s.projectName || sess.projectName || '').trim() || null;
+    sess.computerName = String(s.computerName || '');
     sess.canvasProjectRoot = normalizeCanvasPath(s.canvasProjectRoot) || null;
     sess.canvasProjectLabel = s.canvasProjectLabel || null;
     sess.canvasProjectLink = normalizeCanvasProjectLink(s.canvasProjectLink);
@@ -634,6 +637,10 @@ async function loadChatSessions() {
     window.activeChatSessionId = startupSessionId;
     setAgentSessionId(startupSessionId);
   } else {
+    // While the remembered chat is still being looked up, this draft only fills
+    // the page. The open-chat tabs must not list it, or every launch would leave
+    // a "New chat" tab behind once the remembered chat arrives.
+    window.__PROM_STARTUP_PLACEHOLDER_SESSION_ID = rememberedSessionId ? startupSessionId : '';
     setDraftChatSession(startupSessionId);
   }
   syncActiveChat();
@@ -706,6 +713,7 @@ async function loadChatSessions() {
       }
     } catch {}
   }
+  window.__PROM_STARTUP_PLACEHOLDER_SESSION_ID = '';
   if (startupGeneration !== desktopSessionOpenGeneration) return;
   if (shouldRestoreRememberedSession) {
     await _loadSessionFromServer(startupSessionId, {

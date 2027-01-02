@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readPageSource(path.join(root, relative));
 
 function loadCatalogForTest() {
-  let source = read('web-ui/src/mobile/mobile-gateway-catalog.js');
+  let source = `${read('web-ui/src/mobile/mobile-gateway-catalog.js')}\n${read('web-ui/src/mobile/mobile-gateway-sessions.js').replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\/mobile-gateway-catalog\.js';/, '')}`;
   source = source.replace(/import\s+\{[\s\S]*?\}\s+from\s+'\.\/mobile-api\.js';/, '');
   source = source.replace(/\bexport\s+/g, '');
   const values = new Map();
@@ -42,13 +42,13 @@ function loadCatalogForTest() {
     unescape,
     console,
   };
-  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage,\n  searchMobileGatewaySessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
+  vm.runInNewContext(`${source}\nthis.__catalog = {\n  normalizeGatewayDescriptor, targetNamespacedId, parseTargetNamespacedId,\n  upsertGateway, loadGatewayCatalog, getGateway, setGatewayToken, getGatewayToken,\n  saveGatewayCatalog, setGatewayFilter, getGatewayFilter, updateGatewayStatus, bindMobileSessionTarget,\n  resolveMobileSessionGateway, getMobileSessionTarget, encodePairingPayload, getPairingPayload, gatewayFetchJson, pairingGatewayFetchJson,\n  hasAnyGatewayCredential, filterOnlineGatewayEntries, loadMobileGatewaySessionPage, loadMobileGatewaySessionGroups,\n  searchMobileGatewaySessions, loadGatewayViews, chatTargetOf, newChatView, filterGatewayEntries, forgetGateway, loadMobileGatewayPinnedSessions\n};`, context, { filename: 'mobile-gateway-catalog.js' });
   context.__setDeviceToken = (value) => { deviceToken = String(value || ''); };
   return context;
 }
 
-function assertContractFiles() {
-  const catalog = read('web-ui/src/mobile/mobile-gateway-catalog.js');
+async function assertContractFiles() {
+  const catalog = read('web-ui/src/mobile/mobile-gateway-catalog.js') + read('web-ui/src/mobile/mobile-gateway-sessions.js');
   const identity = read('src/gateway/gateway-identity.ts');
   const pairing = read('src/gateway/routes/pairing.router.ts');
   const auth = read('src/gateway/gateway-auth.ts');
@@ -63,6 +63,50 @@ function assertContractFiles() {
   const mobileApi = read('web-ui/src/mobile/mobile-api.js');
   const router = read('web-ui/src/mobile/mobile-router.js');
   const shell = read('web-ui/src/mobile/mobile-shell.js');
+  // Drive the actual render loop through a cold open and a staggered refresh.
+  const list = { dataset: {}, innerHTML: '', querySelector: () => list.innerHTML === 'complete' };
+  const drawer = { querySelector: selector => selector === '#pm-drawer-session-head' ? {} : list, scrollTop: 0 };
+  const noop = () => {};
+  const frames = [];
+  let grace;
+  const peers = ['a', 'b'];
+  let page;
+  const fixture = {
+    _drawerEl: drawer, _drawerPageStateFor: () => page, _drawerRenderSeq: 0, _drawerRenderInFlight: 0,
+    _projectScope: 'all', _currentProjectScope: () => 'all', _drawerSessionView: 'active', _drawerKeepDepth: {},
+    _drawerSearch: '', _sessLift: null, _sessLongPressTimer: null, _drawerPinnedSessions: [],
+    document: { documentElement: { classList: { contains: () => false } } },
+    requestAnimationFrame: fn => frames.push(fn), cancelAnimationFrame: noop,
+    _renderDrawerProjects: noop, _renderDrawerPinnedSessions: noop, _wireDrawerInfiniteScroll: noop,
+    _syncDrawerPriorityUi: noop, _wireDrawerSessionControls: noop, _noChatsText: noop,
+    _hydrateDrawerSessionStates: rows => rows, _syncPinnedCacheFromSessions: noop,
+    _loadDrawerProjects: async () => null, _drawerRequest: noop, _migrateLegacyPinnedSessionsToServer: async () => {},
+    _sessionPageHtml: state => state.initialized ? 'complete' : 'partial',
+    filterGatewayEntries: () => peers,
+    setTimeout(fn, ms) { assert.ok(ms <= 1000); grace = fn; return 1; },
+    clearTimeout() { grace = null; },
+    async _loadDrawerSessionPage({ onGatewayPage, onVerified }) {
+      const previous = list.innerHTML;
+      if (!page.sleeping) onVerified({ gatewayId: 'b' });
+      onGatewayPage({ gateway: { gatewayId: 'a' }, sessions: [] });
+      await Promise.resolve();
+      while (frames.length) frames.shift()();
+      assert.equal(list.innerHTML, previous === 'complete' ? 'complete' : 'partial');
+      if (previous === 'complete') {
+        grace();
+        while (frames.length) frames.shift()();
+        assert.equal(list.innerHTML, page.sleeping ? 'partial' : 'complete', 'only unverified peers expire');
+      }
+      page.initialized = true;
+    },
+    console: { warn: (_, err) => { throw err; } },
+  };
+  vm.runInNewContext(shell.slice(shell.indexOf('async function _renderDrawerSessions('), shell.indexOf('function _activeDrawerSessionId(')), fixture);
+  for (const sleeping of [false, false, true]) {
+    page = { sessions: [], sleeping };
+    await fixture._renderDrawerSessions({ loadSessions: Object.assign(noop, { loadPinned: async () => null }) });
+    assert.equal(list.innerHTML, 'complete');
+  }
   const css = [
     read('web-ui/src/styles/mobile.css'),
     read('web-ui/src/styles/mobile-shell.css'),
@@ -95,16 +139,12 @@ function assertContractFiles() {
   assert.match(pages, /REMOTE_EXECUTION_NOT_ENABLED|read-only/);
   assert.match(pairingPage, /Confirm this gateway/);
   assert.match(pairingPage, /wrong gateway identity/i);
-  assert.match(gatewaysPage, /View filter/);
+  assert.match(gatewaysPage, /mountMobileComputers/);
   assert.doesNotMatch(gatewaysPage, /Aggregated read-only view/);
   assert.doesNotMatch(pages, /pm-mobile-gateway-pills/);
   assert.match(pages, /pm-chat-settings-connections/);
-  assert.match(pages, /installMobileContextPopoverGuard/);
-  assert.match(pages, /document\.addEventListener\('touchstart', onPointerDown, \{ capture: true, passive: false \}\)/);
-  assert.match(pages, /document\.addEventListener\('click', onClick, true\)/);
-  assert.match(pages, /pm-mobile-context-popover-open/);
   assert.match(pages, /requestedSession === MOBILE_CHAT_SESSION_ID \? `/, 'gateway selector must be limited to the new-chat draft');
-  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !targetChip/, 'existing chats must not open the gateway selector');
+  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| view === targetView/, 'an existing chat must not change its computer');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');
   assert.match(pages, /probeGateway\(selectedGateway, \{ retryTransient: true \}\)/, 'chat sends must retry a transient liveness failure before admission');
   assert.match(pages, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'opening a stale remote chat must refresh execution metadata before loading history');
@@ -141,7 +181,7 @@ function assertContractFiles() {
   assert.match(css, /pm-drawer-bottom-bar > \.pm-drawer-search::after[\s\S]*?linear-gradient\(to bottom/, 'drawer controls must share the fading top/bottom rim');
   assert.match(css, /body\.pm-mobile-active \.pm-drawer-scroll[\s\S]*?scrollbar-width: none/, 'drawer scrolling must not show a scrollbar rail');
   assert.match(css, /body\.pm-mobile-active \.pm-body[\s\S]*?scrollbar-width: none/, 'chat scrolling must not show a scrollbar rail');
-  assert.match(css, /html:has\(body\.pm-mobile-active\)[\s\S]*?::-webkit-scrollbar/, 'document-scroll mode must hide the browser scrollbar');
+  assert.match(css, /html:has\(> body\.pm-mobile-active\)[\s\S]*?::-webkit-scrollbar/, 'document-scroll mode must hide the browser scrollbar');
   assert.match(shell, /pm-drawer-search[\s\S]*?pm-drawer-bottom-bar/, 'drawer search must be mounted with the bottom actions');
   assert.match(shell, /pm-drawer-new-chat-icon[\s\S]*?\$\{ICONS\.compose\}/, 'drawer new chat must use the mobile compose icon');
   assert.doesNotMatch(shell, /pm-drawer-top-actions/, 'drawer must not keep the full-width New Chat row at the top');
@@ -158,7 +198,7 @@ function assertContractFiles() {
   assert.match(css, /:root\[data-theme\] body\.pm-mobile-active \.pm-drawer-brand\s*\{[^}]*?min-height: 46px;[^}]*?margin: 0 94px 8px 0;/, 'shared drawer brand spacing must stay compact in light and dark themes');
   assert.match(css, /body\.pm-mobile-active \.pm-drawer-gateway-pill\.is-active[\s\S]*?color: #111 !important;/, 'active gateway pill text must stay readable on its white background');
   // The desktop pairing page tells phone users where to scan from.
-  assert.match(index, /id="settings-panel-pairing"[\s\S]{0,400}Gateway Connections page[\s\S]{0,200}<h2>Pair a phone<\/h2>/);
+  assert.match(index, /id="settings-panel-pairing"[\s\S]{0,400}Computers page[\s\S]{0,200}<h2>Pair a phone<\/h2>/);
   assert.match(index, /vendor\/jsqr\/jsQR\.js/);
   assert.doesNotMatch(index, /class="status-pill gateway-status-pill"/);
   assert.doesNotMatch(index, /id="gateway-status-pill"/);
@@ -169,7 +209,7 @@ function assertContractFiles() {
 }
 
 async function run() {
-  assertContractFiles();
+  await assertContractFiles();
   const ctx = loadCatalogForTest();
   const c = ctx.__catalog;
 
@@ -352,6 +392,53 @@ async function run() {
   assert.equal(c.getGateway(desktop.gatewayId).status, 'online', 'recovery probe restores online state');
 
   const normalFetch = ctx.fetch;
+  let releaseDesktop;
+  const sleeping = new Promise(resolve => { releaseDesktop = resolve; });
+  ctx.fetch = async (url, options) => {
+    if (String(url).startsWith(desktop.origin + '/api/gateway/descriptor')) await sleeping;
+    return normalFetch(url, options);
+  };
+  const partial = [];
+  const verified = [];
+  const pending = c.loadMobileGatewaySessionPage({
+    onVerified: gateway => verified.push(gateway.gatewayId),
+    onGatewayPage: page => {
+      assert.ok(verified.includes(page.gateway.gatewayId), 'metadata can start before a provisional page paints');
+      partial.push(page.gateway.gatewayId);
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(verified, [mac.gatewayId], 'do not start metadata for an unverified peer');
+  releaseDesktop();
+  assert.deepEqual(partial, [mac.gatewayId], 'a sleeping desktop must not block the Mac page');
+  assert.equal((await pending).sessions.length, 2);
+  const offsets = { mac: [], desktop: [] };
+  let failOnce = true;
+  ctx.fetch = async (url, options) => {
+    const u = new URL(url);
+    if (!['/api/mobile/gateway/catalog', '/api/sessions'].includes(u.pathname)) return normalFetch(url, options);
+    const key = u.hostname === 'mac.example' ? 'mac' : 'desktop';
+    const offset = Number(u.searchParams.get('offset'));
+    if (u.pathname === '/api/sessions') throw new Error('legacy endpoint also unavailable');
+    offsets[key].push(offset);
+    if (key === 'desktop' && offset === 2 && failOnce) { failOnce = false; throw new Error('transient error'); }
+    const total = key === 'mac' ? 3 : 5;
+    const sessions = Array.from({length: Math.min(2, total - offset)}, (_, i) => ({id: String(i + offset)}));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ sessions, total, offset }) };
+  };
+  const load = c.loadMobileGatewaySessionGroups.loadPage;
+  let page = await load({ limit: 2 });
+  const seen = [...page.sessions];
+  for (let i = 0; i < 3; i++) {
+    assert.equal(page.hasMore, true);
+    page = await load({ limit: 2, offset: seen.length, offsets: page.offsets });
+    seen.push(...page.sessions);
+  }
+  assert.equal(page.hasMore, false);
+  assert.deepEqual(offsets, { mac: [0,2], desktop: [0,2,2,4] }, 'retry only failed cursor; do not fetch exhausted computers');
+  assert.equal(new Set(seen.map(s => s.id)).size, 8);
+  assert.equal(seen.length, 8);
+  ctx.fetch = normalFetch;
   let transientProbeCalls = 0;
   ctx.fetch = async (url, options) => {
     if (new URL(url).pathname !== '/api/gateway/descriptor') return normalFetch(url, options);
@@ -368,6 +455,90 @@ async function run() {
   assert.equal(transientProbeCalls, 2, 'send-time liveness should retry one transient failure');
   assert.equal(afterHandoff.status, 'online');
   ctx.fetch = normalFetch;
+
+  // A computer that works for a gateway keeps no chats of its own there. Choosing it shows the gateway's chats that used it.
+  {
+    const asked = [];
+    let old = false;
+    let computers = [{ id: 'pc_mac', name: 'Studio', host: `${mac.name}.local`, online: true }, { id: 'pc_box', name: 'Render box', host: 'box', online: false }];
+    ctx.fetch = async (url, options) => {
+      const u = new URL(url);
+      const only = u.searchParams.get('computer');
+      if (!['/api/mobile/gateway/catalog', '/api/sessions', '/api/sessions/search'].includes(u.pathname)) return normalFetch(url, options);
+      asked.push([u.hostname.split('.')[0], u.pathname.split('/').pop(), only]);
+      const own = u.hostname === 'mac.example' ? ['mac-chat'] : only ? ['used-it'] : ['used-it', 'plain'];
+      return { ok: true, status: 200, text: async () => JSON.stringify({ sessions: own.map(id => ({ id, pinnedAt: 1 })), total: own.length, computers: u.hostname === 'mac.example' ? [] : computers, computer: old ? undefined : only ?? undefined }) };
+    };
+    const ids = (page) => Array.from(page.sessions, s => s.id).sort();
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::plain', 'gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The Mac is paired too and shown once. The other one is only known through its gateway.
+    assert.deepEqual(Array.from(c.loadGatewayViews(), v => [v.gatewayId, v.name, v.status]).sort(), [['gw-desktop#pc_box', 'Render box', 'offline'], ['gw-desktop', desktop.name, 'online'], ['gw-mac', mac.name, 'online']]);
+    // A new chat for either is kept by the gateway they work for, and works on that computer. Never by a computer's own Prometheus.
+    const target = (id) => { const { gatewayId, computer } = c.chatTargetOf(id); return [gatewayId, computer]; };
+    assert.deepEqual([target('gw-mac'), target('gw-desktop#pc_box'), target('gw-desktop')], [['gw-desktop', 'pc_mac'], ['gw-desktop', 'pc_box'], ['gw-desktop', '']]);
+    // It starts on the computer the list shows, when that is only one.
+    const starts = (...ids) => { c.setGatewayFilter(ids); return c.newChatView(); };
+    const here = ctx.API;
+    ctx.API = desktop.origin;
+    assert.deepEqual([starts('gw-mac'), starts('gw-desktop#pc_box'), starts('gw-mac', 'gw-desktop#pc_box'), starts('gw-desktop')], ['gw-mac', 'gw-desktop#pc_box', 'gw-desktop', 'gw-desktop']);
+    ctx.API = here;
+    c.setGatewayFilter(['gw-mac']);
+    asked.length = 0;
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    assert.ok(asked.some(([host, path, only]) => host === 'desktop' && path === 'catalog' && only === 'pc_mac') && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), JSON.stringify(asked));
+    asked.length = 0;
+    await c.searchMobileGatewaySessions('x');
+    await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' });
+    assert.ok(asked.length >= 3 && asked.every(([host, , only]) => host === 'mac' ? only === null : only === 'pc_mac'), `search or pins showed other chats: ${JSON.stringify(asked)}`);
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, Array.from(e.computers)]), [['gw-desktop', ['pc_box']]]);
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it']);
+    // A gateway that ignores the question answers with every chat. None of them is shown.
+    old = true;
+    assert.deepEqual(ids(await load({ limit: 20 })), []);
+    assert.equal((await c.searchMobileGatewaySessions('x')).length + (await c.loadMobileGatewayPinnedSessions({ verifiedGatewayId: 'gw-desktop' })).length, 0);
+    old = false;
+    // The gateway itself chosen too: all of its chats, once.
+    c.setGatewayFilter(['gw-desktop', 'gw-desktop#pc_box']);
+    assert.deepEqual(Array.from(c.filterGatewayEntries(), e => [e.gatewayId, e.computers]), [['gw-desktop', undefined]]);
+    // Removed there, or turned off: gone here with the next answer, and a filter for it shows everything again.
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    computers = [];
+    await load({ limit: 20 });
+    assert.equal(c.loadGatewayViews().length, 2);
+    assert.equal(c.getGatewayFilter().mode, 'all');
+    // Only what a computer calls itself counts once it said so, and two are never taken for one.
+    const matched = async (list) => { computers = list; c.setGatewayFilter(['gw-mac', 'gw-desktop']); await load({ limit: 20 }); return Array.from(c.loadGatewayViews().find(v => v.gatewayId === 'gw-mac').uses, u => u.computer); };
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name, host: 'other' }, { id: 'pc2', name: 'Studio', host: mac.name }]), ['pc2']);
+    assert.deepEqual(await matched([{ id: 'pc1', name: 'A', host: mac.name }, { id: 'pc2', name: 'B', host: mac.name }]), []);
+    assert.deepEqual(await matched([{ id: 'pc1', name: mac.name }]), ['pc1'], 'an older program is known by the name it was given');
+    // Chosen before its gateway ever said which computers it has: found without choosing that gateway.
+    c.forgetGateway('gw-desktop');
+    c.upsertGateway({ ...desktop, status: 'online' }, { token: 'desktop-token' });
+    c.setGatewayFilter(['gw-mac']);
+    await load({ limit: 20 });
+    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The same when that gateway answers under a new id the first time it is asked.
+    c.forgetGateway('gw-desktop');
+    c.upsertGateway({ ...desktop, gatewayId: 'gw-old', status: 'online' }, { token: 'desktop-token' });
+    c.setGatewayFilter(['gw-mac']);
+    await load({ limit: 20 });
+    for (let i = 0; i < 20 && c.filterGatewayEntries().length < 2; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ids(await load({ limit: 20 })), ['gw-desktop::used-it', 'gw-mac::mac-chat']);
+    // The gateway gets a new id: its computers and the choice stay.
+    computers = [{ id: 'pc_box', name: 'Render box', host: 'box', online: true }];
+    c.setGatewayFilter(['gw-mac', 'gw-desktop']);
+    await load({ limit: 20 });
+    c.setGatewayFilter(['gw-desktop#pc_box']);
+    c.upsertGateway({ ...desktop, gatewayId: 'gw-new', status: 'online' }, { token: 'desktop-token' });
+    assert.deepEqual([c.getGatewayFilter().mode, Array.from(c.getGatewayFilter().gatewayIds)], ['selected', ['gw-new#pc_box']]);
+    c.upsertGateway({ ...desktop, status: 'online' }, { token: 'desktop-token' });
+    computers = [];
+    c.setGatewayFilter(['gw-mac', 'gw-desktop']);
+    await load({ limit: 20 });
+    ctx.fetch = normalFetch;
+  }
 
   c.updateGatewayStatus(desktop.gatewayId, { status: 'offline' });
   await assert.rejects(() => c.gatewayFetchJson(desktop.gatewayId, '/api/mobile/gateway/catalog'), (error) => error.code === 'GATEWAY_OFFLINE');

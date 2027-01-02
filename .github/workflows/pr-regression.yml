@@ -85,8 +85,16 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm rebuild node-pty --ignore-scripts=false
-      - run: npm rebuild better-sqlite3 --ignore-scripts=false
+      - name: Verify native SQLite binding and repair a missing or incompatible build
         if: steps.plan.outputs.setups != ',none,'
+        run: |
+          # Release workflows can check out tags that predate the probe.
+          if [ ! -f scripts/ci/probe-sqlite.cjs ]; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+          elif ! node scripts/ci/probe-sqlite.cjs; then
+            npm rebuild better-sqlite3 --ignore-scripts=false
+            node scripts/ci/probe-sqlite.cjs
+          fi
       - name: Save installed dependencies
         if: steps.plan.outputs.setups != ',none,' && steps.modules.outputs.cache-hit != 'true'
         # Saved before any regression runs, so test side effects never enter the cache.

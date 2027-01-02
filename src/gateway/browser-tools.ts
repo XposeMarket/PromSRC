@@ -48,7 +48,7 @@ import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extr
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
 import { pasteKeyRefusal } from './browser/key-chords.js';
-import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse, browserClickAndDownloadInHouse, browserUploadFileInHouse } from './browser/inhouse-actions.js';
+import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, matchesInHouseScreenshotTarget, browserDragInHouse, browserClickAndDownloadInHouse, browserUploadFileInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
 import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, getPlaywrightRefLabel, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
@@ -56,7 +56,12 @@ import { enforceBrowserRefFinalActionGate, finalActionOutcomeLine, isStrictRef, 
 import { callInAppInput, describeInAppInputFailure, inAppTargetRefusal, pinnedDownloadBackend } from './browser/inapp-final-action.js';
 import { normalizeBrowserProfileKind, getBrowserProfileLabel, terminateLaunchedChrome, findChromeProcessesByProfilePrefix, killProcessTree } from './browser/chrome.js';
 import { getPersistentBrowserProfileRoot } from './browser/profiles.js';
-import { inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions, sessions, browserLinkNavigationInFlight, browserSessionMetadata, browserSessionInitInFlight, setLastBrowserScreenshot, getLastBrowserScreenshot, inHouseSessions, browserTeachSessions, browserInteractionStates } from './browser/state.js';
+import {
+  inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions, sessions, browserLinkNavigationInFlight,
+  browserSessionMetadata, browserSessionInitInFlight, inHouseSessions, browserTeachSessions, browserInteractionStates,
+  beginBrowserScreenshot, browserScreenshotForInput, invalidateBrowserScreenshot, isCurrentBrowserScreenshot,
+  setLastBrowserScreenshot, getLastBrowserScreenshot, type BrowserVisionScreenshot,
+} from './browser/state.js';
 import { browserSetProfileTarget } from './browser/tabs.js';
 import { getMainBrowserTarget } from './browser/target.js';
 import { takeSnapshot, clickBySelector, resolveViewportPointFromTarget, clickByRef, fillBySelector, fillByRef, INTERACTIVE_SELECTOR } from './browser/snapshot.js';
@@ -2910,37 +2915,35 @@ export async function browserExtractStructured(
  * screenshot save_path). PNG from CDP, optionally the full scrollable page;
  * the in-house desktop browser returns its viewport capture.
  */
-export async function browserCaptureImage(sessionId: string, options: { fullPage?: boolean } = {}): Promise<{ buffer: Buffer; mimeType: 'image/png' | 'image/jpeg'; fullPage: boolean } | null> {
+export async function browserCaptureImage(sessionId: string, options: { fullPage?: boolean; captureId?: number } = {}): Promise<{ buffer: Buffer; mimeType: 'image/png' | 'image/jpeg'; fullPage: boolean } | null> {
   const resolved = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolved);
   if (recovery?.error) return null;
+  const captured = options.captureId === undefined ? undefined : getLastBrowserScreenshot(resolved, options.captureId);
+  if (captured === null) return null;
   if (getInHouseSession(resolved)) {
-    const shot = await browserVisionScreenshotInHouse(resolved);
+    const shot = captured ?? await browserVisionScreenshotInHouse(resolved);
     return shot?.base64 ? { buffer: Buffer.from(shot.base64, 'base64'), mimeType: shot.mimeType || 'image/png', fullPage: false } : null;
   }
   const session = sessions.get(resolved);
   if (!session) return null;
   const buffer: Buffer = await session.page.screenshot({ type: 'png', fullPage: options.fullPage === true });
+  if (captured && !isCurrentBrowserScreenshot(resolved, captured.captureId)) return null;
   return { buffer, mimeType: 'image/png', fullPage: options.fullPage === true };
 }
 
-export async function browserVisionScreenshot(sessionId: string): Promise<{
-  base64: string;
-  width: number;
-  height: number;
-  mimeType?: 'image/png' | 'image/jpeg';
-  viewportWidth?: number;
-  viewportHeight?: number;
-  coordinateScale?: { x: number; y: number };
-  normalized?: boolean;
-} | null> {
+export async function browserVisionScreenshot(sessionId: string): Promise<BrowserVisionScreenshot | null> {
   const resolved = resolveSessionId(sessionId);
-  const recovery = await recoverInHouseSessionMapping(resolved);
-  if (recovery?.error) return null;
+  if (!getInHouseSession(resolved) && !sessions.has(resolved)) {
+    invalidateBrowserScreenshot(resolved);
+    const recovery = await recoverInHouseSessionMapping(resolved);
+    if (recovery?.error) return null;
+  }
   if (getInHouseSession(resolved)) return browserVisionScreenshotInHouse(resolved);
   const session = sessions.get(resolved);
   if (!session) return null;
   try {
+    const captureId = beginBrowserScreenshot(sessionId);
     const viewport = session.page.viewportSize() || { width: 1280, height: 720 };
     const buf: Buffer = await session.page.screenshot({ type: 'png', fullPage: false });
     const normalized = await normalizeScreenshotBuffer(buf, {
@@ -2966,9 +2969,7 @@ export async function browserVisionScreenshot(sessionId: string): Promise<{
       originalBytes: normalized?.originalBytes || buf.byteLength,
       bytes: normalized?.bytes || finalBuffer.byteLength,
     };
-    // Keep the latest browser screenshot available for primary vision injection.
-    setLastBrowserScreenshot(sessionId, out);
-    return out;
+    return setLastBrowserScreenshot(resolved, out, captureId);
   } catch (err: any) {
     console.warn('[Browser] browserVisionScreenshot failed:', err.message);
     return null;
@@ -2991,6 +2992,7 @@ export async function browserSendToTelegram(
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
 
   try {
+    const captureId = beginBrowserScreenshot(sessionId);
     const viewport = session.page.viewportSize() || { width: 1280, height: 720 };
     const buf: Buffer = await session.page.screenshot({ type: 'png', fullPage: false });
     const normalized = await normalizeScreenshotBuffer(buf, {
@@ -3001,8 +3003,7 @@ export async function browserSendToTelegram(
     const finalBuffer = normalized?.buffer || buf;
     const finalWidth = normalized?.width || viewport.width;
     const finalHeight = normalized?.height || viewport.height;
-    // Also expose this screenshot to the model so it's not "send-only".
-    setLastBrowserScreenshot(sessionId, {
+    const shot = setLastBrowserScreenshot(sessionId, {
       base64: finalBuffer.toString('base64'),
       width: finalWidth,
       height: finalHeight,
@@ -3016,7 +3017,8 @@ export async function browserSendToTelegram(
       normalized: normalized?.normalized === true,
       originalBytes: normalized?.originalBytes || buf.byteLength,
       bytes: normalized?.bytes || finalBuffer.byteLength,
-    });
+    }, captureId);
+    if (!shot) return 'ERROR: Browser screenshot target changed or capture superseded.';
     await telegramChannel.sendPhotoToAllowed(finalBuffer, caption);
     const normalizedNote = normalized?.normalized
       ? ` normalized to ${finalWidth}x${finalHeight} ${normalized.mimeType} for transport`
@@ -3025,6 +3027,15 @@ export async function browserSendToTelegram(
   } catch (err: any) {
     return `ERROR: Failed to send browser screenshot to Telegram: ${err?.message || err}`;
   }
+}
+
+const staleVisionInput = 'ERROR: Browser screenshot unavailable or stale. Take a fresh screenshot before using image coordinates.';
+
+function visionInputGuard(sessionId: string, frame: ReturnType<typeof browserScreenshotForInput>) {
+  return {
+    tabId: frame?.tabId,
+    beforeSend: () => frame && !isCurrentBrowserScreenshot(sessionId, frame.captureId) ? staleVisionInput : '',
+  };
 }
 
 /**
@@ -3048,7 +3059,8 @@ export async function browserVisionClick(
     if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || x == null || y == null) return 'ERROR: x and y must be valid numbers.';
     let px = Math.round(Number(x));
     let py = Math.round(Number(y));
-    const lastShot = getLastBrowserScreenshot(resolvedVision);
+    const lastShot = browserScreenshotForInput(resolvedVision);
+    if (lastShot === null) return staleVisionInput;
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
@@ -3056,8 +3068,10 @@ export async function browserVisionClick(
     // Live classification of what is under the point (not identity-bound): protected or unreadable = no click.
     const refused = await inAppTargetRefusal(resolvedVision, 'browser_vision_click', [{ x: px, y: py }]);
     if (refused) return `ERROR: ${refused}`;
+    if (lastShot && !await matchesInHouseScreenshotTarget(resolvedVision, lastShot.captureId)) return staleVisionInput;
     try {
-      const clicked: any = await callInAppInput('input', { sessionId: resolvedVision, action: 'click', x: px, y: py, button });
+      const guard = visionInputGuard(resolvedVision, lastShot);
+      const clicked: any = await callInAppInput('input', { sessionId: resolvedVision, tabId: guard.tabId, action: 'click', x: px, y: py, button }, guard);
       await new Promise((r) => setTimeout(r, 500));
       const verb = button === 'right' ? 'Vision-right-clicked' : 'Vision-clicked';
       const note = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
@@ -3079,7 +3093,8 @@ export async function browserVisionClick(
     return 'ERROR: x and y must be valid numbers.';
   }
   try {
-    const lastShot = getLastBrowserScreenshot(sessionId);
+    const lastShot = browserScreenshotForInput(sessionId);
+    if (lastShot === null) return staleVisionInput;
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
@@ -3088,6 +3103,7 @@ export async function browserVisionClick(
     const compactBefore = shouldUseCompactObservation(observeMode)
       ? await captureCompactBrowserState(session.page)
       : null;
+    if (lastShot && !isCurrentBrowserScreenshot(sessionId, lastShot.captureId)) return staleVisionInput;
     await session.page.mouse.click(px, py, { button });
     await session.page.waitForTimeout(600);
     if (shouldReturnSnapshot(observeMode)) {
@@ -3130,17 +3146,21 @@ export async function browserVisionType(
     if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || x == null || y == null) return 'ERROR: x and y must be valid numbers.';
     let px = Math.round(Number(x));
     let py = Math.round(Number(y));
-    const lastShot = getLastBrowserScreenshot(resolvedVType);
+    const lastShot = browserScreenshotForInput(resolvedVType);
+    if (lastShot === null) return staleVisionInput;
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
     }
     const refused = await inAppTargetRefusal(resolvedVType, 'browser_vision_click', [{ x: px, y: py }]);
     if (refused) return `ERROR: ${refused}`;
+    if (lastShot && !await matchesInHouseScreenshotTarget(resolvedVType, lastShot.captureId)) return staleVisionInput;
     try {
-      await callInAppInput('input', { sessionId: resolvedVType, action: 'click', x: px, y: py });
+      const guard = visionInputGuard(resolvedVType, lastShot);
+      await callInAppInput('input', { sessionId: resolvedVType, tabId: guard.tabId, action: 'click', x: px, y: py }, guard);
       await new Promise((r) => setTimeout(r, 200));
-      await callInAppInput('input', { sessionId: resolvedVType, action: 'text', text: String(text || '') });
+      if (lastShot && !await matchesInHouseScreenshotTarget(resolvedVType, lastShot.captureId)) return staleVisionInput;
+      await callInAppInput('input', { sessionId: resolvedVType, tabId: guard.tabId, action: 'text', text: String(text || '') }, guard);
       const observeMode = options?.observe || resolveBrowserObserveMode('browser_vision_type');
       if (shouldReturnSnapshot(observeMode)) {
         return `Typed at (${px}, ${py}) in Prometheus in-house browser.\n\n${await browserSnapshotInHouse(resolvedVType)}`;
@@ -3160,7 +3180,8 @@ export async function browserVisionType(
   }
   const payload = String(text || '');
   try {
-    const lastShot = getLastBrowserScreenshot(sessionId);
+    const lastShot = browserScreenshotForInput(sessionId);
+    if (lastShot === null) return staleVisionInput;
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
@@ -3169,6 +3190,7 @@ export async function browserVisionType(
     const compactBefore = shouldUseCompactObservation(observeMode)
       ? await captureCompactBrowserState(session.page)
       : null;
+    if (lastShot && !isCurrentBrowserScreenshot(sessionId, lastShot.captureId)) return staleVisionInput;
     await session.page.mouse.click(px, py);
     await session.page.waitForTimeout(200);
     await session.page.keyboard.type(payload, { delay: 25 });

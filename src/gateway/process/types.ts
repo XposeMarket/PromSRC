@@ -6,7 +6,9 @@ export type ProcessTerminationReason =
   | 'manual_cancel'
   | 'overall_timeout'
   | 'no_output_timeout'
-  | 'spawn_error';
+  | 'spawn_error'
+  /** The gateway that ran the command is gone; how the command itself ended is unknown. */
+  | 'gateway_exit';
 
 export type ProcessSpawnMode = 'foreground' | 'background';
 export type ProcessShell = 'auto' | 'powershell' | 'cmd' | 'bash';
@@ -32,6 +34,7 @@ export interface ProcessAgentInput {
 }
 
 export interface ProcessRunRecord {
+  launcherExit?: { code: number | null; signal: string | null; durationMs: number };
   runId: string;
   sessionId?: string;
   toolCallId?: string;

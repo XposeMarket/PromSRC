@@ -57,6 +57,9 @@ async function main() {
   const { loadRunLog } = await import('./schedule-memory');
   let modelCalls = 0;
   const scheduler = new CronScheduler({ storePath: store, broadcast: () => {}, handleChat: async () => { modelCalls++; throw new Error('script must never call model'); } });
+  // Longer than the 30 s after which run_command hands back a command that is still running.
+  const long = scheduler.createJob({ name: 'long script', prompt: '', kind: 'script', command: 'node -e "console.log(1);setTimeout(()=>{console.log(2026);process.exit(3)},33000)"', schedule: '0 5 * * *', tz: 'UTC', timeoutMs: 90000 });
+  const longRun = scheduler.runJobNow(long.id);
   const script = scheduler.createJob({ name: 'script regression', prompt: '', kind: 'script', command: 'node -e "console.log(1)"', timeoutMs: 15000, type: 'one-shot', runAt: new Date().toISOString() });
   await scheduler.runJobNow(script.id);
   const history = loadRunLog(script.id);
@@ -100,6 +103,33 @@ async function main() {
   assert.equal(startupPlan.slots.length, 1, 'first tick after startup plans exactly one catch-up for run_once');
   assert.equal(startupPlan.slots[0].reason, 'catch_up');
   console.log('PASS startup honors misfire_policy: run_once/default/run_all stay due, skip rolls forward');
+
+  // Three missed runs, and the schedule is deleted or gets other times during the first: the other two are not for it any more.
+  const during = async (name: string, change: (id: string) => void): Promise<CronJob> => {
+    const late = scheduler.createJob({ name, prompt: '', kind: 'script', command: 'node -e "setTimeout(()=>{},1500)"', schedule: '* * * * *', tz: 'UTC', misfire_policy: 'run_all', timeoutMs: 15000 });
+    late.nextRun = job.nextRun;
+    const runs = (scheduler as any).executeDueJob(late, now);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(late.status, 'running');
+    change(late.id);
+    await runs;
+    assert.equal(loadRunLog(late.id).runs.length, 1, name);
+    return late;
+  };
+  await during('deleted meanwhile', id => assert.ok(scheduler.deleteJob(id)));
+  const edited = await during('edited meanwhile', id => scheduler.updateJob(id, { schedule: '0 0 1 1 *' }));
+  assert.ok(Date.parse(edited.nextRun!) > Date.now(), 'the plan from before the edit came back');
+  assert.match(edited.nextRun!, /-01-01T00:/);
+  console.log('PASS a schedule that is deleted or edited while it runs does not go on with its old plan');
+
+  assert.equal(loadRunLog(long.id).runs[0].status, 'running', 'a script that still runs is not recorded as ended');
+  await longRun;
+  const [ended] = loadRunLog(long.id).runs;
+  assert.equal(ended.status, 'failed', 'a script that fails after 30 s is recorded as failed');
+  assert.match(ended.output || '', /2026/, 'the last output is missing');
+  assert.equal(long.status, 'scheduled');
+  assert.ok(Number(long.lastDuration) >= 33000);
+  console.log('PASS a script longer than 30 s is recorded when it ends, with its exit code and last output');
   scheduler.stop();
 }
 main().then(() => { fs.rmSync(root, { recursive: true, force: true }); console.log('scheduler-misfire regression: PASS'); process.exit(0); }).catch(err => { console.error(err); process.exit(1); });

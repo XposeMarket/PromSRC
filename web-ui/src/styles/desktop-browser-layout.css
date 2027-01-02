@@ -117,10 +117,6 @@ body:not(.pm-mobile-active) #chat-model-name {
     column-gap: 6px !important;
     padding-inline: 10px !important;
   }
-  body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
-    width: calc(100% - 48px) !important;
-    max-width: none !important;
-  }
   body:not(.pm-mobile-active) #chat-view > .chat-input-area :is(#model-switcher-btn, #chat-model-name, .composer-model-title) {
     white-space: nowrap;
     min-width: 0;

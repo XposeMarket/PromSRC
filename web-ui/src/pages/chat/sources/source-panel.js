@@ -3,7 +3,7 @@ import { createSourcePanelData } from '../../../components/source-panel-data.js'
 import { createSourceGitWorkspace } from '../../../components/source-git-workspace.js';
 import { createDesktopSourcesRenderers, resizeSources } from '../../../components/desktop-sources-renderers.js';
 import { api } from '../../../api.js';
-import { escHtml, showToast } from '../../../utils.js';
+import { escHtml, openInlineMediaLightbox, showToast, workspaceMediaUrl } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
 import { loadCodingDiffRenderer, loadSourcePanelEnvironment } from '../../../features/chat/optional/chat-detail-runtime.js';
 import {
@@ -26,6 +26,7 @@ import {
 import { canvasPresentFile, refreshOpenCanvasFiles } from '../canvas/workspace-files.js';
 import { normalizeFileChangesPayload } from '../messages/file-changes.js';
 import { ensureBackgroundSpawnDockMap } from '../background-agents/lanes.js';
+import { scheduleAgentRowSync } from '../background-agents/agent-rows.js';
 import { normalizeCanvasPath } from '../canvas/paths.js';
 
 export const chatResourcesState = {
@@ -53,7 +54,7 @@ export const sourcePanelState = {
   scope: 'thread',
   query: '',
   filterOpen: false,
-  miniFilter: 'all',
+  autoOpenDismissed: new Set(),
   project: null,
   projectSessionId: '',
   projectLoaded: false,
@@ -76,14 +77,9 @@ export const sourcePanelState = {
   processLoaded: false,
   processRequestToken: 0,
   processRefreshTimer: null,
-  miniProcessExpanded: false,
-  miniEnvExpanded: false,
-  miniSourcesExpanded: false,
-  fullProcessExpanded: false,
   initialized: false,
   seenResourceKeys: new Set(),
   seenEditKeys: new Set(),
-  miniHideTimer: null,
   projectRequestToken: 0,
   gitRequestToken: 0,
   diffRequestToken: 0,
@@ -126,7 +122,6 @@ function resetSourcePanelContextState() {
   sourcePanelState.scope = 'thread';
   sourcePanelState.query = '';
   sourcePanelState.filterOpen = false;
-  sourcePanelState.miniFilter = 'all';
   sourcePanelState.initialized = false;
   sourcePanelState.seenResourceKeys = new Set();
   sourcePanelState.seenEditKeys = new Set();
@@ -150,7 +145,6 @@ function resetSourcePanelContextState() {
   sourcePanelState.projectRequestToken += 1;
   sourcePanelState.gitRequestToken += 1;
   sourcePanelState.diffRequestToken += 1;
-  sourcePanelState.miniProcessExpanded = false; sourcePanelState.miniEnvExpanded = false; sourcePanelState.miniSourcesExpanded = false; sourcePanelState.fullProcessExpanded = false;
 }
 
 function setSourcePanelChatContext(input = {}, options = {}) {
@@ -171,11 +165,9 @@ function setSourcePanelChatContext(input = {}, options = {}) {
       && chatResourcesState.sessionId !== next.sessionId) {
       loadChatResources({ sessionId: next.sessionId, background: true }).catch(() => {});
     }
-    if (!sourcePanelContextIsActive()) hideSourcesMinimizedPanel({ resetFilter: false });
     return next;
   }
 
-  hideSourcesMinimizedPanel({ resetFilter: false });
   resetSourcePanelContextState();
   chatResourcesState.requestToken += 1;
   chatResourcesState.sessionId = '';
@@ -200,7 +192,7 @@ function ensureMainChatSourcePanelContext(sessionId) {
   }
 }
 
-export const { chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems } = createSourcePanelData({ getChatSessionById, isAssistantLikeMessage, normalizeFileChangesPayload, sourcePanelState, sourceRecordsForThread: (...args) => sourceRecordsForThread(...args) });
+export const { withAutomatedReplySources, chatResourceLocatorLabel, chatResourceTitle, chatResourceUrl, chatResourceFilePath, sourcePanelTimestamp, sourcePanelByteLabel, sourcePanelResourceSize, sourcePanelResourceIsLink, sourcePanelResourceBucket, sourcePanelResourceItem, sourcePanelEditItems, sourcePanelMatchesItem, sourcePanelWorkspaceFiles, sourcePanelResourceMeta, sourcePanelFileTag, sourcePanelSnapshot, sourcePanelRemoteRoot, sourcePanelRootKey, sourcePanelCountLabel, sourcePanelWorkItems, sourcePanelProcessItems } = createSourcePanelData({ getChatSessionById, isAssistantLikeMessage, normalizeFileChangesPayload, sourcePanelState, sourceRecordsForThread: (...args) => sourceRecordsForThread(...args) });
 
 function chatResourceMatchesQuery(resource, query) {
   const needle = String(query || '').trim().toLowerCase();
@@ -278,7 +270,7 @@ export async function loadChatResources(options = {}) {
     const endpoint = `/api/sessions/${encodeURIComponent(sessionId)}/resources?limit=100`;
     const data = await api(endpoint, { timeoutMs: 8000, dedupe: false });
     if (requestToken !== chatResourcesState.requestToken || sessionId !== chatResourcesState.sessionId) return;
-    chatResourcesState.resources = Array.isArray(data?.resources) ? data.resources : [];
+    chatResourcesState.resources = withAutomatedReplySources(sessionId, Array.isArray(data?.resources) ? data.resources : []);
     renderChatResourcesList();
     ensureSourcePanelContext(sessionId);
     syncSourcePanelData({ sessionId, announce: true });
@@ -340,18 +332,9 @@ function toggleSources(nextOpen = null) {
   const panelOpen = panel?.classList.contains('open') === true;
   if (nextOpen === false) {
     if (panelOpen) toggleRightPanel();
-    hideSourcesMinimizedPanel();
     return;
   }
   if (nextOpen === true || !panelOpen) {
-    // An empty Sources notification still has a compact surface. Do not turn
-    // the absence of source rows into an implicit full-drawer open; the
-    // explicit Open Sources controls below remain the deliberate full-panel
-    // path.
-    if (panel && !panelOpen && sourcePanelMiniItems('all').length === 0) {
-      showSourcesMinimizedPanel();
-      return;
-    }
     openFullSourcePanel();
     return;
   }
@@ -362,6 +345,12 @@ function openChatResourceFile(resourceId) {
   const resource = chatResourcesState.resources.find((item) => String(item?.id || '') === String(resourceId || ''));
   const filePath = chatResourceFilePath(resource);
   const title = chatResourceTitle(resource);
+  // The Canvas text editor cannot decode recordings. Use the same stream as inline chat media.
+  if (/\.(mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac|flac)$/i.test(filePath)) {
+    const kind = /\.(mp4|webm|mov|m4v)$/i.test(filePath) ? 'video' : 'audio';
+    openInlineMediaLightbox({ src: workspaceMediaUrl(filePath), name: title, kind });
+    return;
+  }
   if (filePath && typeof canvasPresentFile === 'function') {
     Promise.resolve(canvasPresentFile(filePath, title)).catch((error) => showToast(`Could not open ${title} in Canvas`, error?.message || String(error), 'error'));
     return;
@@ -418,8 +407,7 @@ let sourcePanelEnvironmentFeature = null;
 let sourcePanelEnvironmentRequest = null;
 
 export function sourcePanelEnvironmentIsVisible() {
-  return document.getElementById('right-panel')?.classList.contains('open') === true
-    || document.body?.classList.contains('sources-minimized-open') === true;
+  return document.getElementById('right-panel')?.classList.contains('open') === true;
 }
 
 function ensureSourcePanelEnvironmentFeature() {
@@ -469,75 +457,6 @@ function sourcePanelEnvironmentItems(data = {}) {
   ];
 }
 
-function sourcePanelEnvironmentRowMarkup(item, { mini = false } = {}) {
-  const action = String(item?.action || '').trim();
-  const tag = action ? 'button' : 'div';
-  const attrs = action ? ` type="button" onclick="${action}"` : '';
-  return `<${tag} class="source-panel-environment-row${mini ? ' source-panel-environment-row--mini' : ''}${action ? ' is-link' : ''}"${attrs}>
-    <span class="source-panel-environment-glyph" aria-hidden="true">${escHtml(item?.glyph || '·')}</span>
-    <span class="source-panel-environment-label">${escHtml(item?.label || '')}</span>
-    ${item?.value ? `<span class="source-panel-environment-value ${escHtml(item?.valueClass || '')}">${escHtml(item.value)}</span>` : ''}
-    ${item?.chevron ? '<span class="source-panel-environment-chevron" aria-hidden="true">⌄</span>' : ''}
-  </${tag}>`;
-}
-
-function sourcePanelMiniSlice(items, collapsedLimit, expandedLimit, expanded) {
-  const list = Array.isArray(items) ? items : [];
-  const limit = expanded ? expandedLimit : collapsedLimit;
-  const visible = list.slice(0, limit);
-  return { visible, remaining: Math.max(0, list.length - visible.length), expandable: list.length > collapsedLimit };
-}
-
-function sourcePanelMiniToggleLabel(slice, expanded) {
-  if (!slice?.expandable) return '';
-  return expanded ? 'Show less' : `+${slice.remaining} more`;
-}
-
-function sourcePanelMiniDisplayTitle(title) {
-  const text = String(title || '');
-  return /^https?:\/\//i.test(text) ? text.replace(/^https?:\/\//i, '').replace(/\/$/, '') : text;
-}
-
-function renderSourcePanelEnvironment(data, { mini = false } = {}) {
-  const allItems = sourcePanelEnvironmentItems(data);
-  const envSlice = mini ? sourcePanelMiniSlice(allItems, 3, allItems.length, sourcePanelState.miniEnvExpanded) : { visible: allItems, expandable: false };
-  const rows = envSlice.visible.map((item) => sourcePanelEnvironmentRowMarkup(item, { mini })).join('');
-  const envToggle = mini && envSlice.expandable ? `<button class="source-panel-mini-more" type="button" onclick="toggleSourcePanelMiniEnv()">${sourcePanelState.miniEnvExpanded ? 'Less' : 'More'}</button>` : '';
-  if (!rows) return '';
-  return `<section class="source-panel-section source-panel-environment-section${mini ? ' source-panel-section--mini' : ''}">
-    <div class="source-panel-section-heading"><h3 class="source-panel-section-title">Environment</h3>${mini ? '<button class="source-panel-section-add" type="button" aria-label="Open environment" title="Open environment" onclick="openFullSourcePanel(); setSourcePanelTab(\'git\')">＋</button>' : ''}</div>
-    <div class="source-panel-environment-card">${rows}${envToggle}</div>
-  </section>`;
-}
-
-function sourcePanelProcessRowMarkup(item, { mini = false } = {}) {
-  const run = item?.run || {};
-  const state = String(item?.status || 'running').toLowerCase();
-  const status = state === 'exited' ? (Number(run.exitCode) === 0 ? 'complete' : 'failed') : state.replace(/_/g, ' ');
-  const cwd = String(item?.cwd || '').split(/[\\/]/).filter(Boolean).pop() || '';
-  const meta = [status, cwd].filter(Boolean).join(' • ');
-  return `<button type="button" class="source-panel-row source-panel-row--process${mini ? ' source-panel-row--mini' : ''}" onclick="openSourcePanelProcess(${encodeInlineJsString(run.runId || '')})" title="Open process details">
-    ${sourcePanelIconMarkup('process', '›_')}
-    ${mini
-      ? `<span class="source-item-copy source-item-copy--inline"><span class="source-item-title">${escHtml(item.title)}</span><span class="source-item-meta">· ${escHtml(status)}</span></span>`
-      : `<span class="source-item-copy"><span class="source-item-title">${escHtml(item.title)}</span><span class="source-item-meta"><span class="source-meta-path">${escHtml(meta || 'Background process')}</span></span></span>`}
-  </button>`;
-}
-
-function renderSourcePanelProcesses(data, { mini = false } = {}) {
-  const items = Array.isArray(data?.processes) ? data.processes : sourcePanelProcessItems();
-  if (!items.length) return '';
-  const procSlice = mini
-    ? sourcePanelMiniSlice(items, 2, 8, sourcePanelState.miniProcessExpanded)
-    : sourcePanelMiniSlice(items, 4, items.length, sourcePanelState.fullProcessExpanded);
-  const toggleLabel = sourcePanelMiniToggleLabel(procSlice, mini ? sourcePanelState.miniProcessExpanded : sourcePanelState.fullProcessExpanded);
-  const visible = procSlice.visible;
-  return `<section class="source-panel-section source-panel-process-section${mini ? ' source-panel-section--mini' : ''}">
-    <h3 class="source-panel-section-title">Background processes</h3>
-    <div class="source-panel-list source-panel-process-list">${visible.map((item) => sourcePanelProcessRowMarkup(item, { mini })).join('')}</div>${toggleLabel ? `<button class="source-panel-link-button source-panel-process-more source-panel-mini-more" type="button" onclick="${mini ? 'toggleSourcePanelMiniProcesses()' : 'toggleSourcePanelFullProcesses()'}">${toggleLabel}</button>` : ''}
-  </section>`;
-}
-
 function sourcePanelBrowserItems(sessionId = sourcePanelActiveSessionId()) {
   const browserState = typeof getBrowserCanvasState === 'function'
     ? getBrowserCanvasState()
@@ -547,7 +466,7 @@ function sourcePanelBrowserItems(sessionId = sourcePanelActiveSessionId()) {
     ? getBrowserCanvasVisibleSessionId()
     : String(browserState.followSessionId || browserState.sessionId || '');
   // The browser registry also contains detached/background agents from other
-  // chats. The minimized Sources panel is chat-scoped, so it must never render
+  // chats. The Sources panel is chat-scoped, so it must never render
   // those records just because they are still alive in this renderer.
   const records = typeof getBrowserCanvasSessionTabs === 'function'
     ? getBrowserCanvasSessionTabs().filter((record) => (
@@ -568,29 +487,6 @@ function sourcePanelBrowserItems(sessionId = sourcePanelActiveSessionId()) {
       || (record.sessionId && String(record.sessionId) === String(visibleSessionId || '')),
     ),
   }));
-}
-
-function sourcePanelBrowserRowMarkup(item, { mini = false } = {}) {
-  const record = item?.record;
-  const sessionId = record?.sessionId || '';
-  const action = sessionId
-    ? `followBrowserCanvasSession(${encodeInlineJsString(sessionId)}); openBrowserCanvasSurface()`
-    : 'openBrowserCanvasSurface()';
-  let meta = item?.meta || '';
-  if (/^https?:\/\//i.test(meta)) {
-    try { meta = new URL(meta).hostname.replace(/^www\\./i, ''); } catch {}
-  }
-  return `<button type="button" class="source-panel-info-row source-panel-browser-row${item?.active ? ' is-active' : ''}${mini ? ' source-panel-browser-row--mini' : ''}" onclick="${action}" title="Open Browser">
-    <span class="source-panel-browser-glyph" aria-hidden="true"><span class="source-panel-browser-dot"></span></span><span class="source-panel-browser-title">${escHtml(item.title || 'Browser')}</span>${meta ? `<span class="info-value">${escHtml(meta)}</span>` : ''}
-  </button>`;
-}
-
-function renderSourcePanelBrowser(data, { mini = false } = {}) {
-  const items = Array.isArray(data?.browserItems) ? data.browserItems : sourcePanelBrowserItems();
-  return `<section class="source-panel-section source-panel-browser-section${mini ? ' source-panel-section--mini' : ''}">
-    <h3 class="source-panel-section-title">Browser</h3>
-    <div class="source-panel-info-card">${items.slice(0, mini ? 4 : 8).map((item) => sourcePanelBrowserRowMarkup(item, { mini })).join('')}</div>
-  </section>`;
 }
 
 export function sourcePanelData(sessionId = sourcePanelActiveSessionId()) {
@@ -619,7 +515,7 @@ function sourcePanelIconMarkup(kind, label) {
   return `<span class="source-item-icon source-item-icon--${className}" aria-hidden="true">${escHtml(String(label || 'file'))}</span>`;
 }
 
-function sourcePanelResourceRowMarkup(item, { mini = false } = {}) {
+function sourcePanelResourceRowMarkup(item) {
   const resource = item.resource;
   const url = chatResourceUrl(resource);
   const fileTag = sourcePanelFileTag(resource);
@@ -630,7 +526,7 @@ function sourcePanelResourceRowMarkup(item, { mini = false } = {}) {
   const unavailable = ['missing', 'unavailable', 'stale', 'deleted'].includes(String(resource?.status || '').toLowerCase());
   return `<button type="button" class="source-panel-row source-panel-row--resource${unavailable ? ' is-unavailable' : ''}" onclick="openSourcePanelItem(${encodeInlineJsString(item.key)})" title="${escHtml(url ? 'Open source' : 'Open file')}" data-source-item="${escHtml(item.key)}">
     ${sourcePanelIconMarkup(iconKind, iconLabel)}
-    <span class="source-item-copy"><span class="source-item-title">${escHtml(mini ? sourcePanelMiniDisplayTitle(chatResourceTitle(resource)) : chatResourceTitle(resource))}</span><span class="source-item-meta"><span class="source-meta-path">${escHtml(meta || chatResourceLocatorLabel(resource) || 'Source')}</span></span></span>
+    <span class="source-item-copy"><span class="source-item-title">${escHtml(chatResourceTitle(resource))}</span><span class="source-item-meta"><span class="source-meta-path">${escHtml(meta || chatResourceLocatorLabel(resource) || 'Source')}</span></span></span>
     <span class="source-item-chevron" aria-hidden="true">›</span>
   </button>`;
 }
@@ -694,7 +590,7 @@ function sourcePanelCountMarkup(label, value, glyph) {
   return `<div class="source-panel-count-card"><span class="count-label"><span aria-hidden="true">${escHtml(glyph)}</span>${escHtml(label)}</span><span class="count-value">${escHtml(String(value))}</span></div>`;
 }
 
-const { renderSourcesPeek, renderSourcePanelOverview, renderSourcePanelTimeline, renderSourcePanelFiles, panelModel, renderReferenceGit } = createDesktopSourcesRenderers({
+const { renderSourcePanelOverview, renderSourcePanelTimeline, renderSourcePanelFiles, panelModel, renderReferenceGit } = createDesktopSourcesRenderers({
   sourcePanelState, SOURCE_PANEL_SURFACE, sourcePanelActiveSessionId, sourcePanelWorkItems, sourcePanelMatchesItem,
   sourcePanelTimestamp, getChatSessionById, sourcePanelWorkspaceRoot, chatResourceTitle, chatResourceUrl,
   sourcePanelResourceMeta, sourcePanelSnapshot, encodeInlineJsString, sourcePanelRemoteReviewMarkup,
@@ -703,7 +599,7 @@ const { renderSourcesPeek, renderSourcePanelOverview, renderSourcePanelTimeline,
 
 // Read-only, scoped snapshot. Never persist another client's run data into this browser's chat history.
 export let sourceRunSnapshot = { sid: '', records: [], state: 'idle' };
-async function loadSourceRuns(sid, force = false) {
+export async function loadSourceRuns(sid, force = false) {
   if (!sid || sid !== sourcePanelState.activeSessionId || sourcePanelState.surface === SOURCE_PANEL_SURFACE.SUBAGENT_CHAT) return;
   const prev = sourceRunSnapshot;
   if (prev.sid === sid && (prev.state === 'loading' || (!force && Date.now() - prev.fetchedAt < 15000))) return;
@@ -719,7 +615,7 @@ async function loadSourceRuns(sid, force = false) {
     }));
     request.state = 'ready';
   } catch { request.state = 'unavailable'; }
-  if (sourceRunSnapshot === request && sourcePanelState.activeSessionId === sid) renderSourcePanel();
+  if (sourceRunSnapshot === request && sourcePanelState.activeSessionId === sid) { renderSourcePanel(); scheduleAgentRowSync(); }
 }
 export function sourceRecordsForThread(sid) {
   const records = new Map(backgroundAgentWorkForSession(sid).map(r => [r.id, r]));
@@ -818,8 +714,6 @@ export function renderSourcePanel() {
     body.__sourceHtml = html;
     for (const d of body.querySelectorAll('details')) if (expanded.has(d.dataset.run || 'environment')) d.open = true;
   }
-  const mini = document.getElementById('sources-minimized-panel');
-  if (mini?.classList.contains('is-visible')) renderSourcesMinimizedPanel();
 }
 
 function setSourcePanelTab(tab = 'overview') {
@@ -1110,7 +1004,6 @@ export function ensureSourcePanelContext(sessionId = window.activeChatSessionId)
     sourcePanelState.processSessionId = '';
     sourcePanelState.processLoaded = false;
     sourcePanelState.processRequestToken += 1;
-    sourcePanelState.miniProcessExpanded = false; sourcePanelState.miniEnvExpanded = false; sourcePanelState.miniSourcesExpanded = false; sourcePanelState.fullProcessExpanded = false;
   }
   if (sourcePanelState.surface === SOURCE_PANEL_SURFACE.SUBAGENT_CHAT) return;
   scheduleSourcePanelSideLoads(sid);
@@ -1120,8 +1013,8 @@ export function ensureSourcePanelContext(sessionId = window.activeChatSessionId)
 // panel's git context and process list (measured 2026-10-01: a desktop switch
 // sat 1.5-4.2 s behind /api/coding/context and /api/processes). Side loads
 // wait until the switch settles, collapse rapid A->B->C clicks into one load
-// for the final chat, and still run when the panel is closed because the
-// minimized Sources card shows the same environment/process data.
+// for the final chat, and still run when the panel is closed so it
+// opens with its environment and process data ready.
 const SOURCE_PANEL_SIDE_LOAD_DELAY_MS = 450;
 function runSourcePanelSideLoads(sid) {
   if (!sid || sid !== sourcePanelState.activeSessionId) return;
@@ -1167,7 +1060,7 @@ function syncSourcePanelData({ sessionId = window.activeChatSessionId, announce 
   sourcePanelState.seenResourceKeys = resourceKeys;
   sourcePanelState.seenEditKeys = editKeys;
   renderSourcePanel();
-  if (announce && additions.length && !document.getElementById('right-panel')?.classList.contains('open')) showSourcesMinimizedPanel();
+  if (announce && additions.length) announceSourcePanel();
   return additions;
 }
 
@@ -1178,7 +1071,7 @@ export function announceSourcePanelFileChanges(sessionId = window.activeChatSess
 function scheduleSourcePanelWorkRefresh() {
   if (!sourcePanelState.activeSessionId || !sourcePanelState.initialized) return;
   const rightPanel = document.getElementById('right-panel');
-  if (!rightPanel?.classList.contains('open') && !document.body.classList.contains('sources-minimized-open')) return;
+  if (!rightPanel?.classList.contains('open')) return;
   if (sourcePanelState.workRefreshTimer) clearTimeout(sourcePanelState.workRefreshTimer);
   sourcePanelState.workRefreshTimer = setTimeout(() => {
     sourcePanelState.workRefreshTimer = null;
@@ -1319,9 +1212,7 @@ export let sourceDockReturn = null;
 function openSourceDockChange(item) {
   if (!item.path) return;
   const sid = sourcePanelActiveSessionId();
-  const mini = document.body.classList.contains('sources-minimized-open');
-  sourceDockReturn = {sid, tab:mini ? 'files' : sourcePanelState.tab, key:item.key, scroll:mini ? 0 : document.getElementById('source-panel-body')?.scrollTop || 0};
-  hideSourcesMinimizedPanel();
+  sourceDockReturn = {sid, tab:sourcePanelState.tab, key:item.key, scroll:document.getElementById('source-panel-body')?.scrollTop || 0};
   const view = item.type === 'edit' || /snapshot/.test(item.baselineKind || '') ? 'turn' : item.baselineKind === 'git-index' ? 'staged' : 'working';
   const options = {openMode:'diff', diffView:view, diffRoot:sourcePanelDiffRoot(item), diffSessionId:sid, skipTreeFocus:true};
   if (item.status === 'deleted') {
@@ -1336,115 +1227,33 @@ window.returnToSources = () => {
   const body = document.getElementById('source-panel-body');
   if (body && from?.sid === sourcePanelActiveSessionId()) {body.scrollTop = from.scroll; body.querySelector(`[data-source-item="${CSS.escape(from.key)}"]`)?.focus({preventScroll:true});}
 };
-function sourcePanelMiniFilterLabel(filter) {
-  return ({ all: 'All sources', links: 'Web links', files: 'Files', git: 'Git' })[filter] || 'All sources';
+// New sources or edits open the panel, unless the reader closed it in this chat
+// or the workspace is too narrow for the chat column to move out of its way
+// (same 660px threshold as desktop-sources-dock.css).
+function announceSourcePanel() {
+  const panel = document.getElementById('right-panel');
+  if (!panel || panel.classList.contains('open') || document.body.classList.contains('pm-mobile-active')) return;
+  if (sourcePanelState.autoOpenDismissed.has(sourcePanelState.contextKey)) return;
+  if ((panel.parentElement?.clientWidth || 0) < 660) return;
+  openFullSourcePanel();
 }
 
-function sourcePanelMiniItems(filter = sourcePanelState.miniFilter) {
-  const data = sourcePanelData();
-  if (filter === 'links') return data.links;
-  if (filter === 'files') return [...data.inputs, ...data.outputs, ...data.edits, ...data.workspaceFiles].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (filter === 'git') return data.gitItems;
-  return [...data.recent, ...data.gitItems].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-}
-
-function toggleSourcePanelMiniFilter() {
-  const order = ['all', 'links', 'files', 'git'];
-  const currentIndex = Math.max(0, order.indexOf(sourcePanelState.miniFilter));
-  sourcePanelState.miniFilter = order[(currentIndex + 1) % order.length];
-  renderSourcesMinimizedPanel();
-}
-
-function toggleSourcePanelMiniEnv() {
-  sourcePanelState.miniEnvExpanded = !sourcePanelState.miniEnvExpanded;
-  renderSourcesMinimizedPanel();
-}
-
-function toggleSourcePanelMiniSources() {
-  sourcePanelState.miniSourcesExpanded = !sourcePanelState.miniSourcesExpanded;
-  renderSourcesMinimizedPanel();
-}
-
-function toggleSourcePanelFullProcesses() {
-  sourcePanelState.fullProcessExpanded = !sourcePanelState.fullProcessExpanded;
-  renderSourcePanel();
-}
-
-function toggleSourcePanelMiniProcesses() {
-  sourcePanelState.miniProcessExpanded = !sourcePanelState.miniProcessExpanded;
-  renderSourcesMinimizedPanel();
-}
-
-export function renderSourcesMinimizedPanel() {
-  const panel = document.getElementById('sources-minimized-panel');
-  if (!panel) return;
-  const opened = panel.querySelector('details.dock-env')?.open;
-  const data = panelModel(sourcePanelData());
-  panel.innerHTML = renderSourcesPeek(data);
-  if (opened && panel.querySelector('.dock-env')) panel.querySelector('.dock-env').open = true;
-}
-
-function setSourcePanelMiniFilter(filter = 'all') {
-  sourcePanelState.miniFilter = ['all', 'links', 'files', 'git'].includes(filter) ? filter : 'all';
-  renderSourcesMinimizedPanel();
-}
-
-function syncSourcesMinimizedLayout(open) {
-  const panel = document.getElementById('sources-minimized-panel');
-  const body = document.body;
-  const root = document.documentElement;
-  if (!open || !panel) {
-    body?.classList.remove('sources-minimized-open');
-    root?.style.removeProperty('--sources-minimized-layout-width');
-  } else {
-    root?.style.removeProperty('--sources-minimized-layout-width');
-    body?.classList.add('sources-minimized-open');
-  }
-  if (typeof window._syncPageViewPositions === 'function') window._syncPageViewPositions();
-}
-
-function showSourcesMinimizedPanel() {
-  const panel = document.getElementById('sources-minimized-panel');
-  const rightPanel = document.getElementById('right-panel');
-  if (!panel || rightPanel?.classList.contains('open') || !sourcePanelContextIsActive()) return;
-  void loadSourceRuns(sourcePanelActiveSessionId());
-  if (!sourcePanelMiniItems('all').length) sourcePanelState.miniFilter = 'all';
-  if (sourcePanelState.miniHideTimer) clearTimeout(sourcePanelState.miniHideTimer);
-  renderSourcesMinimizedPanel();
-  panel.hidden = false;
-  panel.classList.remove('is-closing');
-  syncSourcesMinimizedLayout(true);
-  requestAnimationFrame(() => panel.classList.add('is-visible'));
-}
-
-export function hideSourcesMinimizedPanel(options = {}) {
-  const panel = document.getElementById('sources-minimized-panel');
-  if (!panel) return;
-  syncSourcesMinimizedLayout(false);
-  panel.classList.remove('is-visible');
-  panel.classList.add('is-closing');
-  if (sourcePanelState.miniHideTimer) clearTimeout(sourcePanelState.miniHideTimer);
-  sourcePanelState.miniHideTimer = setTimeout(() => {
-    panel.hidden = true;
-    panel.classList.remove('is-closing');
-  }, 230);
-  if (options.resetFilter !== false) sourcePanelState.miniFilter = 'all';
+// Any deliberate open re-arms the automatic one.
+export function noteSourcePanelToggled(isOpen) {
+  if (isOpen) sourcePanelState.autoOpenDismissed.delete(sourcePanelState.contextKey);
+  else sourcePanelState.autoOpenDismissed.add(sourcePanelState.contextKey);
 }
 
 function openFullSourcePanel() {
   if (!sourcePanelContextIsActive()) return;
   void loadSourceRuns(sourcePanelActiveSessionId());
-  hideSourcesMinimizedPanel({ resetFilter: false });
   const panel = document.getElementById('right-panel');
   if (panel && !panel.classList.contains('open')) toggleRightPanel();
   setSourcePanelTab('overview');
 }
 
 export function refreshSourcePanel() {
-  if (!sourcePanelContextIsActive()) {
-    hideSourcesMinimizedPanel({ resetFilter: false });
-    return;
-  }
+  if (!sourcePanelContextIsActive()) return;
   const sid = sourcePanelActiveSessionId();
   if (sid) {
     void loadSourceRuns(sid, true);
@@ -1465,15 +1274,18 @@ export function initSourcePanelEdgeReveal() {
   };
   document.addEventListener('pointermove', (event) => {
     if (event.pointerType && event.pointerType !== 'mouse') return cancel();
-    const atRightEdge = event.clientX >= window.innerWidth - 10;
+    // A held button is a drag (scrollbar, text selection), not a reveal.
+    const atRightEdge = !event.buttons && event.clientX >= window.innerWidth - 10;
     const rightPanel = document.getElementById('right-panel');
     if (!atRightEdge || rightPanel?.classList.contains('open') || !sourcePanelContextIsActive()) return cancel();
     if (revealTimer) return;
     revealTimer = setTimeout(() => {
       revealTimer = null;
-      showSourcesMinimizedPanel();
+      openFullSourcePanel();
     }, 120);
   }, { passive: true });
+  // Passing through to another monitor is not a dwell on the edge.
+  document.documentElement.addEventListener('pointerleave', cancel);
 }
 window.toggleSources = toggleSources;
 window.setSourcePanelChatContext = setSourcePanelChatContext;
@@ -1494,8 +1306,4 @@ window.openCodingWorkspace = openCodingWorkspace;
 window.closeCodingWorkspace = closeCodingWorkspace;
 window.openSourcePanelUrl = openSourcePanelUrl;
 window.copySourcePanelText = copySourcePanelText;
-window.toggleSourcePanelMiniFilter = toggleSourcePanelMiniFilter;
-window.setSourcePanelMiniFilter = setSourcePanelMiniFilter;
-window.showSourcesMinimizedPanel = showSourcesMinimizedPanel;
-window.hideSourcesMinimizedPanel = hideSourcesMinimizedPanel;
 window.openFullSourcePanel = openFullSourcePanel;

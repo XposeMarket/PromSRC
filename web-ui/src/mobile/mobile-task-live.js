@@ -29,7 +29,7 @@ export function mountTaskLive(page, currentSession, request) {
   const foldKey = sid => 'pm:task-live:folded:' + sid;
   function wasFolded(sid, run) { try { return !!run && sessionStorage.getItem(foldKey(sid)) === run; } catch { return false; } }
   function saveFold(sid, run) { try { if (run) sessionStorage.setItem(foldKey(sid), run); else sessionStorage.removeItem(foldKey(sid)); } catch {} }
-  function questionUp() { return !!question && !question.hidden && composer?.classList.contains('has-pending-question'); }
+  function questionUp() { return !!composer?.classList.contains('has-pending-question'); }
   // The thread renders this slot after the live turn's tool stream. While it
   // exists the card scrolls with the turn instead of floating over the composer.
   const slot = () => page.querySelector('#pm-chat-thread > .pm-task-live-slot');

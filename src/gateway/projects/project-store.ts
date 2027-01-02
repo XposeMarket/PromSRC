@@ -30,6 +30,8 @@ import crypto from 'crypto';
 import os from 'os';
 import { getConfig } from '../../config/config.js';
 import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
+import { hydrateProjectSessions } from './project-session-hydration.js';
+import { mustNotBeMoving } from '../computers/move-lock';
 import {
   assertSafeStorageId,
   isSafeStorageId,
@@ -40,6 +42,8 @@ import {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ProjectSession {
+  /** Rank within this project only, independent of the global pinned shortcut. */
+  projectOrder?: number;
   id: string;
   title: string;
   createdAt: number;
@@ -70,11 +74,27 @@ export interface ProjectExternalImportBinding {
   linkState: 'linked' | 'permission_required' | 'unavailable';
 }
 
+/** A real folder on another computer the owner joined. */
+export interface ProjectPlace { computer: string; folder: string }
+
+/** An earlier folder of a project that moved. It stays as it was then, and is brought up to date when the project comes back. */
+export interface ProjectCopy { computer: string; folder: string;
+  /** What it held then. When it holds something else now, someone worked there. */
+  digest: string; exclude: string[]; at: number;
+  /** The same with which files can be run, as that computer sees it. */
+  seal?: string;
+  /** What was on its way there. A lost connection can hide that it arrived. */
+  sent?: string }
+
 export interface Project {
   id: string;
   name: string;
   /** Optional user-selected directory that scopes this project's work. */
   workspacePath?: string;
+  /** Set when the project lives on another computer. It then has no folder here. */
+  place?: ProjectPlace;
+  /** Empty `computer` is this one. */
+  copies?: ProjectCopy[];
   /** The user's project instructions. Injected in full; the model never edits them. */
   instructions: string;
   /** Legacy field, kept for old clients. Folded into the notes by the v2 cleanup. */
@@ -608,6 +628,81 @@ export function listProjects(): Project[] {
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+// Validate a reference without upgrading context or opening a project workspace.
+export function projectExists(id: string): boolean {
+  // A confined-path failure must not break unrelated scheduler broadcasts.
+  try { return isSafeStorageId(id) && !!loadProjectFromDisk(id); }
+  catch { return false; }
+}
+
+// Sidebar projection only. listProjects() must keep its updatedAt order: it also
+// determines membership precedence for legacy chats found in two projects.
+function sidebarOrderFile(): string {
+  return storageFilePath(getProjectsDir(), 'sidebar', '.order', 'project sidebar');
+}
+
+function readProjectRanks(forWrite = false): Map<string, number> {
+  try {
+    const ranks = JSON.parse(fs.readFileSync(sidebarOrderFile(), 'utf8'));
+    if (!ranks || typeof ranks !== 'object' || Array.isArray(ranks) || !Object.values(ranks).every(Number.isSafeInteger)) {
+      throw new Error('Invalid project sidebar order');
+    }
+    return new Map(Object.entries<number>(ranks));
+  } catch (err: any) {
+    if (err.code === 'ENOENT') return new Map();
+    if (forWrite) throw err;
+    console.warn('[ProjectStore] Cannot read sidebar order; using activity');
+    return new Map();
+  }
+}
+
+export function listSidebarProjects(hydrate: (project: Project) => Project = p => hydrateProjectSessions(p, getSessionSummaryById)): Project[] {
+  const ranks = readProjectRanks();
+  const activity = (s: ProjectSession & { lastMessageAt?: number }) => s.lastMessageAt || s.updatedAt || s.createdAt || 0;
+  const rank = (s: ProjectSession) => s.projectOrder ?? activity(s) * 1000;
+  const projects = listProjects().map(hydrate);
+  const seen = new Set<string>();
+  for (const project of projects) {
+    // Resolve duplicate legacy memberships before applying display order.
+    project.sessions = project.sessions.filter(s => {
+      if (seen.has(s.id)) return false;
+      seen.add(s.id);
+      return true;
+    });
+    project.sessions.sort((a, b) => rank(b) - rank(a));
+    const latest = project.sessions.reduce((at, s) => Math.max(at, activity(s)), project.updatedAt);
+    ranks.set(project.id, ranks.get(project.id) ?? (project.pinnedAt || latest) * 1000);
+  }
+  return projects.sort((a, b) => Number(!!b.pinnedAt) - Number(!!a.pinnedAt) || ranks.get(b.id)! - ranks.get(a.id)!);
+}
+
+/** Order only known peers. No chat writes, membership changes, or synthetic activity. */
+export function reorderProjectSidebar(ids: unknown, projectId?: unknown): boolean {
+  if (!Array.isArray(ids) || ids.length < 2 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !isSafeStorageId(id))) return false;
+  const base = Date.now() * 1000 + ids.length;
+  const order = new Map(ids.map((id, i) => [id, base - i]));
+  if (projectId !== undefined) {
+    if (typeof projectId !== 'string' || !isSafeStorageId(projectId)) return false;
+    const project = loadProjectFromDisk(projectId);
+    if (!project) return false;
+    const members = new Set(project.sessions.map(s => s.id));
+    if (!ids.every(id => members.has(id))) return false;
+    for (const row of project.sessions) if (order.has(row.id)) row.projectOrder = order.get(row.id);
+    saveProject(project);
+  } else {
+    const projects = listProjects();
+    const known = new Map(projects.map(p => [p.id, !!p.pinnedAt]));
+    if (!known.has(ids[0]) || !ids.every(id => known.get(id) === known.get(ids[0]))) return false;
+    // One atomic write rather than rewriting every project's metadata on a move.
+    const ranks = readProjectRanks(true);
+    for (const id of ranks.keys()) if (!known.has(id)) ranks.delete(id);
+    for (const [id, rank] of order) ranks.set(id, rank);
+    writeTextAtomic(sidebarOrderFile(), JSON.stringify(Object.fromEntries(ranks)));
+  }
+  return true;
+}
+
 export function getProject(id: string): Project | null {
   const project = loadProjectFromDisk(id);
   return project ? ensureProjectContextV2(project) : null;
@@ -676,14 +771,19 @@ export function pruneUnstartedProjectChats<T extends { id: string; sessions?: Pr
   return { ...project, sessions: kept };
 }
 
-export function createProject(name: string, workspacePath = ''): Project {
+const linkTo = (project: Project, folder: string | ProjectPlace): void => {
+  project.place = folder && typeof folder === 'object' ? { computer: folder.computer, folder: folder.folder } : undefined;
+  project.workspacePath = folder && typeof folder === 'string' ? path.resolve(folder) : undefined;
+};
+
+export function createProject(name: string, folder: string | ProjectPlace = ''): Project {
+  mustNotBeMoving(folder);
   const id = generateId();
   const now = Date.now();
   ensureProjectDirs(id);
 
   const project: Project = {
     id, name,
-    ...(workspacePath ? { workspacePath: path.resolve(workspacePath) } : {}),
     instructions: '',
     memorySnapshot: '',
     contextVersion: 2,
@@ -692,6 +792,7 @@ export function createProject(name: string, workspacePath = ''): Project {
     createdAt: now,
     updatedAt: now,
   };
+  linkTo(project, folder);
   ensureProjectContextFile(project);
   saveProject(project);
   console.log(`[ProjectStore] Created project "${name}" (${id})`);
@@ -720,13 +821,15 @@ export function findProjectByExternalImportDedupeKey(dedupeKey: string): Project
 
 export function updateProject(
   id: string,
-  updates: Partial<Pick<Project, 'name' | 'workspacePath' | 'instructions' | 'memorySnapshot' | 'pinnedAt'>>
+  updates: Partial<Pick<Project, 'name' | 'instructions' | 'memorySnapshot' | 'pinnedAt' | 'copies'>> & { workspacePath?: string | ProjectPlace }
 ): Project | null {
   const project = loadProjectFromDisk(id);
   if (!project) return null;
+  mustNotBeMoving(updates.workspacePath);
 
   if (updates.name !== undefined) project.name = updates.name;
-  if (updates.workspacePath !== undefined) project.workspacePath = updates.workspacePath ? path.resolve(updates.workspacePath) : undefined;
+  if (updates.workspacePath !== undefined) linkTo(project, updates.workspacePath);
+  if (updates.copies !== undefined) project.copies = updates.copies;
   if (updates.instructions !== undefined) project.instructions = updates.instructions;
   if (updates.memorySnapshot !== undefined) project.memorySnapshot = updates.memorySnapshot;
   if (updates.pinnedAt !== undefined) project.pinnedAt = updates.pinnedAt ? Number(updates.pinnedAt) : undefined;

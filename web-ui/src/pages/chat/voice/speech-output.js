@@ -1,5 +1,6 @@
 // Text to speech playback for assistant replies.
 import { showToast } from '../../../utils.js';
+import { cleanVoiceSpeechText } from '../../../shared/voice-text.js';
 import {
   desktopVoiceRegistry, disableRealtimeVoiceMode, loadDesktopVoiceRegistry, realtimeVoiceModeEpoch, realtimeVoiceRepliesEnabled,
   realtimeVoiceStarting, setRealtimeVoiceControlsVisible, setRealtimeVoiceModeEpoch, setRealtimeVoiceRepliesEnabled,
@@ -14,14 +15,7 @@ import { setVoiceAgentRealtimeMicEnabled, startVoiceAgentRealtimeSession, stopVo
 let realtimeContextPackCache = null;
 let realtimeContextPackFetchedAt = 0;
 
-export function cleanVoiceSpeechText(text) {
-  const value = String(text || '')
-    .replace(/[^\x20-\x7E]/g, '')
-    .replace(/(^|\s)[!?.,;:()[\]{}"'`~@#$%^&*_+=|\\/<>-]+(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return /[A-Za-z0-9]/.test(value) ? value : '';
-}
+export { cleanVoiceSpeechText };
 
 function splitVoiceText(text, maxLength = 180) {
   const source = cleanVoiceSpeechText(text);

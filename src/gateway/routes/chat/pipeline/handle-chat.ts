@@ -12,11 +12,12 @@ import { getOrchestrationConfig } from '../.././chat/shared';
 import { compactVoiceDispatchTitle } from '../.././chat/voice/dispatch';
 import { createVoiceNarrator, buildChatSteerContextBlock } from '../.././chat/voice/narrator';
 import { summarizeUnlockedToolCategories } from '../.././chat/voice/context';
-import { buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
+import { MEDIA_OBSERVATION_TOOLS, buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads, buildReferenceObservationMessage } from '../../../media-analysis-preview';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat/turn-timing';
+import { computersNow } from '../../../computers/tool-def';
 import { shouldRecordWorkerBatchTiming } from '../../../chat/worker-batch-timing';
 import { goalReminderForTool } from '../../../chat/goal-reminder';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from '../../../chat/model-response-recovery';
@@ -41,7 +42,7 @@ import { parseProviderModelRef } from '../../../../agents/model-routing.js';
 import { captureModelUsageLogCursor, readModelUsageEventsSince, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../../../providers/model-pricing';
 import { BackgroundCompaction } from '../../../context/background-compaction';
-import { COMPACTION_CONTINUATION, durableFrontier, type TurnPreparation } from './compaction';
+import { COMPACTION_CONTINUATION, coveredFrontier, durableFrontier, type TurnPreparation } from './compaction';
 import { getLoadedSession, getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
 import { BrainRunBudget, type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { collectRichArtifacts, extractVisualArtifactsFromMarkdown, productCarouselToArtifact } from '../../../rich-artifacts';
@@ -67,11 +68,13 @@ import { getSkillRoutingReport } from '../../../../runtime/skill-routing-resolve
 import { buildAttachmentRuntimeContext, appendAttachmentContextToMessage, normalizeRuntimeVisionAttachments } from '../../../chat/attachment-context';
 import { getResourceStore, redactResourceText, type ResourceContextResult } from '../../../resources/resource-store';
 import { gatewayRuntimeAdmission, type RuntimeAdmissionLease } from '../../../runtime-admission';
+import { takeBrowserObservationScreenshot } from '../../../chat/browser-screenshot';
 import { browserSnapshotDelta, formatBrowserInteractionContextBlock, browserVisionScreenshot, getBrowserSessionInfo, getBrowserAdvisorPacket, type BrowserAdvisorPacket, type BrowserObserveMode, resolveBrowserObserveMode } from '../../../browser-tools';
 import { desktopWait, desktopScreenshotWithHistory, desktopGetActiveMonitorIndex, getDesktopAdvisorPacket } from '../../../desktop-tools';
 import { desktopBackgroundReleaseSession } from '../../../desktop-background';
 import { executeXaiImageVisionSummary } from '../../../tools/handlers/xai-handlers.js';
 import { executeWebFetch } from '../../../../tools/web';
+import { appendMcpPictures } from '../../../mcp-tool-result';
 import { resolvePrimaryModelCapabilities, buildVisionImagePart, type ModelCapabilities } from '../../../vision-chat';
 import { createTask, loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal, mutatePlan } from '../../../tasks/task-store';
 import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirrorSessionChatEvent } from '../../../tasks/task-run-mirror';
@@ -118,6 +121,7 @@ import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web
 import { resolveThinkForProvider } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
+import { textChannelFollowups } from '../../../comms/chat-ui-markup';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
 import type { ExecutionMode } from '../../chat.router';
 import type { ReasoningOptions } from '../../chat.router';
@@ -345,7 +349,7 @@ export async function handleChatUntraced(
   // priority over the global config path. Project sessions are an explicit user
   // binding, so they remain authoritative for interactive chat as well. Ordinary
   // sessions still follow the current launcher/config to avoid stale workspaces.
-  const workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
+  let workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
     ? sessionWorkspace
     : configuredWorkspace);
   const workContextConfig = (getConfig().getConfig() as any)?.work_context || {};
@@ -455,6 +459,7 @@ export async function handleChatUntraced(
     // Canonical stable turn id (root turn for restart-recovered turns), never the
     // per-attempt runtime id, so retries and deliveries survive a restart.
     backgroundParentTurnId: editLogTurnId,
+    planRuntimeId: progressState.manualStepAdvance ? runtimeOptions?.runtimeId : undefined,
     toolCallId: String(toolCallId || '').trim() || undefined,
     supportsDirectMediaObservation: currentModelCapabilities.hasVision,
     executionPolicy: handleChatGoalExecutionPolicy,
@@ -503,7 +508,9 @@ export async function handleChatUntraced(
   const rawHistory = shouldOmitStoredHistory(executionMode)
     ? []
     : getActiveHistoryForApiCall(sessionId);
-  const frontier = durableFrontier(sessionId);
+  const admittedFrontier = durableFrontier(sessionId);
+  const injectedRows = new Set<string>();
+  let frontier = admittedFrontier;
   const recoveryTail = getLoadedSession(sessionId)?.compactionTail;
   if (executionMode === 'interactive' && (isDirectSubagentChatTurn || !isNonMainAgentRun(executionMode, sessionId))) {
     background = new BackgroundCompaction(sessionId, (jobId, phase, reason, tokens) => {
@@ -780,8 +787,8 @@ export async function handleChatUntraced(
       return [];
     }
     const activeCategories = categoryOverride
-      ? [...categoryOverride].map(String).sort()
-      : [...getActivatedToolCategories(sessionId)].map(String).sort();
+      ? [...categoryOverride].map(String)
+      : [...getActivatedToolCategories(sessionId)].map(String);
     const cacheKey = `${categoryOverride ? 'override' : 'session'}:${activeCategories.join(',')}:nativeWorkspace:${allowNativeWorkspaceTools ? '1' : '0'}`;
     const cacheHit = builtToolSurfaceCache.has(cacheKey);
     const surfaceStartedAt = Date.now();
@@ -819,6 +826,7 @@ export async function handleChatUntraced(
           : allBuiltTools.filter((t: any) => !alwaysStrip.has(String(t?.function?.name || '')) && !interactiveStrip.has(String(t?.function?.name || '')));
   };
   let loopGateToolActive = false;
+  let restartHandoffPending = false;
   const LOOP_CONTINUE_TOOL_DEF = {
     type: 'function',
     function: {
@@ -956,10 +964,15 @@ export async function handleChatUntraced(
       isSyntheticThreadSupervisionReview || isSupervisionLoop,
     );
   };
+  // A concurrent session refresh can drop turn-only categories. Keep an
+  // explicitly verified external surface for this invocation only; rebuild
+  // through the same filters and provider cap, never bypass dispatch.
+  let verifiedExternalApps = false;
   const buildSwitchModelToolCategories = (): Set<string> => {
     return preserveActivatedToolCategoriesForTurnOverride(
       getActivatedToolCategories(sessionId),
       browserVisionModeActive,
+      verifiedExternalApps,
     );
   };
   const buildToolsForGeneration = (generationOverride: any): any[] => {
@@ -1038,7 +1051,7 @@ export async function handleChatUntraced(
 
     for (const tool of toolDefs) {
       const name = toolNameOf(tool);
-      if (PRIORITY_TOOL_NAMES.has(name)) add(tool);
+      if (PRIORITY_TOOL_NAMES.has(name) || name === 'x_search_ops' || name === 'x_posts') add(tool);
     }
     for (const tool of toolDefs) add(tool);
 
@@ -1062,7 +1075,7 @@ export async function handleChatUntraced(
     model: currentModelCapabilities.model || modelOverride || '',
     source: 'current_turn',
   }): { unbounded: any[]; provider: any[] } => {
-    const categoryOverride = generationOverride?.source === 'turn_override'
+    const categoryOverride = generationOverride?.source === 'turn_override' || verifiedExternalApps
       ? buildSwitchModelToolCategories()
       : undefined;
     // workspace_read covers file_tree/search_files/validate_file; advertise the
@@ -1659,7 +1672,7 @@ export async function handleChatUntraced(
   if (seedProgressFromStoredGoalPlan()) {
     tools = buildProviderToolSurface(initialGenerationOverride).provider;
   } else if (!backgroundPlanToolsActive && !hasDurableTaskPlan) {
-    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
+    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId, runtimeOptions?.runtimeId);
     if (prior) {
       declaredPlanSummary = prior.title;
       resumedPlanContext = `Continue this saved plan without repeating completed steps:\n${prior.runtimeProgress.items.map((item, i) => `${i + 1}. [${item.status}] ${item.text}`).join('\n')}`;
@@ -1995,6 +2008,8 @@ export async function handleChatUntraced(
   const DUPLICATE_SKIP_THRESHOLD = 5;
   const EQUIVALENT_READ_FAILURE_LIMIT = 2;
   const seenToolCalls = new Map<string, number>();
+  // The image gate and the retry must agree even if the provider reordered keys.
+  const duplicateKey = (name: string, args: any) => `${name}:${name === 'analyze_image' ? digestCanonicalToolArgs(args) : JSON.stringify(args)}`;
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
     name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args)
@@ -2055,7 +2070,7 @@ export async function handleChatUntraced(
       pollStaleCounts.set(sig, changed ? 0 : (pollStaleCounts.get(sig) ?? 0) + 1);
     } else if (changed && runs < REPEAT_PROGRESS_LIMIT) {
       // This call is the first with the new result; earlier repeats no longer count.
-      seenToolCalls.set(`${toolName}:${JSON.stringify(args)}`, 1);
+      seenToolCalls.set(duplicateKey(toolName, args), 1);
       forgetLoopCalls(toolName, argsDigest);
       recordLoopCall(recentToolCalls, toolName, argsDigest);
     }
@@ -2280,6 +2295,15 @@ export async function handleChatUntraced(
       : null;
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
+      // The project of this chat moved: the rest of this turn works where it is now.
+      if (toolName === 'computer_ops' && toolArgs?.action === 'move_project' && !toolResult.error && sessionProject) {
+        workspacePath = (require('../../../computers/move') as typeof import('../../../computers/move')).workspaceNow(sessionId);
+        setWorkspace(sessionId, workspacePath);
+      }
+      if (toolName === 'gateway_restart' && !toolResult.error) {
+        if (toolResult.extra?.restartQueued === true) restartHandoffPending = true;
+        else if (String(toolArgs?.action).trim().toLowerCase() === 'cancel') restartHandoffPending = false;
+      }
       if (requestedToolCategory && !toolResult.error) {
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
@@ -2310,6 +2334,7 @@ export async function handleChatUntraced(
           // assigning it here prevents a same-turn stale surface from being
           // observed by intermediate loop guards or telemetry.
           tools = providerSurface.provider;
+          if (requestedToolCategory === 'external_apps') verifiedExternalApps = true;
         }
       }
       if (isBackgroundSpawn && linkedVoiceWorkgroup && !toolResult?.error) {
@@ -2350,7 +2375,7 @@ export async function handleChatUntraced(
       }
       const instrumentedResult = await envelopeOversizedToolResult(
         attachUniversalToolTelemetry(toolResult, toolName, effectiveToolArgs, startedAt),
-        { sessionId, toolName, maxChars: 3 * (activeGenerationRouteSnapshot?.contextBudget || activeContextBudget).toolContextBudgetTokens },
+        { sessionId, toolName, args: effectiveToolArgs, maxChars: 3 * (activeGenerationRouteSnapshot?.contextBudget || activeContextBudget).toolContextBudgetTokens },
       );
       toolPerformance.complete(performanceRecord, instrumentedResult.result, instrumentedResult.error);
       const performanceTelemetry = toolPerformance.snapshot(performanceRecord);
@@ -2628,7 +2653,7 @@ export async function handleChatUntraced(
   // (src/runtime/role-instructions.ts), linted against each role's tool surface.
   const executionModeSystemBlock = buildExecutionModeRules(executionMode);
   const responseStyleInstruction = buildResponseStyleRule(executionMode);
-  const visualPresentationInstruction = selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText: String([...history].reverse().find((entry) => entry?.role === 'assistant')?.content || '') });
+  const recentAssistantText = String([...history].reverse().find((entry) => entry?.role === 'assistant')?.content || '');
 const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-chat tool category and editor surface, not a separate assistant runtime. Use media_generate(action:"image"|"video") (media_generation category) for one-shot image or MP4 generation; generate_image/generate_video are compatibility aliases. Use the creative wrapper tools (creative_project, creative_scene, creative_image_ops, creative_video_ops, creative_hyperframes_ops, creative_quality_ops) directly for editable canvas, image, video, timeline, animation, HTML Motion, HyperFrames, Remotion, captioned clip, promo video, motion export, or multi-clip workspace work. switch_creative_mode only selects or clears editor workspace state; it must not change the assistant persona, prompt contract, history, or non-creative tool availability. Normal tools such as desktop_*, browser_*, run_command, scheduling, proposals, memory, connectors, and Codex/source tools remain valid while a Creative workspace is open. Creative work must be visual-first: after meaningful edits, call creative_project(action:"get_state") or creative_video_ops(action:"render_snapshot") before deciding the next edit. These tools render actual canvas screenshots/frames and inject them into vision context like browser/desktop screenshots. For video workspace work, prefer HTML Motion / HyperFrames / Remotion / Pretext sources and use creative_hyperframes_ops with action list_templates, apply_template, create_clip, read_clip, patch_clip, list_blocks or apply_component, and Pretext text-fit tools when they fit. Before presenting or exporting creative work, run direct visual self-review with creative_video_ops(action:"render_snapshot"); for video, use sampleTimesMs or frame batches when playback inspection matters.';
   const hyperframesAgentRoutingInstruction = 'HyperFrames agent policy: when the user asks to create, compose, import, edit, lint, QA, materialize, or export HyperFrames video, prefer real HyperFrames sources over recreated lookalikes. Prefer first-class hyperframes_* and creative_* tools when they can create source-backed catalog clips correctly; public desktop builds bundle the HyperFrames packages but do not rely on a user-installed global Node/npm/npx. If first-class tools fail or lack catalog access, use the packaged Prometheus runtime path surfaced by tool output or settings/runtime diagnostics before falling back to ambient commands, and report exact CLI/runtime errors. Do not substitute hand-authored catalog labels, CSS mockups, or recreated components after the user asked for HyperFrames catalog/registry output. Start with hyperframes_browse_catalog or bundled catalog discovery, customize with HyperFrames/source-backed edits, then run lint/inspect/QA/export only after visual review. Use creative_list_hyperframes_components, creative_sync_hyperframes_catalog, and creative_apply_hyperframes_component only for low-level compatibility or migration work.';
   const creativeDebuggingInstruction = 'Creative debugging tools: when working in video mode, use video_render_frame, video_render_contact_sheet, video_analyze_frame, video_analyze_timeline, video_check_keyframes, video_check_caption_timing, video_check_audio_sync, video_extract_clip_frames, and video_analyze_imported_video when those names fit the job. Use creative_element_inventory for a complete layer/timeline inventory with text, timing, animation, visibility, provenance, and validation details. Use creative_frame_trace to see which elements are actually active at exact timestamps, with resolved opacity/transform/z-order/source information. Use creative_frame_diff to compare two timestamps and detect what changed, appeared, disappeared, or stayed static. Use creative_history_status, creative_undo, and creative_redo to recover from destructive resets, bad template applications, failed batch edits, or visual regressions; after undo/redo, render or inspect the scene before continuing. For image mode, use image_get_element_at_point, image_get_overlaps, image_get_bounds_summary, image_check_text_overflow, image_check_contrast, and image_detect_empty_regions when diagnosing composition/layout issues. Use creative_export_trace before or after export when you need certainty about the scene hash, render/export job, saved scene, active export, or whether stale/cached output was used. Before risky rebuilds or large experiments, call creative_checkpoint with action "save"; restore a checkpoint if the design gets worse. If a scene is contaminated by duplicated ids, offscreen debris, stale template residue, editor artifacts, hidden layers, or ghost content, call creative_purge_scene first. Only call creative_reset_scene with force=true after a checkpoint/export or when the user explicitly asked for a fresh blank scene. Do not keep patching a corrupted video timeline when purge plus inventory/trace gives a cleaner path.';
@@ -2652,9 +2677,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
     '- Do not ask the manager to manually broadcast ordinary reply_to_team messages. Use internal_watch only for explicit background task ids returned by team tools, not for the reply_to_team broadcast path.',
   ].join('\n');
 
-  const buildBaseSystemPrompt = (): string => {
-    const smallContextPrompt = Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0) > 0
-      && Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0) <= 16_384;
+  const buildBaseSystemPrompt = (smallContextPrompt: boolean, stablePresentation: string): string => {
     if (isBrainThoughtRuntime) {
       return [
         'You are Thought, an internal supervisory cognition process inside Prometheus.',
@@ -2716,7 +2739,7 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       // Viz Kit and creative guidance (~9k chars). It cannot fit next to the
       // tool surface in an 8k window, and those models do not drive the
       // interactive renderers anyway. Behavioral rules above are kept.
-      smallContextPrompt ? 'Answer in plain text or markdown. Use tools to act; keep replies short.' : visualPresentationInstruction,
+      stablePresentation,
       teamRoutingBlock,
       smallContextPrompt ? '' : creativeBlock,
       `${responseStyleInstruction} Keep internal reasoning private. Be transparent about actions and results, and greet naturally without tools.`,
@@ -2725,6 +2748,8 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
     ].filter(Boolean);
     return baseParts.join('\n');
   };
+  // Turn-local memo: visual intent only affects the tail and is fixed for this turn.
+  // The key already covers changes to the model and context window.
   let cachedFullSystemPromptKey = '';
   let cachedFullSystemPrompt = '';
   const buildSystemPrompt = (mode: 'full' | 'switch_model'): string => {
@@ -2749,13 +2774,19 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       return value;
     };
     if (mode === 'full' && cachedFullSystemPromptKey === cacheKey) return markSystemPromptBuilt(cachedFullSystemPrompt, true);
-    const baseSystemPrompt = buildBaseSystemPrompt();
+    const windowTokens = Number(activeGenerationRouteSnapshot?.contextProfile?.contextWindowTokens || 0);
+    const smallContext = windowTokens > 0 && windowTokens <= 16_384;
+    const presentation = isBootStartupTurn || isBrainThoughtRuntime
+      ? { stable: '', volatile: '' }
+      : selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText, smallContext });
+    const baseSystemPrompt = buildBaseSystemPrompt(smallContext, presentation.stable);
     const modelSystemBlock = (isBootStartupTurn || isBrainThoughtRuntime) ? '' : currentModelSystemBlock;
+    const nowLine = [`Current date: ${dateStr}, ${timeStr}.`, computersNow()].filter(Boolean).join('\n');
     if (mode === 'switch_model') {
       return markSystemPromptBuilt(assembleCacheAwareSystemPrompt({
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: switchModelPersonalityCtx || '',
-        volatileParts: [`Current date: ${dateStr}, ${timeStr}.`, resourceContextBlock],
+        volatileParts: [nowLine, presentation.volatile, resourceContextBlock],
       }), false);
     }
     if (isBrainThoughtRuntime) {
@@ -2782,12 +2813,13 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
         stableParts: [baseSystemPrompt, modelSystemBlock],
         personalityContext: personalityCtx,
         volatileBeforePersonality: [
-          `Current date: ${dateStr}, ${timeStr}.`,
+          nowLine,
           workingContextBlock,
           recentToolLog,
           codingContextPacketDecision.block,
         ],
         volatileAfterPersonality: [
+          presentation.volatile,
           resourceContextBlock,
           callerContext,
           browserStateCtx,
@@ -2804,12 +2836,13 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
       stableParts: [baseSystemPrompt, modelSystemBlock],
       personalityContext: personalityCtx,
       volatileBeforePersonality: [
-        `Current date: ${dateStr}, ${timeStr}.`,
+        nowLine,
         workingContextBlock,
         recentToolLog,
         codingContextPacketDecision.block,
       ],
       volatileAfterPersonality: [
+        presentation.volatile,
         callerContext,
         browserStateCtx,
         resourceContextBlock,
@@ -2958,7 +2991,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
       return;
     }
-    if (['analyze_image', 'analyze_video', 'video_analyze_imported_video'].includes(toolName)) {
+    if (MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       let injected = toolResult?.data?.observation_mode !== 'direct';
       if (!toolResult?.error && toolResult?.data?.observation_mode === 'direct') {
         try {
@@ -2975,7 +3008,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
       const analysisPreviews = buildMediaAnalysisPreviewPayloads(toolName, toolResult);
       analysisPreviews.forEach((preview, index) => {
-        const isVideo = toolName !== 'analyze_image';
+        const isVideo = toolName !== 'analyze_image' && toolName !== 'computer_screen';
         sendSSE('vision_injected', {
           source: 'media_analysis', tool: toolName, preview,
           previewTitle: String(preview.title || (isVideo ? `Video analysis visual ${index + 1}` : 'Analyzed image')),
@@ -3082,19 +3115,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     }
 
     if (effectiveMode === 'screenshot') {
-      // Full vision screenshot
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-      if (visionMessage) {
-        messages.push(visionMessage);
-        sendSSE('info', { message: `Vision screenshot injected (browser) after ${toolName}.` });
-      } else {
-        sendSSE('info', { message: `Vision screenshot unavailable (browser) after ${toolName}.` });
-      }
-      if (preview) {
-        sendSSE('vision_injected', { source: 'browser', tool: toolName, preview, injected: !!visionMessage });
-      }
+      await appendBrowserVisionObservation(toolName, 'browser observation', toolResult ?? {});
     }
   };
 
@@ -3223,20 +3244,13 @@ Do not produce prose. Use the canonical thread tool now.` });
   const appendBrowserVisionObservation = async (
     toolName: string,
     reason: string,
-    options?: { reuseExisting?: boolean },
+    result: Parameters<typeof takeBrowserObservationScreenshot>[2],
   ): Promise<void> => {
-    let preview = options?.reuseExisting
-      ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser')
-      : undefined;
-    let visionMessage = options?.reuseExisting
-      ? buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision)
+    const frame = await takeBrowserObservationScreenshot(sessionId, toolName, result, browserVisionScreenshot);
+    const preview = frame ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser', frame) : undefined;
+    const visionMessage = frame
+      ? buildVisionScreenshotMessage(sessionId, frame, currentModelCapabilities.hasVision)
       : null;
-
-    if (!visionMessage && !preview) {
-      try { await browserVisionScreenshot(sessionId); } catch {}
-      preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser') || preview;
-      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
-    }
 
     if (visionMessage) {
       messages.push(visionMessage);
@@ -3255,7 +3269,8 @@ Do not produce prose. Use the canonical thread tool now.` });
     toolResult: ToolResult,
     decision: PostActionObservationDecision,
   ): Promise<void> => {
-    if ((toolName === 'memory' && toolArgs.action === 'open') || ['analyze_image', 'analyze_video', 'video_analyze_imported_video'].includes(toolName)) {
+    if (await appendMcpPictures(toolName, toolResult, currentModelCapabilities.hasVision, messages, sendSSE)) return;
+    if ((toolName === 'memory' && toolArgs.action === 'open') || MEDIA_OBSERVATION_TOOLS.has(toolName)) {
       await maybeAppendVisionScreenshotForTool(toolName, toolResult, toolArgs);
       return;
     }
@@ -3276,11 +3291,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       return;
     }
     if (decision.mode === 'screenshot') {
-      await appendBrowserVisionObservation(
-        toolName,
-        decision.reason,
-        { reuseExisting: toolName === 'browser_vision_screenshot' },
-      );
+      await appendBrowserVisionObservation(toolName, decision.reason, toolResult);
     }
   };
 
@@ -3481,14 +3492,14 @@ Do not produce prose. Use the canonical thread tool now.` });
   console.log('[v2] -- CHAT --');
 
   const appendSteerEventToMessages = async (steer: RuntimeSteerEvent): Promise<void> => {
-    const previewContext = Array.isArray(steer.attachmentPreviews) && steer.attachmentPreviews.length
-      ? await buildAttachmentRuntimeContext(steer.attachmentPreviews)
-      : { block: '', visionAttachments: [], attachmentCount: 0 };
+    const previewContext = await buildAttachmentRuntimeContext(steer.attachmentPreviews, { openVideos: true, acceptsImages: currentModelCapabilities.hasVision, signal: abortSignal?.signal, chatWorkspace: getWorkspace(sessionId) });
+    const { videoSheets } = previewContext;
     const steerBlock = buildChatSteerContextBlock(steer);
     const steerText = appendAttachmentContextToMessage(steerBlock, previewContext.block);
     const steerVisionAttachmentsRaw = [
+      ...videoSheets,
       ...(Array.isArray(steer.attachments) ? steer.attachments : []),
-      ...(Array.isArray(previewContext.visionAttachments) ? previewContext.visionAttachments : []),
+      ...previewContext.visionAttachments.filter((image) => !videoSheets.includes(image)),
     ]
       .map((attachment: any) => ({
         base64: String(attachment?.base64 || '').trim(),
@@ -3496,7 +3507,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         name: String(attachment?.name || attachment?.mimeType || 'attachment').trim() || 'attachment',
       }))
       .filter((attachment) => attachment.base64 && attachment.mimeType.startsWith('image/'))
-      .slice(0, 4);
+      .slice(0, 4 + videoSheets.length);
     const steerVisionAttachments = await normalizeRuntimeVisionAttachments(steerVisionAttachmentsRaw);
 
     const shouldUseSteerXaiVisionSidecar =
@@ -3568,9 +3579,12 @@ Do not produce prose. Use the canonical thread tool now.` });
         // Join can persist the result after the prompt was assembled. A durable
         // receipt is not evidence that this model request already includes it.
         messages.push({ role: 'user', content });
+        injectedRows.add(`background_agent_result:${steer.backgroundAgentId}`);
       } else {
         await appendSteerEventToMessages(steer);
+        injectedRows.add(`chat-steer:${steer.id}`);
       }
+      frontier = coveredFrontier(sessionId, admittedFrontier, injectedRows);
       if (steer.kind === 'internal_watch_result' && steer.internalWatchId && steer.internalWatchActionPolicy) {
         activeInternalWatchContext = {
           watchId: steer.internalWatchId,
@@ -4614,7 +4628,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
       const manualPlanHasOpenSteps =
-        !goalLifecycleClosed && progressState.manualStepAdvance
+        !goalLifecycleClosed && !restartHandoffPending && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
       const shouldForceBrowserRetry =
@@ -4955,7 +4969,9 @@ Do not produce prose. Use the canonical thread tool now.` });
       // If model dumped massive reasoning with no usable reply, generate a fallback
       const emptyModelFinalFallback = 'ERROR: The model returned an empty response. Please retry the message or switch models.';
       let finalText = sanitizeFinalReply(
-        openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
+        restartHandoffPending && progressState.manualStepAdvance && getProgressRemaining() > 0
+          ? (runtimeOptions?.runtimeId ? 'Restart queued. This plan will continue after the gateway restarts.' : 'Restart queued. This chat will get a follow-up after the gateway restarts.')
+          : openRecoveryStep() ? `Plan paused: the step “${openRecoveryStep()!.text}” has not been marked complete.` : String(reply || rawAssistantText || ''),
         { preflightReason: preflightReasonForTurn },
       );
       finalText = stripInvisibleFillerRuns(finalText);
@@ -4974,6 +4990,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         finalText = finalText.split(/\n+/)[0].slice(0, 220).trim();
       }
       finalText = sanitizeFinalReply(finalText, { preflightReason: preflightReasonForTurn });
+      if (/^(?:telegram|discord|whatsapp|cli)_/.test(sessionId)) finalText = textChannelFollowups(finalText);
       if (isGrokGeneration) {
         finalText = trimGrokRunawayRepetition(finalText);
       }
@@ -5236,7 +5253,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (held) return true;
         if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
         if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
-        const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
+        const key = duplicateKey(entry.toolName, entry.toolArgs);
         const count = (repeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
         repeatCounts.set(key, count);
         return count > DUPLICATE_SKIP_THRESHOLD;
@@ -5504,10 +5521,15 @@ Do not produce prose. Use the canonical thread tool now.` });
         const targetSig = targetToolName ? `${targetToolName}:${hashArgs(targetArgs)}` : '';
         const ok = !!targetToolName && reason.length >= 12;
         const resultText = ok
-          ? `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
+          ? targetToolName === 'analyze_image'
+            ? 'Image reinspection allowed once. Retry analyze_image with the exact arguments; use a focused crop if the image exceeds the input budget.'
+            : `Loop gate acknowledged. Continuing is allowed for ${targetToolName} with the provided arguments for the rest of this turn.`
           : 'Loop gate was not acknowledged. Provide tool_name, the exact args object, and a concrete reason explaining why repeated use is required.';
         if (ok) {
-          loopContinueAllowed.add(targetSig);
+          if (targetToolName === 'analyze_image') {
+            // Restore one slot, not an unlimited exemption for large media.
+            seenToolCalls.set(targetSig, DUPLICATE_SKIP_THRESHOLD - 1);
+          } else loopContinueAllowed.add(targetSig);
           loopGateToolActive = false;
           loopWarnNudged.delete(targetSig);
           loopBlockNudged.delete(targetSig);
@@ -5699,7 +5721,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
       const allowRepeatedTool = toolName === 'clock__curr_time' || allowsRepeatedCall(toolName, toolArgs);
-      const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
+      const callKey = duplicateKey(toolName, toolArgs);
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;
         seenToolCalls.set(callKey, callCount);
@@ -5736,6 +5758,9 @@ Do not produce prose. Use the canonical thread tool now.` });
             });
             continue;
           }
+          // The message below names tool_loop_continue, so offer it. The loop detector only
+          // does that for repeats within its last 20 calls; this count covers the whole turn.
+          if (toolName !== 'declare_plan') loopGateToolActive = true;
           console.log(`[v2] SKIP: duplicate tool call ${toolName}(${JSON.stringify(toolArgs).slice(0, 80)}) [x${callCount}]`);
           messages.push({
             role: 'tool',

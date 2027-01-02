@@ -23,6 +23,7 @@ const MAIN_ONLY_SELECTOR = [
   '#chat-design-selection-pills',
   '#chat-skill-trigger-pill',
   '#chat-question-popover',
+  '.ask-dock',
   '#chat-slash-command-popover',
   '#chat-skill-command-popover',
   '#chat-slash-menu',
@@ -40,6 +41,7 @@ let desktopComposerResizeObserver = null;
 let desktopComposerLayoutFrame = 0;
 let desktopComposerSyncAfterMotion = false;
 const observedDesktopComposers = new WeakSet();
+const observedMessageScrollers = new WeakSet();
 
 function visibleDesktopElement(element) {
   if (!(element instanceof HTMLElement) || !element.isConnected) return false;
@@ -62,13 +64,19 @@ function syncDesktopComposerLayout(composer) {
   if (!visibleDesktopElement(composer)) return;
   const messages = messageScrollerForComposer(composer);
   if (!messages) return;
+  // The clearance runs from the bottom of the messages, which can move while the
+  // composer stays put: a launch notice below the chat goes away, for example.
+  if (desktopComposerResizeObserver && !observedMessageScrollers.has(messages)) {
+    observedMessageScrollers.add(messages);
+    desktopComposerResizeObserver.observe(messages, { box: 'border-box' });
+  }
 
   const messagesRect = messages.getBoundingClientRect();
   const composerRect = composer.getBoundingClientRect();
   const shelf = composer.querySelector('#desktop-composer-shelf');
   const plan = composer.querySelector('.desktop-plan-card');
-  // The pending question card floats above the composer, outside its box.
-  const question = composer.querySelector('#chat-question-popover');
+  // A pending ask card floats above the composer, outside its box.
+  const question = [...composer.querySelectorAll('.ask-dock, #chat-question-popover')].find((node) => node.offsetHeight);
   const edge = Math.min(composerRect.top,
     shelf?.offsetHeight ? shelf.getBoundingClientRect().top : Infinity,
     question?.offsetHeight ? question.getBoundingClientRect().top : Infinity,
@@ -113,6 +121,8 @@ function queueDesktopComposerLayoutSync() {
 function observeDesktopComposer(composer) {
   if (!(composer instanceof HTMLElement) || observedDesktopComposers.has(composer)) return;
   observedDesktopComposers.add(composer);
+  // The dock is created when something first asks.
+  if (composer.matches(MAIN_COMPOSER_SELECTOR)) window.addEventListener('prom-ask-dock', queueDesktopComposerLayoutSync);
   desktopComposerResizeObserver?.observe(composer);
   for (const node of composer.querySelectorAll('#desktop-composer-shelf, #chat-question-popover, .desktop-plan-card')) {
     desktopComposerResizeObserver?.observe(node);
