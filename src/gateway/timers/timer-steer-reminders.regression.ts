@@ -33,6 +33,35 @@ async function main(): Promise<void> {
   const past = () => new Date(Date.now() - 1000);
   const statusOf = (id: string) => store.listMainChatTimers({ includeDone: true }).find((t) => t.id === id)?.status;
 
+  // A remote job can finish before the launching chat has returned its final reply.
+  {
+    let busy = true;
+    const turns: string[] = [];
+    const steers: string[] = [];
+    const runner = new MainChatTimerRunner({
+      hasSteerableTurn: () => busy,
+      steerActiveTurn: request => { steers.push(request.sessionId); return { ok: true, eventId: 'early', runtimeId: 'launch' }; },
+      runInteractiveTurn: async (_, sessionId) => { turns.push(sessionId); return { type: 'final', text: 'checked' }; },
+    });
+    const remote = (id: string) => store.createMainChatTimer({
+      sessionId: 'chat_remote', instruction: 'Read the remote result', dueAt: past(),
+      origin: { processRunId: `remote:${id}`, processExited: true },
+    });
+    const wake = remote('11111111-1111-4111-8111-111111111111');
+    const read = remote('22222222-2222-4222-8222-222222222222');
+    await runner.tick();
+    assert.deepEqual(steers, [], 'remote completion must not be consumed by the launching turn');
+    assert.deepEqual(turns, []);
+    store.updateMainChatTimer(read.id, { status: 'cancelled' }, { onlyIfWaiting: true });
+    busy = false;
+    await runner.tick();
+    await waitFor(() => statusOf(wake.id) === 'completed', 'dedicated remote wake');
+    await runner.tick();
+    assert.deepEqual(turns, ['chat_remote']);
+    assert.equal(statusOf(read.id), 'cancelled');
+    runner.dispose();
+  }
+
   type Harness = {
     runner: InstanceType<typeof MainChatTimerRunner>;
     turns: string[];

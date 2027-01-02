@@ -598,14 +598,14 @@ export class Executor {
     if (bodies.length) {
       const parts = this.answering.then(async () => {
         for (const body of bodies) {
-          await lineFree(ws!);
           if (this.connectionId !== connectionId) return;
           this.send({ t: 'op_part', seq: grant?.seq, body, more: true });
+          if (!await lineFree(ws!)) { ws?.terminate(); return; }
         }
       });
       this.answering = parts;
       await parts;
-      if (this.connectionId !== connectionId) return;
+      if (this.connectionId !== connectionId || ws?.readyState !== WebSocket.OPEN) return;
     }
     this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }

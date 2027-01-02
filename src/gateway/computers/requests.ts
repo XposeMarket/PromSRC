@@ -60,10 +60,10 @@ export class Requests {
     const sent = this.sending.then(async () => {
       try {
         for (const body of bodies) {
-          await lineFree(ws);
           if (this.closed || ws.readyState !== ws.OPEN) throw this.dropped();
           check?.();
           ws.send(JSON.stringify({ t: 'op_part', seq: id, body, more: true }));
+          if (!await lineFree(ws)) throw this.dropped();
         }
       } catch (error) { this.dropParts(id); throw error; }
       return id;

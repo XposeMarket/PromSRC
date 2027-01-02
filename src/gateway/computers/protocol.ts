@@ -7,6 +7,7 @@
  * pinned at join time, so a rotated TLS certificate never changes who is trusted.
  */
 import crypto from 'crypto';
+import type WebSocket from 'ws';
 import { promisify } from 'util';
 import zlib from 'zlib';
 
@@ -288,13 +289,26 @@ export class TextParts {
   drop(seq: number): void { this.held.delete(seq); }
   clear(): void { this.held.clear(); }
 }
-/**
- * Waits while more than 1 MB is still on its way out. Without this, a large file
- * goes out in one burst and the signs of life behind it arrive too late on a slow
- * line, so the other side takes the connection for dead.
- */
-export async function lineFree(ws: { bufferedAmount: number; readyState: number; OPEN: number }): Promise<void> {
-  while (ws.bufferedAmount > 1024 * 1024 && ws.readyState === ws.OPEN) await new Promise((resolve) => setTimeout(resolve, 10));
+/** A local write can enter a large kernel buffer without reaching the peer.
+ * Pace bulk parts behind a matching pong so renewals and small requests can
+ * pass between them. A pong never grants or extends a lease. */
+export function lineFree(ws: WebSocket): Promise<boolean> {
+  if (ws.readyState !== ws.OPEN) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const tag = crypto.randomBytes(12);
+    const finish = (ok: boolean): void => {
+      clearTimeout(timeout);
+      ws.off('close', closed);
+      ws.off('pong', pong);
+      resolve(ok);
+    };
+    const closed = (): void => finish(false);
+    const pong = (data: Buffer): void => { if (tag.equals(data)) finish(true); };
+    const timeout = setTimeout(closed, LEASE_MS);
+    ws.once('close', closed);
+    ws.on('pong', pong);
+    try { ws.ping(tag); } catch { closed(); }
+  });
 }
 export async function unpackText(body: string): Promise<string> {
   if (body[0] === 't') return body.slice(1);
