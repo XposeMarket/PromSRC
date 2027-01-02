@@ -547,7 +547,7 @@ async function chats(): Promise<void> {
   await answer();
   const moved = await going;
   assert.equal(moved.error, false, moved.result);
-  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats went along[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
+  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats stay on this gateway[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
   assert.deepEqual([getProject(project.id)!.place, getProject(project.id)!.workspacePath], [{ computer: id, folder: there }, undefined]);
   const { '.env': secret, ...rest } = before.files;
   assert.deepEqual([all(there), history(there)], [rest, before.git]);
@@ -689,7 +689,10 @@ async function chats(): Promise<void> {
   assert.match((await move('chat_other', { project: 'site', computer: 'Studio' })).result, /exists\): There is already a folder/);
   assert.equal(listProjects().length, 5, 'a project was made for a move that did not happen');
   const other = path.join(person, 'prometheus-projects', 'site 2');
-  const [second, twice] = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
+  const moves = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
+  // Either caller can acquire the lock first. Exactly one must be refused.
+  assert.equal(moves.filter(item => item.error).length, 1);
+  const [second, twice] = moves.sort((a, b) => Number(a.error) - Number(b.error));
   assert.match(twice.result, /Another move is going on/);
   assert.equal(second.error, false, second.result);
   assert.deepEqual([read(other, 'index.html'), listProjects().find((item) => item.name === 'site')?.place?.folder], ['<h1>hi</h1>', other]);

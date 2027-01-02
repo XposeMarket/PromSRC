@@ -52,6 +52,8 @@ const pieces = [cut('  const pickView = ', '\n  };\n'), cut('  const chooseView 
   picker.slice(picker.indexOf('export function projectPickerOptions'), picker.indexOf('export function attachNativePicker')).replace('export ', '')].join('\n');
 const views = [{ gatewayId: 'home', name: 'Dell' }, { gatewayId: 'home#pc', name: 'Studio' }, { gatewayId: 'home#lap', name: 'Laptop' }];
 const picks = new Function('views', `let targetView = 'home', targetAt = 'home#', window = {}, targetProjectId = '', targetProjectLabel = '', nativeProjectPickerOptions = [], pendingGatewayId = 'home', changed;
+  let locationState = 'ready', targetComputerName = '';
+  const switchDraft = change => change(), syncComposerProjectPlaceholder = () => {};
   const none = () => {}, mobilePageDisposed = false, nativeTargetPicker = null, nativeProjectPicker = null, requestedSession = 'draft', MOBILE_CHAT_SESSION_ID = 'draft';
   const chatTargetOf = (id) => views.find((view) => view.gatewayId === id)?.to || { gatewayId: id.split('#')[0], computer: id.split('#')[1] || '' };
   const setAgentChoice = none, setActiveGatewayId = none, setMobileActiveGatewayTarget = none, syncHarnessComputer = none, rememberChatContext = none, renderChatTargetChip = none, renderChatProjectChip = none;
@@ -59,7 +61,7 @@ const picks = new Function('views', `let targetView = 'home', targetAt = 'home#'
   const mobileGatewayFetch = async () => window.answers?.shift() || ({ projects: [{ id: 'web', name: 'Website' }, { id: 'neon', name: 'Neon', place: { computer: 'pc', name: 'Studio' } }] });
   ${pieces}
   const settled = () => new Promise((done) => setTimeout(done, 5));
-  return { answer: (...answers) => { window.answers = answers; }, chooseView, chooseViewOf, load: loadNativeProjectPickerOptions, settled, changed: () => changed(), pickProject: (id) => { targetProjectId = id; }, now: () => [targetView, targetProjectId, nativeProjectPickerOptions.slice(2).map((option) => option.label)] };`)(views);
+  return { state: () => locationState, answer: (...answers) => { window.answers = answers; }, chooseView, chooseViewOf, load: loadNativeProjectPickerOptions, settled, changed: () => changed(), pickProject: (id) => { targetProjectId = id; }, now: () => [targetView, targetProjectId, nativeProjectPickerOptions.slice(2).map((option) => option.label)] };`)(views);
 await picks.load();
 assert.deepEqual(picks.now(), ['home', '', ['Website']]);
 picks.chooseView('home#lap'); await picks.settled();
@@ -68,8 +70,12 @@ assert.deepEqual(picks.now(), ['home#lap', '', ['No projects on Laptop yet']]);
 assert.equal(picks.chooseViewOf({ place: { computer: 'pc' } }), true); picks.pickProject('neon'); await picks.settled();
 assert.deepEqual(picks.now(), ['home#pc', 'neon', ['Neon']]);
 assert.equal(picks.chooseViewOf({ place: { computer: 'new' } }), false);
-// Its computer is removed while the new chat is open: neither it nor its project stays.
+// Removing a computer must block sending, not silently redirect its draft home.
 views.splice(1, 1); picks.changed(); await picks.settled();
+assert.equal(picks.state(), 'unavailable');
+assert.deepEqual(picks.now(), ['home#pc', 'neon', ['Neon']]);
+picks.chooseView('home'); await picks.settled();
+assert.equal(picks.state(), 'ready');
 assert.deepEqual(picks.now(), ['home', '', ['Website']]);
 // The same, for one that is also paired by itself: its entry stays, and its chats are kept there from now on.
 views.push({ gatewayId: 'studio', name: 'Studio', to: { gatewayId: 'home', computer: 'pc' } });
@@ -79,6 +85,9 @@ assert.deepEqual(picks.now(), ['studio', 'neon', ['Neon']], 'nothing changed, so
 let late; picks.answer(new Promise((done) => { late = done; }), { projects: [{ id: 'own', name: 'Its own' }] });
 void picks.load();
 delete views.at(-1).to; picks.changed(); await picks.settled();
+assert.equal(picks.state(), 'unavailable');
+picks.chooseView('studio'); await picks.settled();
+assert.equal(picks.state(), 'ready');
 late({ projects: [{ id: 'web', name: 'Website' }] }); await picks.settled();
 assert.deepEqual(picks.now(), ['studio', '', ['Its own']]);
 // The same computer under another entry, because it was paired meanwhile.

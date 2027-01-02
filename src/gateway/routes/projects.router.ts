@@ -58,10 +58,30 @@ import { getSession, sessionExists, getSessionSummaryById } from '../session.js'
 import { hydrateProjectSessions as hydrateProjectSessionsFromIndex } from '../projects/project-session-hydration.js';
 import { withPendingChatModel } from '../chat/chat-model-route.js';
 import { ComputerError } from '../computers/protocol.js';
+import { transferFor } from '../computers/ownership-fence';
 import { computerName } from '../computers/tool-def.js';
 import { isStorageBoundaryError } from '../storage/storage-paths.js';
 
+import { ownershipAccess } from '../computers/ownership-access';
+import { relay } from '../computers/ownership-relay';
 const router = Router();
+router.post('/api/ownership/:action', ownershipAccess, async (req, res) => {
+  try {
+    const data = await relay(String(req.params.action), req.body);
+    res.json({ success: true, ...data });
+  } catch (err: any) {
+    const message = String(err?.message || '');
+    const safe = !err?.code && /^[A-Za-z0-9 ._-]{1,120}$/.test(message);
+    res.status(409).json({ success: false, error: safe ? message : 'Transfer could not be verified. Check both gateways before continuing.' });
+  }
+});
+router.use('/api/projects/:id', (req, res, next) => {
+  if (req.method !== 'GET' && transferFor('project', String(req.params.id))) {
+    res.status(409).json({ code: 'target_changed', error: 'This project is read-only. Check the transfer destination.' });
+    return;
+  }
+  next();
+});
 
 function sendProjectError(res: Response, err: any, fallback: string): void {
   // A folder outside the allowed paths is a user choice to fix, not a server fault.

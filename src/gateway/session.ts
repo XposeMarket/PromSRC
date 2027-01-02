@@ -1,3 +1,4 @@
+import { assertWritable } from './computers/ownership-fence';
 import { isResumeChannel, persistedResumeChannel, type ResumeChannel } from './session-resume-channel';
 import { normalizeSessionSnooze, type SessionSnooze } from './session-snooze';
 /**
@@ -1556,6 +1557,14 @@ function updateSessionSummaryInMemory(session: Session): SessionIndex {
   return index;
 }
 
+export function indexTransferredChats(ids: string[]): void {
+  for (const id of ids) {
+    if (!sessionExists(id)) throw new Error('Missing transferred chat');
+    updateSessionSummaryInMemory(getSession(id));
+  }
+  if (ids.length) saveSessionIndex(loadSessionIndex());
+}
+
 function upsertSessionSummary(session: Session): void {
   const index = updateSessionSummaryInMemory(session);
   saveSessionIndex(index);
@@ -2782,6 +2791,7 @@ export interface AddMessageResult {
 
 export function getSession(id: string): Session {
   const sessionId = assertSafeStorageId(id, 'session id');
+  assertWritable('chat', sessionId);
   if (sessions.has(sessionId)) {
     const cached = sessions.get(sessionId)!;
     touchSessionCache(sessionId);
@@ -3758,6 +3768,7 @@ export function deleteSession(id: string): boolean {
 }
 
 function deleteSessionStorage(id: string): boolean {
+  assertWritable('chat', id);
   const sessionId = assertSafeStorageId(id, 'session id');
   deleteCachedSession(sessionId);
   clearToolObservationSnapshotCache(sessionId);
@@ -4095,6 +4106,7 @@ async function drainSessionSnapshots(): Promise<void> {
           fs.promises.writeFile(indexTempPath, indexJson, 'utf-8'),
         ]);
         if (Number(sessionSaveRevisions.get(id) || 0) !== revision) continue;
+        assertWritable('chat', id);
         await fs.promises.rename(sessionTempPath, sessionPath);
         sessionPersistedRevisions.set(id, Math.max(revision, Number(sessionPersistedRevisions.get(id) || 0)));
         if (sessionIndexRevision === indexWriteRevision) {
@@ -4119,6 +4131,7 @@ async function drainSessionSnapshots(): Promise<void> {
 }
 
 export function saveSession(id: string): void {
+  assertWritable('chat', id);
   const session = sessions.get(id);
   if (!session) return;
   markSessionCacheWeightDirty(id);
@@ -4139,6 +4152,7 @@ export function saveSession(id: string): void {
 }
 
 export function flushSession(id: string): boolean {
+  assertWritable('chat', id);
   const existing = sessionSaveTimers.get(id);
   if (existing) {
     clearTimeout(existing);
