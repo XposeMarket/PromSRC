@@ -14,6 +14,8 @@ export type Snapshot = {
   data: Map<string, Buffer>;
 };
 
+const MOST_BACK = `at most ${LIMITS.returnedFiles} files and ${LIMITS.returnedBytes / 1048576} MB come back from one job`;
+
 export const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn', '.venv', '__pycache__', '.cache', '.next', '.aws', '.ssh', '.gnupg', '.prometheus', '.prometheus-moves']);
 const SECRET_FILES = /^(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|vault\.(key|enc)|vault\.key\.enc|credentials(\.json)?|cookies(\.sqlite)?|.+\.(pem|key|p12|pfx|keystore|jks|mobileprovision))$/i;
 const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/i;
@@ -187,12 +189,12 @@ export async function collectChanges(dir: string, files: FileEntry[]): Promise<{
     const problem = pathProblem(relative);
     if (problem) { notReturned.push({ path: relative, reason: problem }); continue; }
     if (!old && secretName(path.posix.basename(relative))) { notReturned.push({ path: relative, reason: 'may hold secrets' }); continue; }
-    if (stat.size > LIMITS.returnedBytes) { notReturned.push({ path: relative, reason: 'too large' }); continue; }
+    if (stat.size > LIMITS.returnedBytes) { notReturned.push({ path: relative, reason: `${Math.ceil(stat.size / 1048576)} MB, and ${MOST_BACK}` }); continue; }
     const bytes = await fs.promises.readFile(file);
     const hash = sha256(bytes);
     const exec = process.platform === 'win32' ? Boolean(old?.exec) : (stat.mode & 0o100) !== 0;
     if (old && old.sha256 === hash && old.exec === exec) continue;
-    if (changes.length >= LIMITS.returnedFiles || total + bytes.length > LIMITS.returnedBytes) { notReturned.push({ path: relative, reason: 'over the return limit' }); continue; }
+    if (changes.length >= LIMITS.returnedFiles || total + bytes.length > LIMITS.returnedBytes) { notReturned.push({ path: relative, reason: `the others came first, and ${MOST_BACK}` }); continue; }
     total += bytes.length;
     data.set(hash, bytes);
     changes.push({ path: relative, size: bytes.length, sha256: hash, exec, modeFrom: process.platform === 'win32' ? 'none' : 'posix', kind: old ? 'modified' : 'added' });

@@ -52,7 +52,7 @@ const COMPUTER_OPS_TOOL = {
         allow_deletes: { type: 'boolean', description: 'Allow a copy that removes many files there. Deleted files go to that project\'s trash folder.' },
         include: list('For project: ignored files or folders to send too, such as art kept out of git. Remembered.'),
         exclude: list('For project: folders to leave out. Remembered.'),
-        folder: text('For run without project: folder here whose saved files are sent. For move_project: the folder with the files, when the project has none linked yet.'),
+        folder: text('For run without project: folder here whose saved files are sent. Files the run makes come back by themselves, up to 16 MB in all. For move_project: the folder with the files, when the project has none linked yet.'),
         to_folder: text('For move_project: full path of the folder it gets. Leave out for the folder it had there before, or a new one.'),
         executable: list('For run with folder: files that must be executable, when this computer cannot tell.'),
         max_minutes: { type: 'number', description: `Stop after this long. Default 10, max ${LIMITS.maxMinutes}.` },

@@ -289,6 +289,12 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.notEqual(job.ranOn.tools.node, '0.0.0', 'an old result changed with the computer');
     await until('the job folder to be removed', () => !fs.existsSync(path.join(dir, 'jobs', job.id)));
 
+    // What is too big to come back says how big it is and how much can.
+    const big = folder({ 'big.js': "const fs=require('fs');fs.writeFileSync('a.bin',Buffer.alloc(17*1048576));fs.writeFileSync('b.bin',Buffer.alloc(9*1048576));fs.writeFileSync('c.bin',Buffer.alloc(8*1048576));" });
+    const heavy = await bench.home.wait((await bench.run(`${node} big.js`, { folder: big })).id, SLOW);
+    const most = 'at most 200 files and 16 MB come back from one job';
+    assert.deepEqual([heavy.receipt!.changes.map((file) => file.path), heavy.receipt!.notReturned], [['b.bin'], [{ path: 'a.bin', reason: `17 MB, and ${most}` }, { path: 'c.bin', reason: `the others came first, and ${most}` }]]);
+
     const failed = await bench.home.wait((await bench.run(`${node} -e "process.exit(3)"`)).id, SLOW);
     assert.deepEqual([failed.receipt!.state, failed.receipt!.exitCode], ['failed', 3]);
     const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02, chatId: 'slow' })).id, SLOW);

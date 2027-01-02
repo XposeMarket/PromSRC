@@ -203,7 +203,7 @@ Interactive main chat seeds workspace tools before strong-intent loading. Native
 
 ### computer_ops
 Core tool, offered only while `computers.enabled` is true. The computers the owner added and what each is for are part of its description, so the tool cache key includes them. Which of them are online goes with the date of each turn (`computersNow` in `tool-def.ts`). Actions: list, run, input, status, cancel, open_port, close_port, copy, bring, move_project, end, allow, disallow, settings, forget, add, remove, clear.
-- `run` with `project` uses a folder that is kept on that computer: only changed files travel, installed packages stay, files a run makes stay there until `bring_back` or `bring`. `run` with `folder` sends a one-time copy (64 MB) into an empty folder. `light: true` runs beside a heavy job.
+- `run` with `project` uses a folder that is kept on that computer: only changed files travel, installed packages stay, files a run makes stay there until `bring_back` or `bring`. `run` with `folder` sends a one-time copy (64 MB) into an empty folder; files that run makes come back by themselves, at most 200 and 16 MB in all. `light: true` runs beside a heavy job, with at most 5 jobs on one computer. A refusal names the limit and what runs there.
 - A running job goes on for up to 15 minutes when the connection drops and reports by itself. `status` shows its output, also what it printed meanwhile.
 - `run` with `interactive: true` starts a command that takes typed text; `input` types a line and returns what it printed.
 - `open_port` makes a server that runs there answer here as `http://127.0.0.1:<port>`, so its page opens in the browser on this computer, and on a phone through the live browser view.

@@ -1044,8 +1044,12 @@ export class ComputerHome {
     const connection = this.online(device.id);
     if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was run, and it was not run on this computer instead.`);
     const running = this.running(device.id);
-    const inTheWay = !device.descriptor.features?.includes('jobs/2') || running.length >= LIMITS.jobs ? running[0] : light ? null : running.find((job) => !job.light);
-    if (inTheWay) throw new ComputerError('busy', `${device.name} is already running job ${inTheWay.id.slice(0, 8)}${inTheWay.purpose ? ` (${inTheWay.purpose.slice(0, 80)})` : ''}.`);
+    const several = device.descriptor.features?.includes('jobs/2');
+    const shown = (job: Job): string => `${job.id.slice(0, 8)}${job.purpose ? ` (${job.purpose.slice(0, 80)})` : ''}`;
+    // A light job is refused here too, so the count is the reason, not one of the jobs.
+    if (several && running.length >= LIMITS.jobs) throw new ComputerError('busy', `${device.name} already runs ${running.length} jobs, and ${LIMITS.jobs} is the most at once, light ones included: ${running.map(shown).join(', ')}. Wait for one to end, or cancel one of yours.`);
+    const inTheWay = !several ? running[0] : light ? null : running.find((job) => !job.light);
+    if (inTheWay) throw new ComputerError('busy', `${device.name} is already running job ${shown(inTheWay)}.`);
     return connection;
   }
 
@@ -1560,7 +1564,8 @@ export class ComputerHome {
     }
     // A chat has the owner in it, and is stopped when it stays silent for longer than this.
     const waitMs = Math.min((caller.kind === 'chat' ? 30 : 240) * 60_000, Math.max(0, request.waitMs || 0));
-    const free = (): Connection | null => { try { return this.ready(device, light); } catch (error) { if (waitMs > 0 && error instanceof ComputerError && error.code === 'busy') return null; throw error; } };
+    const turn = { reason: '' };
+    const free = (): Connection | null => { try { return this.ready(device, light); } catch (error) { if (waitMs > 0 && error instanceof ComputerError && error.code === 'busy') { turn.reason = error.message; return null; } throw error; } };
     free();
     if (request.project) this.needsProjects(device);
     if (request.place !== undefined) {
@@ -1569,11 +1574,11 @@ export class ComputerHome {
     }
     // From here on, taking the approval away reaches this job wherever it has got to.
     const item = this.begin(request.chatId, device.id, request.signal);
-    try { return await this.prepareAndSend({ request, device, caller, command, minutes, light, waitMs, free }, item); } finally { item.done(); }
+    try { return await this.prepareAndSend({ request, device, caller, command, minutes, light, waitMs, free, turn }, item); } finally { item.done(); }
   }
 
-  private async prepareAndSend({ request, device, caller, command, minutes, light, waitMs, free }: {
-    request: JobRequest; device: Device; caller: Caller; command: string; minutes: number; light: boolean; waitMs: number; free: () => Connection | null;
+  private async prepareAndSend({ request, device, caller, command, minutes, light, waitMs, free, turn }: {
+    request: JobRequest; device: Device; caller: Caller; command: string; minutes: number; light: boolean; waitMs: number; free: () => Connection | null; turn: { reason: string };
   }, item: Pending): Promise<Job> {
     const { abort } = item;
     const project = request.project ? await this.projectFor(request.project) : null;
@@ -1623,7 +1628,7 @@ export class ComputerHome {
       try {
         for (const until = mono() + waitMs; !connection; connection = free()) {
           permit.check();
-          if (mono() >= until) return notRun(`${device.name} stayed busy for the whole wait.`);
+          if (mono() >= until) return notRun(`It waited ${duration(waitMs)} for its turn. ${turn.reason}`);
           job.state = 'waiting';
           await new Promise((resolve) => setTimeout(resolve, 1_000));
         }

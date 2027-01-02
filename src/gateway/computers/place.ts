@@ -174,7 +174,7 @@ const finished = (job: Job): boolean => ['finished', 'unknown'].includes(job.sta
 async function told(home: ComputerHome, job: Job): Promise<string> {
   const output = finished(job) && job.resultDir ? await fs.promises.readFile(path.join(job.resultDir, 'output.log'), 'utf8').catch(() => '') : home.liveOutput(job.id);
   const more = finished(job) ? '' : `\n[still running] Use workspace_run action "wait", "log" or "kill" with runId ${job.id}${job.interactive ? ', or "submit" to type into it' : ''}.`;
-  return `On ${job.deviceName}: ${ending(job)}. run=${job.id} cwd=${job.place || job.source}\n${clipMiddle(plain(output), 24_000).trim() || '(no output)'}${more}`;
+  return `On ${job.deviceName}: ${ending(job).replace(/\.$/, '')}. run=${job.id} cwd=${job.place || job.source}\n${clipMiddle(plain(output), 24_000).trim() || '(no output)'}${more}`;
 }
 
 async function command(home: ComputerHome, place: ProjectPlace, action: string, args: any, sessionId: string, deps: any, name: string, done: (result: string, error?: boolean) => ToolResult, until: (seconds: number) => void, at: (folder: string) => void): Promise<ToolResult | null> {
