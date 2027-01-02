@@ -12,6 +12,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { noteToolProgress } from '../chat/main-chat-execution-owner';
 import { listLiveRuntimes } from '../live-runtime-registry';
+import { closeRecallIndex } from '../memory-index/recall-index';
 import { getProcessSupervisor } from '../process/supervisor';
 import { createProject, findProjectByFolder, findProjectBySessionId, getProject, listProjects, resolveAllowedProjectDirectory, updateProject, usableProjectFolder, type Project, type ProjectCopy } from '../projects/project-store';
 import { getSessionExternalAgent } from '../session';
@@ -246,6 +247,9 @@ function here(temp: string, folder: string, exclude: string[], check: () => void
   return {
     survey: async () => {
       root = samePlace(root, resolveAllowedProjectDirectory(await realPlace(path.resolve(folder))));
+      // A memory search in one of its chats leaves this open, and Windows does not replace a folder with an open file in it.
+      // Before the look, because closing it writes to it.
+      closeRecallIndex(root);
       const state = await survey(shop, root, exclude);
       return { folder: root, state: state && toWire(state) };
     },

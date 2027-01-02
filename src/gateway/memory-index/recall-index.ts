@@ -919,13 +919,31 @@ const AUTO_EXTRA_STOP = new Set([
 
 const AUTO_MAX_DF_RATIO = 0.08; // terms in >8% of docs carry little topical signal
 
+/** The index that is kept up to date. A project's own folder can have one too, from a memory search in one of its chats. */
+function isMainIndex(key: string): boolean {
+  try { return path.resolve((require('../../config/config') as typeof import('../../config/config')).getConfig().getWorkspacePath()) === key; } catch { return false; }
+}
+
+/**
+ * Never makes an index, and only leaves the main one open. Windows does not move
+ * or rename a project folder while a file in it is open.
+ */
 export function buildAutoRecallContext(workspacePath: string, message: string, options: AutoRecallOptions = {}): AutoRecallResult {
+  const key = path.resolve(workspacePath || '.');
+  const wasOpen = dbByWorkspace.has(key);
+  try { return autoRecall(workspacePath, message, options); } finally {
+    if (!wasOpen && dbByWorkspace.has(key) && !isMainIndex(key)) closeRecallIndex(workspacePath);
+  }
+}
+
+function autoRecall(workspacePath: string, message: string, options: AutoRecallOptions): AutoRecallResult {
   const started = Date.now();
   const retrieval: RetrievalTrace = { source: 'recall', state: 'available', thresholds: { maxDfRatio: AUTO_MAX_DF_RATIO, singleRareDf: 40, partialCoverage: 0.6 }, candidates: [], candidateCount: 0, truncated: false };
   const done = (partial: Partial<AutoRecallResult>): AutoRecallResult => ({
     retrieval: boundRetrievalTrace({ ...retrieval, state: partial.skipped && !retrieval.candidateCount ? (partial.skipped === 'unavailable' ? 'unavailable' : 'skipped') : 'available', reason: partial.skipped }), text: '', hits: 0, candidates: 0, terms: [], ...partial, ms: Date.now() - started,
   });
   if (!workspacePath || process.env.PROMETHEUS_DISABLE_AUTO_RECALL === '1') return done({ skipped: 'disabled' });
+  if (!fs.existsSync(recallIndexPath(workspacePath))) return done({ skipped: 'index_building' });
   const db = openDb(workspacePath);
   if (!db) return done({ skipped: 'unavailable' });
   const s = stateFor(workspacePath);
