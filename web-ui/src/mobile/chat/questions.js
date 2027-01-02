@@ -8,6 +8,9 @@ import { PM_MOBILE_MAX_QUEUED_PROMPTS, _renderMobileQueuedPromptsPanel } from '.
 import { _mergeMobileFileChangeSummaries } from './messages/file-changes.js';
 import { _mobileChatRendererInvoke, _renderMobileChatSessionNow } from './renderer-bridge.js';
 import { _pmCssEscape } from './approval-copy.js';
+import { _getPendingApprovalsForSession, _renderMobileApprovalCard, _wireMobileApprovalActionButton } from './approvals.js';
+import { paintAskHost } from '../../features/approvals/ask-card.js';
+import { markLoginOpened, syncQuestionSubmit } from '../../features/chat/questions/question-submit.js';
 
 let mobileNormalizeQuestionRecord = null;
 export let mobileQuestionController = null;
@@ -110,29 +113,44 @@ function _mobileQuestionToggleOption(btn, mode) {
     const wrap = btn.parentElement;
     if (wrap) wrap.querySelectorAll('.pm-q-opt.selected').forEach((el) => setSelected(el, false));
     setSelected(btn, !wasSelected);
+    // One answer: a picked option replaces what was typed.
+    const other = !wasSelected && btn.closest('[data-pm-q]')?.querySelector('[data-pm-q-other]');
+    if (other) other.value = '';
   } else {
     setSelected(btn, !btn.classList.contains('selected'));
   }
   _mobileQuestionRememberDraft(btn);
 }
-function _mobileQuestionToggleOther(btn) {
-  const card = btn?.closest?.('[data-pm-q-card]');
-  const block = btn?.closest?.('[data-pm-q]');
-  const itemId = String(block?.getAttribute('data-pm-q') || '').trim();
-  if (!card || !itemId) return;
-  card.setAttribute('data-pm-q-compose-target', `${itemId}::other`);
-  const otherInput = block.querySelector('[data-pm-q-other]');
-  const isOpen = !!otherInput && !otherInput.hidden;
-  if (otherInput) {
-    otherInput.hidden = isOpen;
-    btn.setAttribute('aria-expanded', String(!isOpen));
-    btn.classList.toggle('selected', !isOpen);
-    btn.setAttribute('aria-pressed', String(!isOpen));
-    if (!isOpen) {
-      try { otherInput.focus({ preventScroll: true }); } catch { try { otherInput.focus(); } catch {} }
-    }
+
+/** A card with two buttons: the button is the answer. */
+export function _mobileQuestionChoose(btn) {
+  const option = [...(btn?.closest('[data-pm-q-card]')?.querySelectorAll('.pm-q-opt') || [])].find((el) => el.dataset.pmQOpt === btn.dataset.pmQChoice);
+  if (option && !option.classList.contains('selected')) _mobileQuestionToggleOption(option, 'single_select');
+}
+
+function _mobileQuestionOpenLogin(btn, browserSessionId, site) {
+  const card = btn?.closest('[data-pm-q-card]');
+  const qid = String(card?.dataset.pmQCard || '');
+  markLoginOpened(qid);
+  window._pmOpenLoginHandoff?.(qid, browserSessionId, site);
+  if (card.parentElement?.id === 'pm-mobile-question-popover') _syncMobileQuestionComposerPopover();
+}
+
+/** Submit follows the answer, and a long answer grows its field. */
+function _syncMobileQuestionControls(card) {
+  const block = card?.querySelector('[data-pm-q]');
+  if (!block) return;
+  const fields = [...block.querySelectorAll('textarea')];
+  for (const field of fields) {
+    field.style.height = '';
+    if (field.scrollHeight > field.clientHeight + 1) field.style.height = `${Math.min(field.scrollHeight, 132)}px`;
   }
-  _mobileQuestionRememberDraft(otherInput || btn);
+  const button = card.querySelector('[data-pm-q-submit]');
+  if (button?.getAttribute('aria-busy') === 'true') return;
+  syncQuestionSubmit(button, {
+    answered: fields.some((field) => field.value.trim()) || !!block.querySelector('.pm-q-opt.selected'),
+    required: block.dataset.pmQRequired !== 'false', label: button?.dataset.pmQSubmit,
+  });
 }
 
 function _clearMobileQuestionValidationToast() {
@@ -152,6 +170,10 @@ export function _mobileQuestionRememberDraft(el) {
   const card = el?.closest?.('[data-pm-q-card]');
   if (!card) return;
   _clearMobileQuestionValidationToast();
+  if (el.matches?.('[data-pm-q-other]') && el.value.trim() && el.closest('[data-pm-q]')?.dataset.pmQMode === 'single_select') {
+    el.closest('[data-pm-q]').querySelectorAll('.pm-q-opt.selected').forEach((option) => { option.classList.remove('selected'); option.setAttribute('aria-pressed', 'false'); });
+  }
+  _syncMobileQuestionControls(card);
   const qid = String(card.getAttribute('data-pm-q-card') || '').trim();
   if (!qid) return;
   const captured = _captureMobileQuestionDraftState(card.parentElement || card);
@@ -306,11 +328,7 @@ export function _captureMobileQuestionDraftState(root) {
         const textEl = block.querySelector('[data-pm-q-text]');
         if (textEl) state.texts[bid] = textEl.value || '';
         const otherEl = block.querySelector('[data-pm-q-other]');
-        if (otherEl) state.others[bid] = {
-          value: otherEl.value || '',
-          hidden: otherEl.hasAttribute('hidden'),
-          open: otherEl.hidden !== true,
-        };
+        if (otherEl) state.others[bid] = { value: otherEl.value || '' };
       });
       const gen = card.querySelector('[data-pm-q-general]');
       if (gen) state.general = gen.value || '';
@@ -369,22 +387,11 @@ export function _restoreMobileQuestionDraftState(root, map) {
       Object.entries(state.others || {}).forEach(([bid, info]) => {
         const block = card.querySelector(`[data-pm-q="${_pmCssEscape(bid)}"]`);
         const el = block?.querySelector('[data-pm-q-other]');
-        if (el) {
-          // Only an explicit interaction in the current draft may reopen the
-          // Other field. Do not infer selection from a legacy hidden flag or
-          // from a previously captured value.
-          const otherOpen = info?.open === true;
-          el.value = info.value || '';
-          if (otherOpen) el.removeAttribute('hidden');
-          else el.setAttribute('hidden', '');
-          const otherToggle = block?.querySelector('.pm-q-other-toggle');
-          otherToggle?.setAttribute('aria-expanded', String(otherOpen));
-          otherToggle?.setAttribute('aria-pressed', String(otherOpen));
-          otherToggle?.classList.toggle('selected', otherOpen);
-        }
+        if (el) el.value = info.value || '';
       });
       const gen = card.querySelector('[data-pm-q-general]');
       if (gen) gen.value = state.general || '';
+      _syncMobileQuestionControls(card);
       try {
         if (state.focus && state.focus.kind) {
           let el = null;
@@ -497,7 +504,7 @@ export function _collectMobileQuestionAnswers(q) {
 function _focusMobileQuestionComposer() {
   try { window.__pmMobileOpenChatComposer?.({ reason: 'question-focus' }); } catch {}
   const card = document.querySelector('[data-pm-q-card]');
-  const answer = card?.querySelector('textarea:not([hidden]), input:not([hidden]), .pm-q-opt, .pm-q-other-toggle');
+  const answer = card?.querySelector('textarea:not([hidden]), input:not([hidden]), .pm-q-opt');
   if (answer) {
     try { answer.focus({ preventScroll: true }); } catch { try { answer.focus(); } catch {} }
     return;
@@ -541,12 +548,31 @@ export function _getPendingQuestionForSession(sessionId) {
   return null;
 }
 
+/** True while something waits for an answer where the message box normally is. */
+export const _mobileAskPending = (sessionId) => !!_getPendingApprovalsForSession(sessionId).length || !!_getPendingQuestionForSession(sessionId);
+
+// An approval goes first: the run is already stopped on it.
+function _paintMobileApprovalComposerPopover(host, composer, approvals, sessionId) {
+  const [approval] = approvals;
+  const markup = _renderMobileApprovalCard(approval, { count: approvals.length > 1 ? `1 of ${approvals.length}` : '' });
+  if (!paintAskHost(host, approval.id, markup) && !host.hidden) return;
+  host.__pmQuestionMarkup = '';
+  host.hidden = false;
+  host.scrollTop = 0;
+  host.removeAttribute('data-question-id');
+  composer?.classList.add('has-pending-question');
+  host.querySelectorAll('[data-pm-approval-action]').forEach(_wireMobileApprovalActionButton);
+  document.getElementById('pm-composer-input')?.blur?.();
+  try { window.__pmMobileQuestionComposerChanged?.(sessionId); } catch {}
+}
+
 function _paintMobileQuestionComposerPopover(host, composer, question, currentIndex, draftMap, sessionId) {
   const markup = _renderMobileQuestionCard({ ...question, currentIndex, maxIndex: _mobileQuestionMaxIndex(question, draftMap?.[String(question.id || '')]) });
   // Streaming/recovery refreshes must not replace an unchanged interactive
   // card: that restarts check transitions, loses the caret and blurs iOS inputs.
   if (!host.hidden && host.__pmQuestionMarkup === markup && host.firstElementChild) return;
   host.__pmQuestionMarkup = markup;
+  host.__askMarkup = host.__askId = '';
   host.innerHTML = markup;
   host.hidden = false;
   host.setAttribute('data-question-id', String(question.id || ''));
@@ -560,13 +586,20 @@ export function _syncMobileQuestionComposerPopover(sessionId = __pmChat.activeSe
   if (!host) return;
   const transitionToken = Number(host.__pmQuestionTransitionToken || 0) + 1;
   host.__pmQuestionTransitionToken = transitionToken;
-  const question = _getPendingQuestionForSession(sessionId);
   const composer = document.getElementById('pm-composer');
   const liveDraftMap = host.hidden ? {} : _captureMobileQuestionDraftState(host);
+  const approvals = _getPendingApprovalsForSession(sessionId);
+  if (approvals.length) {
+    host.classList.remove('pm-q-step-transitioning');
+    _paintMobileApprovalComposerPopover(host, composer, approvals, sessionId);
+    return;
+  }
+  const question = _getPendingQuestionForSession(sessionId);
   if (!question) {
     host.classList.remove('pm-q-step-transitioning');
     host.hidden = true;
     host.innerHTML = '';
+    host.__pmQuestionMarkup = host.__askMarkup = host.__askId = '';
     host.removeAttribute('data-question-id');
     composer?.classList.remove('has-pending-question');
     try { window.__pmMobileQuestionComposerChanged?.(sessionId); } catch {}
@@ -630,6 +663,7 @@ async function _submitMobileQuestion(id, options = {}) {
     if (!result.ok && submitButton) {
       submitButton.disabled = false;
       submitButton.removeAttribute('aria-busy');
+      _syncMobileQuestionControls(card);
     }
     return result.ok === true;
   }
@@ -653,7 +687,8 @@ function _updateMobileQuestionStatus(event, status) {
 if (typeof window !== 'undefined' && !window.__pmMobileQuestionBridgeInstalled) {
   window.__pmMobileQuestionBridgeInstalled = true;
   window._mobileQuestionToggleOption = _mobileQuestionToggleOption;
-  window._mobileQuestionToggleOther = _mobileQuestionToggleOther;
+  window._mobileQuestionChoose = _mobileQuestionChoose;
+  window._mobileQuestionOpenLogin = _mobileQuestionOpenLogin;
   window._mobileQuestionRememberDraft = _mobileQuestionRememberDraft;
   window._mobileQuestionNav = _mobileQuestionNav;
   window._submitMobileQuestion = _submitMobileQuestion;

@@ -56,6 +56,18 @@ async function main() {
   const shotId = projectApi.loadProject(process.env.PROMETHEUS_WORKSPACE_DIR!,p.id).shots[0].id;
   await projectApi.applyOps(process.env.PROMETHEUS_WORKSPACE_DIR!,p.id,[{op:'shot.update',id:shotId,prompt:'Changed video prompt'}]);
   assert.notEqual(JSON.stringify(video),JSON.stringify(videoContentReview(process.env.PROMETHEUS_WORKSPACE_DIR!,p.id,{},1)));
+  // The owner reads all of what they approve, on every list that shows it.
+  const command = `echo ${'x'.repeat(300_000)} END`;
+  const files = Array.from({ length: 60 }, (_, i) => `src/file-${i}.ts`);
+  const long = queue.create({sessionId:'fixture',toolName:'run_command',toolArgs:{command},approvalKind:'command',action:'Run',policyTier:'commit',riskScore:5,affectedSystems:[],devSourceEdit:{allowedFiles:files} as any,
+    commandPermissionCandidate:{sessionId:'fixture',toolName:'run_command',action:'run',targetDisplay:'Checkout (https://shop.example)',boundaryScope:'external',boundaryReason:'Outside',externalPaths:['D:/Backups']} as any});
+  const live = serializeApprovalForClient(long);
+  assert.equal(live.toolArgs.command, command, 'a long command was cut');
+  assert.deepEqual(live.devSourceEdit.allowedFiles, files, 'a long file list was cut');
+  const { collectNeedsYouItems } = await import('./needs-you-collect.js');
+  const task = collectNeedsYouItems().find(item => item.id === `approval:${long.id}`)!.payload as any;
+  for (const shown of [live, task]) assert.deepEqual([shown.commandBoundary.scope, shown.commandBoundary.externalPaths, shown.scopedTarget, shown.oneShot], ['external', ['D:/Backups'], 'Checkout (https://shop.example)', false], 'Tasks and chat offer different things');
+  queue.resolve(long.id,false,'test');
   console.log('PASS content-review validation, serialization, rejection, grants, proposal revisions, generation updates and video previews');
 }
 main().then(()=>{fs.rmSync(root,{recursive:true,force:true});process.exit(0)}).catch(e=>{console.error(e);process.exit(1)});

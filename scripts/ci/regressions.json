@@ -1217,7 +1217,7 @@
     },
     {
       "name": "Verify question card steps, back/forward navigation and the desktop card above the composer",
-      "run": ["node scripts/test-question-card-step-nav.mjs", "node scripts/test-desktop-question-composer-contract.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"],
+      "run": ["node scripts/test-ask-cards.mjs", "node scripts/test-question-card-step-nav.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"],
       "seconds": 5
     },
     {

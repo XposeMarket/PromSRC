@@ -1,12 +1,11 @@
-// Desktop Prometheus question card: a separate card above the composer with a
-// "Question" header, back/forward step arrows, numbered options, an inline
-// "write your own" field and Skip/Submit actions.
+// Desktop question card: the ask card with numbered options, step arrows, a field for
+// your own answer and one Submit button.
 //
 // This module owns markup and DOM-local interaction rules only. ChatPage keeps
 // lifecycle ownership (drafts, popover host, controller submit/cancel), so the
 // inline handlers below call ChatPage's window-published functions:
 // submitInlinePrometheusQuestion, cancelInlinePrometheusQuestion,
-// skipInlinePrometheusQuestion, navigateInlinePrometheusQuestion,
+// answerInlinePrometheusQuestion, navigateInlinePrometheusQuestion, openDesktopLoginHandoff,
 // handleDesktopQuestionOptionChange and toggleQuestionRadio.
 //
 // Step rules: a single-question card never submits on click; the user selects
@@ -14,27 +13,16 @@
 // until the final question, which also waits for Submit. Back/forward arrows
 // move between steps already reached without losing answers.
 
-const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
-
-export const DESKTOP_QUESTION_ICONS = Object.freeze({
-  question: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.9.7c0 1.6-2.5 2.2-2.5 3.8"/><path d="M12 17.2h.01"/>'),
-  prev: svg('<path d="m15 18-6-6 6-6"/>'),
-  next: svg('<path d="m9 18 6-6-6-6"/>'),
-  close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
-  arrow: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
-  check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
-  pencil: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
-});
+import { askEsc } from '../../approvals/ask-card.js';
+import { questionChoice, questionHead, questionKey, questionWrite, renderQuestionChoice } from './question-ask.js';
+import { syncQuestionSubmit } from './question-submit.js';
 
 const MAX_WRITE_HEIGHT = 132;
 // Native arrow keys move the checked radio. Treat a change that follows an
 // arrow key as browsing, not as a click-to-advance answer.
 const ARROW_BROWSE_MS = 600;
 
-const fallbackEsc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[c]));
-const fallbackJs = (value) => fallbackEsc(JSON.stringify(String(value ?? '')));
+const fallbackJs = (value) => askEsc(JSON.stringify(String(value ?? '')));
 
 function cssEscape(value) {
   const raw = String(value ?? '');
@@ -69,86 +57,59 @@ export function desktopQuestionStepState(question, { currentIndex = 0, maxIndex 
   };
 }
 
-function renderResolvedQuestion(question, esc) {
-  const answerMap = new Map((question.answers || []).map((answer) => [String(answer?.id || ''), answer || {}]));
-  const blocks = question.questions.map((q) => {
-    const answer = answerMap.get(q.id) || {};
-    const selected = Array.isArray(answer.selected) ? answer.selected : [];
-    const other = String(answer.other || '').trim();
-    const text = String(answer.text || '').trim();
-    const answerText = [selected.join(', '), text, other ? `Other: ${other}` : ''].filter(Boolean).join('\n') || 'No answer';
-    return `<div class="chat-approval-scope"><span>${esc(q.label)}</span>${esc(answerText).replace(/\n/g, '<br>')}</div>`;
-  }).join('');
-  return `<div class="chat-approval-card chat-approval-card-low chat-question-card chat-question-card-${esc(question.status)}" data-question-id="${esc(question.id)}">${blocks}</div>`;
-}
-
-// `question` must already be normalized (normalizeQuestionRecord). `esc` is the
-// HTML escaper and `js` turns a value into an attribute-safe JS string literal.
+// `question` must already be normalized (normalizeQuestionRecord). `js` turns a
+// value into an attribute-safe JS string literal.
 export function renderDesktopQuestionCard(question, options = {}) {
-  const esc = typeof options.esc === 'function' ? options.esc : fallbackEsc;
   const js = typeof options.js === 'function' ? options.js : fallbackJs;
-  if (!question?.id || !Array.isArray(question.questions) || !question.questions.length) return '';
-  if (question.status !== 'pending') return renderResolvedQuestion(question, esc);
+  // Nothing is left behind once it is answered: the answer went to the agent, and its reply follows.
+  if (!question?.id || !Array.isArray(question.questions) || question.status !== 'pending') return '';
 
   const step = desktopQuestionStepState(question, options);
   const q = question.questions[step.index];
   if (!q) return '';
-  const icons = DESKTOP_QUESTION_ICONS;
   const idArg = js(question.id);
   const sessionArg = js(question.sessionId || '');
-  const cardArgs = `{sessionId:${sessionArg},cardRoot:this.closest('.chat-question-card')}`;
   const qName = `${question.id}__${q.id}`;
   const labelId = `pq-label-${qName}`;
   const multi = q.mode === 'multi_select';
   const required = q.required !== false;
+  const className = 'chat-question-card chat-question-card-pending';
+  const attrs = `data-question-id="${askEsc(question.id)}" data-question-current-index="${step.index}" data-question-max-index="${step.maxIndex}" data-question-total="${step.total}" data-question-auto-advance="${step.autoAdvance ? '1' : '0'}"`;
+  const blockAttrs = `data-question-compose-id="${askEsc(q.id)}" data-question-compose-mode="${askEsc(q.mode)}" data-question-required="${required ? 'true' : 'false'}"`;
+
+  const choice = questionChoice(question, q);
+  if (choice) {
+    return renderQuestionChoice(question, choice, {
+      attrs, className,
+      act: (button) => (button.open
+        ? `onclick="openDesktopLoginHandoff(${idArg}, this)"`
+        : `onclick="answerInlinePrometheusQuestion(${idArg}, ${q.options.indexOf(button.option)}, this, ${sessionArg})"`),
+      fields: `<div ${blockAttrs}>${q.options.map((option) => `<input type="radio" tabindex="-1" name="${askEsc(qName)}" value="${askEsc(option)}" data-question-id="${askEsc(q.id)}">`).join('')}</div>`,
+    });
+  }
 
   const optionRows = (q.options || []).map((option, optIndex) => {
     const inputId = `${qName}__${optIndex}`;
     // mousedown on the row: a second click on the checked radio clears it, or
     // re-advances on a click-to-advance step.
     const reclick = multi ? '' : ` onmousedown="toggleQuestionRadio(${js(inputId)})"`;
-    return `<label for="${esc(inputId)}" class="pq-option"${reclick}>`
-      + `<input id="${esc(inputId)}" type="${multi ? 'checkbox' : 'radio'}" name="${esc(qName)}" value="${esc(option)}" data-question-id="${esc(q.id)}" onchange="handleDesktopQuestionOptionChange(${idArg}, ${js(q.id)}, ${js(q.mode)}, this)" />`
-      + `<span class="pq-option-key" aria-hidden="true">${optIndex + 1}</span>`
-      + `<span class="pq-option-label">${esc(option)}</span>`
-      + `<span class="pq-option-end" aria-hidden="true">${multi ? icons.check : icons.arrow}</span>`
-      + '</label>';
+    return `<label for="${askEsc(inputId)}" class="ask-opt"${reclick}>`
+      + `<input id="${askEsc(inputId)}" type="${multi ? 'checkbox' : 'radio'}" name="${askEsc(qName)}" value="${askEsc(option)}" data-question-id="${askEsc(q.id)}" onchange="handleDesktopQuestionOptionChange(${idArg}, ${js(q.id)}, ${js(q.mode)}, this)" />`
+      + `${questionKey(optIndex)}<span>${askEsc(option)}</span></label>`;
   }).join('');
 
-  let writeField = '';
-  if (q.mode === 'text') {
-    writeField = `<textarea class="pq-input pq-write-input" data-question-text="${esc(q.id)}" rows="1" placeholder="Type your answer" aria-label="${esc(q.label)}"></textarea>`;
-  } else if (q.allowOther) {
-    writeField = `<textarea class="pq-input pq-write-input" data-question-other="${esc(q.id)}" rows="1" placeholder="Or write your own response" aria-label="Your own answer for ${esc(q.label)}"></textarea>`;
-  }
-  const write = writeField
-    ? `<label class="pq-write">${icons.pencil}${writeField}</label>`
-    : '<span class="pq-write pq-write-empty" aria-hidden="true"></span>';
+  const field = (attr, placeholder, label) => `<textarea class="pq-write-input" ${attr}="${askEsc(q.id)}" rows="1" placeholder="${placeholder}" aria-label="${askEsc(label)}"></textarea>`;
+  const write = q.mode === 'text' ? field('data-question-text', 'Type your answer', q.label)
+    : q.allowOther ? field('data-question-other', 'Something else', `Your own answer for ${q.label}`) : '';
+  const nav = (name, delta, on) => `data-question-nav="${name}" onclick="navigateInlinePrometheusQuestion(${idArg}, ${delta}, this)"${on ? '' : ' disabled'}`;
 
-  const nav = step.total > 1
-    ? `<span class="pq-nav" role="group" aria-label="Question ${step.index + 1} of ${step.total}">`
-      + `<button type="button" class="pq-icon-btn" data-question-nav="prev" aria-label="Previous question" title="Previous question" onclick="navigateInlinePrometheusQuestion(${idArg}, -1, this)"${step.canBack ? '' : ' disabled'}>${icons.prev}</button>`
-      + `<span class="pq-progress"><span class="pq-progress-current">${step.index + 1}</span><span class="pq-progress-total"> of ${step.total}</span></span>`
-      + `<button type="button" class="pq-icon-btn" data-question-nav="next" aria-label="Next question" title="Next question" onclick="navigateInlinePrometheusQuestion(${idArg}, 1, this)"${step.canForward ? '' : ' disabled'}>${icons.next}</button>`
-      + '</span>'
-    : '';
-
-  const login = question.loginHandoff
-    ? `<div class="pq-login-handoff"><span class="pq-login-origin">${esc(String(question.loginHandoff.url || ''))}</span><button class="pq-login-open" type="button" onclick="openDesktopLoginHandoff(${js(String(question.loginHandoff.url || ''))})">Open browser &amp; log in</button><span class="pq-login-note">You log in yourself. Prometheus never sees your password.</span></div>`
-    : '';
-
-  const skip = required
-    ? ''
-    : `<button type="button" class="pq-skip" onclick="skipInlinePrometheusQuestion(${idArg}, ${cardArgs})">Skip</button>`;
-  const submit = `<button class="pq-submit" type="button" data-question-submit="1" onclick="submitInlinePrometheusQuestion(${idArg}, ${cardArgs})"${required ? ' disabled aria-disabled="true"' : ''}>${step.submitLabel}</button>`;
-
-  return `<div class="chat-approval-card chat-approval-card-low chat-question-card chat-question-card-pending" data-question-id="${esc(question.id)}" data-question-current-index="${step.index}" data-question-max-index="${step.maxIndex}" data-question-total="${step.total}" data-question-auto-advance="${step.autoAdvance ? '1' : '0'}" role="group" aria-labelledby="${esc(labelId)}">`
-    + `<div class="pq-head"><span class="pq-kicker">${icons.question}<span>Question</span></span><span class="pq-head-tools">${nav}<button type="button" class="pq-icon-btn pq-close" aria-label="Dismiss question" title="Dismiss question" onclick="cancelInlinePrometheusQuestion(${idArg}, {sessionId:${sessionArg}})">${icons.close}</button></span></div>`
-    + `<div class="pq-block" data-question-compose-id="${esc(q.id)}" data-question-compose-mode="${esc(q.mode)}" data-question-compose-other="${q.allowOther ? 'true' : 'false'}" data-question-required="${required ? 'true' : 'false'}">`
-    + `<div class="pq-q-label" id="${esc(labelId)}">${esc(q.label)}</div>`
-    + (optionRows ? `<div class="pq-options" role="${multi ? 'group' : 'radiogroup'}" aria-labelledby="${esc(labelId)}">${optionRows}</div>` : '')
-    + login
-    + `<div class="pq-footer">${write}<span class="pq-actions">${skip}${submit}</span></div>`
+  return `<div class="ask-card ${className}" ${attrs} role="group" aria-labelledby="${askEsc(labelId)}">`
+    + questionHead({ label: q.label, labelId, index: step.index, total: step.total, stepClass: 'pq-progress',
+      prev: nav('prev', -1, step.canBack), next: nav('next', 1, step.canForward),
+      close: `data-question-close onclick="cancelInlinePrometheusQuestion(${idArg}, {sessionId:${sessionArg}})"` })
+    + `<div class="ask-block" ${blockAttrs}>`
+    + (optionRows ? `<div class="ask-opts" role="${multi ? 'group' : 'radiogroup'}" aria-labelledby="${askEsc(labelId)}">${optionRows}</div>` : '')
+    + `<div class="ask-foot">${questionWrite(write)}<button class="ask-btn ask-yes${required ? ' is-waiting' : ''}" type="button" data-question-submit="${step.submitLabel}" onclick="submitInlinePrometheusQuestion(${idArg}, {sessionId:${sessionArg},cardRoot:this.closest('.chat-question-card')})"${required ? ' disabled' : ''}>${required ? step.submitLabel : 'Skip'}</button></div>`
     + '</div></div>';
 }
 
@@ -177,10 +138,10 @@ export function syncDesktopQuestionCardControls(card) {
   const submit = card.querySelector('[data-question-submit]');
   if (!block || !submit) return;
   block.querySelectorAll('.pq-write-input').forEach(autosizeDesktopQuestionField);
-  const ready = block.getAttribute('data-question-required') === 'false' || desktopQuestionBlockAnswered(block);
-  submit.disabled = !ready;
-  submit.setAttribute('aria-disabled', ready ? 'false' : 'true');
-  card.classList.toggle('pq-ready', ready);
+  const answered = desktopQuestionBlockAnswered(block);
+  const required = block.getAttribute('data-question-required') !== 'false';
+  submit.disabled = required && !answered;
+  syncQuestionSubmit(submit, { answered, required, label: submit.dataset.questionSubmit });
 }
 
 // Called from the option onchange. Keeps single-select answers exclusive with
@@ -211,14 +172,6 @@ export function desktopQuestionNavTarget(card, delta) {
   const next = current + (Number(delta) < 0 ? -1 : 1);
   if (next < 0 || next >= total || next > furthest) return -1;
   return next;
-}
-
-export function clearDesktopQuestionBlock(card) {
-  const block = visibleBlock(card);
-  if (!block) return;
-  block.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach((input) => { input.checked = false; });
-  block.querySelectorAll('textarea').forEach((field) => { field.value = ''; autosizeDesktopQuestionField(field); });
-  syncDesktopQuestionCardControls(card);
 }
 
 // Delegated, install-once listeners: autosize + exclusivity for the typed
@@ -267,7 +220,7 @@ export function installDesktopQuestionCardInteractions(root = globalThis.documen
       return;
     }
     if (/^[1-9]$/.test(event.key)) {
-      const input = card.querySelectorAll('.pq-option input')[Number(event.key) - 1];
+      const input = card.querySelectorAll('.ask-opt input')[Number(event.key) - 1];
       if (!input) return;
       event.preventDefault();
       try { input.focus({ preventScroll: true }); } catch {}

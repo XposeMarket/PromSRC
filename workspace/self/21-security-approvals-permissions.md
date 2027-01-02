@@ -75,6 +75,8 @@ Do not use a broad persistent grant when a temporary/session approval suffices. 
 ### Approval cards, queues and one-shot actions
 The gateway stores pending approvals with IDs and action/tool metadata. `approval-actions.ts` validates the request and treats elevated-command, dev-source-edit/live-apply and final-action approval records as one-shot. A card ?approved? state is not by itself proof that a later tool call used the exact grant correctly.
 
+`ask-card.js` renders approvals on both surfaces. `approval-ask.js` shows the exact action and scope, with details under More. Computer cards distinguish all app chats until revoked from a single channel chat for up to eight hours. Pairing another computer uses `allow-home`, not the phone approval route. See `scripts/test-ask-cards.mjs`.
+
 `request_final_action_approval` is intentionally late in the flow: prepare the target UI first, show a concise exact summary, identify account/surface/recipient/content and exact next tool, then ask. When approved, put the returned `final_action_approval_id` on the bound next browser/desktop click/press call, and inspect post-action UI evidence before reporting. The grant is not for ?send anything? or a whole session. If the page/recipient/composer changed, obtain a new approval for the new action context.
 
 Proposal approval is a separate review-and-execute workflow and may create a scoped execution task. Do not substitute a proposal card for a one-shot Post/Send/Publish/Purchase/Delete action where the immediate final-action rule applies.

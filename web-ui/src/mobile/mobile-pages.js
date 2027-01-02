@@ -36,7 +36,7 @@ import './chat/push.js';
 import {
   _collectMobileQuestionAnswers, _ensureMobileQuestionController, _mobileQuestionDrafts, _mobileQuestionMaxIndex,
   _mobileQuestionPayloadFromDraft, _mobileQuestionRememberDraft, _mobileQuestionStepIndex, _normalizeMobileQuestion,
-  _rememberMobileQuestionPayload, _renderMobileQuestionCard, _restoreMobileQuestionDraftState, _upsertMobileQuestion,
+  _mobileQuestionChoose, _rememberMobileQuestionPayload, _renderMobileQuestionCard, _restoreMobileQuestionDraftState, _upsertMobileQuestion,
   mobileQuestionController,
 } from './chat/questions.js';
 import { _renderMobileGoalPill } from './chat/goals.js';
@@ -58,7 +58,7 @@ import { _renderMobileFileChanges } from './chat/messages/file-changes.js';
 import { _mobileMediaKind, _openMobileMediaTarget } from './chat/messages/media.js';
 import './chat/history/session-events.js';
 import {
-  _approvalFromMobileEvent, _ensureMobileApprovalExpiryTicker, _installMobileApprovalBridge, _normalizeMobileApproval,
+  _approvalFromMobileEvent, _installMobileApprovalBridge, _normalizeMobileApproval,
   _renderMobileApprovalCard, _resolveMobileApprovalButton, _wireMobileApprovalActionButton,
 } from './chat/approvals.js';
 import { _copyMobileSnippetText, _wireMobileChatEnhancements } from './chat/messages/message-actions.js';
@@ -235,7 +235,7 @@ export async function prepareMobileTaskInteractions() {
   return host.createTaskInteractions({
     upsert:_upsertMobileQuestion, question:_renderMobileQuestionCard, index:_mobileQuestionStepIndex, maxIndex:_mobileQuestionMaxIndex,
     approval:_renderMobileApprovalCard, wireApproval:_wireMobileApprovalActionButton,
-    wireProcess:_wireMobileProcessRunActions, expiry:_ensureMobileApprovalExpiryTicker,
+    choose:_mobileQuestionChoose,
     restore:_restoreMobileQuestionDraftState, drafts:_mobileQuestionDrafts, remember:_mobileQuestionRememberDraft,
     controller:mobileQuestionController, normalize:_normalizeMobileQuestion, collect:_collectMobileQuestionAnswers,
     fromDraft:_mobileQuestionPayloadFromDraft, payload:_rememberMobileQuestionPayload,
