@@ -1148,11 +1148,8 @@ export function coalesceToolActivityEntries(entriesInput) {
       const phase = original.activity.kind === 'result'
         ? 'result'
         : original.activity.status === 'preparing' ? 'prepare' : 'call';
-      applyToolActivityEvent(out, phase, { ...original.activity, error: original.activity.ok === false });
-      if (phase === 'call') {
-        const current = out[out.length - 1];
-        if (current?.activity) current.activity.progress = original.activity.progress || '';
-      }
+      const current = applyToolActivityEvent(out, phase, { ...original.activity, error: original.activity.ok === false });
+      if (phase === 'call' && current?.activity && original.activity.progress) current.activity.progress = original.activity.progress;
       continue;
     }
     const type = String(original.type || '').toLowerCase();
@@ -1567,8 +1564,11 @@ export function renderToolActivityEntry(entry, escapeHtml) {
   const esc = typeof escapeHtml === 'function'
     ? escapeHtml
     : (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-  const liveMcp = activity.action?.startsWith('mcp__') && !activity.resultAttached && activity.kind !== 'result' && activity.progress;
-  const label = String(activityText(activity) || entry.text) + (liveMcp ? ` · ${activity.progress}` : '');
+  const unresolved = !activity.resultAttached && activity.kind === 'operation';
+  const archived = entry.archived && unresolved && !activity.pairedSnapshot;
+  const liveProgress = unresolved && (activity.action?.startsWith('mcp__') || activity.family === 'command' || activity.action === 'computer_ops');
+  const label = archived ? `${titleCase(activity.action)} · No result recorded`
+    : String(activityText(activity) || entry.text) + (liveProgress && activity.progress ? ` · ${activity.progress}` : '');
   const toolIconHtml = renderToolActivityIcon(activity.family ? activity : { ...describeTool(activity.action, activity.args || {}), ...activity }, esc);
   // The badge and disclosure must describe the same rows. Markup edits are
   // expanded for readability, so counting the raw one-line replacement here
@@ -1581,7 +1581,7 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     ? ` <span class="tool-activity-edit-delta" data-added-lines="${editStats.added}" data-removed-lines="${editStats.removed}"><span class="tool-activity-edit-added" style="color:var(--ok,#4ade80)">+${editStats.added}</span> <span class="tool-activity-edit-removed" style="color:var(--err,#f87171)">−${editStats.removed}</span></span>`
     : '';
   const labelHtml = `${esc(labelBase)}${editStatsHtml}${durationMatch ? esc(durationMatch[1]) : ''}`;
-  const state = activity.stillRunning && !activity.terminal?.completed ? 'running' : activity.kind === 'result'
+  const state = archived ? 'unknown' : activity.stillRunning && !activity.terminal?.completed ? 'running' : activity.kind === 'result'
     ? (activity.ok === false ? 'failed' : 'succeeded')
     : (activity.resultAttached ? (activity.ok === false ? 'failed' : 'succeeded') : activity.status || 'running');
   const statusLabel = state === 'failed' ? 'Failed' : state === 'succeeded' ? 'Completed' : state === 'preparing' ? 'Preparing' : 'Running';
@@ -1591,8 +1591,8 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     : '';
   const activityKey = activity.callId || activity.activityId || entry?.id || `${activity.action || 'tool'}_${activity.kind || 'operation'}`;
   const terminal = activity.family === 'command' ? activity.terminal : null;
-  const terminalActive = terminal && !terminal.completed && !['exited'].includes(String(terminal.state || '').toLowerCase());
-  const showTerminal = terminal && ((activity.kind === 'operation' && !activity.resultAttached) || activity.kind === 'result');
+  const terminalActive = terminal && state !== 'failed' && !terminal.completed && String(terminal.state || '').toLowerCase() !== 'exited';
+  const showTerminal = !archived && terminal && ((activity.kind === 'operation' && !activity.resultAttached) || activity.kind === 'result');
   const cachedTerminal = cachedCommandTerminal(terminal?.runId);
   const renderedTerminal = cachedTerminal && cachedTerminal.sequence >= Number(terminal?.sequence || 0)
     ? cachedTerminal : terminal;

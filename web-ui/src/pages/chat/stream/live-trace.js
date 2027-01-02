@@ -804,7 +804,8 @@ export function renderLiveTurnTrace(entries, { streaming = false, openLiveCurren
     // in the body creates a duplicate summary and makes the next event appear
     // to overwrite the stream instead of extending it.
     // group.entries already holds reasoning blocks in chronological order with the calls.
-    const toolBodyEntries = visibleEntries.filter((entry) => !isDesktopMutableProgressTraceEntry(entry));
+    const toolBodyEntries = visibleEntries.filter((entry) => !isDesktopMutableProgressTraceEntry(entry))
+      .map(entry => !streaming && entry.activity ? { ...entry, archived: true } : entry);
     for (const entry of group.reasoningEntries || []) if (!toolBodyEntries.includes(entry)) toolBodyEntries.unshift(entry);
     const callCount = toolBodyEntries.filter((entry) => entry?.activity?.kind === 'operation' || entry?.activity?.pairedSnapshot).length;
     const nonReasoningEntries = toolBodyEntries.filter((entry) => !isDesktopTraceReasoningSummaryType(entry?.type));
