@@ -58,7 +58,7 @@ export function ownerCookieOk(req: Pick<Request, 'headers'>, proof: OwnerProof):
   const got = Buffer.from(readCookie(req.headers.cookie, SECURE_ACCESS_OWNER_COOKIE));
   return want.length > 0 && got.length === want.length && crypto.timingSafeEqual(got, want);
 }
-export function ownerDeviceOk(req: Pick<Request, 'headers'>, proof: OwnerProof): boolean {
+export function ownerDeviceOk(req: Pick<Request, 'headers'>, proof: OwnerProof = defaultOwnerProof): boolean {
   const device = req.headers['x-pairing-token'];
   return typeof device === 'string' && device.length > 0 && proof.deviceTrusted() && proof.verifyDevice(device);
 }

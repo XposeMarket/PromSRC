@@ -323,7 +323,7 @@ self.addEventListener('notificationclick', (event) => {
     const targetUrl = new URL(rawUrl, self.location.origin).href;
     const allClients = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of allClients) {
-      if ('focus' in client) {
+      if ('focus' in client && /^\/mobile(?:\/|$)/.test(new URL(client.url, self.location.origin).pathname)) {
         try {
           if ('navigate' in client) await client.navigate(targetUrl);
           await client.focus();

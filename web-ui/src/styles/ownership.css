@@ -1,0 +1,35 @@
+.ownership-dialog {
+  box-sizing: border-box;
+  width: min(410px, calc(100vw - 32px));
+  max-height: 85dvh;
+  margin: auto;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--pm-surface, var(--panel));
+  color: var(--pm-text, var(--text));
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ownership-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.ownership-dialog h3 { margin: 0; font-size: 18px; }
+.ownership-dialog p { margin: 12px 0 18px; white-space: pre-line; font-size: 14px; line-height: 1.5; }
+.ownership-dialog :is(input, button) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: inherit;
+  font: inherit;
+  white-space: pre-line;
+}
+.ownership-dialog input { font-size: 16px; }
+.ownership-dialog button { cursor: pointer; }
+.ownership-dialog button:last-child { border-color: transparent; background: transparent; }
+.ownership-dialog button:hover { border-color: currentColor; }

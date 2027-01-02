@@ -12,6 +12,7 @@ import path from 'path';
 import { getConfig } from '../../config/config';
 import { noteToolProgress } from '../chat/main-chat-execution-owner';
 import { listLiveRuntimes } from '../live-runtime-registry';
+import { closeRecallIndex } from '../memory-index/recall-index';
 import { getProcessSupervisor } from '../process/supervisor';
 import { createProject, findProjectByFolder, findProjectBySessionId, getProject, listProjects, resolveAllowedProjectDirectory, updateProject, usableProjectFolder, type Project, type ProjectCopy } from '../projects/project-store';
 import { getSessionExternalAgent } from '../session';
@@ -246,6 +247,9 @@ function here(temp: string, folder: string, exclude: string[], check: () => void
   return {
     survey: async () => {
       root = samePlace(root, resolveAllowedProjectDirectory(await realPlace(path.resolve(folder))));
+      // A memory search in one of its chats leaves this open, and Windows does not replace a folder with an open file in it.
+      // Before the look, because closing it writes to it.
+      closeRecallIndex(root);
       const state = await survey(shop, root, exclude);
       return { folder: root, state: state && toWire(state) };
     },
@@ -389,7 +393,7 @@ function report({ project, name, from, to, nameOf, result, inside }: Moved): str
         : `${result.fresh ? 'Everything was copied' : 'Only what changed was copied'} (${megabytes(result.sent)}) and compared: ${plural(state.files.length, 'file')}${state.repos.length ? `, with the Git history, branches, stashes and unfinished changes${state.repos.length > 1 ? ` of ${state.repos.length} repositories` : ''}` : ''}.`;
   return [
     `${name} now lives on ${nameOf(to.computer)}, in ${to.folder} (project_id ${project.id}). ${how}`,
-    `Its ${plural(chats, 'chat')} went along and work${chats === 1 ? 's' : ''} there from the next step.${inside ? ` This chat is one of them: from now on its file tools and commands work in ${to.folder}${to.computer ? ` on ${nameOf(to.computer)}, so write commands for that computer` : ' on this main computer'}.` : ' To go on there, open one of its chats, or start one with prometheus_thread_ops and this project_id.'}`,
+    `Its ${plural(chats, 'chat')} stay${chats === 1 ? 's' : ''} on this gateway, which must remain online. Project tools now work there.${inside ? ` This chat is one of them: from now on its file tools and commands work in ${to.folder}${to.computer ? ` on ${nameOf(to.computer)}, so write commands for that computer` : ' on this main computer'}.` : ' To go on there, open one of its chats, or start one with prometheus_thread_ops and this project_id.'}`,
     others && to.computer ? `${plural(others, 'chat')} of other agents, such as Codex, can be read but not continued while the project is not on the main computer.` : '',
     secret.length ? `Stayed behind, because they may hold passwords or keys: ${some(secret, 12)}. Tell the owner to put them there; do not copy or read them yourself.` : '',
     made.length ? `Not copied, because each computer makes its own: ${some(made, 8)}. Install the project's packages there before you run it, if they are missing.` : '',

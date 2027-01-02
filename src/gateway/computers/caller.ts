@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getAgents, resolveAgentWorkspace } from '../../config/config';
+import { workerParent } from '../chat/tool-dispatch-policy';
 import { resolveTaskForSession } from '../agents-runtime/session-ownership';
 import { getCronSchedulerInstance } from '../scheduling/cron-scheduler-instance';
 import { currentScheduledRun, scheduleDigest, type ScheduledRun } from '../scheduling/scheduled-run';
@@ -108,6 +109,13 @@ export function callerFor(sessionId: string, from: Workforce = live): Caller {
     // What it was when this task began and what it is now must both be what was approved.
     const now = task ? agentDigest(agent, from.instructions(agent)) : undefined;
     return { ...base, kind: 'agent', id, label: `the agent "${agent.name || id}"`, digest: now && from.began(String(task.id)) === now ? now : undefined };
+  }
+  // Share command/file approval only. A helper is not the owner chat for
+  // settings, other jobs, interactive input, ports or screen control.
+  const parent = !run && !task && workerParent(sid);
+  if (parent && parent !== sid && CHAT.test(parent)) {
+    const chat = callerFor(parent, from);
+    if (chat.kind === 'chat' && chat.own) return { ...base, kind: 'helper', id: sid, own: true, label: 'a temporary chat helper' };
   }
   if (!run && !task && CHAT.test(sid)) return { ...base, kind: 'chat', id: sid, label: 'this chat', own };
   // A chat that hosts a live task of its own kind (a goal, a plan) is still that chat.

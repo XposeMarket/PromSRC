@@ -35,22 +35,8 @@ async function _loadGatewayActiveSessionIds(entry) {
   }
 }
 
-const _askedAt = new Map();
-/** A gateway that is not chosen may still keep chats of a computer that is. Its answer redraws the list when it changes anything. */
-function _askOthersForComputers(chosen) {
-  for (const entry of loadGatewayCatalog()) {
-    if (chosen.some((item) => item.gatewayId === entry.gatewayId) || Date.now() - (_askedAt.get(entry.gatewayId) || 0) < 60_000) continue;
-    _askedAt.set(entry.gatewayId, Date.now());
-    probeGateway(entry)
-      // It may answer under a new id, which is the one the catalog has from then on.
-      .then(async (live) => rememberComputers(live.gatewayId, (await gatewayFetchJson(live, '/api/mobile/gateway/catalog?state=active&limit=1&offset=0'))?.computers))
-      .catch(() => _askedAt.delete(entry.gatewayId));
-  }
-}
-
 export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active', onGatewayPage, onVerified } = {}) {
   const selected = filterGatewayEntries();
-  if (!offsets && !offset) _askOthersForComputers(selected);
   const readPage = async (entry) => {
     // A newly online computer starts at zero, even on a later aggregate page.
     // null means exhausted: keep its existing rows and refresh run status only.

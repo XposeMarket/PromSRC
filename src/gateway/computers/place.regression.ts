@@ -603,7 +603,7 @@ async function chats(): Promise<void> {
   assert.ok((await tool('prom_lone', 'workspace_run', { action: 'run', command: 'node -p "process.cwd()"', cwd: there })).result.includes(there), 'a command could not reach the rest of that computer');
   assert.equal((await tool('prom_lone', 'workspace_read', { action: 'read', path: path.join(there, 'AGENTS.md') })).error, true);
   const names = (await call('desktop', '/api/sessions?limit=50&scope=all&includeAutomated=1')).sessions;
-  assert.deepEqual(['prom_lone', 'chat_other', 'chat_game'].map((name) => names.find((item: any) => item.id === name)?.computerName), ['Studio', undefined, undefined], 'the list does not say where a chat works');
+  assert.deepEqual(['prom_lone', 'chat_other', 'chat_game'].map((name) => names.find((item: any) => item.id === name)?.computerName), ['Studio', undefined, 'Studio'], 'the list must identify both standalone and project execution, but not local chats');
   assert.ok((await chatsByComputer(id)).only!.has('prom_lone'), 'the phone does not list it for its computer');
   assert.ok(!(await chatsByComputer('pc_unknown')).only!.has('prom_lone'));
   // It survives being read from disk again, and a side chat works in the same place.

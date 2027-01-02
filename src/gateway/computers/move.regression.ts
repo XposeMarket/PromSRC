@@ -547,7 +547,7 @@ async function chats(): Promise<void> {
   await answer();
   const moved = await going;
   assert.equal(moved.error, false, moved.result);
-  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats went along[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
+  assert.match(moved.result, /^My Game now lives on Studio, in [\s\S]*2 chats stay on this gateway[\s\S]*passwords or keys: \.env\.[\s\S]*makes its own: node_modules\./);
   assert.deepEqual([getProject(project.id)!.place, getProject(project.id)!.workspacePath], [{ computer: id, folder: there }, undefined]);
   const { '.env': secret, ...rest } = before.files;
   assert.deepEqual([all(there), history(there)], [rest, before.git]);
@@ -653,6 +653,17 @@ async function chats(): Promise<void> {
   assert.equal((await move('chat_other', { project: 'Twin', computer: 'Studio', to_folder: path.join(person, 'prometheus-projects', 'twin 2') })).error, false);
   assert.equal((await move('chat_other', { project: 'Twin', computer: 'main' })).error, false);
   assert.equal(squatter.place!.folder, path.join(person, 'prometheus-projects', 'twin'));
+  // A memory search in one of its chats leaves an index open in the folder. Windows would not replace the folder then.
+  const { closeRecallIndex, getRecallDb } = require('../memory-index/recall-index') as typeof import('../memory-index/recall-index');
+  const searched = path.join(workspace, 'searched'); put(searched, 'a.txt', 'a'); const searchedProject = createProject('Searched', searched);
+  assert.ok(getRecallDb(searched), 'no memory index');
+  assert.equal((await move('chat_other', { project: 'Searched', computer: 'Studio' })).error, false);
+  put(path.join(person, 'prometheus-projects', 'searched'), 'a.txt', 'b');
+  getRecallDb(searched)!.exec("INSERT OR REPLACE INTO recall_meta(key, value) SELECT key, value FROM recall_meta LIMIT 1");
+  const found = await move('chat_other', { project: 'Searched', computer: 'main', on_conflict: 'computer' }).finally(() => closeRecallIndex(searched));
+  assert.equal(found.error, false, found.result);
+  assert.equal(read(searched, 'a.txt'), 'b');
+  (require('../projects/project-store') as typeof import('../projects/project-store')).deleteProject(searchedProject.id);
   // A link that leads somewhere else in the middle of it.
   const [alias, one, two] = ['alias', 'one', 'two'].map((name) => path.join(person, name));
   for (const dir of [one, two]) fs.mkdirSync(dir);
@@ -678,7 +689,10 @@ async function chats(): Promise<void> {
   assert.match((await move('chat_other', { project: 'site', computer: 'Studio' })).result, /exists\): There is already a folder/);
   assert.equal(listProjects().length, 5, 'a project was made for a move that did not happen');
   const other = path.join(person, 'prometheus-projects', 'site 2');
-  const [second, twice] = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
+  const moves = await Promise.all([move('chat_other', { project: 'site', computer: 'Studio', to_folder: other }), move('chat_other', { project: 'site', computer: 'Studio', to_folder: other })]);
+  // Either caller can acquire the lock first. Exactly one must be refused.
+  assert.equal(moves.filter(item => item.error).length, 1);
+  const [second, twice] = moves.sort((a, b) => Number(a.error) - Number(b.error));
   assert.match(twice.result, /Another move is going on/);
   assert.equal(second.error, false, second.result);
   assert.deepEqual([read(other, 'index.html'), listProjects().find((item) => item.name === 'site')?.place?.folder], ['<h1>hi</h1>', other]);

@@ -7,6 +7,7 @@ const MAX_DRAFTS = 100;
 const MAX_TEXT_LENGTH = 100_000;
 
 function readDrafts() {
+  if (pendingDrafts) return { ...pendingDrafts };
   try {
     const value = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) || '{}');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -19,9 +20,21 @@ function readDrafts() {
   } catch { return {}; }
 }
 
+let pendingDrafts;
 function writeDrafts(drafts) {
-  try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(drafts)); } catch {}
+  try {
+    globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
+    pendingDrafts = undefined;
+    return true;
+  } catch {
+    pendingDrafts = drafts;
+    return false;
+  }
 }
+
+globalThis.addEventListener?.('beforeunload', (event) => {
+  if (pendingDrafts && !writeDrafts(pendingDrafts)) { event.preventDefault(); event.returnValue = true; }
+});
 
 export function composerDraftKey(surface, sessionId, gatewayId = '') {
   return [String(surface || '').trim(), String(gatewayId || '').trim(), String(sessionId || '').trim()].join(':');
@@ -40,7 +53,7 @@ export function saveComposerDraft(key, text) {
   const retained = Object.entries(drafts)
     .sort((a, b) => Number(b[1]?.at || 0) - Number(a[1]?.at || 0))
     .slice(0, MAX_DRAFTS);
-  writeDrafts(Object.fromEntries(retained));
+  return writeDrafts(Object.fromEntries(retained));
 }
 
 // Desktop dictation writes input.value directly (no input event), so it saves

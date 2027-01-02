@@ -243,6 +243,11 @@ export function rememberInAppSnapshotElements(sessionId: string, input: { tabId?
   return generation;
 }
 
+export function matchesInAppSnapshot(sessionId: string, tabId: string, url: string): boolean {
+  const state = inAppSnapshotTargets.get(resolveSessionId(sessionId));
+  return state?.tabId === tabId && state.url === url;
+}
+
 /** Generation of the session's last in-app snapshot (0 = none). */
 export function getInAppSnapshotGeneration(sessionId: string): number {
   return inAppSnapshotTargets.get(resolveSessionId(sessionId))?.generation || 0;
