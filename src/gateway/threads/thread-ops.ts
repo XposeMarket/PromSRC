@@ -775,7 +775,6 @@ function createManagedThread(
 }
 
 const THREAD_LINK_ACTION_LABELS: Record<string, string> = {
-  status: 'Thread status',
   create: 'Thread created',
   start: 'Thread created',
   create_and_ping: 'Thread created',
@@ -804,7 +803,9 @@ const THREAD_LINK_ACTION_LABELS: Record<string, string> = {
 export function buildPrometheusThreadLinksArtifact(args: any, output: any): Record<string, any> | null {
   const action = String(args?.action || '').trim().toLowerCase();
   const label = THREAD_LINK_ACTION_LABELS[action];
-  if (!label) return null;
+  if (!label || output?.ok === false || output?.deduped || output?.reopened === false) return null;
+  if (output?.stopped === false && !output.droppedPendingSteers && !output.supervisions?.length && !output.goal) return null;
+  if (action === 'unfollow' && !output?.supervision && !output?.cancelled?.length) return null;
 
   const candidates: any[] = [
     output?.session,
