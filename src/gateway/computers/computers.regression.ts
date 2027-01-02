@@ -554,6 +554,30 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     await bench.stop();
   }],
 
+  ['multipart sends cannot fill an invisible transport queue ahead of renewals', async () => {
+    const { EventEmitter } = await import('node:events');
+    const frames: string[] = [];
+    const probes: Buffer[] = [];
+    const ws = Object.assign(new EventEmitter(), {
+      OPEN: 1, readyState: 1, bufferedAmount: 0,
+      send: (text: string) => frames.push(JSON.parse(text).t), ping: (tag: Buffer) => probes.push(tag),
+    });
+    const requests = new Requests({ ws: ws as unknown as WebSocket, connectionId: 'c', device: { id: 'd', key: '', name: 'Mac', platform: 'darwin' }, instanceId: 'i', epoch: 1, homePrivateKey: generateKeys().privateKey });
+    const sending = (requests as any).sendParts(['first', 'second']);
+    await pause(0);
+    ws.emit('pong', Buffer.from('unrelated'));
+    await pause(0);
+    assert.deepEqual(frames, ['op_part'], 'local socket acceptance is not peer drainage');
+    ws.emit('pong', probes[0]);
+    await pause(0);
+    assert.equal(frames.length, 2);
+    ws.readyState = 3;
+    ws.emit('close');
+    await assert.rejects(sending);
+    assert.equal(ws.listenerCount('pong') + ws.listenerCount('close'), 0);
+    requests.close();
+  }],
+
   ['a large file on a slow line goes both ways without losing the connection', async () => {
     const bench = await new Bench().start();
     const { lines } = await bench.add('Mac', { leaseMs: 3_000 });
