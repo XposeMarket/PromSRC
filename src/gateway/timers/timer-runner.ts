@@ -309,8 +309,8 @@ export class MainChatTimerRunner {
           // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
           if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
-        // Keep live steering above this guard. A standalone turn reserves its chat
-        // synchronously after the claim, before the next timer is considered.
+        // One timer turn at a time. The rest wait for the next pass.
+        // This applies within each chat: fireTimer reserves it synchronously after claiming.
         if (this.runningSessions.has(timer.sessionId)) continue;
         void this.fireTimer(timer).catch((err) => console.warn('[TimerRunner] timer turn failed:', err?.message || err));
       }
