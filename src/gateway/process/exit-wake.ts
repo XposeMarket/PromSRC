@@ -92,7 +92,8 @@ export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer
   }
   const existing = pendingWakes(runId).find((timer) => timer.sessionId === sessionId);
   if (existing) return { timer: existing, created: false };
-  const name = commandName(getProcessSupervisor().get(runId), runId);
+  const remote = runId.startsWith('remote:');
+  const name = remote ? `remote command ${runId.slice(7, 15)}` : commandName(getProcessSupervisor().get(runId), runId);
   const timer = createMainChatTimer({
     sessionId,
     fromGoalTurn: true,
@@ -101,7 +102,7 @@ export function wakeChatOnProcessExit(sessionId: string, runId: string): { timer
     instruction: `Wake this chat when the background command finishes: ${name}`,
     origin: { processRunId: runId },
   });
-  watch(timer.id, runId);
+  if (!remote) watch(timer.id, runId);
   return { timer, created: true };
 }
 
@@ -118,6 +119,24 @@ export function cancelProcessExitWakes(runId: string, sessionId: string): void {
 export function syncProcessExitWakes(): void {
   for (const timer of pendingWakes()) {
     if (timer.origin!.processExited) continue;
-    watch(timer.id, String(timer.origin!.processRunId));
+    const key = String(timer.origin!.processRunId);
+    if (!key.startsWith('remote:')) { watch(timer.id, key); continue; }
+    // ComputerHome already tracks jobs across reconnects and restarts. Inspect its
+    // local record on the timer tick; never start a command or trust its output.
+    const id = key.slice(7);
+    if (!/^[a-f0-9-]{36}$/.test(id)) { dropWake(timer.id); continue; }
+    const { getComputerHome } = require('../computers/runtime') as typeof import('../computers/runtime');
+    void getComputerHome().then(home => {
+      const job = home.job(id);
+      if (!job || job.chatId !== timer.sessionId) { dropWake(timer.id); return; }
+      if (job.state !== 'finished' && job.state !== 'unknown') return;
+      const outcome = job.state === 'unknown' ? 'has an unknown outcome; do not repeat it'
+        : job.receipt?.state === 'cancelled' ? 'was cancelled' : 'finished';
+      updateMainChatTimer(timer.id, {
+        dueAt: new Date().toISOString(), origin: { ...timer.origin, processExited: true },
+        label: `Remote command ${id.slice(0, 8)}: ${outcome}`,
+        instruction: `Remote command ${id} ${outcome}. Read its result with workspace_run(action:"wait", runId:"${id}"), then continue the work that was waiting on it.`,
+      }, { onlyIfWaiting: true });
+    }).catch(() => { /* Home may be handing over; retry on the next timer tick. */ });
   }
 }

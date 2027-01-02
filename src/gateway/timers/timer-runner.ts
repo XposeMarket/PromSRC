@@ -302,6 +302,8 @@ export class MainChatTimerRunner {
           continue;
         }
         if (chatRunsOnPreviousGateway(timer.sessionId)) continue; // stays due until that turn ends
+        // A remote exit promises a follow-up, not a steer into the turn that launched it.
+        if (String(timer.origin?.processRunId).startsWith('remote:') && this.hasSteerableTurn(timer.sessionId)) continue;
         if (timer.origin?.usagePause) {
           if (this.runningSessions.has(timer.sessionId) || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;

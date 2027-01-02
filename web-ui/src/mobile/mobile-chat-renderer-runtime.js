@@ -358,8 +358,8 @@ export function createMobileChatRendererRuntime() {
     return '';
   }
 
-  function _renderMobileLiveTrace(entries) {
-    const list = _mobileVisibleTraceEntries(entries);
+  function _renderMobileLiveTrace(entries, streaming = true) {
+    const list = _mobileVisibleTraceEntries(entries).map(entry => !streaming && entry.activity ? { ...entry, archived: true } : entry);
     if (!list.length) return '';
     return `<div class="pm-live-trace">${list.map(_renderMobileLiveTraceEntry).join('')}</div>`;
   }
@@ -856,7 +856,7 @@ export function createMobileChatRendererRuntime() {
           <span class="pm-trace-tool-chevron" aria-hidden="true">›</span>
           <em>${itemCount} ${itemLabel}${itemCount === 1 ? '' : 's'}</em>${isLiveCurrent ? waitCountdownHtml(toolBodyEntries) : ''}
         </summary>
-        <div class="pm-trace-tool-body">${_renderMobileLiveTrace(bodyTraceEntries)}</div>
+        <div class="pm-trace-tool-body">${_renderMobileLiveTrace(bodyTraceEntries, streaming)}</div>
       </details>`;
     }).join('')}</div>`;
   }

@@ -430,13 +430,70 @@ async function chats(): Promise<void> {
   assert.match(server2.result, /up[\s\S]*still running/);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'submit', runId, data: 'jump' })).result, /got jump/);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'status', runId })).result, /running/);
+  // Use the same CommonJS registry and store as the tool executor under tsx.
+  const registry = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
+  const runtime = registry.registerLiveRuntime({ kind: 'main_chat', label: 'remote', sessionId: 'chat_game' });
+  const progress: string[] = [];
+  const waiting = executeTool('workspace_run', { action: 'wait', runId, timeout_ms: 3000 }, workspace, {
+    sendSSE: (event: string, data: any) => { if (event === 'tool_progress') progress.push(data.message); },
+  } as any, 'chat_game');
+  registry.addPendingRuntimeSteer(runtime, { sessionId: 'chat_game', message: 'update?' });
+  assert.equal((await waiting).extra?.interrupted, true);
+  assert.match(progress[0], /Studio: running · \d+:\d\d/);
+  registry.consumePendingRuntimeSteersForSession('chat_game', 16, runtime);
+  registry.finishLiveRuntime(runtime);
+  const abort = new AbortController();
+  const observing = executeTool('workspace_run', { action: 'wait', runId, timeout_ms: 3000 }, workspace, { abortSignal: { aborted: false, signal: abort.signal } } as any, 'chat_game');
+  abort.abort();
+  assert.equal((await observing).extra?.cancelled, true);
+  assert.equal(home.job(runId)?.state, 'running');
+  const timers = require('../timers/timer-store') as typeof import('../timers/timer-store');
+  const wakes = () => timers.listMainChatTimers().filter(t => t.status === 'pending' && t.origin?.processRunId === `remote:${runId}`);
+  for (let i = 0; i < 2; i++) assert.match((await tool('chat_game', 'workspace_run', { action: 'wait', runId, wake_on_exit: true })).result, /will wake/);
+  assert.equal(wakes().length, 1);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'kill', runId })).result, /stopped, confirmed/);
+  assert.equal(wakes().length, 0);
+  const wakeJob = await tool('chat_game', 'workspace_run', { action: 'start', command: 'node -e "setTimeout(()=>console.log(987654),500)"', wake_on_exit: true });
+  const wakeId = /run=([0-9a-f-]{36})/.exec(wakeJob.result)![1];
+  await home.wait(wakeId, 15000);
+  const { syncProcessExitWakes } = require('../process/exit-wake') as typeof import('../process/exit-wake');
+  syncProcessExitWakes();
+  const due = await until('remote wake', () => timers.listMainChatTimers().find(t => t.origin?.processRunId === `remote:${wakeId}` && t.origin.processExited));
+  assert.equal(due.sessionId, 'chat_game');
+  assert.ok(!due.instruction.includes('987654'));
+  assert.match((await tool('chat_game', 'workspace_run', { action: 'wait', runId: wakeId })).result, /987654/);
+  assert.equal(timers.listMainChatTimers({ includeDone: true }).find(t => t.id === due.id)?.status, 'cancelled');
+
+  const slow = await tool('chat_game', 'workspace_run', { action: 'run', command: 'node -e "setInterval(()=>{},1000)"', yield_time_ms: 10000 });
+  assert.match(slow.result, /will wake/);
+  assert.ok(timers.listMainChatTimers().some(t => t.origin?.processRunId === `remote:${slow.extra.runId}`));
+  await tool('chat_game', 'workspace_run', { action: 'kill', runId: slow.extra.runId });
+
+  // Losing access outside this chat must still notify the owner, exactly once.
+  const external = await tool('chat_game', 'workspace_run', { action: 'start', command: 'node -e "console.log(123456);setInterval(()=>{},1000)"', wake_on_exit: true });
+  const externalId = external.extra.runId;
+  await home.settledStart(externalId, 5000);
+  await home.cancel(externalId);
+  assert.equal((await home.wait(externalId, 15000)).receipt?.state, 'cancelled');
+  syncProcessExitWakes();
+  syncProcessExitWakes();
+  const notices = () => timers.listMainChatTimers().filter(t => t.origin?.processRunId === `remote:${externalId}`);
+  const stopped = await until('external cancellation wake', () => notices().find(t => t.origin?.processExited));
+  assert.equal(notices().length, 1);
+  assert.equal(stopped.sessionId, 'chat_game');
+  assert.match(stopped.instruction, /was cancelled/);
+  assert.ok(!stopped.instruction.includes('123456'));
+  await tool('chat_game', 'workspace_run', { action: 'wait', runId: externalId });
 
   // Stopping the turn stops what it started.
   const stopping = new AbortController();
-  const going = await executeTool('workspace_run', { action: 'start', command: 'node -e "setInterval(()=>{},1000)"' }, workspace, { abortSignal: { aborted: false, signal: stopping.signal } } as any, 'chat_game');
+  const going = await executeTool('workspace_run', { action: 'start', wake_on_exit: true, command: 'node -e "setInterval(()=>{},1000)"' }, workspace, { abortSignal: { aborted: false, signal: stopping.signal } } as any, 'chat_game');
+  const goingId = /run=([0-9a-f-]{36})/.exec(going.result)![1];
+  await home.settledStart(goingId, 5000);
+  assert.match(going.result, /will wake/);
   stopping.abort();
-  assert.equal((await home.wait(/run=([0-9a-f-]{36})/.exec(going.result)![1], 15_000)).receipt?.state, 'cancelled');
+  assert.equal((await home.wait(goingId, 15_000)).receipt?.state, 'cancelled');
+  assert.ok(!timers.listMainChatTimers().some(t => t.origin?.processRunId === `remote:${goingId}`));
 
   // Full paths in this computer's workspace are still this computer, and a file can go across.
   fs.writeFileSync(path.join(workspace, 'attached.txt'), 'from the owner');
