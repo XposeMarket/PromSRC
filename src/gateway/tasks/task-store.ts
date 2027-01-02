@@ -12,7 +12,8 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { getConfig } from '../../config/config';
-import { listLiveRuntimes } from '../live-runtime-registry';
+import { listLiveRuntimes, listRemoteHandoffHostPids } from '../live-runtime-registry';
+import { LIVE_WAIT_PROGRESS_MS } from '../process/bounded-wait';
 import type { ProposalRepairContext } from '../proposals/repair-context.js';
 import type { ProposalTeamExecution } from '../proposals/proposal-store.js';
 import {
@@ -467,8 +468,12 @@ const TASK_INDEX_PROGRESS_WRITE_MS = 5_000;
 let taskIndexProgressTimer: NodeJS.Timeout | null = null;
 // Identity of the index file this process last loaded or wrote. '' = unknown.
 let taskIndexFileStamp = '';
+/** Tasks this process changed since its last index write. Their own files already have the change. */
+const unwrittenTaskIds = new Set<string>();
+/** File identity of each task a previous gateway still runs, as last read into the cache. */
+const previousGatewayTaskStamps = new Map<string, string>();
 
-function readTaskIndexFileStamp(target: string): string {
+function readFileStamp(target: string): string {
   try {
     const stat = fs.statSync(target, { bigint: true });
     return [target, stat.ino, stat.size, stat.mtimeNs].join('|');
@@ -489,7 +494,7 @@ function scheduleTaskIndexProgressWrite(): void {
     try {
       // Another gateway wrote the index since (warm handoff): a late progress
       // time must not replace its changes. The next real change writes as before.
-      if (!taskIndexCache || !taskIndexFileStamp || readTaskIndexFileStamp(indexFilePath()) !== taskIndexFileStamp) return;
+      if (!taskIndexCache || !taskIndexFileStamp || readFileStamp(indexFilePath()) !== taskIndexFileStamp) return;
       writeIndexFile(taskIndexCache);
     } catch (error: any) {
       console.warn('[Tasks] Progress time not saved to the task index yet:', error?.code || error?.message || error);
@@ -737,22 +742,51 @@ function normalizeTaskSummary(input: any): TaskSummary | null {
 }
 
 function loadIndex(): TaskIndex {
-  if (taskIndexCache) return taskIndexCache;
-  const p = indexFilePath();
-  if (!fs.existsSync(p)) {
-    taskIndexCache = defaultTaskIndex();
-    return taskIndexCache;
+  if (!taskIndexCache) cacheIndex(readIndexFile() || defaultTaskIndex());
+  return taskIndexCache!;
+}
+
+/**
+ * The index to change and save. During a warm handoff two gateways write this
+ * file, so start from the other one's newer version instead of replacing it.
+ */
+function loadIndexForWrite(): TaskIndex {
+  if (taskIndexCache) {
+    const stamp = readFileStamp(indexFilePath());
+    const newer = stamp && stamp !== taskIndexFileStamp ? readIndexFile() : null;
+    if (newer) cacheIndex(newer);
   }
+  return loadIndex();
+}
+
+function cacheIndex(index: TaskIndex): void {
+  for (const id of unwrittenTaskIds) {
+    const summary = buildTaskSummaryFromFile(id);
+    if (summary) putSummary(index, summary);
+  }
+  previousGatewayTaskStamps.clear();
+  taskIndexCache = index;
+}
+
+function putSummary(index: TaskIndex, summary: TaskSummary): void {
+  if (!index.ids.includes(summary.id)) index.ids.push(summary.id);
+  index.summaries[summary.id] = summary;
+}
+
+/** Null when the file is missing or unreadable. */
+function readIndexFile(): TaskIndex | null {
+  const p = indexFilePath();
   try {
     // Stamp before reading: a write in between only makes the stamp stale.
-    taskIndexFileStamp = readTaskIndexFileStamp(p);
+    const stamp = readFileStamp(p);
+    if (!stamp) return null;
     const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as unknown;
+    taskIndexFileStamp = stamp;
 
     // Backward compatibility: older builds persisted the index as string[].
     if (Array.isArray(parsed)) {
       const ids = parsed.filter((v): v is string => typeof v === 'string' && isSafeStorageId(v));
-      taskIndexCache = { ids: Array.from(new Set(ids)), summaries: {}, updatedAt: Date.now() };
-      return taskIndexCache;
+      return { ids: Array.from(new Set(ids)), summaries: {}, updatedAt: Date.now() };
     }
 
     if (parsed && typeof parsed === 'object') {
@@ -768,20 +802,14 @@ function loadIndex(): TaskIndex {
         }
       }
       const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
-      taskIndexCache = {
+      return {
         ids: Array.from(new Set([...ids, ...Object.keys(summaries)])),
         summaries,
         updatedAt,
       };
-      return taskIndexCache;
     }
-
-    taskIndexCache = defaultTaskIndex();
-    return taskIndexCache;
-  } catch {
-    taskIndexCache = defaultTaskIndex();
-    return taskIndexCache;
-  }
+  } catch { /* unreadable */ }
+  return null;
 }
 
 function saveIndex(index: TaskIndex): void {
@@ -806,10 +834,11 @@ function writeIndexFile(index: TaskIndex): void {
       fs.writeFileSync(tmp, payload, 'utf-8');
       // Stamp our own temp file: rename keeps its identity, and a stat of the
       // target afterwards could describe another gateway's newer file.
-      const stamp = readTaskIndexFileStamp(tmp);
+      const stamp = readFileStamp(tmp);
       fs.renameSync(tmp, target);
       taskIndexFileStamp = stamp && `${target}${stamp.slice(tmp.length)}`;
       cancelTaskIndexProgressWrite(); // this write already carries it
+      unwrittenTaskIds.clear();
       return;
     } catch (err: any) {
       lastError = err;
@@ -853,7 +882,7 @@ function writeFileAtomic(target: string, payload: string): void {
 
 function addToIndex(id: string): void {
   id = assertSafeStorageId(id, 'task id');
-  const idx = loadIndex();
+  const idx = loadIndexForWrite();
   if (!idx.ids.includes(id)) {
     idx.ids.push(id);
     saveIndex(idx);
@@ -862,7 +891,7 @@ function addToIndex(id: string): void {
 
 function removeFromIndex(id: string): void {
   id = assertSafeStorageId(id, 'task id');
-  const idx = loadIndex();
+  const idx = loadIndexForWrite();
   idx.ids = idx.ids.filter(i => i !== id);
   delete idx.summaries[id];
   saveIndex(idx);
@@ -963,25 +992,49 @@ function buildTaskSummary(task: TaskRecord): TaskSummary {
 }
 
 function upsertTaskSummary(task: TaskRecord): void {
-  const idx = loadIndex();
-  const known = idx.ids.includes(task.id);
-  if (!known) idx.ids.push(task.id);
-  const previous = idx.summaries[task.id];
+  const cached = loadIndex();
+  const known = cached.ids.includes(task.id);
+  const previous = cached.summaries[task.id];
   const next = buildTaskSummary(task);
-  idx.summaries[task.id] = next;
+  unwrittenTaskIds.add(task.id);
   if (known && previous && taskIndexFileStamp && next.status === 'running'
     && JSON.stringify({ ...previous, lastProgressAt: 0 }) === JSON.stringify({ ...next, lastProgressAt: 0 })) {
+    cached.summaries[task.id] = next;
     taskSessionIndexCache = null;
     taskSessionLookupRevision += 1;
     scheduleTaskIndexProgressWrite();
     return;
   }
+  const idx = loadIndexForWrite();
+  putSummary(idx, next);
   saveIndex(idx);
 }
 
 function buildTaskSummaryFromFile(id: string): TaskSummary | null {
   const task = loadTask(id);
   return task ? buildTaskSummary(task) : null;
+}
+
+/**
+ * A previous gateway records the progress of the tasks it still runs in their
+ * own files. Read only those that changed: the index holds every task ever run.
+ */
+function refreshPreviousGatewayTasks(idx: TaskIndex): void {
+  if (!listRemoteHandoffHostPids().length) return;
+  for (const runtime of listLiveRuntimes()) {
+    const id = runtime.taskId;
+    if (!runtime.remoteHostPid || runtime.status !== 'running' || !id || !isSafeStorageId(id)) continue;
+    const stamp = readFileStamp(taskFilePath(id));
+    if (!stamp || stamp === previousGatewayTaskStamps.get(id)) continue;
+    const summary = buildTaskSummaryFromFile(id);
+    if (!summary) continue;
+    if (!idx.summaries[id]) {
+      taskSessionIndexCache = null;
+      taskSessionLookupRevision += 1;
+    }
+    putSummary(idx, summary);
+    previousGatewayTaskStamps.set(id, stamp);
+  }
 }
 
 function hasLiveRuntimeForTask(summary: TaskSummary): boolean {
@@ -1048,6 +1101,7 @@ export function listTaskSummaries(filter?: { status?: TaskStatus[]; limit?: numb
   if (needsRebuild) {
     idx = rebuildTaskIndex();
   }
+  refreshPreviousGatewayTasks(idx);
   const requestedLimit = Number(filter?.limit || 0);
   const limit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.max(1, Math.floor(requestedLimit)) : 0;
   const summaries = Object.values(idx.summaries)
@@ -1492,6 +1546,17 @@ export function appendJournal(id: string, entry: Omit<TaskJournalEntry, 't'>): v
     task.lastToolCallAt = Date.now();
   }
   saveTask(task);
+}
+
+/** Waiting on a command that is still running counts as progress. True when the time was saved. */
+export function recordTaskLiveWait(id: string): boolean {
+  const summary = loadIndex().summaries[id];
+  if (summary && Date.now() - summary.lastProgressAt < LIVE_WAIT_PROGRESS_MS) return false;
+  const task = loadTask(id);
+  if (task?.status !== 'running') return false;
+  task.lastProgressAt = Date.now();
+  saveTask(task);
+  return true;
 }
 
 export function updateResumeContext(id: string, ctx: Partial<TaskResumeContext>): void {

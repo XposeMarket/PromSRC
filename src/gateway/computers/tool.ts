@@ -101,7 +101,7 @@ export async function observeRemoteCommand(home: ComputerHome, sessionId: string
     // Silence is evidence, not a reason to terminate or repeat a command.
     const quiet = now - quietSince >= 60_000 ? ` · No new output for ${formatWaitClock(now - quietSince)}` : '';
     deps?.sendSSE?.('tool_progress', {
-      toolCallId: deps.toolCallId, action: name, name, phase: 'waiting', runId: job.id,
+      toolCallId: deps.toolCallId, action: name, name, phase: 'waiting', runId: job.id, processRunning: job.state === 'running',
       message: `${job.deviceName}: ${ending(job)} · ${formatWaitClock(now - (job.approvedAt || job.createdAt))}${quiet}`,
     });
   };

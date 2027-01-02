@@ -9,13 +9,13 @@ import { agentProcessAccessError } from '../src/gateway/process/user-terminal.ts
 import { ProcessRunStore } from '../src/gateway/process/store.ts';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from '../src/gateway/process/bounded-wait.ts';
 import { classifyCommandTermination } from '../src/gateway/process/command-outcome.ts';
-import { capCommandOutput } from '../src/gateway/agents-runtime/command-output-cap.ts';
+import { capCommandOutput, formatCommandOutput } from '../src/gateway/agents-runtime/command-output-cap.ts';
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-wait-test-'));
 const supervisor = new ProcessSupervisor(new ProcessRunStore(path.join(fixture, 'records')));
 const source = fs.readFileSync('src/gateway/agents-runtime/handlers/misc.ts', 'utf8');
 const body = source.slice(source.indexOf("      case 'process_wait': {") + "      case 'process_wait': {".length, source.indexOf("      case 'process_kill': {")).trim().replace(/}\s*$/, '');
-const compiled = ts.transpile(`async function invoke(args: any, deps: any) { const name='process_wait', sessionId='wait-fixture'; ${body} }`, { target: ts.ScriptTarget.ES2022 });
-const invoke = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', 'agentProcessAccessError', compiled + ';return invoke;')(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, agentProcessAccessError);
+const compiled = ts.transpile(`async function invoke(args: any, deps: any) { const name='process_wait', sessionId='wait-fixture', wakeOnExit=false, onRuntimeSteerQueued=()=>()=>{}, cancelProcessExitWakes=()=>{}; ${body} }`, { target: ts.ScriptTarget.ES2022 });
+const invoke = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', 'agentProcessAccessError', 'formatCommandOutput', compiled + ';return invoke;')(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, agentProcessAccessError, formatCommandOutput);
 assert.equal(formatWaitClock(75_000), '1:15'); assert.equal(formatWaitClock(180_000), '3:00');
 const runs = [];
 try {
@@ -34,6 +34,7 @@ try {
   // The progress line is user-facing: readable clock, no internal run id, no floating pill.
   // Checked here because the wait swallows errors thrown by its progress callback.
   for (const data of progressEvents) {
+    assert.equal(data.processRunning, true, 'task cards count a wait as progress only while the command runs');
     assert.match(data.message, /^Command still running \u00b7 \d+:\d\d of 5:00$/);
     assert.ok(!data.message.includes(run.runId)); assert.notEqual(data.show_pill, true);
   }
