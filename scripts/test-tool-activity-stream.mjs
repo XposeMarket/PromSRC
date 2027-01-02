@@ -434,6 +434,17 @@ for (const [result, error, label] of [
 
 console.log('[tool-activity-stream] two-row lifecycle, compact tool/result rows, and terminal output passed');
 
+// Replayed failures can retain the pre-exit terminal snapshot.
+{
+  const failed = renderToolActivityEntry({ activity: {
+    action: 'workspace_run', kind: 'result', family: 'command', ok: false,
+    result: 'Command failed [exit 1]', terminal: { runId: 'failed-replay', state: 'running', completed: false },
+  } });
+  assert.match(failed, /data-activity-status="failed"/);
+  assert.doesNotMatch(failed, /Live terminal|<em>streaming<\/em>/);
+  assert.match(failed, /Terminal output/);
+}
+
 // A returned tool observation is not evidence that its supervised process exited.
 for (const [name, observation, state] of [
   ['still-running', { runId: 'active-run', result: '[still running]' }, 'running'],

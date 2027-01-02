@@ -1591,7 +1591,7 @@ export function renderToolActivityEntry(entry, escapeHtml) {
     : '';
   const activityKey = activity.callId || activity.activityId || entry?.id || `${activity.action || 'tool'}_${activity.kind || 'operation'}`;
   const terminal = activity.family === 'command' ? activity.terminal : null;
-  const terminalActive = terminal && !terminal.completed && !['exited'].includes(String(terminal.state || '').toLowerCase());
+  const terminalActive = terminal && state !== 'failed' && !terminal.completed && String(terminal.state || '').toLowerCase() !== 'exited';
   const showTerminal = !archived && terminal && ((activity.kind === 'operation' && !activity.resultAttached) || activity.kind === 'result');
   const cachedTerminal = cachedCommandTerminal(terminal?.runId);
   const renderedTerminal = cachedTerminal && cachedTerminal.sequence >= Number(terminal?.sequence || 0)
