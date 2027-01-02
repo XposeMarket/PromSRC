@@ -14,6 +14,19 @@ const {
   toolActivitySummary,
 } = activity;
 
+{
+  const rows = [];
+  const wait = { action: 'workspace_run', args: { action: 'wait' }, toolCallId: 'wait-A' };
+  applyToolActivityEvent(rows, 'call', wait);
+  applyToolActivityEvent(rows, 'call', { ...wait, toolCallId: 'wait-B' });
+  applyToolActivityEvent(rows, 'progress', { ...wait, message: 'Studio: running · 12:34' });
+  const visible = coalesceToolActivityEntries(rows);
+  assert.match(renderToolActivityEntry(visible[0]), /Studio: running · 12:34/);
+  assert.doesNotMatch(renderToolActivityEntry(visible[1]), /Studio/);
+  assert.match(renderToolActivityEntry({ ...visible[0], archived: true }), /data-activity-status="unknown"/);
+  assert.match(renderToolActivityEntry(visible[0]), /data-activity-status="running"/);
+}
+
 for (const [result, error, label] of [
   ['5/5 steps\n{}', false, /^Window sequence · 5\/5 steps$/],
   ['1/5 steps, stopped at 2: expect mismatch\n{}', true, /^Window sequence failed · 1\/5 steps, stopped at 2: expect mismatch$/],

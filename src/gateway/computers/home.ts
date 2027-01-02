@@ -1674,17 +1674,18 @@ export class ComputerHome {
   }
 
   /** Waits until the job ends or its state becomes unknown, up to `ms`. */
-  async wait(id: string, ms: number): Promise<Job> {
+  async wait(id: string, ms: number, signal?: AbortSignal): Promise<Job> {
     const job = this.jobs.get(id)!;
     const over = (): boolean => job.state === 'finished' || job.state === 'unknown';
-    if (over() || ms <= 0) return job;
+    if (over() || ms <= 0 || signal?.aborted) return job;
     await new Promise<void>((resolve) => {
       const waiters = this.waiters.get(id) || new Set();
       this.waiters.set(id, waiters);
-      const done = (): void => { clearTimeout(timer); waiters.delete(check); if (!waiters.size) this.waiters.delete(id); resolve(); };
+      const done = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', done); waiters.delete(check); if (!waiters.size) this.waiters.delete(id); resolve(); };
       const check = (): void => { if (over()) done(); };
       const timer = setTimeout(done, ms);
       waiters.add(check);
+      signal?.addEventListener('abort', done, { once: true });
     });
     return job;
   }

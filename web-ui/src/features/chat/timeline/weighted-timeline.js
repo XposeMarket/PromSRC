@@ -88,6 +88,10 @@ export function chatTimelineRowSignature(message = {}) {
     const value = message[field];
     parts.push(field, listLength(value), jsonFingerprint(value));
   }
+  // The lazy renderer replaces loading cards without changing the journal.
+  if (message.liveTraceEntries?.length || message.processEntries?.length || message.toolCalls?.length) {
+    parts.push(globalThis.window?.__PROM_OPTIONAL_CHAT_FEATURES?.toolActivity?.loaded === true);
+  }
   return hashText(parts.join('\u0000'));
 }
 

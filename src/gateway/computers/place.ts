@@ -17,7 +17,8 @@ import { realPlace } from './place-files';
 import { ComputerError } from './protocol';
 import { secretName } from './snapshot';
 import { getComputerHome } from './runtime';
-import { clipMiddle, ending, plain } from './tool';
+import { cancelProcessExitWakes, wakeChatOnProcessExit } from '../process/exit-wake';
+import { clipMiddle, ending, observeRemoteCommand, plain } from './tool';
 import { computersEnabled } from './tool-def';
 import { getSessionComputer, getSessionExternalAgent, sessionsWithComputer, setSessionComputer } from '../session';
 
@@ -104,7 +105,7 @@ export async function executeInPlace(name: string, args: any, workspace: string,
     if (wanted.tool === 'run' && isHere(given.cwd, place, main)) return null;
     if (!computersEnabled()) throw new ComputerError('disabled', 'This project lives on another computer, and using other computers is turned off in Settings > Computers. Nothing was done here instead.');
     const home = await getComputerHome();
-    if (wanted.tool === 'run') return await command(home, place, wanted.action, given, sessionId!, signal, done, (seconds) => wait.until(seconds * 1000), (folder) => { where = folder; });
+    if (wanted.tool === 'run') return await command(home, place, wanted.action, given, sessionId!, deps, name, done, (seconds) => wait.until(seconds * 1000), (folder) => { where = folder; });
     const caller = callerFor(sessionId!);
     const step = (action: string, params: object): Promise<any> => home.inPlace({ caller, computer: place.computer, folder: place.folder, kind: 'file', params: { do: action, args: params }, what: `${action} ${String(named(params)[0] || '')}`.trim(), signal });
     if (wanted.action === 'copy' || wanted.action === 'move') {
@@ -174,13 +175,41 @@ async function told(home: ComputerHome, job: Job): Promise<string> {
   return `On ${job.deviceName}: ${ending(job)}. run=${job.id} cwd=${job.place || job.source}\n${clipMiddle(plain(output), 24_000).trim() || '(no output)'}${more}`;
 }
 
-async function command(home: ComputerHome, place: ProjectPlace, action: string, args: any, sessionId: string, signal: AbortSignal | undefined, done: (result: string, error?: boolean) => ToolResult, until: (seconds: number) => void, at: (folder: string) => void): Promise<ToolResult | null> {
+async function command(home: ComputerHome, place: ProjectPlace, action: string, args: any, sessionId: string, deps: any, name: string, done: (result: string, error?: boolean) => ToolResult, until: (seconds: number) => void, at: (folder: string) => void): Promise<ToolResult | null> {
   if (!RUNS.includes(action)) throw new ComputerError('bad_action', `action must be one of: ${RUNS.join(', ')}.`);
   const failed = (job: Job): boolean => finished(job) && job.receipt?.state !== 'succeeded' && !job.stopRequested;
+  const signal: AbortSignal | undefined = deps?.abortSignal?.signal;
+  const wake = args.wake_on_exit === true || args.wakeOnExit === true;
   const follow = async (job: Job, seconds: number): Promise<ToolResult> => {
-    until(seconds);
-    const now = await home.wait(job.id, seconds * 1000);
-    return done(await told(home, now), failed(now));
+    const key = `remote:${job.id}`;
+    let note = '';
+    let kind;
+    const explicit = wake && (action === 'start' || action === 'wait');
+    const automatic = caller.kind === 'chat' && !job.interactive && !job.stopRequested
+      && (action === 'run' || action === 'wait') && seconds >= 10
+      && args.wake_on_exit !== false && args.wakeOnExit !== false && !args.yield_on_output;
+    if (!explicit && seconds > 0) {
+      const budget = automatic ? Math.min(seconds, 15) : seconds;
+      until(budget);
+      kind = await observeRemoteCommand(home, sessionId, job, budget * 1000, deps, name);
+      if (kind === 'interrupted') note = 'New message: stopped waiting. Do not start the command again.';
+      if (kind === 'cancelled') note = 'Stopped waiting.';
+    }
+    if (!finished(job) && (explicit || (automatic && kind === 'deadline'))) {
+      try {
+        const { timer, created } = wakeChatOnProcessExit(sessionId, key);
+        if (created) deps?.broadcastWS?.({ type: 'timer_created', timer, sessionId });
+        note = `This chat will wake when ${job.id} finishes (timer ${timer.id}). If nothing else remains, end your turn now.`;
+      } catch (error: any) {
+        return done(`${await told(home, job)}\nWake was not armed: ${error.message}`, true);
+      }
+    }
+    if (finished(job) || action === 'kill') {
+      cancelProcessExitWakes(key, sessionId);
+      note = '';
+    }
+    const result = done([await told(home, job), note].filter(Boolean).join('\n'), failed(job) || kind === 'cancelled');
+    return { ...result, extra: { ...result.extra, runId: job.id, stillRunning: !finished(job), ...(job.state === 'finished' ? { terminal: { runId: job.id, completed: true, state: 'exited' } } : {}), interrupted: kind === 'interrupted', cancelled: kind === 'cancelled' } };
   };
   const caller = callerFor(sessionId);
   if (action !== 'run' && action !== 'start') {
@@ -198,7 +227,7 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
       until(5);
       return done(plain((await home.settledOutput(job.id, from, 5_000)).text).trim() || 'It has printed nothing since.');
     }
-    return done(await told(home, job), failed(job));
+    return follow(job, 0);
   }
   if (args.elevated === true) throw new ComputerError('not_allowed', 'Administrator access is not available on another computer.');
   if (args.search?.text && !args.command) {
@@ -225,6 +254,7 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
   const stop = (): void => { void home.cancel(job.id).catch(() => { /* already ended */ }); };
   if (signal?.aborted) stop();
   else if (signal) { signal.addEventListener('abort', stop, { once: true }); void home.wait(job.id, 241 * 60_000).finally(() => signal.removeEventListener('abort', stop)).catch(() => { /* it is reported where it was asked */ }); }
+  if (action === 'start' && wake) return follow(job, 0);
   if (action === 'start') { until(5); await home.settledStart(job.id, 5_000); return done(await told(home, home.job(job.id)!), failed(home.job(job.id)!)); }
   return follow(job, Math.min(300, Math.max(1, (Number(args.yield_time_ms) || 30_000) / 1000)));
 }

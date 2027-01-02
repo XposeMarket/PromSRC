@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import type { CapabilityExecutionContext, CapabilityExecutor } from '../agents-runtime/capabilities/types';
 import { resolveAllowedProjectDirectory } from '../projects/project-store';
+import { onRuntimeSteerQueued } from '../live-runtime-registry';
+import { boundedProcessWait, formatWaitClock } from '../process/bounded-wait';
 import { openToolWait } from '../chat/main-chat-execution-owner';
 import type { ToolResult } from '../tool-builder';
 import { evaluateHardToolDeny } from '../tool-deny-policy';
@@ -87,11 +89,44 @@ async function report(home: ComputerHome, job: Job, workspacePath: string): Prom
   return lines.join('\n');
 }
 
+export async function observeRemoteCommand(home: ComputerHome, sessionId: string, job: Job, ms: number, deps: any, name: string) {
+  if (ms <= 0 || job.state === 'finished' || job.state === 'unknown') return;
+  let lastOutput = 0;
+  let quietSince = Date.now();
+  const progress = () => {
+    const now = Date.now();
+    const end = home.outputSince(job.id, lastOutput).end;
+    if (end !== lastOutput || job.state !== 'running') quietSince = now;
+    lastOutput = end;
+    // Silence is evidence, not a reason to terminate or repeat a command.
+    const quiet = now - quietSince >= 60_000 ? ` · No new output for ${formatWaitClock(now - quietSince)}` : '';
+    deps?.sendSSE?.('tool_progress', {
+      toolCallId: deps.toolCallId, action: name, name, phase: 'waiting', runId: job.id,
+      message: `${job.deviceName}: ${ending(job)} · ${formatWaitClock(now - (job.approvedAt || job.createdAt))}${quiet}`,
+    });
+  };
+  try { progress(); } catch { /* advisory, as for periodic updates */ }
+  const result = await boundedProcessWait<Job>({
+    timeoutMs: ms, cancellation: deps?.abortSignal,
+    interrupt: { subscribe: stop => onRuntimeSteerQueued(sessionId, stop) },
+    onProgress: progress,
+    subscribe: (complete, fail) => {
+      const controller = new AbortController();
+      void home.wait(job.id, ms, controller.signal).then(complete, fail);
+      return () => controller.abort();
+    },
+  });
+  return result.kind;
+}
+
 /** Tells the stall guard of this chat that the wait has an end. */
-async function waitFor(home: ComputerHome, sessionId: string, id: string, seconds: number, signal?: AbortSignal): Promise<Job> {
-  const wait = openToolWait(sessionId, signal);
+async function waitFor(home: ComputerHome, ctx: CapabilityExecutionContext, job: Job, seconds: number): Promise<Job> {
+  const wait = openToolWait(ctx.sessionId, turnSignal(ctx));
   wait.until(seconds * 1000);
-  try { return await home.wait(id, seconds * 1000); } finally { wait.close(); }
+  try {
+    await observeRemoteCommand(home, ctx.sessionId, job, seconds * 1000, ctx.deps, 'computer_ops');
+    return job;
+  } finally { wait.close(); }
 }
 
 async function overview(home: ComputerHome, sessionId: string): Promise<string> {
@@ -145,7 +180,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
     const found = action === 'cancel' ? await home.cancel(args.job_id) : known;
     if (!found) throw new ComputerError('not_found', 'No such job.');
     const seconds = Math.min(900, Math.max(0, Number(args.wait_seconds ?? (action === 'cancel' ? 20 : 0)) || 0));
-    return report(home, await waitFor(home, ctx.sessionId, found.id, seconds, signal), ctx.workspacePath);
+    return report(home, await waitFor(home, ctx, found, seconds), ctx.workspacePath);
   }
   if (action === 'input') {
     const text = args.input === undefined || args.input === null || (args.input === '' && args.end_input === true) ? '' : `${String(args.input).replace(/\r\n/g, '\n')}\n`;
@@ -272,7 +307,7 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
       const wait = openToolWait(ctx.sessionId, signal);
       wait.until(seconds * 1000);
       try { await home.settledStart(job.id, seconds * 1000); } finally { wait.close(); }
-    } else await waitFor(home, ctx.sessionId, job.id, seconds, signal);
+    } else await waitFor(home, ctx, job, seconds);
     const latest = home.job(job.id)!;
     const text = await report(home, latest, ctx.workspacePath);
     return ['finished', 'unknown'].includes(latest.state) ? text : `${text}\n\nStill going. Use action "status" with job_id ${job.id} and wait_seconds to follow it${job.interactive ? ', "input" to type into it, and "cancel" to end it' : ''}.`;

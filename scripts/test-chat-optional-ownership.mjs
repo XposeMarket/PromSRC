@@ -67,6 +67,7 @@ const windowRef = Object.assign(new EventTarget(), {
   clearTimeout,
 });
 const storage = new Map();
+documentRef.all = []; // performance.js takes a DOM count at boot.
 globalThis.document = documentRef;
 globalThis.window = windowRef;
 globalThis.localStorage = {
@@ -124,9 +125,21 @@ assert.equal(toolActivity.toolActivitySummary([{ type: 'text', text: 'plain resp
 assert.equal(toolActivity.getToolActivityFeatureState().state, 'idle', 'plain text summaries must keep the optional renderer dormant');
 let toolReadyEvents = 0;
 windowRef.addEventListener('prometheus:tool-activity-ready', () => { toolReadyEvents += 1; });
+const { chatTimelineRowSignature } = await import('../web-ui/src/features/chat/timeline/weighted-timeline.js');
 const placeholder = toolActivity.renderToolActivityEntry({ activity: { label: 'Run command' }, text: 'Run command' });
 assert.match(placeholder, /data-tool-activity-loading="true"/);
+
+const frozen = { workflowPart: 'before_interruption', liveTraceEntries: [
+  { type: 'tool', text: 'Preparing workspace_run', extra: { event: 'tool_call', action: 'workspace_run', toolCallId: 'a', seq: 998 } },
+  { type: 'error', text: 'Failed', extra: { event: 'tool_result', action: 'workspace_run', toolCallId: 'a', seq: 999 } },
+] };
+const loadingSignature = chatTimelineRowSignature(frozen);
+const plainSignature = chatTimelineRowSignature({ content: 'hi' });
 await toolActivity.loadToolActivityFeature();
+assert.notEqual(chatTimelineRowSignature(frozen), loadingSignature);
+assert.equal(chatTimelineRowSignature({ content: 'hi' }), plainSignature);
+const recovered = toolActivity.coalesceToolActivityEntries([...frozen.liveTraceEntries, frozen.liveTraceEntries[0]]);
+assert.deepEqual(recovered.map(row => row.activity.status), ['failed']);
 assert.equal(toolActivity.getToolActivityFeatureState().state, 'ready');
 assert.equal(toolReadyEvents, 1);
 
