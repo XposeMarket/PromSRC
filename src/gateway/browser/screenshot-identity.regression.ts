@@ -11,7 +11,7 @@ async function run(root: string) {
     PROMETHEUS_DESKTOP_ACTIVITY: '0',
   });
   const sid = 'screenshot-test';
-  const url = 'https://example.invalid/form'; // Both tabs have the same URL.
+  let url = 'https://example.invalid/form'; // Both tabs have the same URL.
   let tab = 'A';
   let calls = 0;
   const inputs: any[] = [];
@@ -135,6 +135,34 @@ async function run(root: string) {
   await fresh(sid);
   select('A'); select('B');
   assert.equal(state.getLastBrowserScreenshot(sid), null, 'A/B/A cannot revive a frame');
+  // A page that changes its own address while the agent waits is still the same tab.
+  const old = await fresh(sid);
+  url = 'https://example.invalid/done';
+  // The picture itself has to name its tab: the live tab can have changed back since, also to one with the same address.
+  for (const from of [{ tabId: 'A' }, {}]) {
+    capture = async () => ({ ...image('A-same-url'), ...from });
+    await assert.rejects(fresh(sid), /changed/);
+    assert.match(await browser.browserVisionClick(sid, 50, 60), /^ERROR: .*stale/);
+  }
+  const shell = fs.readFileSync(path.join(process.cwd(), 'electron', 'main.js'), 'utf8').replace(/\r/g, '').split('async function screenshotNativeBrowserSurface')[1].split('\n}\n')[0];
+  assert.equal(shell.match(/tabId: meta\.tabId/g)?.length, shell.match(/cueDoc:sameDoc\(\)/g)?.length, 'a picture from the desktop app does not name its tab');
+  capture = async () => ({ ...image('B-moved'), tabId: 'B' });
+  const moved = await fresh(sid);
+  assert.equal(moved?.base64, image('B-moved').base64, 'the first screenshot after the page moved failed');
+  assert.equal(state.getLastBrowserScreenshot(sid, old!.captureId), null, 'a frame of the old page is still usable');
+  const sent = inputs.length;
+  assert.match(await browser.browserVisionClick(sid, 50, 60, 'left', { observe: 'none' }), /^Vision-clicked/);
+  assert.equal(inputs.length, sent + 1);
+  // Another tab, or a page that moved on since the picture, is not followed.
+  tab = 'A';
+  url = 'https://example.invalid/other-tab';
+  capture = async () => ({ ...image('A'), tabId: 'A' });
+  await assert.rejects(fresh(sid), /changed/);
+  assert.deepEqual([state.inHouseSessions.get(sid)!.activeTabId, state.inHouseSessions.get(sid)!.url], ['B', 'https://example.invalid/done']);
+  tab = 'B';
+  capture = async () => { const taken = { ...image('B-before'), tabId: 'B' }; url = 'https://example.invalid/later'; return taken; };
+  await assert.rejects(fresh(sid), /changed/);
+  capture = async () => ({ ...image('B'), tabId: 'B' });
   await fresh(sid);
   await callInHouseBrowser('navigate', { sessionId: sid, action: 'reload' });
   assert.equal(state.getLastBrowserScreenshot(sid), null, 'same-URL reload invalidates the document');
@@ -145,5 +173,6 @@ const root = fs.mkdtempSync(path.join(process.cwd(), '.browser-screenshot-'));
 const originalFetch = globalThis.fetch;
 run(root).catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   globalThis.fetch = originalFetch;
-  fs.rmSync(root, { recursive: true, force: true });
+  // Page history is still written when the process ends. Added last, so this runs after that.
+  process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 });
