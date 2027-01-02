@@ -174,6 +174,36 @@ async function main() {
       }
     } finally { inHouseSessions.delete('private-label'); }
 
+    const mixed = normalizeBrowserWrapperTool('browser_act', { action: 'sequence', actions: [{ action: 'click', ref: 1 }, { action: 'type', text: 'Paris' }] });
+    assert.equal(mixed?.name, 'browser_action_sequence');
+    assert.equal(getBrowserToolDefinitions().find(d => d.function.name === 'browser_act').function.parameters.properties.actions.maxItems, 12);
+    const { runBrowserSequence } = await import('./action-sequence');
+    const { handleBrowserDesktopTool } = await import('../agents-runtime/handlers/browser-desktop');
+    const sid = 'mixed-browser';
+    inHouseSessions.set(sid, { ...inHouseSessions.get('chat-1')!, sessionId: sid });
+    await browserSnapshotInHouse(sid);
+    const run = (actions: any[], before = (_name: string) => {}) => runBrowserSequence(sid, { actions }, (name, args, guard) => {
+      before(name);
+      return handleBrowserDesktopTool({ name, args, sessionId: sid, deps: { browserSequenceGuard: guard }, broadcastBrowserStatus: async () => {}, maybeBroadcastBrowserStatus: async () => {} } as any);
+    }, () => false);
+    const [click, type] = mixed!.args.actions;
+    const start = requests.length;
+    for (const bad of [[click], Array(13).fill(click), [click, { action: 'key', key: 'Enter' }], [click, { ...click, ref: 99 }], [click, { ...type, approval_id: 'unused' }], [click, { action: 'sequence' }]]) {
+      assert.equal((await run(bad)).error, true);
+    }
+    assert.equal(requests.length, start, 'validate even the last step before any input');
+    const success = await run([click, type]);
+    assert.equal(success.error, false, success.result);
+    assert.match(success.result, /2\/2 browser steps completed/);
+    assert.equal(requests.slice(start).filter(r => r.route === 'snapshot').length, 1);
+    const boundary = requests.length;
+    assert.equal((await run([{ ...click, ref: 2 }, type])).error, true, 'Send still requires its own approval');
+    assert.ok(requests.slice(boundary).every(r => r.route === 'state'));
+    const changed = await run([click, type], name => { if (name === 'browser_type') inHouseSessions.get(sid)!.activeTabId = 'other'; });
+    assert.match(changed.result, /1\/2 steps confirmed/);
+    assert.equal(requests.at(-1)?.route, 'state');
+    inHouseSessions.delete(sid);
+
     // Drag: refs (bound to a structured snapshot), then coordinates.
     browserSessions.rememberInAppSnapshotElements('chat-1', { tabId: 't1', url: 'http://127.0.0.1/board.html',
       elements: [{ ref: 3, role: 'div', name: 'Card' }, { ref: 9, role: 'div', name: 'Done' }] });

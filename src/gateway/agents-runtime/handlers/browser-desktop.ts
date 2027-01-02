@@ -55,6 +55,10 @@ async function handleSurfaceTool(ctx: BrowserDesktopHandlerContext): Promise<any
   // It rides on this execution's own input operation, so it is armed only for
   // input the final-action gate allowed, on that tab, and cleared when that
   // operation ends. Every dialog the page opened is reported in the result.
+  // Recheck after permission waits, user control and the live-view handoff.
+  if (ctx.deps.browserSequenceGuard && !await ctx.deps.browserSequenceGuard()) {
+    return { name: ctx.name, args: ctx.args, error: true, result: 'ERROR: Browser sequence interrupted or page changed. Observe again.' };
+  }
   const dialog = inHouseDialogAnswerForTool(ctx.name, ctx.args, ctx.sessionId);
   const run = await runWithInAppDialogAnswer(dialog.answer, async () => {
     const out = await handleBrowserDesktopToolInner(ctx);
