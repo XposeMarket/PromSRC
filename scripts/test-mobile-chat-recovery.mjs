@@ -343,7 +343,7 @@ assert.match(
 );
 assert.match(
   pages,
-  /_getPendingApprovalsForSession\(activeSessionId\)[\s\S]{0,420}!node\.closest\('#pm-global-approval-host'\)/,
+  /_getPendingApprovalsForSession\(_mobileApprovalSurfaceSessionId\(\)\)[\s\S]{0,420}!node\.closest\('#pm-global-approval-host'\)/,
   'pending approvals without an inline render host must use the standalone mobile sheet',
 );
 assert.match(
@@ -353,7 +353,7 @@ assert.match(
 );
 assert.match(
   pages,
-  /pending\.map\(\(approval\) => _renderMobileApprovalCard\(approval\)\)\.join\(''\)/,
+  /pending\.map\(\(approval\) => _renderMobileApprovalCard\(approval, \{ boxed: true \}\)\)\.join\(''\)/,
   'the standalone recovery sheet must expose every pending approval for the active session',
 );
 assert.doesNotMatch(

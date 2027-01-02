@@ -82,6 +82,7 @@ type Live = { data: Map<string, Buffer>; seen: SeenOutput };
 type Access = { since: object; instanceId: string; mono: number; wall: number; timer: NodeJS.Timeout };
 
 export type ApprovalCard = { type: 'join' | 'chat' | 'chats' | 'clear' | 'job' | 'workflow' | 'control'; chatId: string; title: string; summary: string; detail: string; facts: string[]; files?: string[];
+  note?: string;
   /** Who asked, when that is not a chat with the owner. */
   from?: string };
 export type HomeOptions = {
@@ -629,14 +630,14 @@ export class ComputerHome {
     const known = join.deviceKey === transcript.deviceKey;
     if (!known) join.asking = name;
     const approved = known || await this.ask({
-      type: 'join', chatId: join.chatId, title: `Let ${name} run jobs?`,
+      type: 'join', chatId: join.chatId, title: `Add ${name}?`, note: `Only if ${name} shows this same code.`,
       summary: `Approve only if ${name} shows the same check code: ${code}`,
       detail: code,
       facts: [
-        `${descriptor.osVersion || descriptor.platform}, ${descriptor.arch}`,
-        'Each chat still needs your approval before it can run anything there. Schedules and agents need their own.',
-        'Jobs run as the person signed in on that computer, with their access. They are not sandboxed.',
-        'Prometheus keeps its program on that computer up to date from this one.',
+        `System: ${descriptor.osVersion || descriptor.platform}, ${descriptor.arch}`,
+        'Approvals: One yes covers all your app chats until revoked. Channel chats, schedules, agents and screen access ask separately',
+        'Access: Same as the person signed in there, not sandboxed',
+        'Updates: Prometheus keeps its program there up to date from this computer',
       ],
     }, AbortSignal.any([gone, expired])).finally(() => { join.asking = undefined; });
     if (!approved || gone.aborted || join.expiresAt <= Date.now() || this.joins.get(join.id) !== join || join.claimedBy !== id) {
@@ -1087,12 +1088,15 @@ export class ComputerHome {
         const isChat = caller.kind === 'chat';
         const ms = isChat ? this.options.accessMs ?? ACCESS_MS : Math.min(AGENT_CONTROL_MS, this.options.accessMs ?? ACCESS_MS);
         const approved = await this.ask({
-          type: 'control', chatId: caller.chatId, title: `Let ${isChat ? 'this chat' : caller.label} see and use the screen of ${device.name}?`, summary: clip(input.purpose, 300) || `See and use the screen and a browser on ${device.name}.`,
+          type: 'control', chatId: caller.chatId, title: isChat ? `Use ${device.name}’s screen in this chat?` : `Let ${caller.label} use ${device.name}’s screen?`,
+          note: `${isChat ? `For ${ms / 3_600_000} hours. Prom` : 'Until this run ends, one hour at most. It'} can see everything on it, click and type.`, summary: clip(input.purpose, 300) || `See and use the screen and a browser on ${device.name}.`,
           detail: `Screen, mouse, keyboard and a separate browser window on ${device.name}`, from: isChat ? undefined : caller.label,
           facts: [
-            `${isChat ? `For ${ms / 3_600_000} hours` : 'Until this run ends, one hour at most'}, it can see everything on that screen, click, type and open apps, as the person signed in there. This is not sandboxed. Pictures of the screen go to the model this chat uses.`,
-            'The browser window it opens starts empty and signed out, and is deleted afterwards. Prom does not fill in password fields in it.',
-            `Using the mouse or keyboard on ${device.name} pauses it. To end it, tell Prom to stop using ${device.name}, press Stop in Settings > Computers, or stop Prometheus there. Restarting Prometheus also ends it.`,
+            'Access: Same as the person signed in there, not sandboxed. It can open apps too.',
+            'Pictures: Screen images go to the model this chat uses',
+            'Browser: Its own window starts empty and signed out, and is deleted afterwards. Prom does not fill in passwords there.',
+            `To pause: Use the mouse or keyboard on ${device.name}`,
+            `To stop: Settings > Computers, or tell Prom to stop using ${device.name}. Stopping Prometheus there or restarting it here also ends it.`,
             this.trustFacts(device)[1],
           ],
         }, signal);
@@ -1236,6 +1240,7 @@ export class ComputerHome {
     }
     const card = this.ask({
       type: !whole ? 'job' : caller.own ? 'chats' : 'chat', chatId: caller.chatId, title: ask.title, summary: ask.summary, detail: ask.detail, files: ask.files, from: caller.kind === 'chat' ? undefined : caller.label,
+      note: whole ? (caller.own ? 'All your app chats, until you turn it off' : `For ${ACCESS_MS / 3_600_000} hours, with your full access there`) : `One request from ${caller.label}`,
       facts: whole ? ask.facts : [`Asked by ${caller.label}. This approval is for this one request.`, ...(why ? [why] : []), ...ask.facts],
     }, signal);
     if (whole && caller.own) {
@@ -1268,8 +1273,9 @@ export class ComputerHome {
       this.awayFact,
     ];
     return [
-      `For ${ACCESS_MS / 3_600_000} hours, this chat can run more commands on ${device.name} and send it files without asking again. It can also copy your project folders there and bring files back into them here. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.`,
-      `To end it sooner, tell Prom to stop using ${device.name}, or stop Prometheus there. Restarting Prometheus also ends it, but a command that is already running may finish.`,
+      `Covers: More commands on ${device.name} and files sent there, without asking again`,
+      'Projects: It can copy your project folders there and bring files back. That can replace or remove files on both computers; the old ones are kept in a trash or backup folder.',
+      `To stop: Tell Prom to stop using ${device.name}, or stop Prometheus there. Restarting Prometheus also ends it, but a command that is already running may finish.`,
       this.awayFact,
     ];
   }
@@ -1277,7 +1283,7 @@ export class ComputerHome {
   private awayMs(device: Device): number | undefined { return device.descriptor.features?.includes('away/1') ? this.options.awayMs ?? AWAY_MS : undefined; }
   private trustFacts(device: Device): string[] {
     const { osVersion, arch, instanceId } = device.descriptor;
-    return [`Commands run as the person signed in on ${device.name}, with their access. They are not sandboxed.`, `${osVersion} ${arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`];
+    return ['Access: Same as the person signed in there, not sandboxed', `Computer: ${osVersion} ${arch}, computer ${device.id}, session ${instanceId.slice(0, 8)}`];
   }
 
   /** Copies, brings back or removes a project without running a command. */
@@ -1310,7 +1316,7 @@ export class ComputerHome {
     const force = input.onConflict === 'home' || input.allowDeletes === true;
     return this.withProject({
       ...input, op: 'copy', force, what: `Copy the project ${input.project.label} to`, detail: input.project.label,
-      facts: force ? ['It may replace files that changed only there, or remove many. Those go to that project\'s trash folder there for 14 days.'] : [],
+      facts: force ? ['Files: It may replace files that changed only there, or remove many. Those go to that project\'s trash folder there for 14 days.'] : [],
     }, async (connection, project, check) => {
       const { root, index, omitted, bytes } = await indexProject(project.root, project.cache, project);
       const result = await copyToComputer(connection.requests.forComputer(), { id: project.id, name: project.label, root, index }, { onConflict: input.onConflict, allowDeletes: input.allowDeletes, check, progress: () => this.options.progress?.(input.caller.chatId) });
@@ -1323,8 +1329,8 @@ export class ComputerHome {
   async bringFiles(input: { caller: Caller; computer: string; project: ProjectRef; paths: string[]; intoProject?: boolean; signal?: AbortSignal }): Promise<BringResult & { dir: string }> {
     if (!input.paths.length) throw new ComputerError('no_paths', 'Say which files or folders to bring back in "paths".');
     return this.withProject({
-      ...input, op: input.intoProject ? 'bring_home' : 'bring', what: `Bring files from ${input.project.label} ${input.intoProject ? 'into the project here' : 'to a results folder here'}, from`, detail: input.paths.join('\n').slice(0, 2_000),
-      facts: [input.intoProject ? 'It replaces files in the project on this computer, unless they changed here since. Replaced ones are kept in a backup folder.' : 'They go to a new folder under computer-jobs. Nothing here is replaced.'],
+      ...input, op: input.intoProject ? 'bring_home' : 'bring', what: `Bring files from ${input.project.label} ${input.intoProject ? 'into the project here' : 'to a results folder here'}, from`, detail: input.paths.join('\n'),
+      facts: [input.intoProject ? 'Files: It replaces files in the project on this computer, unless they changed here since. Replaced ones are kept in a backup folder.' : 'Files: They go to a new folder under computer-jobs. Nothing here is replaced.'],
     }, async (connection, project, check) => {
       const dir = path.join(this.options.resultsDir, `from-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${crypto.randomBytes(2).toString('hex')}`);
       await fs.promises.mkdir(dir, { recursive: true });
@@ -1344,7 +1350,7 @@ export class ComputerHome {
   async forgetProject(input: { caller: Caller; computer: string; project: ProjectRef; signal?: AbortSignal }): Promise<void> {
     await this.withProject({
       ...input, op: 'forget', what: `Delete the copy of ${input.project.label} on`, detail: `${input.project.label}\non ${this.find(input.computer).name}`,
-      facts: ['This deletes that whole folder for good, with files that exist only there and its trash folder. The project on this computer stays.'],
+      facts: ['Deletes: That whole folder for good, with files that exist only there and its trash folder. The project on this computer stays.'],
     }, (connection, project, check) => connection.requests.ask('project.forget', { id: project.id }, { timeoutMs: 10 * 60_000, check }));
   }
 
@@ -1482,7 +1488,7 @@ export class ComputerHome {
   // ---- approved workflows --------------------------------------------------
 
   /** Asks the owner to let one schedule or agent work in one project on one computer until it is removed. */
-  async approveWorkflow(input: { by: string; workflow: { kind: 'schedule' | 'agent'; id: string; label: string; digest: string; about: string }; computer: string; project: ProjectRef; commands: string[]; minutes: number; signal?: AbortSignal }): Promise<Workflow | null> {
+  async approveWorkflow(input: { by: string; workflow: { kind: 'schedule' | 'agent'; id: string; label: string; digest: string; about: string; when?: string }; computer: string; project: ProjectRef; commands: string[]; minutes: number; signal?: AbortSignal }): Promise<Workflow | null> {
     const device = this.find(input.computer);
     const project = await this.projectFor(input.project);
     const { workflow } = input;
@@ -1491,15 +1497,17 @@ export class ComputerHome {
     if (!workflow.digest) throw new ComputerError('not_found', 'That schedule or agent could not be read, so it cannot be approved.');
     if (!Number.isFinite(input.minutes) || input.minutes <= 0 || input.minutes > LIMITS.maxMinutes) throw new ComputerError('bad_limit', `max_minutes must be between 1 and ${LIMITS.maxMinutes}.`);
     const approved = await this.ask({
-      type: 'workflow', chatId: input.by, title: `Let ${workflow.label} work on ${device.name} by itself?`,
+      type: 'workflow', chatId: input.by, title: `Let ${workflow.label} use ${device.name} on its own?`,
+      note: workflow.when ? `${workflow.when}, until you turn it off` : 'Until you turn it off',
       summary: `Until you remove this, it can run in the project ${project.label} on ${device.name} without asking.`,
       detail: commands.length ? commands.join('\n') : 'Any command in that project folder',
       facts: [
-        `Who: ${workflow.kind === 'schedule' ? 'the schedule' : 'the agent'} "${workflow.label}". ${clip(workflow.about, 300)}`,
-        `Each run stops after ${duration(input.minutes * 60_000)} at most. ${this.awayFact}`,
-        commands.length ? 'Before a command, the project is copied there. Files it names as results come back to a new folder under computer-jobs. It may not copy or fetch anything else.' : 'It may also copy the project there, and fetch files from it to a new folder under computer-jobs.',
-        'It stops counting if its instructions, the computer or the project change.',
-        'Commands that publish, push, deploy or send still ask each time. A script it runs could do more than its name says, so approve only work you trust.',
+        `Who: The ${workflow.kind} "${workflow.label}". ${clip(workflow.about, 20_000)}`,
+        `Project: ${project.label}`,
+        `Limit: ${duration(input.minutes * 60_000)} per run`, this.awayFact,
+        commands.length ? 'Files: Before a command, the project is copied there. Files it names as results come back to a new folder under computer-jobs. It may not copy or fetch anything else.' : 'Files: It may also copy the project there, and fetch files from it to a new folder under computer-jobs.',
+        `Ends if: Its instructions, the computer or the project change.${workflow.kind === 'schedule' ? ' Changing when it runs does not end it.' : ''}`,
+        'Still asks: To publish, push, deploy or send. A script it runs could do more than its name says, so approve only work you trust.',
         ...this.trustFacts(device),
       ],
     }, input.signal);
@@ -1598,7 +1606,7 @@ export class ComputerHome {
         op: 'run', force: Boolean(project) && (request.onConflict === 'home' || request.allowDeletes === true), command, minutes: maxRuntimeMs / 60_000, project: job.project, title: caller.kind === 'chat' ? this.chatTitle(caller, device) : `Run this once on ${device.name}?`, summary: job.purpose || `Run commands on ${device.name}.`, detail: command,
         facts: [
           ...(caller.kind === 'chat' ? this.chatFacts(caller, device) : []), trust,
-          `This ${caller.kind === 'chat' ? 'first ' : ''}command ${sends} and stops after ${duration(maxRuntimeMs)}.`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
+          `This command: ${sends[0].toUpperCase()}${sends.slice(1)} and stops after ${duration(maxRuntimeMs)}`, ...(caller.kind === 'chat' ? [] : [this.awayFact]), where, `Files fingerprint ${inputDigest.slice(0, 16)}`,
         ],
         files: names.length > SHOWN_FILES ? [...names.slice(0, SHOWN_FILES), `and ${names.length - SHOWN_FILES} more`] : names,
       }, item);
@@ -1755,9 +1763,9 @@ export class ComputerHome {
     if (!job) throw new ComputerError('not_found', 'No such job.');
     if (job.state !== 'unknown' || job.clearedAt) throw new ComputerError('not_needed', 'That job is not blocking anything.');
     const approved = await this.ask({
-      type: 'clear', chatId, title: `Allow new jobs on ${job.deviceName}?`,
+      type: 'clear', chatId, title: `Use ${job.deviceName} again?`, note: `The last job may still be running. Check ${job.deviceName} first.`,
       summary: `It is not known how job ${job.id.slice(0, 8)} ended. Approve only after checking that computer.`,
-      detail: job.command, facts: ['Parts of it may have run, and something it started may still be running.'],
+      detail: job.command, facts: ['Last job: Parts of it may have run, and something it started may still be running.'],
     }, signal);
     if (!approved || job.state !== 'unknown') return job.state !== 'unknown';
     job.clearedAt = Date.now();

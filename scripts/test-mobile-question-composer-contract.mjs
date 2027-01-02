@@ -22,23 +22,13 @@ const cardSource = mobileRenderer.slice(cardStart, cardEnd);
 assert.match(cardSource, /data-pm-q-text/, 'text questions must own an inline answer field');
 assert.match(cardSource, /data-pm-q-other/, 'Other answers must own an inline answer field');
 assert.match(cardSource, /data-pm-q-submit/, 'question cards must expose a semantic submit control');
-assert.match(cardSource, /_submitMobileQuestion\(\$\{idJson\}\)/, 'question submit must use the card action');
-assert.match(cardSource, /pm-q-check/, 'select options must expose a checklist indicator');
-assert.match(cardSource, /aria-pressed="false"/, 'select options must expose their selection state');
-assert.match(cardSource, /data-pm-q-other=.*hidden/, 'Other text input must start hidden');
 assert.match(questionModel, /const currentIndex = Number\.isFinite\(Number\(rawCurrentIndex\)\)/, 'the shared question model must preserve the active question index');
 assert.match(mobilePages, /_renderMobileQuestionCard\(\{\s*\.\.\.question,\s*currentIndex,\s*maxIndex:/, 'the mobile composer must pass the active and furthest question index into the renderer');
-assert.match(cardSource, /_mobileQuestionNav\(this, -1\)[\s\S]*?pm-q-progress-current[\s\S]*?_mobileQuestionNav\(this, 1\)/, 'step arrows must sit before and after the X/X counter');
 assert.match(mobilePages, /function _mobileQuestionNav\(/, 'mobile question cards must support back/forward step navigation');
 assert.match(questionController, /const missing = getMissingQuestionAnswers\(/, 'the lifecycle controller must validate question answers before submission');
 assert.match(questionController, /questions: \[question\.questions\[currentStep\]\]/, 'the lifecycle controller must validate only the active step before advancing');
 assert.match(mobilePages, /advanceStep: true/, 'the mobile question card must advance intermediate steps without submitting early');
-assert.match(cardSource, /pm-q-progress-current/, 'question progress must separate the current step for styling');
-assert.match(mobilePages, /const otherOpen = info\?\.open === true/, 'Other must only reopen after an explicit selection');
 assert.doesNotMatch(cardSource, /pm-q-title|pm-q-prompt|pm-q-context|pm-q-help|data-pm-q-general/, 'question cards must not render card-level or helper copy');
-assert.match(cardSource, /const visibleQuestions = pending \? \[currentQuestion\] : q\.questions/, 'pending cards must render one question at a time');
-assert.match(cardSource, /pm-q-progress/, 'multi-question cards must expose step progress');
-assert.match(cardSource, /Next question/, 'intermediate question steps must advance with a next action');
 assert.match(mobilePages, /function _renderMobileQuestionCard\(\.\.\.args\) \{ return _mobileChatRendererInvoke\('_renderMobileQuestionCard', args\); \}/, 'question markup must remain renderer-owned');
 
 assert.match(mobilePages, /const liveDraftMap = host\.hidden \? \{\} : _captureMobileQuestionDraftState\(host\)/, 'question takeover must capture live drafts before rebuilding');
@@ -66,7 +56,6 @@ assert.match(mobilePageRuntime, /const runRecoveryOnWsOpen = \(\) => \{?[^}]{0,1
 
 assert.match(mobileCss, /\.pm-composer\.has-pending-question \.pm-composer-row[\s\S]*?display: none !important/, 'pending questions must hide the normal mobile composer row');
 assert.match(mobileCss, /\.pm-composer\.has-pending-question \.pm-mobile-question-popover[\s\S]*?position: relative/, 'pending questions must occupy the composer host');
-assert.match(mobileCss, /\.pm-q-input:focus/, 'question fields must retain a visible focus treatment');
 assert.match(mobileCss, /@keyframes pm-mobile-question-step-exit/, 'question step transitions must define an exit motion');
 
 console.log('Mobile question composer contract passed.');

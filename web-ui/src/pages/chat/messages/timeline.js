@@ -13,7 +13,7 @@ import {
   boundDesktopNavigatorEntries, desktopTimelineController, desktopTimelineEntries, renderDesktopTimelinePager,
   renderDesktopTimelineTailControl, wireDesktopTimelineScroller,
 } from '../runtime.js';
-import { cssEscapeValue, desktopQuestionDrafts, syncDesktopQuestionComposerPopover } from '../approvals/questions.js';
+import { desktopQuestionDrafts, syncDesktopQuestionComposerPopover } from '../approvals/questions.js';
 import {
   getEmptyProjectChatWelcome, refreshNewChatGlance, renderDesktopNewChatContextDock, renderDesktopSessionLoadNotice,
 } from '../session/new-chat-context.js';
@@ -207,71 +207,6 @@ export function restoreQuestionDraftState(map, target = null) {
   } catch {}
 }
 
-function captureApprovalProcessState() {
-  const out = {};
-  try {
-    document.querySelectorAll('.chat-approval-process-body[data-terminal-open="1"]').forEach((body) => {
-      const id = String(body.id || '').replace(/^approval-process-/, '').trim();
-      if (!id || !body.parentElement) return;
-      const toggle = body.parentElement.querySelector('.chat-approval-process-toggle');
-      out[id] = {
-        body,
-        toggleText: toggle?.textContent || 'Close terminal',
-      };
-    });
-  } catch {}
-  return out;
-}
-
-function restoreApprovalProcessState(map) {
-  if (!map) return;
-  try {
-    Object.entries(map).forEach(([id, state]) => {
-      const sel = cssEscapeValue(id);
-      const nextBody = document.getElementById(`approval-process-${id}`)
-        || document.querySelector(`#approval-process-${sel}`);
-      if (!nextBody || !state?.body) return;
-      nextBody.replaceWith(state.body);
-      state.body.dataset.terminalOpen = '1';
-      const toggle = state.body.parentElement?.querySelector?.('.chat-approval-process-toggle');
-      if (toggle) toggle.textContent = state.toggleText || 'Close terminal';
-    });
-  } catch {}
-}
-
-function captureApprovalDetailsState() {
-  const out = {};
-  try {
-    document.querySelectorAll('.chat-approval-card[data-approval-id]').forEach((card) => {
-      const approvalId = String(card.getAttribute('data-approval-id') || '').trim();
-      if (!approvalId) return;
-      card.querySelectorAll('details.chat-approval-technical').forEach((details) => {
-        const label = String(details.querySelector('summary')?.textContent || '').trim();
-        if (!label) return;
-        out[`${approvalId}::${label}`] = details.open === true;
-      });
-    });
-  } catch {}
-  return out;
-}
-
-function restoreApprovalDetailsState(map) {
-  if (!map) return;
-  try {
-    document.querySelectorAll('.chat-approval-card[data-approval-id]').forEach((card) => {
-      const approvalId = String(card.getAttribute('data-approval-id') || '').trim();
-      if (!approvalId) return;
-      card.querySelectorAll('details.chat-approval-technical').forEach((details) => {
-        const label = String(details.querySelector('summary')?.textContent || '').trim();
-        const key = `${approvalId}::${label}`;
-        if (!Object.prototype.hasOwnProperty.call(map, key)) return;
-        if (map[key]) details.setAttribute('open', '');
-        else details.removeAttribute('open');
-      });
-    });
-  } catch {}
-}
-
 export function renderChatMessages() {
   syncDesktopPlanSlot();
   if (typeof window.updateTokenCount === 'function') window.updateTokenCount();
@@ -301,8 +236,6 @@ export function renderChatMessages() {
   // Preserve rich-control state while keyed rows independently reconcile.
   const _panelScroll = captureProcessPanelScroll();
   const _questionDraft = captureQuestionDraftState();
-  const _approvalProcessState = captureApprovalProcessState();
-  const _approvalDetailsState = captureApprovalDetailsState();
   const _timelineScroll = captureKeyedScrollState(container, container);
   const keepChatPlace = window.isThinking && container.childElementCount > 0 && document.documentElement.dataset.chatFollow === 'manual';
   if (keepChatPlace) container.__promHoldBottomCancel?.();
@@ -420,8 +353,6 @@ export function renderChatMessages() {
     restoreProcessPanelScroll(_panelScroll);
     syncDesktopQuestionComposerPopover(window.activeChatSessionId);
     restoreQuestionDraftState(_questionDraft);
-    restoreApprovalDetailsState(_approvalDetailsState);
-    restoreApprovalProcessState(_approvalProcessState);
     renderDesktopNewChatContextDock();
     renderChatMessageNavigator();
     dispatchDesktopChatLifecycle('chat-rendered', { sessionId: window.activeChatSessionId, split: true });
@@ -441,8 +372,6 @@ export function renderChatMessages() {
   restoreProcessPanelScroll(_panelScroll);
   syncDesktopQuestionComposerPopover(window.activeChatSessionId);
   restoreQuestionDraftState(_questionDraft);
-  restoreApprovalDetailsState(_approvalDetailsState);
-  restoreApprovalProcessState(_approvalProcessState);
   renderDesktopNewChatContextDock();
   renderChatMessageNavigator();
   dispatchDesktopChatLifecycle('chat-rendered', { sessionId: window.activeChatSessionId, split: false });

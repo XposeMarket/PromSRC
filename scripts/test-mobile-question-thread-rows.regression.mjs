@@ -25,7 +25,7 @@ const ctx = {
   _mobileHasCompletedTrace: (entries) => Array.isArray(entries) && entries.length > 0,
   _mobileWorkflowTraceEntriesForMessage: (m) => [...(m.liveTraceEntries || []), ...(m.processEntries || [])],
   _mobileWorkflowTransitionLabel: () => '', _normalizeMobileMedia: (x) => x, _renderBrowseCard: () => '',
-  _renderChatAttachmentPreviews: () => '', _renderMobileApprovalCard: () => '<div class="approval"></div>',
+  _renderChatAttachmentPreviews: () => '', _renderMobileApprovalReceipt: () => '<div class="approval"></div>',
   _renderMobileChatErrorPresentation: () => '', _renderMobileFileChanges: () => '',
   _renderMobileGeneratedImageLoadingCard: () => '', _renderMobileGoalCompletionReport: () => '',
   _renderMobileGroupedTrace: (entries) => `<div class="trace">${entries.map((e) => esc(e.text)).join('|')}</div>`,
@@ -72,8 +72,8 @@ const isEmptyWorking = (row) => row?.role === 'ai' && !row.questionRequest
 }
 // Question-only placeholder row is still hidden.
 assert.equal(render(questionOnly(), 2, 'k2'), '', 'question-only placeholder stays hidden');
-// Answered question still renders its card (history), as before.
-assert.match(render({ ...questionOnly(), questionRequest: { id: 'q1', status: 'answered' } }, 2, 'k3'), /INLINE-QUESTION-CARD/);
+// Nothing is left of an answered question.
+assert.doesNotMatch(render({ ...questionOnly(), questionRequest: { id: 'q1', status: 'answered' } }, 2, 'k3'), /QUESTION-CARD|question-card/);
 
 // Must: pending question, nothing streaming -> "Waiting for your answer", no dots.
 {

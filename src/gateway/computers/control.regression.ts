@@ -94,7 +94,7 @@ async function permissions(): Promise<void> {
   answer = () => false;
   await assert.rejects(use(chat('one'), click), code('not_approved'));
   assert.deepEqual([desk.did, cards.at(-1)?.type], [[], 'control'], 'something happened without a yes');
-  assert.match(cards.at(-1)!.facts[0], /^For 8 hours, it can see everything on that screen/);
+  assert.match(cards.at(-1)!.note!, /^For 8 hours\. Prom can see everything on it, click and type\.$/);
   answer = () => true;
   assert.equal((await use(chat('one'))).windows[0].title, 'Game');
   await use(chat('one'), click);
@@ -195,7 +195,7 @@ async function permissions(): Promise<void> {
   const [first, second] = [new AbortController(), new AbortController()];
   await use(agent, { do: 'see' }, { signal: first.signal });
   await use(agent, { do: 'see' }, { signal: first.signal });
-  assert.deepEqual([cards.length, cards.at(-1)?.from, /this run/.test(cards.at(-1)!.facts[0])], [asked + 2, 'the agent "Scout"', true]);
+  assert.deepEqual([cards.length, cards.at(-1)?.from, /^Until this run ends, one hour at most/.test(cards.at(-1)!.note!)], [asked + 2, 'the agent "Scout"', true]);
   home.releaseControl(agent, id, first.signal);
   answer = () => false;
   await assert.rejects(use(agent, { do: 'see' }, { signal: second.signal }), code('not_approved'));
