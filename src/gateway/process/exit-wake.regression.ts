@@ -102,16 +102,29 @@ async function main(): Promise<void> {
     assert.ok(timersFor(session).every(t => t.status === 'cancelled'));
   }
 
+  // Automated callers must stay with their owner, not start a new main-chat turn.
+  for (const session of ['subagent_chat_reviewer', 'proposal_review']) {
+    const result = await run({ action: 'run', command: `node job.cjs ${session} 0`, yield_time_ms: 1000 }, session);
+    release(session);
+    assert.equal(timersFor(session).length, 0, result.result);
+    assert.doesNotMatch(result.result, /will wake/);
+    await run({ action: 'wait', runId: result.extra?.runId }, session);
+  }
+
   // Pinned merge receipts share one wake. No status text enters the timer.
   {
     const { attachCheckWake, observeChecks } = require('../timers/check-wake') as typeof import('../timers/check-wake');
     const session = 'chat_checks';
     const first = 'a'.repeat(40), second = 'b'.repeat(40);
-    const merge = (sha: string, optOut = false) => {
+    const merge = (sha: string, optOut = false, caller = session) => {
       const receipt = { result: 'untrusted', error: false, extra: { mergedSha: sha } };
-      attachCheckWake(session, 'connector_github_api_request', { method: 'PUT', path: '/repos/o/r/pulls/1/merge', ...(optOut ? { wake_on_checks: false } : {}) }, receipt, '', 'fixture');
+      attachCheckWake(caller, 'connector_github_api_request', { method: 'PUT', path: '/repos/o/r/pulls/1/merge', ...(optOut ? { wake_on_checks: false } : {}) }, receipt, '', 'fixture');
       return receipt.result;
     };
+    for (const caller of ['subagent_chat_reviewer', 'subagent_worker', 'proposal_review', 'schedule_job', 'bg_job', 'code_exec_1']) {
+      merge(first, false, caller);
+      assert.equal(timersFor(caller).length, 0, caller);
+    }
     assert.equal(merge(first, true), 'untrusted');
     assert.match(merge(first), /wake armed/);
     merge(first);

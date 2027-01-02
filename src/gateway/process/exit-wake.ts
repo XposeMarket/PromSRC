@@ -13,11 +13,13 @@ import { isAutomatedSessionId, listMainChatTimers, updateMainChatTimer, type Mai
 import type { ProcessRunRecord } from './types';
 
 import { getSessionExternalAgent } from '../session';
+import { inferApprovalOrigin } from '../agents-runtime/session-ownership';
 
 export const FOREGROUND_MS = 15_000;
 
 export function canAutoWake(sessionId: string, args: Record<string, unknown>): boolean {
   return !!sessionId && !isAutomatedSessionId(sessionId) && !/^heartbeat_/i.test(sessionId)
+    && inferApprovalOrigin(sessionId, undefined, args).originType === 'main_chat'
     && args.wake_on_exit !== false && args.wakeOnExit !== false && !args.pty && !args.stdin
     && !args.port && !args.elevated && !getSessionExternalAgent(sessionId);
 }
