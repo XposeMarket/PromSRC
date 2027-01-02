@@ -354,6 +354,25 @@ async function chats(): Promise<void> {
   const made = await call('desktop', '/api/projects', { name: 'My game', workspacePath: { computer: 'Studio', folder: there } });
   assert.deepEqual([made.status, made.place, made.workspacePath], [201, { computer: id, folder: there, name: 'Studio' }, undefined]);
   assert.equal((await call('desktop', '/api/projects', { name: 'No', workspacePath: { computer: 'Studio', folder: path.join(there, 'gone') } })).status, 400);
+  // A new project can also start there, in a folder that is made for it, or in one of this computer.
+  for (const [route, body] of [[`${id}/new-folder`, { name: 'Car' }], ['moves', { projectId: made.id, computer: 'main' }], ['moves/plan', { projectId: made.id, computer: 'main' }]] as const) assert.equal((await call('none', `/api/computers/${route}`, body)).code, 'owner_only', route);
+  for (const route of ['this/folders', `moves/${made.id}`]) assert.equal((await call('none', `/api/computers/${route}`)).code, 'owner_only', route);
+  assert.deepEqual((await call('desktop', `/api/computers/this/folders?path=${encodeURIComponent(path.dirname(there))}`)).folders.map((item: any) => item.name), ['my game', 'person']);
+  const empty = await call('desktop', '/api/computers/Studio/new-folder', { name: ' Car: Museum/../x. ' });
+  assert.deepEqual([empty.computer, path.basename(empty.folder), path.basename(path.dirname(empty.folder)), fs.readdirSync(empty.folder)], [id, 'Car- Museum-..-x', 'prometheus-projects', []]);
+  const museum = await call('desktop', '/api/projects', { name: 'Car Museum', workspacePath: { computer: empty.computer, folder: empty.folder } });
+  assert.equal(museum.status, 201);
+  // The same name again, also from two places at once: a folder goes to one project, even while it is empty.
+  assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /There is already a folder/);
+  fs.renameSync(empty.folder, `${empty.folder} old`);
+  assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /The project Car Museum already has the folder/);
+  const both = await Promise.all(['desktop', 'paired_device'].map((surface) => call(surface, '/api/computers/Studio/new-folder', { name: 'Twice' })));
+  assert.deepEqual(both.map((item) => item.code || 'made').sort(), ['exists', 'made']);
+  await call('desktop', `/api/projects/${museum.id}`, undefined, 'DELETE');
+  const { descriptor } = home.find(id);
+  descriptor.features = descriptor.features!.filter((name) => name !== 'make/1');
+  assert.equal((await call('desktop', `/api/computers/${id}/new-folder`, { name: 'Old' })).code, 'old_program');
+  descriptor.features.push('make/1');
   attachSessionToProject(made.id, chat('chat_game'));
   attachSessionToProject(made.id, chat('telegram_5'));
   chat('chat_other');
