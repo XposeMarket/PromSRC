@@ -24,6 +24,9 @@ import {
   findCodingGitRoot,
   type CodingScope,
 } from '../coding/workspace-context';
+import { callerFor } from '../computers/caller';
+import { getComputerHome } from '../computers/runtime';
+import { computersEnabled } from '../computers/tool-def';
 import { findProjectBySessionId } from '../projects/project-store';
 import { getConfig } from '../../config/config.js';
 import { getSession, getSessionSummaryById, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
@@ -135,6 +138,7 @@ router.get('/api/coding/session-metadata', async (req, res) => {
     )).slice(0, 80);
     const configuredRoot = resolveCodingRoot(getConfig().getWorkspacePath());
     const branchByRoot = new Map<string, Promise<string>>();
+    const branchByPlace = new Map<string, Promise<string>>();
     const readBranch = async (root: string) => {
       const args = ['branch', '--show-current'];
       await primeGitReads(root, [{ args }]);
@@ -146,6 +150,28 @@ router.get('/api/coding/session-metadata', async (req, res) => {
       // A chat known only to the index (transcript missing/unreadable) keeps its project
       // badge: fall back to the configured workspace, as getSession()'s default did.
       const project = findProjectBySessionId(sessionId);
+      if (project?.place) {
+        // A remote project has no local checkout. Share only the branch, never a chat's permission.
+        const absent = { sessionId, connected: false };
+        const { computer, folder } = project.place;
+        try {
+          if (!computersEnabled()) return absent;
+          const caller = callerFor(sessionId);
+          const home = await getComputerHome();
+          if (caller.kind !== 'chat' || !home.mayChat(caller, computer)) return absent;
+          const key = JSON.stringify([computer, folder]);
+          let pending = branchByPlace.get(key);
+          if (!pending) {
+            pending = home.lookQuietly(caller, computer, folder).then(look => look?.branch.trim() || '');
+            branchByPlace.set(key, pending);
+          }
+          const branch = await pending;
+          if (!branch || branch === 'HEAD' || !home.mayChat(caller, computer)) return absent;
+          return { sessionId, connected: true, projectName: project.name, branch };
+        } catch {
+          return absent;
+        }
+      }
       const identity = peekSessionWorkspaceIdentity(sessionId) || {
         workspace: configuredRoot,
         changedDirs: [],
