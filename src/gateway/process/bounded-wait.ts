@@ -10,6 +10,13 @@ export function processWaitBudget(raw: unknown, defaultMs = DEFAULT_PROCESS_WAIT
   return Number.isFinite(value) ? Math.max(1_000, Math.min(maxMs, value)) : defaultMs;
 }
 
+/** How often a wait on a live command renews the progress time of its task or plan. */
+export const LIVE_WAIT_PROGRESS_MS = 5 * 60_000;
+/** The periodic wait update, sent only while the command is known to be running. */
+export function isLiveProcessWait(event: string, data: any): boolean {
+  return event === 'tool_progress' && data?.phase === 'waiting' && data?.processRunning === true;
+}
+
 /** Compact m:ss clock for user-facing wait progress, e.g. 75_000 -> "1:15". */
 export function formatWaitClock(ms: number): string {
   const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));

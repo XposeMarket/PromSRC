@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'crypto';
 import { getConfig } from '../../config/config';
 import { listLiveRuntimes } from '../live-runtime-registry';
 import { broadcastWS } from '../comms/broadcaster';
+import { isLiveProcessWait, LIVE_WAIT_PROGRESS_MS } from '../process/bounded-wait';
 
 export type PlannedRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'paused';
 export interface PlannedRunItem { text: string; status: string; startedAt?: number; completedAt?: number }
@@ -334,6 +335,21 @@ export class PlannedChatRunStore {
       await this.writeAsync(row);
     });
   }
+  /** The run is waiting on a command that is still running. True when the progress time was saved. */
+  async liveWait(runtimeId: string): Promise<boolean> {
+    const now = Date.now();
+    if (!this.known.has(runtimeId) || now - (this.lastActivityWrite.get(runtimeId) || 0) < LIVE_WAIT_PROGRESS_MS) return false;
+    this.lastActivityWrite.set(runtimeId, now);
+    let saved = false;
+    await this.enqueue(runtimeId, async () => {
+      const row = await this.readAsync(runtimeId);
+      if (!row || row.status !== 'running' || row.ownerPid !== this.ownerPid) return;
+      row.updatedAt = Date.now();
+      await this.writeAsync(row);
+      saved = true;
+    });
+    return saved;
+  }
   /** `takeover`: the caller has claimed this run from a gateway that is gone. */
   finish(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>, attentionMessage?: string, takeover = false): Promise<void> {
     this.known.delete(runtimeId); this.lastActivityWrite.delete(runtimeId); this.markFinished(runtimeId);
@@ -446,8 +462,14 @@ export function recordPlannedChatProgress(runtimeId: string, sessionId: string, 
 }
 /** Feed chat SSE events into the planned-run activity ring. Never throws, never blocks on IO for unplanned chats. */
 export function recordPlannedChatActivity(runtimeId: string, event: string, data: any) {
-  if (event !== 'tool_call' && event !== 'tool_result') return;
+  const waiting = isLiveProcessWait(event, data);
+  if (!waiting && event !== 'tool_call' && event !== 'tool_result') return;
   try {
+    if (waiting) {
+      void store().liveWait(runtimeId).then(saved => { if (saved) broadcastWS({ type: 'planned_chat_updated', runtimeId }); })
+        .catch(error => console.warn('[planned-chat] Could not record a live wait:', error));
+      return;
+    }
     const entry = plannedActivityFromSse(event, data);
     if (entry) store().activity(runtimeId, entry);
   } catch (error) { console.warn('[planned-chat] Could not record activity:', error); }

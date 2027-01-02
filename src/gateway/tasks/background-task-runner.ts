@@ -25,6 +25,7 @@ import {
   updateTaskStatus,
   setTaskStepRunning,
   appendJournal,
+  recordTaskLiveWait,
   mutatePlan,
   updateResumeContext,
   updateTaskRuntimeProgress,
@@ -103,6 +104,7 @@ import { readTaskSessionFileChanges } from '../agents-runtime/agent-chat-task-fi
 import { buildSubagentAssignmentBlock } from '../agents-runtime/subagent-context';
 import { appendBackgroundSseTrace } from './background-agent-trace';
 import { clampRoundBaseMs, createRoundActivityWindow } from './round-activity-window';
+import { isLiveProcessWait } from '../process/bounded-wait';
 import {
   buildTaskContinuitySnapshot,
   formatTaskContinuityForPrompt,
@@ -2064,6 +2066,8 @@ export class BackgroundTaskRunner {
           this._broadcast('task_reasoning', { taskId, text: text.slice(0, 1200) });
           this._broadcast('task_panel_update', { taskId });
         }
+      } else if (isLiveProcessWait(event, data)) {
+        if (recordTaskLiveWait(taskId)) this._broadcast('task_panel_update', { taskId });
       } else if (event === 'tool_call') {
         currentRoundToolEventCount++;
         this._broadcast('task_panel_update', { taskId });

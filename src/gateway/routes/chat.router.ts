@@ -2654,7 +2654,7 @@ async function runAdmittedMainChatTurn({
     foregroundActivity.record(event, data);
     rawSendSSE(event, data);
     if (event === 'progress_state') recordPlannedChatProgress(runtimeId, resolvedSessionId, data, String(message || 'Planned chat'), undefined, String(message || ''));
-    else if (event === 'tool_call' || event === 'tool_result') recordPlannedChatActivity(runtimeId, event, data);
+    else recordPlannedChatActivity(runtimeId, event, data);
     // Skip per-token checkpointing — token/thinking_delta are high-frequency streaming
     // events that don't need durable persistence. 3 sync fs ops per token was killing
     // streaming throughput by blocking the Node.js event loop on every chunk.

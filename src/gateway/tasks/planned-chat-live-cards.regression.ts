@@ -87,6 +87,17 @@ async function main() {
     assert.equal(store.get('r2')!.activity!.length, 1, 'awaited flush persists queued activity');
     console.log('PASS outside-window activity is nonblocking and persists after flush');
 
+    // a wait on a live command renews the progress time, at most every 5 minutes
+    const beforeWait = store.get('r2')!.updatedAt;
+    clock += 60_000;
+    assert.equal(await store.liveWait('r2'), false);
+    assert.equal(store.get('r2')!.updatedAt, beforeWait);
+    clock += 5 * 60_000;
+    assert.equal(await store.liveWait('r2'), true);
+    assert.equal(store.get('r2')!.updatedAt, clock);
+    assert.equal(store.get('r2')!.activity!.length, 1, 'a wait adds no activity row');
+    console.log('PASS live wait renews progress');
+
     // finish after queued (unflushed) activity: terminal state AND activity present
     clock += 100;
     store.activity('r2', { t: clock, kind: 'tool', name: 'queued_before_finish' });
@@ -95,6 +106,8 @@ async function main() {
     assert.equal(failed.status, 'paused');
     assert.equal(failed.activity!.length, 2);
     assert.equal(failed.activity![1].name, 'queued_before_finish');
+    clock += 6 * 60_000;
+    assert.equal(await store.liveWait('r2'), false, 'a finished run is not renewed');
     console.log('PASS finish after queued activity keeps terminal state and activity');
 
     // finished-run guard: a resume held on its source read must not resurrect the run after finish
