@@ -48,7 +48,7 @@ function _askOthersForComputers(chosen) {
   }
 }
 
-export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active', onGatewayPage } = {}) {
+export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, offsets, state = 'active', onGatewayPage, onVerified } = {}) {
   const selected = filterGatewayEntries();
   if (!offsets && !offset) _askOthersForComputers(selected);
   const readPage = async (entry) => {
@@ -99,6 +99,7 @@ export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, off
   const results = await Promise.all(selected.map(async entry => {
     const verified = await probeGateway(entry).catch(() => null);
     if (!verified || verified.gatewayId !== entry.gatewayId || !current(entry)) return null;
+    if (!offsets && !offset) onVerified?.(entry);
     const page = await readPage({ ...verified, computers: entry.computers });
     if (!current(entry)) return null;
     if (selected.length > 1 && !offsets && !offset && !page.error) onGatewayPage?.(page);

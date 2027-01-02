@@ -272,7 +272,8 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.ok(fs.existsSync(path.join(source, 'gone.txt')));
     const card = bench.cards.at(-1)!;
     assert.deepEqual([card.type, card.detail, card.summary], ['chat', `${node} job.js`, 'Check it']);
-    assert.match(card.facts[0], /^For 8 hours, this chat can run more commands on Mac and send it files without asking again/);
+    assert.deepEqual([card.title, card.note], ['Let this chat use Mac?', 'For 8 hours, with your full access there']);
+    assert.match(card.facts[0], /^Covers: More commands on Mac and files sent there, without asking again/);
     assert.match(card.facts.join(' '), new RegExp(`4 files.*demo.*10 minutes.*${job.deviceId}.*${job.inputDigest.slice(0, 16)}`));
     assert.deepEqual(card.files, ['gone.txt', 'in.txt', 'job.js', 'new/k.txt']);
     const twin = await bench.home.wait((await bench.run('echo other', { folder: source })).id, SLOW);
@@ -286,7 +287,7 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     assert.deepEqual([failed.receipt!.state, failed.receipt!.exitCode], ['failed', 3]);
     const slow = await bench.home.wait((await bench.run(`${node} -e "setInterval(()=>{},1000)"`, { maxMinutes: 0.02, chatId: 'slow' })).id, SLOW);
     assert.equal(slow.receipt!.state, 'timed_out');
-    assert.ok(bench.cards.at(-1)!.facts.includes('This first command sends no files and stops after 1.2 seconds.'), bench.cards.at(-1)!.facts.join(' '));
+    assert.ok(bench.cards.at(-1)!.facts.includes('This command: Sends no files and stops after 1.2 seconds'), bench.cards.at(-1)!.facts.join(' '));
 
     // The other computer cannot write its record: refused, nothing run, and free again afterwards.
     const ledger = path.join(dir, 'ledger');

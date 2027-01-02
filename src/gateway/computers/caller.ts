@@ -15,7 +15,7 @@ import { getSessionSummaryById } from '../session';
 import { canonicalJson, sha256 } from './protocol';
 import type { Caller } from './workflows';
 
-type Job = Parameters<typeof scheduleDigest>[0];
+type Job = Parameters<typeof scheduleDigest>[0] & { schedule?: string | null };
 type Agent = { id: string; name?: string; [key: string]: unknown };
 export type Workforce = {
   jobs: () => Job[]; agents: () => Agent[]; task: (sessionId: string) => any; run: () => ScheduledRun | null;
@@ -26,7 +26,9 @@ export type Workforce = {
   /** What the agent was when this task was created. Unknown after a restart, and then it asks. */
   began: (taskId: string) => string | undefined;
 };
-export type WorkflowSubject = { kind: 'schedule' | 'agent'; id: string; label: string; digest: string; about: string };
+export type WorkflowSubject = { kind: 'schedule' | 'agent'; id: string; label: string; digest: string; about: string;
+  /** "Every day at 2:00 AM", when its timing is that simple. */
+  when?: string };
 
 const CHAT = /^(mobile_|prom_|chat_|side_|telegram_|discord_|whatsapp_|cli_|voice_room_)|^(default|main)$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -60,12 +62,19 @@ onTaskCreated((task) => {
   if (started.size > 2_000) started.delete(started.keys().next().value!);
 });
 
+/** Only the plain daily and weekday schedules; anything else is left unsaid instead of guessed. */
+function dailyTime(schedule: unknown): string {
+  const [, minute, hour, days] = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(String(schedule || '').trim()) || [];
+  if (!days) return '';
+  return `Every ${days === '*' ? 'day' : 'weekday'} at ${Number(hour) % 12 || 12}:${minute.padStart(2, '0')} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+}
+
 export function subject(kind: 'schedule' | 'agent', id: string, from: Workforce = live): WorkflowSubject | null {
   const wanted = String(id || '').trim();
   if (!wanted) return null;
   if (kind === 'schedule') {
     const job = from.jobs().find((item) => item.id === wanted || item.name === wanted);
-    return job ? { kind, id: job.id, label: job.name || job.id, digest: scheduleDigest(job), about: `It is told: ${String(job.command || job.prompt || job.systemEventText || '').replace(/\s+/g, ' ').slice(0, 240)}` } : null;
+    return job ? { kind, id: job.id, label: job.name || job.id, digest: scheduleDigest(job), about: `It is told: ${String(job.command || job.prompt || job.systemEventText || '').replace(/\s+/g, ' ')}`, when: dailyTime(job.schedule) } : null;
   }
   const agent = from.agents().find((item) => item.id === wanted || item.name === wanted);
   return agent ? { kind, id: agent.id, label: String(agent.name || agent.id), digest: agentDigest(agent, from.instructions(agent)), about: String(agent.description || 'A saved agent.') } : null;

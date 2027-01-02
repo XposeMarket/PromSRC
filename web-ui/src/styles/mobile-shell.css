@@ -1256,13 +1256,6 @@ body.pm-mobile-active.pm-mobile-drawer-open .pm-tabbar-haptic-gesture-surface {
 }
 
 /* Tasks embeds original chat interactions inside the existing narrow cards. */
-.pm-ny-entry .pm-question-card,
-.pm-ny-entry .pm-chat-approval { width:100%; max-width:100%; min-width:0; margin:0; box-sizing:border-box; }
-.pm-ny-entry .pm-q-input { box-sizing:border-box; width:100%; min-width:0; }
-.pm-ny-entry .pm-q-opt-label,
-.pm-ny-entry .pm-approval-title { overflow-wrap:anywhere; }
-.pm-ny-entry .pm-q-actions,
-.pm-ny-entry .pm-approval-actions { flex-wrap:wrap; }
 
 /* Roster search stays a single line, even while the virtual keyboard animates. */
 .pm-roster-search { position:fixed; z-index:10030; left:var(--pm-mobile-chrome-inset,22px); right:var(--pm-mobile-chrome-inset,22px); bottom:calc(var(--pm-tabbar-h) + env(safe-area-inset-bottom) + var(--pm-mobile-composer-gap, 22px)); height:54px; box-sizing:border-box; display:flex; align-items:center; padding:0 18px; background:var(--pm-surface); color:var(--pm-text); border:0; border-radius:999px; box-shadow:0 3px 16px rgba(0,0,0,.1); }

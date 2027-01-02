@@ -29,7 +29,7 @@ export async function addScannedComputer({ code, address, name, stage, navigate,
 
   const failed = async (message) => {
     keep(code, '');
-    const next = await stage({ title: `${other} was not added`, sub: message, buttons: [['again', 'Try a new code'], ['back', 'Gateway Connections']] });
+    const next = await stage({ title: `${other} was not added`, sub: message, buttons: [['again', 'Try a new code'], ['back', 'Computers']] });
     navigate(next === 'again' ? '#mobile/pair/add' : '#mobile/gateways');
     return false;
   };
@@ -40,7 +40,7 @@ export async function addScannedComputer({ code, address, name, stage, navigate,
       return failed(/^API 404/.test(error?.message) ? `Update Prometheus on ${home} first.` : plainError(error));
     }
     if (!answer?.pairing) {
-      await stage({ title: `Approve it on ${home}`, sub: `This phone may not give owner approvals there. Approve it in its Prometheus app, then press Allow on ${other}.`, buttons: [['done', 'Gateway Connections']] });
+      await stage({ title: `Approve it on ${home}`, sub: `This phone may not give owner approvals there. Approve it in its Prometheus app, then press Allow on ${other}.`, buttons: [['done', 'Computers']] });
       navigate('#mobile/gateways');
       return false;
     }
@@ -57,7 +57,7 @@ export async function addScannedComputer({ code, address, name, stage, navigate,
     if (data) {
       const now = (data.pairings || []).find((item) => item.id === id);
       if (now?.state === 'failed') { void api(`/api/computers/pair/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }).catch(() => {}); return failed(now.error); }
-      if (!now) return failed(`It was stopped before it was ready. If ${other} is not in Gateway Connections, show a new code there and try again.`);
+      if (!now) return failed(`It was stopped before it was ready. If ${other} is not in Computers, show a new code there and try again.`);
       if (now.state === 'done') {
         keep(code, '');
         if (here) rememberComputers(here.gatewayId, data.computers);

@@ -132,8 +132,6 @@ assert.match(mobileCss, /\.pm-tab-magnify-cell svg\s*\{[\s\S]{0,100}color:\s*#ff
 assert.match(mobileCss, /body\.pm-mobile-active \.pm-tab,[\s\S]{0,180}color:\s*rgba\(34,26,20,\.68\)/, 'the final mobile cascade must keep light tab icons muted');
 assert.match(mobileCss, /:root\[data-theme="dark"\] body\.pm-mobile-active \.pm-tab,[\s\S]{0,180}color:\s*rgba\(242,238,231,\.66\)/, 'the final mobile cascade must keep dark tab icons muted');
 assert.match(mobileCss, /body\.pm-mobile-active \.pm-tab svg\s*\{\s*color:\s*currentColor/, 'resting tab SVGs must inherit the muted tab color');
-assert.match(mobileCss, /\.pm-new-project-popover\s*\{[^}]*--pm-new-project-available-height[^}]*box-sizing:\s*border-box[^}]*overflow-y:\s*auto/, 'new-project modal must fit and scroll within the visual viewport');
-assert.match(pages, /syncNewProjectPopoverToKeyboard\(false, Number\(window\.visualViewport\?\.height/, 'new-project modal must size itself as soon as it opens');
 
 const composerRafDeclaration = pages.indexOf('let chatComposerSpaceRaf = 0;');
 const composerShiftDeclaration = pages.indexOf('let chatComposerShiftAnimation = null;');
@@ -345,7 +343,7 @@ assert.match(
 );
 assert.match(
   pages,
-  /_getPendingApprovalsForSession\(activeSessionId\)[\s\S]{0,420}!node\.closest\('#pm-global-approval-host'\)/,
+  /_getPendingApprovalsForSession\(_mobileApprovalSurfaceSessionId\(\)\)[\s\S]{0,420}!node\.closest\('#pm-global-approval-host'\)/,
   'pending approvals without an inline render host must use the standalone mobile sheet',
 );
 assert.match(
@@ -355,7 +353,7 @@ assert.match(
 );
 assert.match(
   pages,
-  /pending\.map\(\(approval\) => _renderMobileApprovalCard\(approval\)\)\.join\(''\)/,
+  /pending\.map\(\(approval\) => _renderMobileApprovalCard\(approval, \{ boxed: true \}\)\)\.join\(''\)/,
   'the standalone recovery sheet must expose every pending approval for the active session',
 );
 assert.doesNotMatch(

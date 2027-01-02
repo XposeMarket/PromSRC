@@ -105,6 +105,7 @@ test('manual packaging only; no public publishing, secret access or unbounded ta
   }
   assert.equal(steps.find(s => s.uses?.startsWith('actions/upload-artifact')).with['retention-days'], 7);
   assert.equal(matrix('all').include.length, 3);
+  assert.equal(matrix('windows-x64').include[0].runner, 'windows-2022', 'match the native helper toolchain');
   for (const key of workflow.on.workflow_dispatch.inputs.target.options.filter(x => x !== 'all')) assert.equal(matrix(key).include.length, 1);
   assert.throws(() => matrix('self-hosted'));
 });

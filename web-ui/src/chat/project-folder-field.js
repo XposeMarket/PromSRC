@@ -1,8 +1,8 @@
 // Shared project helpers for desktop + mobile:
-// - Optional "Folder" field for every New project form. Suggests folders the
+// - The "Folder" field for changing where a project is. Suggests folders the
 //   connected agents (Codex, Claude Code, ...) already work in. A project linked
 //   to a folder holds every agent's chats for that folder.
-// - "Move to project" new-project form (name + folder) used by both surfaces.
+//   Making a project is new-project-sheet.js.
 //
 // Exposed as window.__pmProjectFolder so the large legacy page files only need
 // a one-line hook instead of importing this module.
@@ -156,45 +156,6 @@ export function readProjectFolder(root) {
 }
 
 /**
- * Inline "New project" form for Move to project. `create({ name, workspacePath })`
- * must create the project and move the chat; it throws with a readable message.
- */
-export function mountMoveNewProjectForm(container, { create, onCancel, request, prefix = 'pm-move' } = {}) {
-  container.innerHTML = `<form class="pm-move-new-project" novalidate>
-    <label class="pm-project-folder-label" for="${prefix}-name">Project name</label>
-    <input id="${prefix}-name" class="pm-project-folder-input" data-move-name type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-    ${projectFolderFieldHtml(prefix)}
-    <div class="pm-move-new-project-error" role="alert" hidden></div>
-    <div class="pm-move-new-project-actions">
-      <button type="button" class="pm-move-btn" data-move-cancel>Back</button>
-      <button type="submit" class="pm-move-btn pm-move-btn-primary" data-move-create>Create and move</button>
-    </div>
-  </form>`;
-  const form = container.querySelector('form');
-  const nameInput = container.querySelector('[data-move-name]');
-  const error = container.querySelector('.pm-move-new-project-error');
-  const submit = container.querySelector('[data-move-create]');
-  wireProjectFolderField(container, request);
-  container.querySelector('[data-move-cancel]')?.addEventListener('click', (event) => { event.preventDefault(); onCancel?.(); });
-  form?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const name = String(nameInput?.value || '').trim();
-    if (!name) { error.textContent = 'Enter a project name.'; error.hidden = false; nameInput?.focus(); return; }
-    error.hidden = true;
-    submit.disabled = true;
-    try {
-      await create({ name, workspacePath: readProjectFolder(container) });
-    } catch (err) {
-      submit.disabled = false;
-      error.textContent = String(err?.message || err || 'Could not create project.');
-      error.hidden = false;
-    }
-  });
-  setTimeout(() => nameInput?.focus({ preventScroll: true }), 0);
-}
-
-/**
  * Project list for the desktop Chat/Project picker. ChatPage.js calls this as a bare
  * global (`normalizeDesktopNewChatProjects(data)`) but never defined it, so the
  * picker always said "Projects are unavailable right now." Pinned first, then recent.
@@ -226,6 +187,5 @@ if (typeof window !== 'undefined') {
     draft: (root) => { const value = readProjectFolder(root); return value?.computer ? { ...value, name: root.querySelector('[data-project-computer]').selectedOptions[0]?.textContent } : value || ''; },
     value: projectFolderValue,
     text: projectFolderText,
-    mountMoveNewProjectForm,
   };
 }

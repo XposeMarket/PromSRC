@@ -22,7 +22,7 @@ async function loadProjectFields() {
 }
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
-  getGateway,
+  chatTargetOf, getGateway, isCurrentGateway,
   gatewayDisplayName, getGatewayFilter, filterGatewayEntries,
   setGatewayFilter,
   loadGatewayCatalog, loadGatewayViews,
@@ -763,7 +763,7 @@ function _isDrawerHiddenRuntimeSession(session) {
   return _isDrawerSideChatSession(session) || _isDrawerBackgroundAgentSession(session);
 }
 
-async function _loadDrawerSessionPage({ loadSessions, reset = false, onGatewayPage } = {}) {
+async function _loadDrawerSessionPage({ loadSessions, reset = false, onGatewayPage, onVerified } = {}) {
   const state = _drawerPageStateFor();
   if (state.loading) return state.pending || state;
   if (!reset && state.initialized && !state.hasMore) return state;
@@ -775,7 +775,7 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false, onGatewayPa
       const loader = loadSessions?.loadPage;
       let page;
       if (typeof loader === 'function') {
-        page = await loader({ onGatewayPage, limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, offsets: reset ? undefined : state.offsets, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
+        page = await loader({ onGatewayPage, onVerified, limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, offsets: reset ? undefined : state.offsets, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
       } else if (typeof loadSessions === 'function') {
         const data = await loadSessions({ limit: PM_DRAWER_SESSION_PAGE_SIZE, offset, state: _drawerSessionView === 'settled' ? 'settled' : 'active' });
         const list = Array.isArray(data?.sessions)
@@ -2065,7 +2065,23 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       _renderDrawerSearchState({ onOpenSession, loadSessions, searchSessions, onNewChat });
       return;
     }
+    // A completed same-view paint is better than a partial refresh. Scope
+    // changes clear all three lists before this point. Never gate a cold open.
+    const keepPaint = sessionList.dataset.completeView === _drawerSessionView &&
+      !!renderDrawer.querySelector('#pm-mobile-session-list [data-session-id], #pm-drawer-pinned-list [data-session-id], .pm-project-group[data-project-id]');
+    let refreshing = keepPaint && !requestedPage.initialized;
+    let peerGrace, frame = 0;
+    function schedulePaint() {
+      if (!refreshing && !frame) frame = requestAnimationFrame(() => { frame = 0; renderContent(); });
+    }
     const enriched = new Set();
+    function onVerified(gateway) {
+      if (!isCurrent() || _drawerSearch || requestedPage.initialized) return;
+      requestedPage.projectsResolved ??= new Set();
+      requestedPage.projectRuns ??= new Map();
+      requestedPage.projectRuns.set(gateway.gatewayId, null);
+      enrich(gateway.gatewayId);
+    }
     function onGatewayPage({ gateway, sessions, activeSessionIds }) {
       if (!isCurrent() || _drawerSearch || requestedPage.initialized) return;
       requestedPage.projectsResolved ??= new Set();
@@ -2074,13 +2090,24 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       const incoming = _hydrateDrawerSessionStates(sessions.filter(s => !_isDrawerHiddenRuntimeSession(s)));
       _syncPinnedCacheFromSessions(incoming);
       requestedPage.sessions.push(...incoming);
-      renderContent();
+      // A silent peer must not keep stale chats tappable for its entire probe
+      // timeout. Slow session reads from verified computers are not failures.
+      if (refreshing && !peerGrace) peerGrace = setTimeout(() => {
+        if (!isCurrent() || requestedPage.projectRuns.size >= filterGatewayEntries().length) return;
+        refreshing = false;
+        schedulePaint();
+      }, 800);
+      schedulePaint();
       enrich(gateway.gatewayId);
     }
     // Paint chats before waiting on optional project lists or older pins.
     if (!requestedPage.initialized) {
-      if (!sessionList.querySelector('[data-session-id]')) sessionList.innerHTML = '<div class="pm-session-empty">Loading...</div>';
-      await _loadDrawerSessionPage({ loadSessions, onGatewayPage });
+      if (!keepPaint) {
+        delete sessionList.dataset.completeView;
+        sessionList.innerHTML = '<div class="pm-session-empty">Loading...</div>';
+      }
+      await _loadDrawerSessionPage({ loadSessions, onGatewayPage, onVerified });
+      clearTimeout(peerGrace);
       const depthKey = _drawerSessionView === 'settled' ? 'settled' : 'all';
       const keepDepth = Number(_drawerKeepDepth[depthKey] || 0);
       let guard = 0;
@@ -2093,6 +2120,8 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       }
     }
     if (!isCurrent()) return;
+    refreshing = false;
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
     function renderContent() {
       if (!isCurrent() || _drawerSearch || _sessLift) return;
       // Rebuilding the list mid long-press detaches the held row (popover
@@ -2108,6 +2137,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       head.innerHTML = '<div class="pm-drawer-section-title">' + (_drawerSessionView === 'settled' ? 'Settled' : 'Sessions') + '</div>';
       _renderDrawerProjects();
       sessionList.innerHTML = _sessionPageHtml(pageState, _noChatsText());
+      if (pageState.initialized) sessionList.dataset.completeView = _drawerSessionView;
       const pins = _drawerPinnedSessions?.filter(s => pageState.projectRuns?.has(s.gatewayId || ''));
       _renderDrawerPinnedSessions(_drawerSessionView === 'settled' ? null : pageState, pins);
       _wireDrawerInfiniteScroll({ loadSessions, onOpenSession, searchSessions, onNewChat });
@@ -2127,7 +2157,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
           if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor() || !requestedPage.projectRuns.has(gatewayId)) return;
           _projectSnapshots.set(gatewayId, projects);
           requestedPage.projectsResolved.add(gatewayId);
-          renderContent();
+          schedulePaint();
         }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
       _migrateLegacyPinnedSessionsToServer()
         .then(() => gatewayId ? loadSessions.loadPinned({ verifiedGatewayId: gatewayId }) : loadMobilePinnedSessions())
@@ -2136,7 +2166,7 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
           const otherPins = (_drawerPinnedSessions || []).filter(s => (s.gatewayId || '') !== gatewayId);
           _drawerPinnedSessions = [...otherPins, ..._hydrateDrawerSessionStates(remotePinned)];
           _syncPinnedCacheFromSessions(_drawerPinnedSessions);
-          renderContent();
+          schedulePaint();
         })
         .catch((err) => console.warn('[mobile drawer] Failed to load pinned sessions', err));
     }
@@ -2845,6 +2875,13 @@ function _closeSessionSheetImmediate({ keepLift = false } = {}) {
   document.getElementById('pm-sess-sheet') && document.getElementById('pm-sess-sheet').remove();
 }
 
+const _projectGateway = (project) => getGateway(project?.gatewayId) || loadGatewayCatalog().find(isCurrentGateway);
+/** Its files can go somewhere else: it has a folder, and its Prometheus has other computers. */
+function _projectCanMove(project) {
+  const home = _projectGateway(project)?.gatewayId;
+  return Boolean(project && (project.place || project.workspacePath)) && loadGatewayViews().some((view) => { const at = chatTargetOf(view.gatewayId); return at.gatewayId === home && at.computer; });
+}
+
 function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = null, itemType = 'session') {
   _closeSessionSheetImmediate({ keepLift: true });
   const isProject = itemType === 'project';
@@ -2901,7 +2938,7 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
           '<span class="pm-sess-action-icon pm-i">' + settleIconSvg + '</span>' +
           '<span class="pm-msheet-row-label">' + (settled ? 'Unsettle ' : 'Settle ') + itemLabel.toLowerCase() + '</span>' +
         '</button>' +
-        (isProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="project-settings">' + projectIcon + '<span class="pm-msheet-row-label">Instructions & folder\u2026</span></button>' : '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="move-project">' + projectIcon + '<span class="pm-msheet-row-label">Move to project\u2026</span></button>') +
+        (isProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="project-settings">' + projectIcon + '<span class="pm-msheet-row-label">Instructions & folder\u2026</span></button>' + (_projectCanMove(project) ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="move-computer"><span class="pm-sess-action-icon pm-i" aria-hidden="true">' + ICONS.monitor + '</span><span class="pm-msheet-row-label">Move to another computer\u2026</span></button>' : '') : '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="move-project">' + projectIcon + '<span class="pm-msheet-row-label">Move to project\u2026</span></button>') +
         (owningProject ? '<button type="button" class="pm-msheet-row pm-sess-action-row" data-sess-action="remove-project">' + projectIcon + '<span class="pm-msheet-row-label">Remove from project</span></button>' : '') +
         '<button type="button" class="pm-msheet-row pm-sess-action-row pm-sess-action-delete" data-sess-action="delete">' +
           '<span class="pm-sess-action-icon pm-i">' + trashIconSvg + '</span>' +
@@ -2934,6 +2971,18 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
   if (projectSettingsBtn) projectSettingsBtn.addEventListener('click', function() {
     pmHaptic(10);
     _openProjectSettingsSheet(project || { id: sessionId, name: sessionTitle });
+  });
+
+  sheet.querySelector('[data-sess-action="move-computer"]')?.addEventListener('click', async function() {
+    pmHaptic(10);
+    const target = _drawerTarget(project.id);
+    const { openMoveProjectSheet } = await import('../chat/move-project-sheet.js');
+    _closeSessionSheetImmediate();
+    openMoveProjectSheet({
+      project: { ...project, id: target.id }, request: target.request, hereName: gatewayDisplayName(_projectGateway(project)),
+      onMoved: function() { if (_drawerEl && _drawerCallbacks) { _resetDrawerPageState(); _renderDrawerSessions(_drawerCallbacks).catch(function() {}); } },
+      onAddComputer: function() { if (typeof _shellOnNavigate === 'function') _shellOnNavigate('#mobile/gateways'); },
+    });
   });
 
   var pinBtn = sheet.querySelector('[data-sess-action="pin"]');
@@ -3251,9 +3300,7 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
   const target = _drawerTarget(sessionId);
   const scope = _currentProjectScope();
-  const [projects, fields] = await Promise.all([_loadDrawerProjects(target.request), loadProjectFields()]);
-  if (!fields) return;
-  const { mountMoveNewProjectForm } = fields;
+  const projects = await _loadDrawerProjects(target.request);
   if (scope !== _currentProjectScope()) return;
   if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 
@@ -3302,20 +3349,18 @@ async function _openProjectPickerSheet(sessionId, sessionTitle) {
   var newBtn = sheet.querySelector('[data-move-new-project]');
   if (newBtn) newBtn.addEventListener('click', function() {
     pmHaptic(10);
-    var title = sheet.querySelector('.pm-msheet-title');
-    if (title) title.textContent = 'New project';
-    var body = sheet.querySelector('#pm-sess-sheet-body');
-    mountMoveNewProjectForm(body, {
-      prefix: 'pm-move', request: target.request,
-      onCancel: function() { _openProjectPickerSheet(sessionId, sessionTitle); },
-      create: async function(input) {
-        var created = await createMobileProject(input.name, input.workspacePath, target.request);
-        var project = (created && created.project) || created;
-        if (!project || !project.id) throw new Error('Prometheus did not return the new project.');
-        await attachMobileSessionToProject(project.id, target.id, target.request);
-        close();
-        refreshAfterMove();
-      },
+    close();
+    void import('../chat/new-project-sheet.js').then(function({ openNewProjectSheet }) {
+      openNewProjectSheet({
+        request: target.request, hereName: gatewayDisplayName(getGateway(parseTargetNamespacedId(sessionId)?.gatewayId) || loadGatewayCatalog().find(isCurrentGateway)),
+        create: async function(wanted) {
+          var project = await createMobileProject(wanted.name, wanted.workspacePath, target.request);
+          if (!project || !project.id) throw new Error('Prometheus did not return the new project.');
+          await attachMobileSessionToProject(project.id, target.id, target.request);
+          return project;
+        },
+        onCreated: refreshAfterMove,
+      });
     });
   });
 
