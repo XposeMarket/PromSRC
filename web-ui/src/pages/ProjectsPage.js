@@ -158,6 +158,18 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   const id = escHtmlLocal(project.id);
   const importedLogo = projectImportedLogo(project);
   const importedClass = importedLogo ? ' imported-project' : '';
+  let unread = false, working = false;
+  for (const child of project.sessions || []) {
+    const live = byId.get(String(child.id));
+    const running = window._sessionThinking?.[child.id] ?? live?.activeRun ?? child.activeRun;
+    if (!(live?.needsYou ?? child.needsYou)) {
+      if (running) working = true;
+      else if (live?.unread ?? child.unread) unread = true;
+    }
+    if (working && unread) break;
+  }
+  const dot = unread ? '<span class="session-unread-dot" title="Unread" aria-label="Unread"></span>' : '';
+  const spinner = working ? '<span class="attn-spinner" role="status" aria-label="Working"></span>' : '';
   const children = !isOpen ? '' : (project.sessions || []).map((session) => {
     const cached = byId.get(String(session?.id || ''));
     // The project API is a snapshot. Prefer the live local session object so
@@ -170,11 +182,11 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
   }).join('');
   const folder = '<span class="project-chat-folder" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 9.5h17"/></svg></span>';
   return `<div class="project-chat-group${isOpen ? ' open' : ''}${pinned ? ' pinned-project' : ''}" data-project-chat-group="${id}">
-    <div class="job-item chat-session-item project-chat-row${importedClass}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()">
+    <div class="job-item chat-session-item project-chat-row${importedClass}${unread ? ' unread' : ''}" data-project-action="toggle-chat" data-project-id="${id}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}" data-project-row-action="toggle-chat-row" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()">
       <span class="project-chat-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
       <button class="project-chat-new-btn" type="button" data-project-row-action="new-session" data-project-id="${id}" title="New chat in project" aria-label="New chat in project">+</button>
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
-      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
+      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title">${dot}${spinner}<span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
     </div>
     <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : children || '<div class="project-empty-session">No chats yet.</div>'}</div>
   </div>`;
@@ -192,8 +204,8 @@ window.renderProjectChatRows = function({ pinned = false, query = '' } = {}) {
   // response redraw the sidebar just to start the next hidden project's request.
   const visible = groups.flatMap(group => group.isOpen ? group.project.sessions || [] : []);
   const byId = new Map();
-  if (visible.length) {
-    window.ensureSidebarBranchMetadata?.(visible);
+  if (visible.length) window.ensureSidebarBranchMetadata?.(visible);
+  if (groups.length) {
     for (const session of window.chatSessions || []) {
       const id = String(session?.id || '');
       if (!byId.has(id)) byId.set(id, session);
