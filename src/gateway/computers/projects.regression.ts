@@ -627,6 +627,13 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const during = await start('light2', { light: true });
     assert.match(during.notRun || '', /heavy job is running/, 'files changed under a running heavy job');
     fs.rmSync(path.join(dir, 'new.txt'));
+    // With five running a light one is refused too. It says that the number is the reason, and so does one that waited. What the others do stays out of it.
+    const more = [];
+    for (const name of ['a', 'b', 'c']) more.push(await start(name, { light: true, purpose: `Serve ${name}` }));
+    const full = new RegExp(`already runs 5 jobs, and 5 is the most at once, light ones included: ${[heavy, server, ...more].map((job) => job.id.slice(0, 8)).join(', ')}\\. Wait for one to end, or cancel one of yours\\.$`);
+    await assert.rejects(start('sixth', { light: true, chatId: 'another' }), full);
+    assert.match((await start('sixth', { light: true, waitMs: 1_500 })).notRun || '', new RegExp(`^It waited 1.5 seconds for its turn. PC ${full.source}`));
+    for (const job of more) { await bench.home.cancel(job.id); await bench.home.wait(job.id, 60_000); }
     const waits: string[] = [];
     bench.options.waiting = (id, ms) => { waits.push(`${id} ${ms}`); return () => { waits.push('over'); }; };
     const next = start('next', { waitMs: 60_000 });
