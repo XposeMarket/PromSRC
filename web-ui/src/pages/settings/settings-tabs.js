@@ -81,7 +81,7 @@ function setSettingsTab(tab) {
     const main = document.querySelector('#settings-modal .settings-page-main');
     if (main) main.scrollTop = 0;
   }
-  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', tab === 'brain' || Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
+  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', tab === 'brain' || tab === 'computers' || Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
   SETTINGS_PAGE_CONTROLLERS[tab]?.wire?.();
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.

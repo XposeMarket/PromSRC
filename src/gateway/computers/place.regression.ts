@@ -313,6 +313,7 @@ async function chats(): Promise<void> {
   const cm = getConfig();
   const app = express();
   app.use(express.json(), computersRouter, createComputersPageRouter((req: any) => ({ surface: req.headers['x-test-surface'] || 'none' })), projectsRouter, sessionRoutes);
+  app.use((await import('../routes/coding.router')).router);
   const server = http.createServer(app);
   const sockets = attachComputers(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -353,9 +354,32 @@ async function chats(): Promise<void> {
   const made = await call('desktop', '/api/projects', { name: 'My game', workspacePath: { computer: 'Studio', folder: there } });
   assert.deepEqual([made.status, made.place, made.workspacePath], [201, { computer: id, folder: there, name: 'Studio' }, undefined]);
   assert.equal((await call('desktop', '/api/projects', { name: 'No', workspacePath: { computer: 'Studio', folder: path.join(there, 'gone') } })).status, 400);
+  // A new project can also start there, in a folder that is made for it, or in one of this computer.
+  for (const [route, body] of [[`${id}/new-folder`, { name: 'Car' }], ['moves', { projectId: made.id, computer: 'main' }], ['moves/plan', { projectId: made.id, computer: 'main' }]] as const) assert.equal((await call('none', `/api/computers/${route}`, body)).code, 'owner_only', route);
+  for (const route of ['this/folders', `moves/${made.id}`]) assert.equal((await call('none', `/api/computers/${route}`)).code, 'owner_only', route);
+  assert.deepEqual((await call('desktop', `/api/computers/this/folders?path=${encodeURIComponent(path.dirname(there))}`)).folders.map((item: any) => item.name), ['my game', 'person']);
+  const empty = await call('desktop', '/api/computers/Studio/new-folder', { name: ' Car: Museum/../x. ' });
+  assert.deepEqual([empty.computer, path.basename(empty.folder), path.basename(path.dirname(empty.folder)), fs.readdirSync(empty.folder)], [id, 'Car- Museum-..-x', 'prometheus-projects', []]);
+  const museum = await call('desktop', '/api/projects', { name: 'Car Museum', workspacePath: { computer: empty.computer, folder: empty.folder } });
+  assert.equal(museum.status, 201);
+  // The same name again, also from two places at once: a folder goes to one project, even while it is empty.
+  assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /There is already a folder/);
+  fs.renameSync(empty.folder, `${empty.folder} old`);
+  assert.match((await call('desktop', '/api/computers/Studio/new-folder', { name: 'Car: Museum/../x' })).error, /The project Car Museum already has the folder/);
+  const both = await Promise.all(['desktop', 'paired_device'].map((surface) => call(surface, '/api/computers/Studio/new-folder', { name: 'Twice' })));
+  assert.deepEqual(both.map((item) => item.code || 'made').sort(), ['exists', 'made']);
+  await call('desktop', `/api/projects/${museum.id}`, undefined, 'DELETE');
+  const { descriptor } = home.find(id);
+  descriptor.features = descriptor.features!.filter((name) => name !== 'make/1');
+  assert.equal((await call('desktop', `/api/computers/${id}/new-folder`, { name: 'Old' })).code, 'old_program');
+  descriptor.features.push('make/1');
   attachSessionToProject(made.id, chat('chat_game'));
   attachSessionToProject(made.id, chat('telegram_5'));
   chat('chat_other');
+
+  const branches = async (surface: string) => (await call(surface, '/api/coding/session-metadata?sessionIds=chat_game,telegram_5')).sessions;
+  const noBranch = [{ sessionId: 'chat_game', connected: false }, { sessionId: 'telegram_5', connected: false }];
+  assert.deepEqual(await branches('desktop'), noBranch);
 
   // ---- the first use asks once, for all chats of the app ----
   assert.match(await placeContext('chat_game'), /On Studio \([\s\S]*is online now/);
@@ -368,6 +392,13 @@ async function chats(): Promise<void> {
   assert.match((await first).result, /1: Use tabs here\./);
   assert.match(await placeContext('chat_game'), /Git branch: main[\s\S]*## AGENTS\.md[\s\S]*Use tabs here\./);
   assert.equal(await placeContext('chat_other'), '');
+  for (const surface of ['desktop', 'mobile']) {
+    assert.deepEqual(await branches(surface), [
+      { sessionId: 'chat_game', connected: true, projectName: 'My game', branch: 'main' },
+      noBranch[1],
+    ]);
+  }
+  assert.equal(pending(), undefined, 'sidebar reads must never ask for access');
 
   // ---- the usual tools work there, under their names, and never here ----
   const wrote = await tool('chat_game', 'workspace_edit', { action: 'write', path: 'notes/plan.md', content: 'jump higher\n' });
@@ -586,6 +617,7 @@ async function chats(): Promise<void> {
   assert.deepEqual([away.error, /offline/.test(away.result), fs.existsSync(path.join(workspace, 'away.txt'))], [true, true, false]);
   assert.match((await tool('chat_game', 'workspace_run', { action: 'run', command: 'echo hi' })).result, /offline/);
   assert.match(await placeContext('chat_game'), /OFFLINE/);
+  assert.deepEqual(await branches('mobile'), noBranch);
   const tooLate = await call('desktop', '/api/sessions', { id: 'prom_late', computer: 'Studio' });
   assert.deepEqual([tooLate.status, tooLate.code, session2.sessionExists('prom_late')], [409, 'offline', false]);
   const saved = await call('desktop', `/api/projects/${made.id}`, { instructions: 'Keep it fast.', workspacePath: { computer: id, folder: there } }, 'PATCH');

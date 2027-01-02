@@ -87,20 +87,4 @@ picks.answer(new Promise((done) => { late = done; })); void picks.load();
 views.splice(1, 1, { gatewayId: 'studio', name: 'Studio', to: { gatewayId: 'home', computer: 'pc' } }); picks.chooseView('studio'); await picks.settled();
 late({ projects: [{ id: 'web', name: 'Website' }] }); await picks.settled();
 assert.deepEqual(picks.now(), ['studio', '', ['Neon']]);
-// A tap counts for the button it began on, once, and never for a key press after it.
-{
-  const events = {}, tapped = [], node = (extra) => ({ addEventListener() {}, contains: () => false, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), ...extra });
-  const button = { getBoundingClientRect: () => ({ left: 0, right: 10, top: 0, bottom: 10 }), click: () => tapped.push('create') };
-  const wrapper = node({ querySelectorAll: () => [button] }), scrim = node();
-  const guard = cut('  function installMobileContextPopoverGuard(', '\n  }\n');
-  new Function('document', 'window', 'wrapper', 'scrim', 'closed', `let closeTargetPopover = closed; ${guard}; installMobileContextPopoverGuard({ wrapper, scrim, trigger: null, optionSelector: 'button' });`)(
-    { addEventListener: (type, run) => { events[type] ||= run; }, removeEventListener() {}, activeElement: null }, { setTimeout: () => 0, clearTimeout() {} }, wrapper, scrim, () => tapped.push('closed'));
-  const event = (inside, at, detail) => ({ detail, clientX: at, clientY: at, target: {}, composedPath: () => (inside ? [wrapper] : []), preventDefault() {}, stopImmediatePropagation() {} });
-  events.pointerdown(event(true, 5)); events.click(event(false, 50, 1));
-  assert.deepEqual(tapped, ['create'], 'the form moved under the finger');
-  events.click(event(false, 50, 0));
-  events.pointerdown(event(true, 5)); events.click(event(false, 50, 0));
-  events.pointerdown(event(false, 50));
-  assert.deepEqual(tapped, ['create', 'closed', 'closed', 'closed']);
-}
 console.log('PASS adding a computer from the phone tells added, refused and stopped apart');

@@ -80,13 +80,15 @@ const card = mod.mountSecureAccessCard(host, {
 const secret = card.el.querySelector('input[data-prom-secret]');
 assert.equal(secret.getAttribute('type'), 'password');
 assert.equal(secret.getAttribute('autocomplete'), 'current-password');
+assert.equal(card.el.querySelector('.ask-title').textContent, 'Sign in to Demo');
+assert.equal(card.el.querySelector('.ask-note').textContent, 'demo.example. Prom never sees your password.');
 card.el.querySelector('button[aria-controls]').click();
 assert.equal(secret.getAttribute('type'), 'text', 'reveal works');
 assert.equal(secret.getAttribute('data-prom-secret'), 'true', 'secret marker survives reveal');
 card.el.querySelector('button[aria-controls]').click();
-const sw = card.el.querySelector('[role="switch"]');
-assert.equal(sw.getAttribute('aria-checked'), 'false', 'remember forced off without protected key');
-assert.ok(sw.hasAttribute('disabled'));
+const keep = card.el.querySelector('input[id$="-remember"]');
+assert.equal(keep.checked, false, 'remember forced off without protected key');
+assert.ok(keep.hasAttribute('disabled'));
 secret.value = CANARY;
 card.el.querySelector('form').dispatchEvent(new window.Event('submit', { cancelable: true }));
 await flush(); await flush();
@@ -116,7 +118,7 @@ assert.equal(s2.getAttribute('autocomplete'), 'new-password');
 assert.ok(s2.value.length >= 16);
 const save2 = card2.el.querySelector('button[type="submit"]');
 assert.ok(save2.disabled, 'save blocked until recovery confirmed');
-const rec = card2.el.querySelector('input[type="checkbox"]');
+const rec = card2.el.querySelector('input[id$="-recovery"]');
 rec.checked = true; rec.dispatchEvent(new window.Event('change'));
 assert.ok(!save2.disabled);
 card2.el.querySelector('form').dispatchEvent(new window.Event('submit', { cancelable: true }));
@@ -197,9 +199,8 @@ assert.ok(calls.every((c) => !String(c.path).includes(CANARY) && !String(c.opts.
 dock.destroy();
 assert.equal(dockSecret.value, '', 'dock teardown clears');
 
-// Hidden correctness: component rules like .sa-check{display:flex} must not
-// beat the [hidden] attribute (recovery confirm leaked on existing-mode cards).
-assert.match(core, /\.sa-card \[hidden\][^{]*\{display:none!important\}/, 'scoped [hidden] override present');
+// The recovery row must stay out of sight for an existing login.
+assert.match(read('web-ui/src/styles/ask-card.css'), /\.ask-card \[hidden\] \{ display: none !important; \}/, 'a hidden row cannot be shown by a display rule');
 assert.match(core, /\.sa-settings \[hidden\]/, 'settings panels respect [hidden]');
 {
   const exHost = document.createElement('div'); document.body.appendChild(exHost);
@@ -208,16 +209,31 @@ assert.match(core, /\.sa-settings \[hidden\]/, 'settings panels respect [hidden]
   assert.ok(rec && rec.closest('label').hidden === true, 'existing mode keeps recovery confirm hidden');
   ex.destroy?.();
 }
-// Mobile dock fit must mount/teardown without layout APIs (no throw, no RO).
+// An empty dock takes no place, and a request's own name never stands in for the real site.
 {
-  const mHost = document.createElement('div'); mHost.className = 'sa-dock-mobile'; document.body.appendChild(mHost);
-  const md = mod.mountSecureAccessDock(mHost, { fetchJson: async () => ({ requests: [], credentials: [] }), sessionId: 'm1' });
+  const h = document.createElement('div'); document.body.append(h);
+  const md = mod.mountSecureAccessDock(h, { fetchJson: async () => ({ requests: [], credentials: [] }), sessionId: 'm1' });
   await md.refresh(); await flush();
-  assert.equal(mHost.hidden, true, 'empty mobile dock hidden');
+  assert.equal(h.hidden, true, 'empty dock hidden');
   md.destroy();
+  const spoof = mod.mountSecureAccessCard(h, { request: { ...request, id: 'spoof', label: 'Example', origin: 'https://example-login.test' }, status: { owner: { canApprove: true } }, fetchJson: fakeFetch({}) });
+  assert.match(spoof.el.textContent, /example-login\.test/, 'the real site is not shown');
+  spoof.destroy();
+  const otp = mod.mountSecureAccessCard(h, { request: { ...request, id: 'otp', mode: 'otp', purpose: 'It was sent to your phone.' }, status: { owner: { canApprove: true } }, fetchJson: fakeFetch({}) });
+  assert.equal(otp.el.querySelector('.ask-note').textContent, 'demo.example. It was sent to your phone.');
+  otp.destroy();
+  const key = mod.mountSecureAccessCard(h, { request: { ...request, id: 'key', mode: 'api_key' }, status: { persistentAllowed: true, owner: { canApprove: true } }, fetchJson: fakeFetch({}) });
+  assert.ok(key.el.querySelector('input[id$="-remember"]'), 'a key is kept without saying so');
+  key.destroy();
+  // Cancel is final: the login cannot also be used while the cancel is on its way.
+  calls.length = 0;
+  let release;
+  const race = mod.mountPendingLoginCard(h, { credential: { id: 'race', label: 'Demo', origin: 'https://demo.example' }, fetchJson: (p) => { calls.push(p); return new Promise((done) => { release = done; }); } });
+  const press = (name) => [...race.el.querySelectorAll('button')].find((b) => b.textContent === name).click();
+  press('Cancel');
+  assert.ok([...race.el.querySelectorAll('button')].every((b) => b.hasAttribute('disabled')), 'the login can still be used while it is being cancelled');
+  release({}); await flush(); race.destroy(); h.remove();
 }
-assert.ok(!/ResizeObserver/.test(core), 'dock fit avoids ResizeObserver loops');
-assert.match(read('web-ui/src/features/secure-access/secure-access-desktop-dock.js'), /sa-dock-desktop/, 'desktop dock centered class');
 
 // Canonical mobile Settings: the PWA router hands every settings deep link to
 // the desktop Settings modal, so Saved access must resolve to Security there.
@@ -245,10 +261,7 @@ console.log('secure-access UI tests passed');
   assert.ok([...h.querySelectorAll('button')].some(b => b.textContent === 'Cancel'));
   blocked.destroy(); h.remove();
 }
-assert.match(core, /op\.scrollTop/, 'mobile absolute coordinates account for ancestor scroll');
-assert.match(core, /querySelector\?\.\('#pm-composer'\)/, 'dock anchors only to real composer');
-assert.match(core, /removeEventListener\?\.\('scroll', schedule, true\)/, 'capture scroll listener cleaned up');
-console.log('PASS blocked-owner presentation and mobile anchor regressions');
+console.log('PASS blocked-owner presentation');
 // Paired entry does not enable management/sign-in approval or replacement.
 for (const replaces of [undefined, 'cred_existing']) {
   const h = document.createElement('div'); document.body.append(h);

@@ -58,6 +58,7 @@
     { "name": "A port of another computer opened here: whole transfers, slow readers, lost connections and who may", "run": "npx tsx src/gateway/computers/ports.regression.ts", "seconds": 15 },
     { "name": "Screen and browser of another computer: its own approval, one chat at a time, every way of ending it, a real page", "fixtures": ["web-ui/src/pages/chat/browser/control.js"], "run": "npx tsx src/gateway/computers/control.regression.ts", "seconds": 25 },
     { "name": "Computers page: owner-only changes, linking a computer from a phone, limits and leaving", "run": "npx tsx src/gateway/computers/page.regression.ts", "seconds": 20 },
+    { "name": "Computers page, New project and Move to another computer: every step, choice and refusal", "run": "node scripts/test-computers-ui.mjs", "seconds": 5, "related": ["web-ui/src/features/computers/computers-view.js", "web-ui/src/mobile/mobile-computers.js", "web-ui/src/chat/new-project-sheet.js", "web-ui/src/chat/move-project-sheet.js", "web-ui/src/components/step-sheet.js", "web-ui/src/styles/step-sheet.css"] },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },
     { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
     { "name": "Inline chat images show pending and failed states and retry", "run": "node scripts/test-inline-image-states.mjs", "seconds": 1 },
@@ -1216,7 +1217,7 @@
     },
     {
       "name": "Verify question card steps, back/forward navigation and the desktop card above the composer",
-      "run": ["node scripts/test-question-card-step-nav.mjs", "node scripts/test-desktop-question-composer-contract.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"],
+      "run": ["node scripts/test-ask-cards.mjs", "node scripts/test-question-card-step-nav.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"],
       "seconds": 5
     },
     {

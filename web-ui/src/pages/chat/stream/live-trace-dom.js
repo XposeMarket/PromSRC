@@ -329,15 +329,15 @@ export function patchStreamingChatBubble(sessionId) {
   const st = getSessionStreamState(sid) || {};
   bubble.classList.toggle('thinking-only', !String(st.streamingAIText || '').trim()
     && !(st.liveTraceEntries || []).length
-    && !(st.pendingApprovals || []).length && !getRuntimePlanItems(st.runtimeProgressState).length);
+    && !nextContent.querySelector('[data-approval-id]') && !getRuntimePlanItems(st.runtimeProgressState).length);
 
   const patchedAnswer = patchStreamingAnswerText(content, nextContent);
   const hasTimeline = !!directLiveTraceChild(content, (node) => node.classList.contains('live-turn-timeline'))
     || !!directLiveTraceChild(nextContent, (node) => node.classList.contains('live-turn-timeline'));
   const patchedTimeline = !hasTimeline || patchLiveTurnTimeline(content, nextContent);
   if ((!patchedAnswer || !patchedTimeline
-    || content.querySelector('.chat-question-card, .chat-approval-card')
-    || nextContent.querySelector('.chat-question-card, .chat-approval-card')
+    || content.querySelector('.chat-question-card, [data-approval-id]')
+    || nextContent.querySelector('.chat-question-card, [data-approval-id]')
     || !hasTimeline) && content.innerHTML !== nextContent.innerHTML) {
     const disclosures = captureLiveTraceDisclosureState(content);
     preserveVisualIframes(content, nextContent);

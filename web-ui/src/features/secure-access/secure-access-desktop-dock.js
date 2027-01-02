@@ -5,6 +5,7 @@
 // save/cancel/sign-in the originating chat continues with one metadata-only
 // line through the existing queued send (window.sendChat).
 import { api } from '../../api.js';
+import { askDockSlot } from '../approvals/ask-dock.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from './secure-access-core.js';
 import { installComposerSecretGuard } from './protected-plugin-entry.js';
 import { openProtectedPluginCard, protectedRequestFromAction } from './protected-plugin-card.js';
@@ -31,12 +32,8 @@ const activeSessionId = () => String(window.activeChatSessionId || '').trim();
 
 export function installDesktopSecureAccessDock() {
   if (window.__promSecureAccessDock) return window.__promSecureAccessDock;
-  const messages = document.getElementById('chat-messages');
-  if (!messages?.parentElement) return null;
-  const host = document.createElement('div');
-  host.id = 'secure-access-dock';
-  host.className = 'sa-dock-desktop';
-  messages.insertAdjacentElement('afterend', host);
+  const host = askDockSlot('access');
+  if (!host) return null;
   const continueChat = createSecureAccessContinuation((text, meta) => {
     if (activeSessionId() !== meta.sessionId) return undefined;
     return window.sendChat?.({ message: text });

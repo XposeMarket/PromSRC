@@ -1,108 +1,107 @@
-// Markup for a harness request (approval or question) on Prometheus's own approval card.
+// Markup for a harness request (approval or question) on Prometheus's own ask card.
 // Loaded only when a harness actually asks something, so ordinary chats do not carry it.
 //
-// The card reuses the native approval classes per surface: phone = _renderMobileApprovalCard,
-// desktop = renderInlineApprovalRequest. Buttons carry only data-ea-option (never
-// data-pm-approval-* or onclick), so Prometheus's own approval handlers never fire for it.
-import { agentLogoHtml } from './external-agent-logos.js';
+// Buttons carry only data-ea-option (never data-pm-approval-* or onclick), so Prometheus's own
+// approval handlers never fire for it: the answer goes to that agent alone.
+import { askButton, renderAskCard } from '../features/approvals/ask-card.js';
+import { askDockSlot } from '../features/approvals/ask-dock.js';
+import { questionHead, questionKey, questionWrite } from '../features/chat/questions/question-ask.js';
 import { agentName, esc } from './external-agent-ui.js';
 
-const MOBILE_NAMES = {
-  shell: 'pm-chat-approval pm-approval-sheet pending', meta: 'pm-approval-meta', eyebrow: 'pm-approval-eyebrow',
-  title: 'pm-chat-approval-title', sub: 'pm-approval-sub mono', quote: 'pm-approval-quote',
-  details: 'pm-approval-technical pm-chat-approval-details', params: 'pm-chat-approval-parameters',
-  row: 'pm-chat-approval-parameter', actions: 'pm-chat-approval-actions pm-approval-actions',
-  approve: 'pm-chat-approval-btn approve pm-approval-primary', session: 'pm-chat-approval-btn session',
-  reject: 'pm-chat-approval-btn reject pm-approval-deny',
-};
-const DESKTOP_NAMES = {
-  shell: 'chat-approval-card chat-approval-card-pending', meta: 'chat-approval-head', eyebrow: 'chat-approval-kicker',
-  title: 'chat-approval-title', sub: 'chat-approval-command', quote: 'chat-approval-reason',
-  details: 'chat-approval-technical', params: '', row: 'chat-approval-scope', actions: 'chat-approval-actions',
-  approve: 'chat-approval-btn chat-approval-approve', session: 'chat-approval-link', reject: 'chat-approval-btn chat-approval-deny',
-};
-
-function isMobileSurface() {
-  return document.body.classList.contains('pm-mobile-active');
-}
-
-function nativeNames(mobile) {
-  return mobile ? MOBILE_NAMES : DESKTOP_NAMES;
-}
-
 /** Class for the card element itself. */
-export function cardClass() {
-  return `ea-harness-card ${nativeNames(isMobileSurface()).shell}`;
+export const cardClass = () => 'ea-harness-card';
+
+const ERROR = '<p class="ask-error ea-card-error" role="status" hidden></p>';
+
+function questionHtml(req, q, only) {
+  const options = Array.isArray(q.options) ? q.options : [];
+  const body = options.length
+    ? `<div class="ask-opts">${options.map((o, i) => `<label class="ask-opt"><input type="${q.multi ? 'checkbox' : 'radio'}" name="ea-q-${esc(req.requestId)}-${esc(q.id)}" value="${esc(o.id)}">${questionKey(i)}<span>${esc(o.label)}</span></label>`).join('')}</div>`
+    : only ? '' : `<label class="ask-field"><input type="text" data-ea-q="${esc(q.id)}" autocomplete="off" placeholder="Type your answer" aria-label="${esc(q.prompt)}"></label>`;
+  return `<div class="ask-block" data-ea-qid="${esc(q.id)}">${only ? '' : `<div class="ask-title">${esc(q.prompt)}</div>`}${body}</div>`;
 }
 
-function questionsHtml(req) {
-  const questions = Array.isArray(req.detail?.questions) ? req.detail.questions : [];
-  return questions.map((q) => {
-    const opts = Array.isArray(q.options) && q.options.length
-      ? `<div class="ea-card-choices">${q.options.map((o) => `<label class="ea-card-choice"><input type="${q.multi ? 'checkbox' : 'radio'}" name="ea-q-${esc(req.requestId)}-${esc(q.id)}" value="${esc(o.id)}"><span>${esc(o.label)}</span></label>`).join('')}</div>`
-      : `<input class="ea-card-input" type="text" data-ea-q="${esc(q.id)}" autocomplete="off">`;
-    return `<div class="ea-card-q" data-ea-qid="${esc(q.id)}"><div class="ea-card-q-prompt">${esc(q.prompt)}</div>${opts}</div>`;
-  }).join('');
-}
+const ASKS = { file_change: 'change these files', permissions: 'have this access', plan: 'follow this plan' };
 
 export function cardHtml(req) {
-  const mobile = isMobileSurface();
-  const n = nativeNames(mobile);
   const d = req.detail || {};
-  const files = Array.isArray(d.files) ? d.files : [];
+  const name = agentName(req.agentId);
+  const files = (Array.isArray(d.files) ? d.files : []).join('\n');
   const grants = Array.isArray(d.grants) ? d.grants : [];
-  const shown = files.length > 12 ? [...files.slice(0, 12), `…and ${files.length - 12} more`] : files;
-  const row = (label, value) => (mobile
-    ? `<div class="${n.row}"><dt>${label}</dt><dd>${value}</dd></div>`
-    : `<div class="${n.row}"><span>${label}</span>${value}</div>`);
-  const sub = d.command || files[0] || '';
-  // A single file is already the line under the title: do not list it twice.
-  const filesRow = shown.length && !(shown.length === 1 && shown[0] === sub) ? row('Files', `<span class="ea-card-text">${esc(shown.join('\n'))}</span>`) : '';
-  const body = (d.cwd ? `<div class="ea-card-cwd">in ${esc(d.cwd)}</div>` : '')
-    + (mobile && filesRow ? `<dl class="${n.params}">${filesRow}</dl>` : filesRow)
-    + (grants.length ? `<div class="ea-card-cwd">Allow grants exactly this:</div><pre class="ea-card-grants">${esc(grants.join('\n'))}</pre>` : '')
-    + (typeof d.preview === 'string' && d.preview ? `<pre class="ea-card-preview">${esc(d.preview)}</pre>` : '');
-  const who = `${agentLogoHtml(req.agentId)}<span>${esc(agentName(req.agentId))} · ${req.kind === 'question' ? 'has a question' : 'needs your approval'}</span>`;
-  const title = esc(req.title || 'Agent request');
-  const head = mobile
-    ? `<div class="${n.meta}"><span class="pm-approval-dot" aria-hidden="true"></span><span class="${n.eyebrow} ea-card-agent">${who}</span></div><strong class="${n.title}">${title}</strong>`
-    : `<div class="${n.meta}"><div><div class="${n.eyebrow} ea-card-agent">${who}</div><div class="${n.title}">${title}</div></div></div>`;
-  const buttons = (req.options || []).map((o) => {
-    const kind = String(o.kind || '');
-    const cls = kind === 'allow_session' ? n.session : (kind === 'deny' || kind === 'cancel') ? n.reject : n.approve;
-    return `<button type="button" class="${cls} ea-card-btn" data-ea-option="${esc(o.id)}">${esc(o.label)}</button>`;
-  }).join('');
-  return `${head}${sub ? `<div class="${n.sub} ea-card-sub">${esc(sub)}</div>` : ''}${d.reason ? `<div class="${n.quote}">${esc(d.reason)}</div>` : ''}${questionsHtml(req)}${body ? `<details class="${n.details}" open><summary>Details <span aria-hidden="true">›</span></summary>${body}</details>` : ''}<div class="${n.actions}">${buttons}</div>
-    <p class="ea-card-note">Your answer goes to ${esc(agentName(req.agentId))} only. Prometheus's own permissions are not changed.</p>
-    <div class="ea-card-error" hidden></div>`;
-}
+  const questions = Array.isArray(d.questions) ? d.questions : [];
+  const asking = req.kind === 'question';
+  const only = questions.length === 1 ? questions[0] : null;
+  const reason = String(d.reason || '');
 
-export function missingHtml() {
-  const n = nativeNames(isMobileSurface());
-  return `<div class="${n.meta}"><div class="${n.eyebrow}">Agent session ended</div></div>`
-    + '<p class="ea-card-note">The original agent session could not be found. Your chat history is still here.</p>'
-    + `<div class="${n.actions}"><button type="button" class="${n.approve}">Start a new agent session in this chat</button></div>`
-    + '<p role="status" class="ea-card-note"></p>';
-}
+  const options = (req.options || []).map((o) => ({ ...o, attrs: `data-ea-option="${esc(o.id)}"` }));
+  const take = (...kinds) => options.find((o) => kinds.includes(o.kind));
 
-// Mount point, re-resolved on every show. Phone: at the end of the scrolling chat, right under the
-// live turn, where Prometheus's own approval cards sit (a sibling of the re-rendered message list,
-// so a re-render never removes it). Desktop: the top of the composer area. Else a fixed fallback.
-let hostEl = null;
-
-export function cardHost() {
-  const mobile = isMobileSurface();
-  if (!hostEl) {
-    hostEl = document.createElement('div');
-    hostEl.id = 'ea-request-host';
-    hostEl.className = 'ea-request-host';
-    hostEl.setAttribute('aria-live', 'polite');
+  if (asking) {
+    const send = take('answer', 'allow_once');
+    const leave = take('cancel') || take('deny');
+    const refuse = take('deny');
+    const labelId = `ea-h-${req.requestId}`;
+    const typed = only && !only.options?.length;
+    return `<div class="ask-from">${esc(name)}</div><section class="ask-card" aria-labelledby="${esc(labelId)}">`
+      + questionHead({ label: only?.prompt || reason || req.title || 'It has a question', labelId, close: leave?.attrs || 'hidden' })
+      + (only && reason ? `<div class="ask-note">${esc(reason)}</div>` : '')
+      + (d.command ? `<pre class="ask-code">${esc(d.command)}</pre>` : '')
+      + questions.map((q) => questionHtml(req, q, !!only)).join('') + ERROR
+      + `<div class="ask-foot">${typed ? questionWrite(`<textarea class="pq-write-input" data-ea-q="${esc(only.id)}" rows="1" placeholder="Type your answer" aria-label="${esc(only.prompt)}"></textarea>`) : ''}`
+      + (refuse && refuse !== leave ? askButton({ label: refuse.label, attrs: refuse.attrs }, 'no') : '')
+      + (send ? askButton({ label: questions.length ? 'Submit' : send.label, waiting: !!questions.length, attrs: `${send.attrs}${questions.length ? ' data-ea-send disabled' : ''}` }, 'yes') : '')
+      + '</div></section>';
   }
-  const chat = mobile ? document.getElementById('pm-chat-body') : null;
-  const composer = mobile ? null : document.querySelector('#chat-view > .chat-input-area:not([data-canonical-secondary-composer])');
-  hostEl.classList.remove('ea-request-fallback');
-  if (chat) chat.appendChild(hostEl);
-  else if (composer) composer.prepend(hostEl);
-  else { hostEl.classList.add('ea-request-fallback'); document.body.appendChild(hostEl); }
-  return hostEl;
+
+  const yes = take('allow_once');
+  const no = take('deny') || take('cancel');
+  const rest = options.filter((o) => o !== yes && o !== no).map((o) => ({ label: o.kind === 'allow_session' ? 'Allow for this session' : o.label, attrs: o.attrs }));
+  const ask = d.command ? 'run this' : req.kind === 'permissions' && !grants.length ? 'do this' : ASKS[req.kind] || 'do this';
+  // Codex names the kind of request; other agents name the action itself, which is what matters.
+  const says = ask === 'do this' ? String(req.title || '').replace(new RegExp(`^${name}:?\\s*`, 'i'), '') : '';
+
+  return renderAskCard({
+    id: `agent:${req.requestId}`, title: `Let ${name} ${ask}?`, note: says,
+    code: d.command || (req.kind === 'file_change' ? files : '') || (grants.length ? '' : reason),
+    body: (grants.length ? `<pre class="ea-card-grants">${esc(grants.join('\n'))}</pre>` : '') + ERROR,
+    rows: [
+      ['Why', d.command || files || grants.length ? reason : ''],
+      ['Folder', d.cwd], ['Files', req.kind === 'file_change' && !d.command ? '' : files], ['Changes', d.preview],
+    ].filter(([, value]) => value),
+    actions: rest,
+    deny: no && { label: 'Deny', attrs: no.attrs },
+    allow: yes && { label: 'Allow', attrs: yes.attrs },
+  });
+}
+
+/** Submit waits for an answer. */
+export function wireCard(el) {
+  const send = el.querySelector('[data-ea-send]');
+  if (!send) return;
+  el.addEventListener('input', () => {
+    send.disabled = ![...el.querySelectorAll('input, textarea')].some((field) => (/^(?:radio|checkbox)$/.test(field.type) ? field.checked : field.value.trim()));
+    send.classList.toggle('is-waiting', send.disabled);
+  });
+}
+
+export function missingHtml(name) {
+  return renderAskCard({
+    id: 'agent-missing', title: `Start a new ${name} session?`, note: 'The last one ended. Your chat stays here.', body: ERROR,
+    deny: { label: 'Not now', attrs: 'data-ea-recovery="later"' }, allow: { label: 'Start', attrs: 'data-ea-recovery="start"' },
+  });
+}
+
+/** With the message box when a chat is on screen, else a fixed corner. Re-resolved on every show. */
+export function cardHost() {
+  const slot = askDockSlot('agent');
+  if (slot) return slot;
+  let host = document.getElementById('ea-request-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'ea-request-host';
+    host.className = 'ea-request-host ask-box';
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  return host;
 }

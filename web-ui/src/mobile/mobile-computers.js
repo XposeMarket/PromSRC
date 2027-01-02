@@ -1,45 +1,54 @@
-// Computers on the phone's Gateway Connections page. A phone paired with two
-// computers can put one to work for the other: it reads that computer's key,
-// gives it to this Home, and hands Home's answer back.
+// The phone's Computers page: this Prometheus, the computers that work for it, and
+// other ones this phone is paired with. Each is a row, and has a page of its own.
+// A phone paired with two computers can put one to work for the other: it reads that
+// computer's key, gives it to this Home, and hands Home's answer back.
 import { api } from '../api.js';
-import { buttonHtml, escapeText as esc, mountComputers } from '../features/computers/computers-view.js';
-import { gatewayDisplayName, gatewayFetchJson, isCurrentGateway, loadGatewayCatalog, rememberComputers } from './mobile-gateway-catalog.js';
+import { hasOtherComputers, openMoveProjectSheet } from '../chat/move-project-sheet.js';
+import { buttonHtml as button, iconButtonHtml as iconButton, listHtml as list, rowHtml as row } from '../components/step-sheet.js';
+import { act, ago, esc, head, mountComputers, note, systemName } from '../features/computers/computers-view.js';
+import {
+  forgetGateway, gatewayDisplayName, gatewayFetchJson, gatewayStatusLabel, getGatewayDeviceId, isCurrentGateway, loadGatewayCatalog, loadGatewayViews, probeGateway, rememberComputers, setGatewayNickname,
+} from './mobile-gateway-catalog.js';
+import { openPcRename } from './mobile-pc-rename.js';
 
-const row = ({ name, status, lines = [], buttons = [], children = [], small = false }) => `
-  <article class="pm-gateway-card pm-computer${small ? ' is-small' : ''} ${status?.tone === 'on' ? 'is-online' : status?.tone === 'warn' ? 'is-suspect' : status ? 'is-offline' : ''}">
-    <div class="pm-gateway-card-head"><div class="pm-gateway-card-title-wrap">${status ? '<span class="pm-gateway-status-dot" aria-hidden="true"></span>' : ''}
-      <div><h2>${esc(name)}</h2>${lines.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join('')}</div></div>
-      ${status ? `<span class="pm-gateway-status-label">${esc(status.text)}</span>` : ''}</div>
-    ${children.join('')}
-    ${buttons.length ? `<div class="pm-gateway-card-actions">${buttons.join('')}</div>` : ''}
-  </article>`;
+const tones = { online: 'on', suspect: 'warn', revoked: 'warn' };
+const toneOf = (entry) => tones[entry.status] || 'off';
+const PAIRED = 'paired:';
+const seen = (at) => ago(Number(at || 0));
 
-const kit = {
-  section: (title, body, action = '') => `<section>${title ? `<div class="pm-gateway-section-head"><h2>${esc(title)}</h2>${action}</div>` : ''}<div class="pm-gateway-list">${body}</div></section>`,
-  row,
-  button: (label, action, details, kind = '') => buttonHtml(`pm-btn ghost${kind === 'danger' ? ' danger' : ''}`, label, action, details),
-  field: ({ id, label, value, hint }) => `<div class="pm-computer-note"><input class="pm-input" data-computers-note="${esc(id)}" value="${esc(value)}" maxlength="300" aria-label="${esc(label)}" placeholder="${esc(label)}"><p>${esc(hint)}</p>
-    <div class="pm-gateway-card-actions">${buttonHtml('pm-btn ghost', 'Save', 'save-note', { id })}${buttonHtml('pm-btn ghost', 'Cancel', 'close-note')}</div></div>`,
-  pair: () => `<article class="pm-gateway-card pm-computer is-small"><div class="pm-computer-pair" data-computers-note="add">
-    <input class="pm-input" data-pair-code maxlength="2000" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Pairing link or code" placeholder="Pairing link or code">
-    <input class="pm-input" data-pair-address type="url" maxlength="300" autocomplete="off" spellcheck="false" aria-label="Gateway address, for a code" placeholder="Gateway address, only for a code">
-    <div class="pm-gateway-card-actions">${buttonHtml('pm-btn ghost', 'Add', 'pair')}</div></div></article>`,
-  note: (text) => `<div class="pm-gateway-empty">${esc(text)}</div>`,
-  code: (label, text) => row({ name: label, lines: [text], buttons: [buttonHtml('pm-btn ghost', 'Copy', 'copy', { text })] }),
-};
+/** The title of the page. The back button is in the header of the app. */
+const top = (title, buttons = '') => `<div class="pm-title-row"><h1 class="pm-title">${esc(title)}</h1>${buttons}</div>`;
+
+/** What this phone knows about a Prometheus it is paired with. */
+function pairedPage(entry) {
+  const id = entry.gatewayId;
+  const name = gatewayDisplayName(entry);
+  const device = getGatewayDeviceId(id);
+  return `${top(name, iconButton('edit', `Rename ${name}`, act('rename', { id })))}
+    ${list([
+      row({ icon: 'computer', title: gatewayStatusLabel(entry.status), titleTone: toneOf(entry), sub: `Last contact ${seen(entry.lastContactAt)}`, end: button('Check', act('probe', { id })) }),
+      row({ title: 'Address', sub: entry.origin }),
+      row({ title: 'Version', sub: [systemName(entry.platform), entry.version, entry.workspaceName].filter(Boolean).join(' · ') || 'Not known' }),
+      device && row({ title: 'Name of this phone there', sub: device }),
+    ])}
+    ${entry.lastError ? note(entry.lastError, true) : ''}
+    <div style="margin-top:24px">${list([
+      row({ title: 'Pair again', sub: 'With a new code, when it does not connect', go: act('repair') }),
+      row({ title: `Forget ${name}`, danger: true, go: act('forget', { id }) }),
+    ])}</div>`;
+}
 
 /** Other computers this phone is paired with, and whether each could work for this Home. */
 async function readOthers() {
   const others = loadGatewayCatalog().filter((entry) => !isCurrentGateway(entry));
   return Promise.all(others.map(async (entry) => {
-    const name = gatewayDisplayName(entry);
-    try { return { id: entry.gatewayId, name, self: (await gatewayFetchJson(entry, '/api/computers/self', { allowProbe: true })).self }; } catch (error) {
-      return { id: entry.gatewayId, name, problem: error?.status === 404 ? 'Update Prometheus on it first.' : 'It is not reachable from this phone right now.' };
-    }
+    const id = entry.gatewayId;
+    try { return { id, self: (await gatewayFetchJson(entry, '/api/computers/self', { allowProbe: true })).self }; } catch { return { id }; }
   }));
 }
 
-export function mountMobileComputers(root) {
+/** `scan` opens the camera for a pairing code, `type` the page to type one. */
+export function mountMobileComputers(root, { scan: scanCode, type }) {
   const toast = (text, bad) => window.pmToast?.(text, bad ? 'error' : 'info');
   let others = [];
   const link = async ({ id }) => {
@@ -57,8 +66,51 @@ export function mountMobileComputers(root) {
     if (self?.warning) toast(self.warning, true);
     await scan();
   };
+  // The editor is its own window: this page is drawn again while someone types.
+  let closeEditor = null;
+  let editing = '';
+  const rename = ({ id }) => {
+    if (closeEditor) return;
+    editing = id;
+    closeEditor = openPcRename({
+      name: gatewayDisplayName(loadGatewayCatalog().find((entry) => entry.gatewayId === id)),
+      save: (value) => { setGatewayNickname(editing, value); void page.refresh(); },
+      closed: () => { root.querySelector('[data-computers-action="rename"]')?.focus({ preventScroll: true }); closeEditor = null; editing = ''; },
+    });
+  };
+  const probe = async ({ id }) => {
+    const now = await probeGateway(id);
+    if (now?.status !== 'online') throw new Error(now?.lastError || `${gatewayDisplayName(now) || 'It'} is ${gatewayStatusLabel(now?.status)}.`);
+    toast(`${gatewayDisplayName(now)} is connected.`);
+  };
+  const forget = ({ id }) => { if (window.confirm('Forget it on this phone? Nothing on that computer is deleted.')) forgetGateway(id); };
+
+  const extra = ({ data }) => {
+    // One that works for another Prometheus is listed there, not a second time here.
+    const elsewhere = new Set(loadGatewayViews().filter((view) => view.uses.length).map((view) => view.gatewayId));
+    const entries = loadGatewayCatalog();
+    const here = entries.find(isCurrentGateway);
+    const apart = entries.filter((entry) => entry !== here && !elsewhere.has(entry.gatewayId));
+    const line = (entry, sub, end) => row({ icon: 'computer', title: gatewayDisplayName(entry), tone: toneOf(entry), sub, go: act('open', { page: PAIRED + entry.gatewayId }), end });
+    // Adding one here makes it a computer of this Prometheus. Before that it is one of its own.
+    const offer = (entry) => {
+      const { self } = others.find((item) => item.id === entry.gatewayId) || {};
+      if (!data?.enabled || !self) return '';
+      return self.joined ? (self.running ? '' : button('Start', act('restart', { id: entry.gatewayId }))) : button('Add here', act('link', { id: entry.gatewayId }));
+    };
+    return {
+      top, plain: true,
+      actions: { link, restart, rename, probe, forget, repair: scanCode, scan: scanCode, 'type-code': type },
+      type: button('Type its code', act('type-code')),
+      scan: button('Scan its code', act('scan'), 'primary'),
+      home: here ? line(here, `${gatewayStatusLabel(here.status)} · keeps your chats`) : undefined,
+      after: apart.length ? head(here ? 'Separate Prometheus' : 'Paired with this phone') + list(apart.map((entry) => line(entry, gatewayStatusLabel(entry.status), offer(entry)))) : '',
+      page: (wanted) => { const entry = String(wanted || '').startsWith(PAIRED) && entries.find((item) => item.gatewayId === wanted.slice(PAIRED.length)); return entry ? pairedPage(entry) : ''; },
+      move: (project) => openMoveProjectSheet({ project, request: api, hereName: gatewayDisplayName(here) || 'This computer', onMoved: () => page.refresh() }),
+    };
+  };
   const page = mountComputers(root, {
-    kit, toast,
+    toast, extra,
     // The new-chat and chat list pickers read what was last known.
     request: async (path, options) => {
       const answer = await api(path, options);
@@ -66,17 +118,16 @@ export function mountMobileComputers(root) {
       if (here) rememberComputers(here.gatewayId, answer.computers);
       return answer;
     },
-    extra: ({ data }) => ({
-      recent: 5, actions: { link, restart },
-      canAdd: data?.enabled ? others.filter((other) => !other.self?.joined || !other.self.running).map((other) => row(other.self?.joined ? {
-        name: other.name, lines: [`Set up to work for ${other.self.home.replace(/^https?:\/\//, '')}, but its program is not connected.`], buttons: [kit.button('Start', 'restart', { id: other.id })],
-      } : {
-        name: other.name, lines: [other.problem || 'Paired with this phone as a Prometheus of its own. Add it here to use both as one.'], buttons: other.problem ? [] : [kit.button('Add it here', 'link', { id: other.id })],
-      })).join('') : '',
-    }),
   });
   const scan = async () => { others = await readOthers(); await page.refresh(); };
   const rescan = () => scan().catch(() => { /* the list above still works without them */ });
   void rescan();
-  return { ...page, rescan };
+  return {
+    ...page, rescan,
+    /** The same computer can get another id while its name is being changed. */
+    renamed: (from, to) => { if (from.includes(editing)) editing = to; if (from.some((id) => page.state.page === PAIRED + id)) page.state.page = PAIRED + to; },
+    stop: () => { closeEditor?.(); page.stop(); },
+  };
 }
+
+export { hasOtherComputers };

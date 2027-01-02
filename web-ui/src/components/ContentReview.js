@@ -1,6 +1,6 @@
 import { buildMobileAttachmentInlineUrl } from '../mobile/mobile-api.js';
 
-// Shared content preview. Existing hosts retain their approval/risk controls.
+// Content preview for proposals, and its parts for ask cards.
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const drafts = new Map();
 function mediaUrl(path) {
@@ -23,19 +23,35 @@ export function renderContentReview(record = {}) {
     <strong style="display:block;margin-top:12px;font-size:12px">${r.kind === 'generation' ? 'FULL PROMPT' : 'FULL CAPTION / CONTENT'}</strong>
     <div class="content-review-text" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px">${esc(r.text)}</div>
     <p style="font-size:12px;opacity:.65;margin:12px 0 0">${r.kind === 'proposal' ? 'Proposal approval authorizes its stated work, not publication.' : 'Preview supplied by the requesting agent. Approval is not proof of publication. Changes require a new prepared request.'}</p>
-    ${record.status === 'pending' && record.approvalKind === 'final_action' ? `<button type="button" data-content-review-edit style="margin-top:12px;min-height:44px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:10px;padding:8px 12px">Edit caption / Request changes</button><div data-content-review-editor ${drafts.has(record.id) ? '' : 'hidden'}><label style="display:block;margin-top:12px">Revised caption or instructions<textarea data-content-review-draft rows="5" style="width:100%;box-sizing:border-box;margin:8px 0;background:transparent;color:inherit;border:1px solid currentColor;border-radius:8px;padding:10px">${esc(drafts.get(record.id) ?? r.text)}</textarea></label><button type="button" data-content-review-send style="min-height:44px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:10px;padding:8px 12px">Send changes for fresh review</button><button type="button" data-content-review-cancel style="min-height:44px;margin-left:8px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:10px;padding:8px 12px">Cancel</button></div><div data-content-review-message role="status"></div>` : ''}
   </section>`;
 }
+/** The same preview for an ask card: the text and media beside the question, the edit form for More. */
+export function reviewParts(record = {}) {
+  const r = record.contentReview || record.finalAction?.contentReview;
+  if (!r || !['post','generation','proposal'].includes(r.kind)) return null;
+  const media = (Array.isArray(r.media) ? r.media : []).map((m, i) => {
+    const url = mediaUrl(m.path); if (!url) return '';
+    const alt = esc(m.label || `Media ${i + 1}`);
+    return m.kind === 'video'
+      ? `<video controls playsinline preload="metadata" ${m.cover && mediaUrl(m.cover) ? `poster="${esc(mediaUrl(m.cover))}"` : ''} src="${esc(url)}" aria-label="${alt}"></video>`
+      : `<a href="${esc(url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(url)}" alt="${alt}"></a>`;
+  }).join('');
+  const edit = record.status === 'pending' && record.approvalKind === 'final_action'
+    ? `<div data-content-review-id="${esc(record.id)}"><button type="button" class="ask-line" data-content-review-edit>Ask for changes</button><div class="ask-edit" data-content-review-editor ${drafts.has(record.id) ? '' : 'hidden'}><textarea data-content-review-draft rows="4" aria-label="Your changes">${esc(drafts.get(record.id) ?? r.text)}</textarea><button type="button" class="ask-btn ask-no" data-content-review-cancel>Cancel</button><button type="button" class="ask-btn ask-no" data-content-review-send>Send changes</button></div><div class="ask-error" data-content-review-message role="status"></div></div>` : '';
+  const text = value => String(value ?? '').trim();
+  return { platform: text(r.platform), account: text(r.account), visibility: text(r.visibility), timing: text(r.timing), model: text(r.model),
+    cost: text(r.cost) || (r.kind === 'generation' ? 'Cost not quoted' : ''), text: text(r.text), edit, media: media ? `<div class="ask-media">${media}</div>` : '' };
+}
 if (typeof document !== 'undefined') {
-  // Capture before host button/slide handlers: an unsent local edit must not approve old content.
+  // Capture before the host button handlers: an unsent local edit must not approve old content.
   const blockWhileEditing = event => {
-    const card = event.target.closest?.('.chat-approval-card,.pm-chat-approval');
+    const card = event.target.closest?.('.ask-card');
     const section = card?.querySelector('[data-content-review-id]');
     if (!section || event.target.closest('[data-content-review-id]')) return;
     const editor = section.querySelector('[data-content-review-editor]');
-    if (editor && !editor.hidden && event.target.closest('button,[data-pm-approval-action],.pm-approval-slide')) {
+    if (editor && !editor.hidden && event.target.closest('button')) {
       event.preventDefault(); event.stopImmediatePropagation();
-      section.querySelector('[data-content-review-message]').textContent = 'Send your changes for fresh review or cancel editing first.';
+      section.querySelector('[data-content-review-message]').textContent = 'Send your changes or cancel first.';
     }
   };
   document.addEventListener('click', blockWhileEditing, true);
@@ -61,7 +77,7 @@ if (typeof document !== 'undefined') {
       const { api } = await import('../api.js');
       const result = await api(`/api/approvals/${encodeURIComponent(section.dataset.contentReviewId)}/content-changes`, { method:'POST', body:JSON.stringify({feedback}) });
       if (!result.success) throw new Error(result.error || 'Could not send changes.');
-      editor.hidden = true; message.textContent = 'Changes requested. This request cannot post; the agent must prepare a new approval.';
+      editor.hidden = true; message.textContent = 'Sent. Nothing was posted. You will get a new card.';
       drafts.delete(section.dataset.contentReviewId);
     } catch (error) { message.textContent = error.message; button.disabled = false; }
   });

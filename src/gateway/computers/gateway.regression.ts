@@ -124,11 +124,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   const { pluginOwnerRoute } = require('../../../electron/plugin-owner-transport.js');
   assert.equal(pluginOwnerRoute('POST', '/api/approvals/0f0e-1/approve'), true);
   for (const other of ['/api/approvals/x', '/api/approvals/x/deny', '/api/approvals/x/approve/more', '/api/approvals/a%2fb/approve']) assert.equal(pluginOwnerRoute('POST', other), false, other);
-  // Every desktop card shows the whole command, because the card is all the owner sees.
-  (globalThis as any).window ??= {};
-  const cardUi = await import(pathToFileURL(path.join(__dirname, '..', '..', '..', 'web-ui', 'src', 'features', 'approvals', 'remote-computer-card.js')).href);
-  const shown = cardUi.renderRemoteComputerDetails(cardUi.remoteComputerCard({ approvalKind: 'remote_computer', remoteComputer: { ...card, detail: `${card.detail}<b>`, files: ['a/b.txt'] } }));
-  for (const part of [`${card.detail}&lt;b&gt;`, '<li>f</li>', 'a/b.txt']) assert.ok(shown.includes(part), part.slice(0, 40));
+  // scripts/test-ask-cards.mjs checks the complete command and its escaping on both surfaces.
 
   // ---- off means absent ----
   // Built first: the gateway reads the program once, and an older build could be lying here.
@@ -302,7 +298,7 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   // A project folder that stays.
   const kept = ops({ action: 'run', computer: 'Test Mac', project: 'demo', command: 'node test.js', bring_back: ['report.json'], purpose: 'Run the demo test there' });
   const keptCard = await until('the project card', pending);
-  assert.match(keptCard.remoteComputer.facts.join('\n'), /copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
+  assert.match(keptCard.remoteComputer.facts.join('\n'), /Copies the project demo \(1 files.*leaves out 1 that may hold secrets/);
   resolveApprovalDecision({ approvalId: keptCard.id, decision: 'approved', ownerVerified: true });
   const keptResult = (await kept).result;
   assert.match(keptResult, /succeeded \(exit 0\)[\s\S]*Project: demo[\s\S]*1 file updated[\s\S]*report\.json \(added[\s\S]*Brought back 1 file/);
