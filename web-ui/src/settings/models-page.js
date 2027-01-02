@@ -784,8 +784,9 @@ function onSwitch(event) {
 
 function trackStoreFields(container, provider) {
   const remember = (event) => {
-    const el = event.target;
-    if (!el?.id || !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+    // WebKit can toggle a labelled checkbox without ever focusing the input.
+    const el = event.target.closest?.('label')?.control || event.target;
+    if (!el?.id || !container.contains(el) || !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
     if (!fieldOriginals.has(el.id)) fieldOriginals.set(el.id, el.type === 'checkbox' ? el.checked : el.value);
   };
   const changed = (event) => {

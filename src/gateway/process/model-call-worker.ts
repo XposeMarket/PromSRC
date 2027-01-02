@@ -224,6 +224,7 @@ async function execute(request: ModelCallWorkerRequest, signal: AbortSignal, bat
       speed: request.options?.speed,
       omitIntradayNotes: request.options?.omitIntradayNotes,
       cacheWorkload: request.options?.cacheWorkload,
+      anthropicResumesRemaining: request.options?.anthropicResumesRemaining,
       turnUserOrdinal: request.options?.turnUserOrdinal,
       persistentDeadlineAt: request.options?.persistentDeadlineAt,
       abortSignal: signal,

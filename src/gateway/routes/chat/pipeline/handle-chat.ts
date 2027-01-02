@@ -1262,6 +1262,7 @@ export async function handleChatUntraced(
   let continuationNudges = 0;
   const MAX_CONTINUATION_NUDGES = 4;
   const modelResponseRecovery = new ModelResponseRecovery();
+  const anthropicBudget = { remaining: 3 };
   let setupFinalizationGuard = 0;
   const MAX_SETUP_FINALIZATION_GUARD = 3;
   let planFinalizationGuard = 0;
@@ -4122,6 +4123,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         }
       }
       const generationOptions: any = {
+        anthropicBudget,
         // Compaction replaces history with a summary and one continuation user.
         turnUserOrdinal: midWorkflowCompactionsThisTurn ? 0 : turnUserOrdinal,
         persistentDeadlineAt,
