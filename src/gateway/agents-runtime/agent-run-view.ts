@@ -303,7 +303,7 @@ function normalizeAgentConversationBackgroundResult(result: any, agentId?: strin
     return result;
   }
   const text = String(
-    result?.reply
+    (typeof result?.reply === 'string' ? result.reply || '(no text reply)' : undefined)
     || result?.result
     || result?.message
     || (result ? JSON.stringify(result) : '')
@@ -322,8 +322,11 @@ function normalizeAgentConversationBackgroundResult(result: any, agentId?: strin
   };
 }
 
+import { wakeSession } from '../session-wake';
+
 export function startAgentConversationBackground(params: {
   prefix: string;
+  parentSessionId?: string;
   agentId?: string;
   teamId?: string;
   promiseFactory: () => Promise<any>;
@@ -356,6 +359,15 @@ export function startAgentConversationBackground(params: {
       }
       return result;
     });
+  const parent = params.parentSessionId;
+  if (parent) void promise.then(result => {
+    // Never forward the raw conversation, tool traces or private thinking.
+    const detail = result.success === false ? result.error : result.result;
+    wakeSession(parent, `[Agent reply] ${result.agentName} ${result.success === false ? 'failed' : 'finished'}.`, {
+      source: 'agent_reply', key: taskId,
+      context: `Task: ${taskId}\n${String(detail || '(no text reply)').slice(0, 4000)}`,
+    });
+  }).catch(err => console.warn('[Agent reply] delivery failed:', err));
   getBgAgentResults().set(taskId, {
     status: 'running',
     agentId: String(params.agentId || params.teamId || 'agent'),

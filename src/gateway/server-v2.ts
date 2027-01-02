@@ -855,7 +855,8 @@ initSessionWake({
   runInteractiveTurn: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, attachmentPreviews, modelOverride, flags, turnOriginInput) =>
     runInteractiveTurn(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, attachmentPreviews, modelOverride, flags, turnOriginInput),
   broadcast: broadcastWS,
-  isSessionBusy: (sid) => listLiveRuntimesForWake().some((r: any) => r.kind === 'main_chat' && String(r.sessionId || '') === sid),
+  dispatchDue: () => mainChatTimerRunner.dispatchDue(),
+  isSessionBusy: (sid) => !!getChatRouterModule().getMainChatStream(sid)?.active || require('./threads/thread-ops').isSessionRunStarting(sid) || listLiveRuntimesForWake().some((r: any) => r.kind === 'main_chat' && String(r.sessionId || '') === sid),
 });
 
 const internalWatchRunner = new InternalWatchRunner({

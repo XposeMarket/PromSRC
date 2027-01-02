@@ -15,6 +15,8 @@ import {
   type MainAgentThreadMessage,
 } from './managed-teams';
 
+import { wakeSession } from '../session-wake';
+
 export const ESCALATION_REDELIVER_MS = 6 * 60 * 60 * 1000;
 export const MAX_ESCALATION_DELIVERIES = 3;
 
@@ -159,6 +161,18 @@ async function queueEscalationBatch(teamId: string, batch: EscalationView[], now
     ],
   };
   try {
+    const owner = team?.originatingSessionId;
+    if (owner) {
+      const receipt = wakeSession(owner, job.title, {
+        source: 'team_escalation', key: `${teamId}:${stamped.map(m => `${m.id}:${m.deliveryCount}`).join(',')}`,
+        context: stamped.map(m => `Team ${teamId}, escalation ${m.id} (${m.type}, ${m.status || 'open'}): ${m.content.slice(0, 3000)}`).join('\n')
+          + '\nCheck current escalation status before acting. Use reply_to_team only for a decision covering all open items. Never answer for the owner.',
+      });
+      if (receipt.queued || receipt.deduped) {
+        updateMainAgentThreadMessages(teamId, m => ids.has(m.id) && m.deliverySessionId === sessionId, () => ({ deliverySessionId: owner }));
+        return stamped;
+      }
+    }
     await runner(job);
   } catch (err: any) {
     console.warn(`[TeamEscalation] review task failed to start for ${teamId}: ${err?.message || err}`);
