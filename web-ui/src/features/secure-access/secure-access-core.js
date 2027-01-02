@@ -9,7 +9,7 @@
 //   Protected plugin entry alone allows brief app hiding (DOM only, five-minute cap).
 // - Only metadata (labels, origins, identifiers, states) is rendered/polled.
 
-import { SIGN_IN_CSS, signInIcon, presentSignIn } from './sign-in-presentation.js';
+import { askIconNode } from '../approvals/ask-card.js';
 
 export const SECURE_ACCESS_API = '/api/secure-access';
 const STYLE_ID = 'prom-secure-access-styles';
@@ -43,11 +43,7 @@ const CSS = `
 .sa-ok{color:var(--prom-success,#2f9e63)}.sa-warn{color:var(--prom-warning,#b7791f)}
 .sa-badge{display:inline-flex;align-items:center;border:1px solid var(--sa-b);border-radius:999px;padding:1px 8px;font-size:11px;color:var(--sa-m);white-space:nowrap}
 .sa-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.sa-dock{display:grid;gap:10px;padding:8px 12px}
-.sa-dock[hidden],.sa-card [hidden],.sa-card[hidden],.sa-settings [hidden]{display:none!important}
-.sa-dock-desktop{justify-items:center;width:100%;box-sizing:border-box}.sa-dock-desktop .sa-card{width:100%}
-.sa-dock-mobile{position:absolute;left:12px;right:12px;z-index:40;bottom:calc(var(--pm-tabbar-h,64px) + env(safe-area-inset-bottom) + 92px);max-height:50vh;max-height:min(62vh,calc(100dvh - 240px));overflow:auto;overscroll-behavior:contain;padding:0;justify-items:center;box-sizing:border-box}
-.sa-dock-mobile .sa-card{width:100%;background:var(--prom-surface,var(--pm-surface,Canvas))}
+.sa-card [hidden],.sa-card[hidden],.sa-settings [hidden]{display:none!important}
 .sa-settings{display:grid;gap:12px;max-width:none}.sa-settings .sa-card{max-width:none}
 .sa-settings .sa-row>.sa-btn{flex:0 0 auto;min-height:36px;padding:0 14px;font-size:13px}
 .sa-settings .sa-btn.sa-pri{background:var(--prom-text,var(--text,CanvasText));color:var(--prom-bg,var(--bg,Canvas))}
@@ -60,7 +56,7 @@ export function ensureSecureAccessStyles(doc = globalThis.document) {
   if (!doc || doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = CSS + SIGN_IN_CSS;
+  style.textContent = CSS;
   (doc.head || doc.documentElement).appendChild(style);
 }
 
@@ -156,21 +152,34 @@ function isRendered(node) {
   return node.getClientRects().length > 0;
 }
 
-function formatRemaining(ms) {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
+/** The site itself, so a request's own label can never stand in for it. */
+const siteOf = (origin) => { try { return new URL(origin).host.replace(/^www\./, ''); } catch { return String(origin || ''); } };
 
 const MODE_COPY = {
-  new: { title: 'Create a protected password', secret: 'New password', auto: 'new-password', idAuto: 'username' },
-  existing: { title: 'Protected sign-in', secret: 'Password', auto: 'current-password', idAuto: 'username' },
-  api_key: { title: 'Protected API key', secret: 'API key', auto: 'off', idAuto: 'off' },
-  otp: { title: 'One-time code', secret: 'Code', auto: 'one-time-code', idAuto: 'off' },
+  new: { title: (name) => `Create a ${name} login`, secret: 'Password', auto: 'new-password', idAuto: 'username', done: 'Save' },
+  existing: { title: (name) => `Sign in to ${name}`, secret: 'Password', auto: 'current-password', idAuto: 'username', done: 'Sign in' },
+  api_key: { title: (name) => `Add your ${name} key`, secret: 'API key', auto: 'off', idAuto: 'off', done: 'Save' },
+  otp: { title: (name) => `Enter the code from ${name}`, secret: 'Code', auto: 'one-time-code', idAuto: 'off', done: 'Continue' },
 };
+
+/** One ask card made of live nodes. Data is only ever text. */
+function askForm({ id, title, note, children = [] }) {
+  const heading = el('div', { class: 'ask-title', id: `${id}-h`, text: title });
+  const line = el('div', { class: 'ask-note', text: note });
+  const error = el('p', { class: 'ask-error', role: 'alert' });
+  const foot = el('div', { class: 'ask-foot' });
+  const form = el('form', { class: 'ask-card', autocomplete: 'on', novalidate: true, 'data-prom-no-draft': 'true', 'aria-labelledby': `${id}-h` },
+    el('div', { class: 'ask-head' }, heading), line, children, error, foot);
+  return { form, foot, error,
+    say(text, detail = '') { heading.textContent = text; line.textContent = detail; line.hidden = !detail; },
+    /** Only the title and one line are left. */
+    settle(text, detail, ...buttons) { this.say(text, detail); error.textContent = ''; foot.replaceChildren(...buttons); form.replaceChildren(heading.parentElement, line, error, ...(buttons.length ? [foot] : [])); } };
+}
+const askButton = (kind, text, attrs = {}) => el('button', { type: 'button', class: `ask-btn ask-${kind}`, text, ...attrs });
 
 /**
  * Mount one protected-input card for a pending request.
- * opts: { request, status, fetchJson, onResolved(meta), compact }
+ * opts: { request, status, fetchJson, onResolved(meta) }
  * onResolved receives metadata only: {requestId, status, credentialId?, label, origin}.
  * Returns { el, destroy(), expire() }.
  */
@@ -181,180 +190,134 @@ export function mountSecureAccessCard(host, opts = {}) {
   const fetchJson = opts.fetchJson;
   const mode = MODE_COPY[request.mode] ? request.mode : 'existing';
   const copy = MODE_COPY[mode];
-  const loginStyle = mode === 'existing';
-  let presentation = null;
+  const login = mode === 'new' || mode === 'existing';
+  const site = siteOf(request.origin);
   const persistentAllowed = status.persistentAllowed === true;
   // Entry capability is distinct from approval; replacement still needs owner proof.
   const canEnter = request.replaces ? status.owner?.canApprove : (status.entry?.canEnter ?? status.owner?.canApprove);
   const ownerBlocked = canEnter !== true;
   const uid = `sa-${String(request.id || Math.random()).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  let remember = persistentAllowed;
   let busy = false;
   let destroyed = false;
   let resolved = false;
   let timer = null;
 
-  const live = el('div', { class: 'sa-sr', 'aria-live': 'polite' });
-  const say = (text) => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 30); };
-  const errorLine = el('p', { class: 'sa-err', role: 'alert' });
-  const expiryText = el('span', { class: 'sa-badge' });
-
-  const needsIdentifier = mode === 'new' || mode === 'existing';
   const idInput = el('input', {
-    class: 'sa-input', id: `${uid}-id`, name: 'username', type: 'text',
+    id: `${uid}-id`, name: 'username', type: 'text', placeholder: 'Email or username', 'aria-label': 'Email or username',
     autocomplete: copy.idAuto, autocapitalize: 'off', spellcheck: 'false',
   });
   idInput.value = String(request.identifier || '');
   const secretInput = el('input', {
-    class: 'sa-input', id: `${uid}-secret`, name: mode === 'otp' ? 'one-time-code' : 'password',
+    id: `${uid}-secret`, name: mode === 'otp' ? 'one-time-code' : 'password', placeholder: copy.secret, 'aria-label': copy.secret,
     type: mode === 'otp' ? 'text' : 'password', autocomplete: copy.auto,
     autocapitalize: 'off', spellcheck: 'false', required: true,
     'data-prom-secret': 'true', 'data-prom-no-draft': 'true',
     inputmode: mode === 'otp' ? 'numeric' : null,
   });
-  secretInput.addEventListener('input', () => { delete secretInput.dataset.generated; syncRecovery(); });
 
-  const revealBtn = el('button', { type: 'button', class: 'sa-btn sa-sm', 'aria-pressed': 'false', 'aria-controls': secretInput.id, text: 'Show' });
-  revealBtn.addEventListener('click', () => {
-    const show = secretInput.type === 'password';
-    secretInput.type = show ? 'text' : 'password';
-    revealBtn.textContent = show ? 'Hide' : 'Show';
-    revealBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
-  });
-  if (loginStyle) {
-    revealBtn.classList.add('sa-reveal');
-    const updateEye = () => { revealBtn.replaceChildren(signInIcon('eye')); revealBtn.setAttribute('aria-label', secretInput.type === 'password' ? 'Show password' : 'Hide password'); };
-    revealBtn.addEventListener('click', updateEye); updateEye();
-  }
-  const secretRow = el('div', { class: 'sa-inrow' }, secretInput, mode === 'otp' ? null : revealBtn);
-
-  const recoveryBox = el('input', { type: 'checkbox', id: `${uid}-recovery` });
-  const recoveryRow = el('label', { class: 'sa-check', for: recoveryBox.id }, recoveryBox,
-    el('span', { text: 'I saved this generated password in my own password manager. Prom cannot show it to you again.' }));
-  recoveryRow.hidden = true;
-  recoveryBox.addEventListener('change', syncSave);
-
-  let genRow = null;
+  let inline = null;
   if (mode === 'new') {
-    const genBtn = el('button', { type: 'button', class: 'sa-btn sa-sm', text: 'Generate strong password' });
-    const copyBtn = el('button', { type: 'button', class: 'sa-btn sa-sm', text: 'Copy', hidden: true });
-    genBtn.addEventListener('click', () => {
+    // Generate, then the same button copies: the owner has to keep it, because Prom cannot show it again.
+    inline = el('button', { type: 'button', class: 'ask-inline', text: 'Generate' });
+    inline.addEventListener('click', async () => {
+      if (secretInput.dataset.generated === 'true') {
+        try { await navigator.clipboard.writeText(secretInput.value); inline.textContent = 'Copied'; } catch { card.error.textContent = 'Could not copy. Select it and copy it yourself.'; }
+        return;
+      }
       try {
         secretInput.value = generateSecurePassword(24);
         secretInput.dataset.generated = 'true';
-        copyBtn.hidden = false;
-        recoveryBox.checked = false;
-        syncRecovery();
-        say('Strong password generated in this card. Save it in your password manager.');
-      } catch { errorLine.textContent = 'This browser cannot generate a secure password. Type one instead.'; }
+        secretInput.type = 'text';
+        inline.textContent = 'Copy';
+        kept.checked = false;
+        syncKept();
+      } catch { card.error.textContent = 'This browser cannot make a secure password. Type one instead.'; }
     });
-    copyBtn.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(secretInput.value); say('Copied. Paste it into your password manager.'); }
-      catch { say('Copy failed. Use Show and copy it manually.'); }
+  } else if (mode !== 'otp') {
+    inline = el('button', { type: 'button', class: 'ask-icon ask-inline', 'aria-pressed': 'false', 'aria-controls': secretInput.id, 'aria-label': `Show ${copy.secret}` }, askIconNode('eye'));
+    inline.addEventListener('click', () => {
+      const show = secretInput.type === 'password';
+      secretInput.type = show ? 'text' : 'password';
+      inline.setAttribute('aria-pressed', String(show));
+      inline.setAttribute('aria-label', `${show ? 'Hide' : 'Show'} ${copy.secret}`);
     });
-    genRow = el('div', { class: 'sa-row' }, genBtn, copyBtn);
   }
+  secretInput.addEventListener('input', () => {
+    if (secretInput.dataset.generated !== 'true') return;
+    delete secretInput.dataset.generated;
+    inline.textContent = 'Generate';
+    syncKept();
+  });
 
-  const knob = el('span', { class: 'sa-knob', 'aria-hidden': 'true' });
-  const remTitle = el('strong', {});
-  const remDesc = el('span', { class: 'sa-muted' });
-  const remSwitch = el('button', { type: 'button', role: 'switch', class: `sa-switch${loginStyle ? ' sa-remember' : ''}`, disabled: !persistentAllowed },
-    el('span', { style: 'display:grid;gap:2px' }, remTitle, remDesc), knob);
-  remSwitch.addEventListener('click', () => { if (!persistentAllowed) return; remember = !remember; syncRemember(); say(remember ? 'Remember access on' : 'This session only'); });
-  function syncRemember() {
-    remSwitch.setAttribute('aria-checked', remember ? 'true' : 'false');
-    remTitle.textContent = loginStyle ? 'Save this login for next time' : (remember ? 'Remember access' : 'This session only');
-    remDesc.textContent = persistentAllowed
-      ? (remember ? 'Encrypted on this computer until you revoke or delete it.' : 'Kept in memory only; cleared when Prometheus restarts.')
-      : 'Remembering is off: this computer has no protected key store, so access is kept in memory only and cleared when Prometheus restarts.';
-  }
+  const check = (id, text, attrs = {}) => {
+    const input = el('input', { type: 'checkbox', id: `${uid}-${id}`, ...attrs });
+    return [input, el('label', { class: 'ask-check', for: input.id }, input, el('span', { class: 'ask-key', 'aria-hidden': 'true' }, askIconNode('check')), el('span', { text }))];
+  };
+  const [kept, keptRow] = check('recovery', 'I saved this password. Prom can’t show it again.');
+  const [remember, rememberRow] = check('remember', persistentAllowed ? 'Save for next time' : 'Can’t be saved on this computer', { disabled: !persistentAllowed });
+  remember.checked = persistentAllowed;
+  kept.addEventListener('change', syncSave);
 
-  const saveLabel = loginStyle ? 'Save login' : 'Save protected access';
-  const saveBtn = el('button', { type: 'submit', class: 'sa-btn sa-pri', text: saveLabel });
-  const cancelBtn = el('button', { type: 'button', class: 'sa-btn', text: 'Cancel' });
-  function syncRecovery() {
-    recoveryRow.hidden = secretInput.dataset.generated !== 'true';
-    syncSave();
-  }
-  function syncSave() {
-    const needRecovery = secretInput.dataset.generated === 'true' && !recoveryBox.checked;
-    saveBtn.disabled = busy || needRecovery || ownerBlocked;
-  }
+  const field = (input, extra) => el('div', { class: 'ask-field' }, input, extra);
+  const card = askForm({
+    id: uid,
+    title: copy.title(request.label || site),
+    // The real site is always here, because the request's own name for it can be anything.
+    note: `${site}. ${mode === 'otp' ? request.purpose || '' : login ? 'Prom never sees your password.' : 'It stays out of the chat.'}`.trim(),
+    children: [login ? field(idInput) : null, field(secretInput, inline), keptRow, mode === 'otp' ? null : rememberRow],
+  });
+  const saveBtn = askButton('yes', copy.done, { type: 'submit' });
+  const cancelBtn = askButton('no', 'Cancel');
+  card.foot.append(cancelBtn, saveBtn);
+  const root = el('section', { 'data-secure-access-request': request.id || '' }, card.form);
 
-  const scope = el('details', {},
-    el('summary', { text: 'What Prom can and cannot do' }),
-    el('ul', {},
-      el('li', { text: 'Prom never sees this value. It is sent straight to the local protected vault.' }),
-      el('li', { text: `Use is limited to main Prom on exactly ${request.origin || 'this site'}.` }),
-      el('li', { text: 'Saving allows Prom to prepare sign-in on this site. Submitting the sign-in still needs approval; posting, sending and buying need separate approval too.' }),
-      el('li', { text: 'Anyone already running programs as you on this computer is not blocked by this vault.' })));
-
-  const form = el('form', { class: 'sa-form', autocomplete: 'on', novalidate: true, 'data-prom-no-draft': 'true' },
-    needsIdentifier ? el('label', { class: 'sa-field', for: idInput.id }, el('span', { class: 'sa-lbl', text: mode === 'new' ? 'Email or username for the new account' : 'Email or username' }), idInput) : null,
-    el('div', { class: 'sa-field' }, el('label', { class: 'sa-lbl', for: secretInput.id, text: copy.secret }), secretRow),
-    genRow, recoveryRow, remSwitch,
-    loginStyle ? el('p', { class: 'sa-login-privacy', text: 'Your password stays out of chat and is never shown to the AI.' }) : null, scope, errorLine,
-    el('div', { class: 'sa-row' }, saveBtn, cancelBtn));
-
-  if (ownerBlocked) { secretInput.disabled = true; idInput.disabled = true; }
-  // Do not show a dead password field that looks like a broken touch target.
-  // Keep cancellation available; owner proof remains enforced by the server.
-  const body = el('div', { style: 'display:grid;gap:12px' },
-    ownerBlocked ? ownerSurfaceBanner(status) : null,
-    ownerBlocked ? el('div', { class: 'sa-row' }, cancelBtn) : form);
-  const card = el('section', { class: 'sa-card', 'aria-labelledby': `${uid}-h`, 'data-secure-access-request': request.id || '' },
-    el('div', { class: 'sa-hd' }, loginStyle ? signInIcon() : lockIcon(20), el('div', { style: 'display:grid;gap:2px;min-width:0;flex:1' },
-      el('h3', { id: `${uid}-h`, text: loginStyle ? 'Save your login' : `${copy.title}: ${request.label || 'access'}` }),
-      el('p', { text: request.origin || '' }),
-      request.purpose ? el('p', { text: request.purpose }) : null), expiryText),
-    body, live);
+  function syncKept() { keptRow.hidden = secretInput.dataset.generated !== 'true'; syncSave(); }
+  function syncSave() { saveBtn.disabled = busy || ownerBlocked || (secretInput.dataset.generated === 'true' && !kept.checked); }
+  // No dead password field that looks broken. Cancel stays; the server still enforces owner proof.
+  if (ownerBlocked) card.settle('Approvals are off on this screen', status.owner?.message || OWNER_SURFACE_MESSAGE, cancelBtn);
 
   function wipe() {
     secretInput.value = '';
     secretInput.type = mode === 'otp' ? 'text' : 'password';
     delete secretInput.dataset.generated;
-    recoveryBox.checked = false;
+    if (mode === 'new') inline.textContent = 'Generate';
+    kept.checked = false;
   }
   function finish(state, extra = {}) {
     if (resolved) return;
     resolved = true;
     wipe();
     clearInterval(timer);
-    presentation?.finish();
-    const receipt = state === 'saved'
-      ? ['Saved. Prom received a reference only, never the value.', `Site: ${request.origin || ''}`, `Storage: ${storageLabel(extra.storage || (remember ? 'persistent' : 'session'))}`, 'Scope: main Prom, sign-in only']
-      : [state === 'expired' ? 'This request expired. Nothing was saved.' : 'Cancelled. Nothing was saved.'];
-    body.replaceChildren(el('ul', { class: 'sa-sum' }, receipt.map((t) => el('li', { text: t }))));
-    expiryText.textContent = state === 'saved' ? 'Saved' : state === 'expired' ? 'Expired' : 'Cancelled';
-    say(receipt[0]);
+    if (state === 'saved') card.settle('Saved', storageLabel(extra.storage || (persistentAllowed && remember.checked ? 'persistent' : 'session')));
+    else card.settle(state === 'expired' ? 'This request expired' : 'Cancelled', 'Nothing was saved.');
     try {
       opts.onResolved?.({ requestId: request.id, status: state, credentialId: extra.credentialId || null, label: request.label || '', origin: request.origin || '', local: !extra.elsewhere });
     } catch { /* never surface callback errors with form data */ }
   }
 
-  form.addEventListener('submit', async (event) => {
+  card.form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || resolved) return;
-    errorLine.textContent = '';
+    card.error.textContent = '';
     const generated = secretInput.dataset.generated === 'true';
-    if (!secretInput.value) { errorLine.textContent = `Enter the ${copy.secret.toLowerCase()}.`; secretInput.focus(); return; }
-    if (needsIdentifier && !idInput.value.trim()) { errorLine.textContent = 'Enter the email or username.'; idInput.focus(); return; }
-    if (generated && !recoveryBox.checked) { errorLine.textContent = 'Confirm you saved the generated password first.'; return; }
+    if (login && !idInput.value.trim()) { card.error.textContent = 'Enter the email or username.'; idInput.focus(); return; }
+    if (!secretInput.value) { card.error.textContent = `Enter the ${mode === 'api_key' ? 'key' : copy.secret.toLowerCase()}.`; secretInput.focus(); return; }
+    if (generated && !kept.checked) return;
     busy = true; syncSave(); saveBtn.textContent = 'Saving…';
     try {
       const res = await postJson(fetchJson, `${SECURE_ACCESS_API}/requests/${encodeURIComponent(request.id)}/submit`, {
-        identifier: needsIdentifier ? idInput.value.trim() : '',
+        identifier: login ? idInput.value.trim() : '',
         secret: secretInput.value,
-        remember: persistentAllowed && remember,
-        recoveryConfirmed: generated ? recoveryBox.checked : false,
+        remember: mode !== 'otp' && persistentAllowed && remember.checked,
+        recoveryConfirmed: generated && kept.checked,
         generated,
       });
       const cred = res?.credential || {};
       finish('saved', { credentialId: cred.id, storage: cred.storage });
     } catch (error) {
-      errorLine.textContent = secureAccessErrorText(error, 'Could not save. Check the request has not expired and try again.');
+      card.error.textContent = secureAccessErrorText(error, 'Could not save. Try again.');
     } finally {
-      busy = false; saveBtn.textContent = saveLabel; syncSave();
+      busy = false; saveBtn.textContent = copy.done; syncSave();
     }
   });
   cancelBtn.addEventListener('click', async () => {
@@ -370,25 +333,18 @@ export function mountSecureAccessCard(host, opts = {}) {
   let mounted = false;
   function tick() {
     // Unmount (route change, settings re-render): wipe and stop timers.
-    if (card.isConnected) mounted = true;
+    if (root.isConnected) mounted = true;
     else if (mounted) { handle.destroy(); return; }
-    if (destroyed || resolved) return;
-    if (!expiresAt) { expiryText.textContent = 'Pending'; return; }
-    const left = expiresAt - Date.now();
-    if (left <= 0) { finish('expired'); return; }
-    expiryText.textContent = `Expires ${formatRemaining(left)}`;
+    if (!destroyed && !resolved && expiresAt && expiresAt <= Date.now()) finish('expired');
   }
   const onPageHide = () => wipe();
   globalThis.addEventListener?.('pagehide', onPageHide);
-  syncRemember(); syncRecovery(); tick();
+  syncKept(); tick();
   timer = setInterval(tick, 1000);
-  if (loginStyle && typeof document.createElement('dialog').showModal === 'function') {
-    presentation = presentSignIn(card, { origin: request.origin || '', onDismiss: wipe, onSkip: () => cancelBtn.click() });
-  }
-  host.appendChild(presentation?.el || card);
+  host.appendChild(root);
 
   const handle = {
-    el: card,
+    el: root,
     get resolved() { return resolved; },
     expire() { finish('expired'); },
     markResolvedElsewhere(state) { if (!resolved) finish(state === 'saved' ? 'saved' : state === 'expired' ? 'expired' : 'cancelled', { elsewhere: true }); },
@@ -398,8 +354,7 @@ export function mountSecureAccessCard(host, opts = {}) {
       wipe();
       clearInterval(timer);
       globalThis.removeEventListener?.('pagehide', onPageHide);
-      presentation?.destroy();
-      card.remove();
+      root.remove();
     },
   };
   return handle;
@@ -416,20 +371,15 @@ export function mountPendingLoginCard(host, opts = {}) {
   const fetchJson = opts.fetchJson;
   const base = `${SECURE_ACCESS_API}/credentials/${encodeURIComponent(cred.id || '')}`;
   const origin = cred.loginOrigin || cred.origin || '';
-  const err = el('p', { class: 'sa-err', role: 'alert' });
-  const body = el('div', { style: 'display:grid;gap:10px;width:100%' });
+  const site = siteOf(origin);
+  const card = askForm({
+    id: `sa-login-${String(cred.id || '').replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    title: `Use your ${cred.label || site} login?`,
+    note: cred.identifier ? `${cred.identifier} on ${site}` : site,
+  });
+  const root = el('section', { 'data-secure-access-login': cred.id || '' }, card.form);
+  card.form.addEventListener('submit', (event) => event.preventDefault());
   let done = false;
-  let hostName = '';
-  try { hostName = new URL(origin).hostname; } catch { /* metadata only */ }
-  // ChatGPT-style compact card: lock tile, "Use this login?", origin, the saved account, two buttons.
-  const title = el('h3', { text: 'Use this login?' });
-  const card = el('section', { class: 'sa-card sa-login sa-use', 'data-secure-access-login': cred.id || '', 'aria-label': `Sign-in approval for ${cred.label || origin}` },
-    el('div', { class: 'sa-use-tile', 'aria-hidden': 'true' }, signInIcon('lock')),
-    title,
-    el('p', { class: 'sa-login-origin' }, signInIcon('lock'), origin),
-    el('div', { class: 'sa-use-acct' }, el('span', { 'aria-hidden': 'true' }, signInIcon()),
-      el('span', {}, el('b', { text: cred.identifier || cred.label || 'Saved login' }), el('small', { text: hostName }))),
-    body, err);
   const resolve = (status) => {
     if (done) return;
     done = true;
@@ -438,46 +388,35 @@ export function mountPendingLoginCard(host, opts = {}) {
   const outcome = async (verified) => {
     try {
       await postJson(fetchJson, `${base}/outcome`, { verified });
-      body.replaceChildren(el('p', { class: 'sa-muted', text: verified ? 'Marked as working.' : 'Marked as not working. You can replace it in Settings > Saved access.' }));
+      card.settle(verified ? 'Signed in' : 'Sign-in did not work', verified ? '' : 'You can change it in Settings > Saved access.');
       resolve(verified ? 'login_verified' : 'login_failed');
-    } catch (error) { err.textContent = secureAccessErrorText(error, 'Could not record that. Try again.'); }
+    } catch (error) { card.error.textContent = secureAccessErrorText(error, 'Could not record that. Try again.'); }
   };
-  const row = el('div', { class: 'sa-row' });
-  body.append(row, el('p', { class: 'sa-muted', text: 'Signs in only. Prom never sees the password; posting, sending or buying still ask you separately.' }));
-  row.append(
-      el('button', { type: 'button', class: 'sa-btn sa-pri', text: 'Use login', onclick: async (event) => {
-        err.textContent = '';
-        const button = event.currentTarget;
-        const original = [...row.childNodes];
-        title.textContent = 'Sign in to continue';
-        button.disabled = true;
-        button.replaceChildren(el('span', { class: 'sa-spin', 'aria-hidden': 'true' }), 'Signing in…');
-        row.replaceChildren(button);
-        try {
-          const out = await postJson(fetchJson, `${base}/login/submit`, { confirm: true });
-          title.textContent = out?.transferred === false ? 'Sign-in not sent' : 'Signed in?';
-          body.replaceChildren(
-            el('p', { class: 'sa-muted', text: out?.transferred === false ? 'Sign-in was not sent. Nothing changed.' : 'Sign-in sent. The result is unknown until checked. Did it work?' }),
-            el('div', { class: 'sa-row' },
-              el('button', { type: 'button', class: 'sa-btn sa-sm', text: 'It worked', onclick: () => outcome(true) }),
-              el('button', { type: 'button', class: 'sa-btn sa-sm', text: 'It did not work', onclick: () => outcome(false) }),
-              el('button', { type: 'button', class: 'sa-btn sa-sm', text: 'Not sure yet', onclick: () => resolve('login_submitted') })));
-          if (out?.transferred === false) resolve('login_not_sent');
-        } catch (error) {
-          err.textContent = secureAccessErrorText(error, 'Sign-in could not be sent. It may have expired.');
-          title.textContent = 'Use this login?';
-          button.disabled = false; button.textContent = 'Use login';
-          row.replaceChildren(...original);
-        }
-      } }),
-      el('button', { type: 'button', class: 'sa-btn', text: 'Cancel', onclick: async () => {
-        try { await postJson(fetchJson, `${base}/login/cancel`, {}); } catch { /* best effort */ }
-        title.textContent = 'Sign-in cancelled';
-        body.replaceChildren(el('p', { class: 'sa-muted', text: 'Nothing was submitted.' }));
-        resolve('login_declined');
-      } }));
-  host.appendChild(card);
-  return { el: card, get resolved() { return done; }, destroy() { card.remove(); } };
+  const use = askButton('yes', 'Use login');
+  const cancel = askButton('no', 'Cancel');
+  card.foot.append(cancel, use);
+  use.addEventListener('click', async () => {
+    card.error.textContent = '';
+    use.disabled = true; cancel.disabled = true; use.textContent = 'Signing in…';
+    try {
+      const out = await postJson(fetchJson, `${base}/login/submit`, { confirm: true });
+      if (out?.transferred === false) { card.settle('Sign-in was not sent', 'Nothing changed.'); resolve('login_not_sent'); return; }
+      card.settle('Did it work?', `The sign-in was sent to ${site}.`,
+        askButton('no', 'Not sure', { onclick: () => { card.settle('Sign-in sent', ''); resolve('login_submitted'); } }),
+        askButton('no', 'No', { onclick: () => outcome(false) }), askButton('yes', 'Yes', { onclick: () => outcome(true) }));
+    } catch (error) {
+      card.error.textContent = secureAccessErrorText(error, 'Sign-in could not be sent. It may have expired.');
+      use.disabled = false; cancel.disabled = false; use.textContent = 'Use login';
+    }
+  });
+  cancel.addEventListener('click', async () => {
+    use.disabled = true; cancel.disabled = true;
+    try { await postJson(fetchJson, `${base}/login/cancel`, {}); } catch { /* best effort */ }
+    card.settle('Cancelled', 'Nothing was sent.');
+    resolve('login_declined');
+  });
+  host.appendChild(root);
+  return { el: root, get resolved() { return done; }, destroy() { root.remove(); } };
 }
 
 /**
@@ -495,71 +434,16 @@ export function secureAccessContinuationText(meta = {}) {
   return `[Secure access declined] I cancelled the ${label} request for ${origin}. Nothing was saved.`;
 }
 
+// Long enough to read "Saved", short enough to give the message box back.
+const RECEIPT_MS = 2500;
+
 /**
  * Chat dock: polls pending request metadata for the active session (every
  * 2.5s, only while the dock is visible and the page is not hidden) and mounts
  * one card per pending request. Existing cards are kept as-is so typed values
  * are never re-rendered away. Returns { setSession(id), refresh(), destroy() }.
+ * Where the host sits on screen is ask-dock.js's job.
  */
-/**
- * Mobile dock fit: keep the dock just above the composer's live top edge and
- * inside the visual viewport (keyboard open/pan). Event-driven + rAF throttled;
- * no resize observers (avoids layout feedback loops). Writes only bottom and
- * max-height on the dock, which never moves the composer it measures.
- */
-function createMobileDockFit(host) {
-  const win = globalThis.window;
-  const vv = win?.visualViewport;
-  let raf = 0;
-  function fit() {
-    raf = 0;
-    if (host.hidden || !host.isConnected) return;
-    const parent = host.parentElement;
-    // Target the real composer, never a nested protected-entry form.
-    const composer = parent?.querySelector?.('#pm-composer');
-    const anchors = [composer, parent?.querySelector?.('#pm-chat-mode-launcher'), parent?.querySelector?.('#pm-new-chat-context-dock')];
-    const rects = anchors.filter(Boolean).filter((node) => {
-      const style = win.getComputedStyle(node);
-      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0;
-    }).map(node => node.getBoundingClientRect()).filter(rect => rect.height > 0);
-    const op = host.offsetParent;
-    if (!rects.length || !op) return;
-    const c = rects.reduce((top, rect) => rect.top < top.top ? rect : top);
-    const o = op.getBoundingClientRect();
-    if (!(c.height > 0) || !(o.height > 0)) return;
-    const viewTop = Math.max(Number(o.top) || 0, vv ? Number(vv.offsetTop) || 0 : 0);
-    // Absolute positioning uses the scroller's padding box, whereas rects are
-    // viewport coordinates. Account for scrolling and the parent's border.
-    const parentBottom = o.top + op.clientTop + op.clientHeight;
-    const bottom = Math.max(8, Math.round(parentBottom - c.top + 8 - op.scrollTop));
-    const maxH = Math.max(0, Math.min(Math.round(c.top - viewTop - 12), Math.round((vv?.height || win.innerHeight) * 0.62)));
-    host.style.bottom = `${bottom}px`;
-    host.style.maxHeight = `${maxH}px`;
-  }
-  const schedule = () => {
-    if (raf || typeof win?.requestAnimationFrame !== 'function') return;
-    raf = win.requestAnimationFrame(fit);
-  };
-  vv?.addEventListener?.('resize', schedule);
-  vv?.addEventListener?.('scroll', schedule);
-  win?.addEventListener?.('resize', schedule);
-  // Capture ancestor scrolling so the card stays attached to the composer.
-  win?.addEventListener?.('scroll', schedule, true);
-  host.addEventListener?.('focusin', schedule);
-  return {
-    schedule,
-    destroy() {
-      if (raf) win?.cancelAnimationFrame?.(raf);
-      raf = 0;
-      vv?.removeEventListener?.('resize', schedule);
-      vv?.removeEventListener?.('scroll', schedule);
-      win?.removeEventListener?.('resize', schedule);
-      win?.removeEventListener?.('scroll', schedule, true);
-      host.removeEventListener?.('focusin', schedule);
-    },
-  };
-}
-
 export function mountSecureAccessDock(host, opts = {}) {
   ensureSecureAccessStyles();
   const fetchJson = opts.fetchJson;
@@ -571,12 +455,11 @@ export function mountSecureAccessDock(host, opts = {}) {
   let timer = null;
   let inflight = false;
   let destroyed = false;
-  host.classList.add('sa-dock');
   host.hidden = true;
-  const mobileFit = host.classList.contains('sa-dock-mobile') ? createMobileDockFit(host) : null;
 
   const logins = new Map();
   const loginHandled = new Set();
+  const syncHost = () => { host.hidden = cards.size === 0 && logins.size === 0; };
   function clearCards() {
     for (const card of cards.values()) card.destroy();
     cards.clear();
@@ -604,7 +487,7 @@ export function mountSecureAccessDock(host, opts = {}) {
         credential: cred, fetchJson,
         onResolved: async (meta) => {
           loginHandled.add(key);
-          setTimeout(() => { logins.get(cred.id)?.destroy(); logins.delete(cred.id); host.hidden = cards.size === 0 && logins.size === 0; }, 6000);
+          setTimeout(() => { logins.get(cred.id)?.destroy(); logins.delete(cred.id); syncHost(); }, RECEIPT_MS);
           const blocking = await fetchJson(`${SECURE_ACCESS_API}/blocking/${encodeURIComponent(cred.id)}`).then((r) => r?.blocking === true).catch(() => false);
           try { opts.onResolved?.({ ...meta, requestId: `login:${key}`, local: true, sessionId: sid, blocking }); } catch { /* metadata only */ }
         },
@@ -636,7 +519,7 @@ export function mountSecureAccessDock(host, opts = {}) {
           fetchJson,
           onResolved: async (meta) => {
             handled.add(meta.requestId);
-            setTimeout(() => { cards.get(meta.requestId)?.destroy(); cards.delete(meta.requestId); host.hidden = cards.size === 0; }, 6000);
+            setTimeout(() => { cards.get(meta.requestId)?.destroy(); cards.delete(meta.requestId); syncHost(); }, RECEIPT_MS);
             const blocking = await fetchJson(`${SECURE_ACCESS_API}/blocking/${encodeURIComponent(meta.requestId)}`).then((r) => r?.blocking === true).catch(() => false);
             try { opts.onResolved?.({ ...meta, sessionId: sid, blocking }); } catch { /* metadata callback only */ }
           },
@@ -644,8 +527,7 @@ export function mountSecureAccessDock(host, opts = {}) {
         cards.set(req.id, card);
       }
       await refreshPendingLogins(sid);
-      host.hidden = cards.size === 0 && logins.size === 0;
-      mobileFit?.schedule();
+      syncHost();
     } catch {
       // Metadata poll failures are silent; never log request payloads.
     } finally {
@@ -667,7 +549,7 @@ export function mountSecureAccessDock(host, opts = {}) {
     // Only the mobile dock supplies an idle signal. Check for a new turn every
     // tick, but leave active forms, login requests and desktop cadence alone.
     const idle = !cards.size && !logins.size && opts.isSessionIdle?.() === true;
-    if ((!idle || Date.now() >= nextIdleCheck) && (isRendered(host.parentElement || host) || cards.size || logins.size)) {
+    if ((!idle || Date.now() >= nextIdleCheck) && (isRendered(host.closest('.ask-dock')?.parentElement || host.parentElement || host) || cards.size || logins.size)) {
       nextIdleCheck = idle ? Date.now() + 10000 : 0;
       refresh();
     }
@@ -691,7 +573,6 @@ export function mountSecureAccessDock(host, opts = {}) {
       destroyed = true;
       clearTimeout(timer);
       globalThis.document?.removeEventListener?.('visibilitychange', onVisible);
-      mobileFit?.destroy();
       clearCards();
     },
   };

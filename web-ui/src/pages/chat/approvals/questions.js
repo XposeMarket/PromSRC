@@ -1,10 +1,13 @@
 // Question cards: render, answer, step and restore.
 import { api } from '../../../api.js';
-import { escHtml, showToast } from '../../../utils.js';
+import { showToast } from '../../../utils.js';
 import { wsEventBus } from '../../../ws.js';
 import { normalizeQuestionRecord } from '../../../features/chat/questions/question-model.js';
+import { markLoginOpened } from '../../../features/chat/questions/question-submit.js';
+import { paintAskHost } from '../../../features/approvals/ask-card.js';
+import { pendingApprovalsForSession, renderInlineApprovalRequest } from './approvals.js';
 import {
-  clearDesktopQuestionBlock, desktopQuestionNavTarget, prepareDesktopQuestionOptionChange, renderDesktopQuestionCard,
+  desktopQuestionNavTarget, prepareDesktopQuestionOptionChange, renderDesktopQuestionCard,
 } from '../../../features/chat/questions/desktop-question-view.js';
 import { encodeInlineJsString } from '../shared.js';
 import { desktopChatRuntime, desktopQuestionController } from '../runtime.js';
@@ -115,11 +118,22 @@ function syncDesktopQuestionCardAfterStep(question, payload, nextIndex, sessionI
 export function syncDesktopQuestionComposerPopover(sessionId = window.activeChatSessionId) {
   const host = document.getElementById('chat-question-popover');
   if (!host) return;
+  // An approval goes first: the run is already stopped on it. One card at a time.
+  const approvals = pendingApprovalsForSession(sessionId);
+  if (approvals.length) {
+    captureQuestionDraftState();
+    const count = approvals.length > 1 ? `1 of ${approvals.length}` : '';
+    paintAskHost(host, approvals[0].id, renderInlineApprovalRequest(approvals[0], { count }));
+    host.style.display = 'block';
+    host.removeAttribute('data-question-id');
+    if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
+    return;
+  }
   const question = findPendingPrometheusQuestionForSession(sessionId);
   if (!question) {
     host.style.display = 'none';
     host.innerHTML = '';
-    host.__pqMarkup = '';
+    host.__askMarkup = host.__askId = '';
     host.removeAttribute('data-question-id');
     if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
     return;
@@ -130,9 +144,7 @@ export function syncDesktopQuestionComposerPopover(sessionId = window.activeChat
   const markup = renderInlinePrometheusQuestion({ ...question, currentIndex });
   // Stream repaints call this every tick. An unchanged card keeps its DOM, so
   // hover, focus, caret and live selections are never rebuilt underneath the user.
-  if (host.__pqMarkup !== markup || !host.firstElementChild) {
-    host.__pqMarkup = markup;
-    host.innerHTML = markup;
+  if (paintAskHost(host, `${qid}:${currentIndex}`, markup)) {
     if (draft) restoreQuestionDraftState({ [qid]: { ...draft, index: currentIndex } });
   }
   host.style.display = 'block';
@@ -172,18 +184,34 @@ export function renderInlinePrometheusQuestion(item, options = {}) {
   const requestedIndex = options.currentIndex ?? item.currentIndex ?? draft?.index;
   const currentIndex = desktopQuestionStepIndex(question, { index: requestedIndex });
   const maxIndex = Math.max(currentIndex, Number(options.maxIndex ?? item.maxIndex ?? draft?.maxIndex) || 0);
-  return renderDesktopQuestionCard(question, { currentIndex, maxIndex, esc: escHtml, js: encodeInlineJsString });
+  return renderDesktopQuestionCard(question, { currentIndex, maxIndex, js: encodeInlineJsString });
 }
 
 // Login handoff: the agent parked its in-app browser on a login page. On desktop
 // that browser is the native panel, so just bring it up for the user.
-async function openDesktopLoginHandoff() {
+async function openDesktopLoginHandoff(id, el = null) {
+  const card = findDesktopQuestionCard(id, el);
   try {
     await openBrowserCanvasSurface();
+    markLoginOpened(id);
+    const record = desktopQuestionController.findQuestion(id)?.record;
+    if (card?.closest('#chat-question-popover')) syncDesktopQuestionComposerPopover();
+    else if (card && record) card.outerHTML = renderInlinePrometheusQuestion(record);
   } catch (err) {
     showToast(`Could not open the browser: ${err?.message || err}`, 'error');
   }
 }
+
+/** A card with two buttons: the button is the answer. */
+export async function answerInlinePrometheusQuestion(id, optionIndex, el, sessionId) {
+  const card = findDesktopQuestionCard(id, el);
+  const input = card?.querySelectorAll('[data-question-compose-id] input')[optionIndex];
+  if (!input) return false;
+  input.checked = true;
+  captureQuestionDraftState(card);
+  return submitInlinePrometheusQuestion(id, { sessionId, cardRoot: card });
+}
+window.answerInlinePrometheusQuestion = answerInlinePrometheusQuestion;
 window.openDesktopLoginHandoff = openDesktopLoginHandoff;
 
 // Radios cannot be cleared natively. Arm on the row's mousedown and act on the
@@ -295,28 +323,17 @@ export function navigateInlinePrometheusQuestion(id, delta, el = null) {
   restoreQuestionDraftState({ [qid]: state }, fresh);
   const direction = Number(delta) < 0 ? 'prev' : 'next';
   const focusTarget = fresh?.querySelector(`[data-question-nav="${direction}"]:not(:disabled)`)
-    || fresh?.querySelector('.pq-option input:checked')
+    || fresh?.querySelector('.ask-opt input:checked')
     || fresh?.querySelector('[data-question-nav]:not(:disabled)')
-    || fresh?.querySelector('.pq-option input, .pq-write-input');
+    || fresh?.querySelector('.ask-opt input, .pq-write-input');
   try { focusTarget?.focus({ preventScroll: true }); } catch {}
   return true;
-}
-
-// Skip is offered only for optional questions: clear this step's answer and
-// move on (or submit on the last step).
-export async function skipInlinePrometheusQuestion(id, options = {}) {
-  const card = findDesktopQuestionCard(id, options.cardRoot);
-  const block = card?.querySelector('[data-question-compose-id]');
-  if (!card || block?.getAttribute('data-question-required') !== 'false') return false;
-  clearDesktopQuestionBlock(card);
-  captureQuestionDraftState(card);
-  return submitInlinePrometheusQuestion(id, { ...options, cardRoot: card });
 }
 
 export function focusPrometheusQuestionComposer() {
   // Validation lands on the card's own answer controls first.
   const card = document.querySelector('#chat-question-popover .chat-question-card-pending');
-  const input = card?.querySelector('.pq-option input, .pq-write-input') || document.getElementById('chat-input');
+  const input = card?.querySelector('.ask-opt input, .pq-write-input') || document.getElementById('chat-input');
   if (!input) return;
   try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
 }

@@ -50,7 +50,6 @@ export function createMobileVoiceRuntime(context = {}) {
     _notifyMobileChatVoiceUpdate,
     _nowTime,
     _pmApprovalCanSave,
-    _pmApprovalTechnicalText,
     _pmHasProcessRun,
     _pmHumanApproval,
     _pmIsCommandApproval,

@@ -46,7 +46,7 @@ export function mountSavedAccessSettings(host, opts = {}) {
   const fail = (error) => say(secureAccessErrorText(error, 'That did not work. Refresh and try again.'), 'sa-err');
 
   function showCard(request) {
-    const card = mountSecureAccessCard(addHost, {
+    const card = mountSecureAccessCard(addHost.appendChild(el('div', { class: 'ask-box' })), {
       request, status: status || {}, fetchJson,
       onResolved: () => { setTimeout(() => { card.destroy(); cards.delete(card); }, 4000); refresh(); },
     });
