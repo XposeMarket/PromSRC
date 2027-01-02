@@ -264,6 +264,26 @@ export function listMainChatTimers(filter?: { sessionId?: string; includeDone?: 
     .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
 }
 
+// Bind only receipts returned by this turn. Cancellation and delivery take the same lock.
+export function bindPlanWakes(sessionId: string, runtimeId: string, receipts: Set<string>): boolean {
+  if (!runtimeId || !receipts.size) return false;
+  return mutateTimerStore((store, save) => {
+    let bound = false;
+    for (const timer of store.timers) {
+      if (!receipts.has(timer.id) || timer.sessionId !== sessionId || getMainChatTimerMode(timer) !== 'run'
+        || (timer.status !== 'pending' && timer.status !== 'due_waiting')) continue;
+      const origin = timer.origin;
+      if (!origin || (!origin.processRunId && !origin.githubChecks) || origin.goalId
+        || (origin.predecessorRuntimeId && origin.predecessorRuntimeId !== runtimeId)) continue;
+      timer.origin = { ...origin, predecessorRuntimeId: runtimeId };
+      timer.updatedAt = new Date().toISOString();
+      bound = true;
+    }
+    if (bound) save();
+    return bound;
+  });
+}
+
 function isDue(timer: MainChatTimer, nowMs: number): boolean {
   return (timer.status === 'pending' || timer.status === 'due_waiting')
     // Command wakes wait for exit, not the placeholder time.

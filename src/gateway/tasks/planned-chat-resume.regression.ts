@@ -126,8 +126,11 @@ async function main() {
  const tool=(name:string,args:any)=>({message:{role:'assistant',content:'',tool_calls:[{id:name,type:'function',function:{name,arguments:args}}]}});
  // Exercise the real finalization and duplicate guards without a restart or image provider.
  const { setToolExecutionOverrideForTesting } = require('../agents-runtime/subagent-executor');
+ const wakeStore = require('../timers/timer-store');
+ const wake = require('../timers/timer-create').createMainChatTimer({sessionId:sid,instruction:'Check result',dueAt:new Date(Date.now()+60000),origin:{processRunId:'fixture'}});
  let imageReads = 0;
  setToolExecutionOverrideForTesting((name:string,args:any) => {
+   if (name === 'workspace_run' || name === 'process_wait') return {name,args,error:false,result:'Waiting.',extra:{wakeTimerId:wake.id}};
    if (name === 'gateway_restart') return { name, args, error: false, result: 'Queued.', extra: { restartQueued: true } };
    if (name === 'analyze_image') { imageReads++; return { name, args, error: false, result: 'Image delivered.' }; }
    return null;
@@ -139,6 +142,14 @@ async function main() {
    const handoff = await handleChat('Check the restart',sid,()=>{},undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:'before-queue',predecessorRuntimeId:'pre-restart'});
    assert.equal(passes, 2, 'successful queue ends the turn without a plan nudge');
    assert.match(handoff.text, /Restart queued.*continue/);
+   passes = 0;
+   client.chatWithThinking = async () => ++passes === 1 ? tool('workspace_run',{action:'wait',runId:'fixture'}) : {message:{role:'assistant',content:'PREMATURE SUCCESS'}};
+   const waiting = await handleChat('Check result',sid,()=>{},undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:'wait-turn',predecessorRuntimeId:'pre-restart'});
+   assert.equal(passes,2,'armed wake avoids both plan retry guards');
+   assert.match(waiting.text,/resume this plan.*Verify restart/);
+   assert.equal(wakeStore.listMainChatTimers({sessionId:sid}).find((t:any)=>t.id===wake.id)?.origin.predecessorRuntimeId,'wait-turn');
+   wakeStore.cancelMainChatTimer(wake.id);
+   assert.equal(wakeStore.bindPlanWakes(sid,'wait-turn',new Set([wake.id])),false);
    // Timer turns own their runtime; unlike HTTP, there is no outer plan writer.
    const timerSid = 'mobile_timer_resume';
    sessions.getSession(timerSid);

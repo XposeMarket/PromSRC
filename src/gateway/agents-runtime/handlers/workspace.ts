@@ -3,6 +3,7 @@ import { patchPathOptions } from '../../../tools/patch-paths';
 import path from 'path';
 import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
+import { armExitWake, canAutoWake, FOREGROUND_MS } from '../../process/exit-wake';
 import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
 import { DEFAULT_FILE_TOOL_EXCLUDES, alternativesMatcher, buildFileIntelligence, buildNoMatchHints, buildRepoMapHeader, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, decodeTextFile, formatGrepToolResult, parseGlobList, readSimpleGitignore, resolveResultCharBudget, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
@@ -1878,7 +1879,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           }
         }
         normalizedCmd = expandSearchPathsForShell(normalizedCmd, commandCwd.cwd, args.shell);
-        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS, MAX_RUN_YIELD_MS);
+        const automatic = !yieldOnOutput && !wantVisible && canAutoWake(sessionId, args);
+        const yieldTimeMs = processWaitBudget(args.yieldTimeMs ?? args.yield_time_ms, DEFAULT_RUN_YIELD_MS, automatic ? FOREGROUND_MS : MAX_RUN_YIELD_MS);
         let streamToSse = true;
         const onCommandOutput = (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => {
           if (!streamToSse || deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) return;
@@ -1893,14 +1895,19 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           const status = captured.outputMatched ? 'output matched; exit pending'
             : captured.interrupted ? 'still running; returned early for a new message' : 'still running';
           const output = capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId });
-          const next = captured.outputMatched
+          let wakeTimerId: string | undefined;
+          let next = captured.outputMatched
             ? 'Continue work that depends on this output.'
             : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}") with a timeout_ms that covers the time left (up to 1800000).`;
+          if (automatic && captured.runId && !captured.interrupted && !captured.outputMatched) {
+            try { ({ note: next, wakeTimerId } = armExitWake(sessionId, captured.runId, deps.broadcastWS)); }
+            catch { next = `No wake registered. ${next}`; }
+          }
           return {
             name, args,
             result: `${normalizedCmd} [${status}] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${output || '(no output yet)'}\n${next}`,
             error: false,
-            extra: { runId: captured.runId, stillRunning: true, ...(captured.outputMatched ? { outputMatched: true } : {}) },
+            extra: { wakeTimerId, runId: captured.runId, stillRunning: true, ...(captured.outputMatched ? { outputMatched: true } : {}) },
           };
         };
         let execCmd = '';

@@ -282,6 +282,7 @@ const ext: PrometheusExtensionDefinition = {
           owner: { type: 'string', description: 'Repository owner' },
           repo: { type: 'string', description: 'Repository name' },
           pr_number: { type: 'number', description: 'Pull request number' },
+          wake_on_checks: { type: 'boolean', description: 'Main chats monitor the merged SHA by default. Set false to opt out.' },
           merge_method: { type: 'string', enum: ['merge', 'squash', 'rebase'], description: 'Merge strategy (default: merge)' },
           commit_title: { type: 'string', description: 'Optional merge commit title' },
           commit_message: { type: 'string', description: 'Optional merge commit message' },
@@ -298,7 +299,7 @@ const ext: PrometheusExtensionDefinition = {
           commitMessage: args.commit_message,
         });
         if (!result.merged) return toolError(`Pull request was not merged: ${result.message || 'GitHub rejected the merge.'}`);
-        return toolOk(`Pull request merged: ${result.sha || 'success'}`);
+        return { ...toolOk(`Pull request merged: ${result.sha || 'success'}`), extra: { mergedSha: result.sha } };
       }),
     });
 
@@ -508,6 +509,7 @@ const ext: PrometheusExtensionDefinition = {
         properties: {
           path: { type: 'string', description: 'Relative GitHub API path beginning with /, query string allowed, e.g. /repos/OWNER/REPO/pulls/12/reviews' },
           wait_ms: jobWaitParameter,
+          wake_on_checks: { type: 'boolean', description: 'Only PUT pull-request merges: monitor the merged SHA in main chats unless false.' },
           method: { type: 'string', enum: GITHUB_API_METHODS, description: 'HTTP method, default GET' },
           body: { type: 'object', description: 'Optional JSON body for write methods. JSON object or array. A JSON-encoded string is decoded once.' },
         },
@@ -538,6 +540,8 @@ const ext: PrometheusExtensionDefinition = {
             text = `[first ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars of the log left out]\n${text.slice(-MAX_GITHUB_API_RESULT_CHARS)}`;
           } else if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
           const head = `GitHub API ${method} ${path} -> ${res.status}`;
+          if (res.ok && method === 'PUT' && res.data?.merged === true && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(path))
+            return { ...toolOk(`${head}\n${text}`), extra: { mergedSha: res.data.sha } };
           return res.ok ? toolOk(text ? `${head}\n${text}` : head) : toolError(`${head}\n${text}`);
         }, context?.signal);
       }),
@@ -571,12 +575,13 @@ const ext: PrometheusExtensionDefinition = {
     api.registerTool({
       name: 'connector_github_list_check_runs',
       description: '[GitHub] List check runs for a commit SHA or branch ref.',
-      parameters: { type: 'object', required: ['owner', 'repo', 'ref'], properties: { owner: { type: 'string', description: 'Repository owner' }, repo: { type: 'string', description: 'Repository name' }, ref: { type: 'string', description: 'Commit SHA or branch name' }, per_page: { type: 'number', description: 'Number of check runs (default: 30)' } } },
+      parameters: { type: 'object', required: ['owner', 'repo', 'ref'], properties: { owner: { type: 'string', description: 'Repository owner' }, repo: { type: 'string', description: 'Repository name' }, ref: { type: 'string', description: 'Commit SHA or branch name' }, wake_on_checks: { type: 'boolean', description: 'True with a full SHA to wake this main chat when check runs settle.' }, per_page: { type: 'number', description: 'Number of check runs (default: 30)' } } },
       connectorId: ID, capability: 'code-hosting',
       execute: (args: any) => withConn(async (c) => {
         const runs = await c.listCheckRuns(args.owner, args.repo, args.ref, args.per_page || 30);
         if (!runs.length) return toolOk('No check runs found.');
-        return toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (check-run ${run.id}, ${run.html_url || run.details_url || ''})`).join('\n'));
+        const reply = toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (check-run ${run.id}, ${run.html_url || run.details_url || ''})`).join('\n'));
+        return { ...reply, extra: { checks: runs.map(({ id, status, conclusion }) => ({ id, status, conclusion })) } };
       }),
     });
 

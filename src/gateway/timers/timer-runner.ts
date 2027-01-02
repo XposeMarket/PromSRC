@@ -89,7 +89,7 @@ export interface MainChatTimerRunnerDeps {
 
 /** A command-exit wake was set by Prometheus, so it must not claim the user asked for it. */
 function timerRequestText(timer: MainChatTimer): string {
-  return timer.origin?.processRunId ? timer.instruction : `User asked earlier: ${timer.instruction}`;
+  return timer.origin?.processRunId || timer.origin?.githubChecks ? timer.instruction : `User asked earlier: ${timer.instruction}`;
 }
 
 interface SteeredTimer {
@@ -307,7 +307,7 @@ export class MainChatTimerRunner {
         if (timer.origin?.usagePause) {
           if (this.runningSessions.has(timer.sessionId) || !await readyToResume(timer)) continue;
           if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive()) return;
-        } else if (timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId) {
+        } else if (timer.origin?.predecessorRuntimeId && (timer.origin.restartQueueKey || timer.origin.processRunId || timer.origin.githubChecks)) {
           // A steer cannot restore the predecessor's checklist. Wait for a dedicated turn.
           if (this.hasSteerableTurn(timer.sessionId)) continue;
         } else if (this.trySteerIntoActiveTurn(timer)) continue;
@@ -415,7 +415,7 @@ export class MainChatTimerRunner {
         undefined,
         undefined,
         resume ? { syntheticTimer: true, mainChatUsageNotice: true, usagePauseId: resume }
-          : timer.origin?.restartQueueKey && timer.origin.predecessorRuntimeId
+          : timer.origin?.predecessorRuntimeId && (timer.origin.restartQueueKey || timer.origin.processRunId || timer.origin.githubChecks)
             ? { syntheticTimer: true, predecessorRuntimeId: timer.origin.predecessorRuntimeId }
             : { syntheticTimer: true },
       );
@@ -475,7 +475,7 @@ export class MainChatTimerRunner {
     const steer = this.steerActiveTurn;
     if (!steer) return false;
     // A command-exit wake only informs the turn, so a running goal turn reads it too.
-    if (timer.origin?.goalId && !timer.origin.processRunId) return false;
+    if (timer.origin?.goalId && !timer.origin.processRunId && !timer.origin.githubChecks) return false;
     if (timer.delivery?.telegram === true || timer.delivery?.voiceIfActive === true || timer.delivery?.voice_if_active === true) return false;
     if (!this.hasSteerableTurn(timer.sessionId)) return false;
 

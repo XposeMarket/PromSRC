@@ -139,7 +139,7 @@ export function getFileWebMemoryTools(): any[] {
             timeoutMs: { type: 'number', description: 'Legacy camelCase timeout alias.' },
             noOutputTimeoutMs: { type: 'number' },
             wait_for: { type: 'string', enum: ['launcher', 'supervision'], description: 'Wait defaults to launcher exit. Use supervision for final logs and workspace changes.' },
-            wake_on_exit: { type: 'boolean', description: 'start/wait in a main chat: return now and wake this chat when the command exits, so you can end your turn. For long jobs, not servers or watchers.' },
+            wake_on_exit: { type: 'boolean', description: 'Main chat: eligible run/wait calls automatically wake on exit after yielding (15s foreground cap). False keeps the requested foreground budget with no new wake. True on start/wait arms immediately. Use false for servers and watchers.' },
             title: { type: 'string' },
             stdin: { type: 'boolean' },
             runId: { type: 'string', description: 'Process run id for status/log/wait/kill/submit.' },
