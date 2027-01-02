@@ -195,7 +195,7 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
       if (kind === 'interrupted') note = 'New message: stopped waiting. Do not start the command again.';
       if (kind === 'cancelled') note = 'Stopped waiting.';
     }
-    if (!finished(job) && (explicit || (automatic && kind === 'deadline'))) {
+    if (!finished(job) && !signal?.aborted && (explicit || (automatic && kind === 'deadline'))) {
       try {
         const { timer, created } = wakeChatOnProcessExit(sessionId, key);
         if (created) deps?.broadcastWS?.({ type: 'timer_created', timer, sessionId });
@@ -217,7 +217,11 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
     // A process on this computer, started before the chat joined this project or with a cwd here.
     if (!job) return null;
     if (job.chatId !== sessionId) throw new ComputerError('not_yours', 'That command belongs to another chat.');
-    if (action === 'kill') { await home.cancel(job.id); return follow(job, 20); }
+    if (action === 'kill') {
+      cancelProcessExitWakes(`remote:${job.id}`, sessionId);
+      await home.cancel(job.id);
+      return follow(job, 20);
+    }
     if (action === 'wait') return follow(job, Math.min(1_800, Math.max(1, (Number(args.timeout_ms ?? args.timeoutMs) || 10_000) / 1000)));
     if (action === 'submit') {
       const text = `${String(args.data ?? '').replace(/\r\n/g, '\n')}\n`;
@@ -251,7 +255,10 @@ async function command(home: ComputerHome, place: ProjectPlace, action: string, 
     waitMs: 60_000,
   });
   // Stopping the turn stops what it started, as on this computer, also after this call has returned.
-  const stop = (): void => { void home.cancel(job.id).catch(() => { /* already ended */ }); };
+  const stop = (): void => {
+    void home.cancel(job.id).catch(() => { /* already ended */ });
+    cancelProcessExitWakes(`remote:${job.id}`, sessionId);
+  };
   if (signal?.aborted) stop();
   else if (signal) { signal.addEventListener('abort', stop, { once: true }); void home.wait(job.id, 241 * 60_000).finally(() => signal.removeEventListener('abort', stop)).catch(() => { /* it is reported where it was asked */ }); }
   if (action === 'start' && wake) return follow(job, 0);

@@ -457,11 +457,31 @@ async function chats(): Promise<void> {
   assert.ok(timers.listMainChatTimers().some(t => t.origin?.processRunId === `remote:${slow.extra.runId}`));
   await tool('chat_game', 'workspace_run', { action: 'kill', runId: slow.extra.runId });
 
+  // Losing access outside this chat must still notify the owner, exactly once.
+  const external = await tool('chat_game', 'workspace_run', { action: 'start', command: 'node -e "console.log(123456);setInterval(()=>{},1000)"', wake_on_exit: true });
+  const externalId = external.extra.runId;
+  await home.settledStart(externalId, 5000);
+  await home.cancel(externalId);
+  assert.equal((await home.wait(externalId, 15000)).receipt?.state, 'cancelled');
+  syncProcessExitWakes();
+  syncProcessExitWakes();
+  const notices = () => timers.listMainChatTimers().filter(t => t.origin?.processRunId === `remote:${externalId}`);
+  const stopped = await until('external cancellation wake', () => notices().find(t => t.origin?.processExited));
+  assert.equal(notices().length, 1);
+  assert.equal(stopped.sessionId, 'chat_game');
+  assert.match(stopped.instruction, /was cancelled/);
+  assert.ok(!stopped.instruction.includes('123456'));
+  await tool('chat_game', 'workspace_run', { action: 'wait', runId: externalId });
+
   // Stopping the turn stops what it started.
   const stopping = new AbortController();
-  const going = await executeTool('workspace_run', { action: 'start', command: 'node -e "setInterval(()=>{},1000)"' }, workspace, { abortSignal: { aborted: false, signal: stopping.signal } } as any, 'chat_game');
+  const going = await executeTool('workspace_run', { action: 'start', wake_on_exit: true, command: 'node -e "setInterval(()=>{},1000)"' }, workspace, { abortSignal: { aborted: false, signal: stopping.signal } } as any, 'chat_game');
+  const goingId = /run=([0-9a-f-]{36})/.exec(going.result)![1];
+  await home.settledStart(goingId, 5000);
+  assert.match(going.result, /will wake/);
   stopping.abort();
-  assert.equal((await home.wait(/run=([0-9a-f-]{36})/.exec(going.result)![1], 15_000)).receipt?.state, 'cancelled');
+  assert.equal((await home.wait(goingId, 15_000)).receipt?.state, 'cancelled');
+  assert.ok(!timers.listMainChatTimers().some(t => t.origin?.processRunId === `remote:${goingId}`));
 
   // Full paths in this computer's workspace are still this computer, and a file can go across.
   fs.writeFileSync(path.join(workspace, 'attached.txt'), 'from the owner');

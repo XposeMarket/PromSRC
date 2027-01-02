@@ -110,9 +110,10 @@ export function syncProcessExitWakes(): void {
     const { getComputerHome } = require('../computers/runtime') as typeof import('../computers/runtime');
     void getComputerHome().then(home => {
       const job = home.job(id);
-      if (!job || job.chatId !== timer.sessionId || job.stopRequested) { dropWake(timer.id); return; }
+      if (!job || job.chatId !== timer.sessionId) { dropWake(timer.id); return; }
       if (job.state !== 'finished' && job.state !== 'unknown') return;
-      const outcome = job.state === 'unknown' ? 'has an unknown outcome; do not repeat it' : 'finished';
+      const outcome = job.state === 'unknown' ? 'has an unknown outcome; do not repeat it'
+        : job.receipt?.state === 'cancelled' ? 'was cancelled' : 'finished';
       updateMainChatTimer(timer.id, {
         dueAt: new Date().toISOString(), origin: { ...timer.origin, processExited: true },
         label: `Remote command ${id.slice(0, 8)}: ${outcome}`,
