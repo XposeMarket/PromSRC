@@ -38,7 +38,7 @@ const COMPUTER_OPS_TOOL = {
         computer: text('Name or id from list. Needed for all work there. For move_project: where the project goes; "main" is this main computer. For add: optional name to give it.'),
         command: text('For run: the exact command, in that computer\'s shell.'),
         purpose: text('For run: one short sentence for the owner saying what this does and why.'),
-        project: text('Workspace folder of the project, for example games/my-game. The command starts in that folder there. For move_project: its name, id or folder; leave out for the project of this chat.'),
+        project: text('Workspace folder of the project, for example games/my-game. The command starts in that folder there. For run and bring also the name or id of a project that lives on that computer: run works in its real folder, bring gets single files of it. For move_project: its name, id or folder; leave out for the project of this chat.'),
         bring_back: list('For run with project: files or folders to bring back when it ends, for example dist or shots/end.png. They go to computer-jobs/<job>/files.'),
         light: { type: 'boolean', description: `For run: true for a local server or quick check that may run beside others. Heavy work runs one at a time; at most ${LIMITS.jobs} jobs in all.` },
         interactive: { type: 'boolean', description: 'For run: true for a command that asks questions or takes typed commands, such as a REPL. Answer it with action input. It has no real terminal, so full-screen programs do not work.' },

@@ -2,7 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { CapabilityExecutionContext, CapabilityExecutor } from '../agents-runtime/capabilities/types';
-import { resolveAllowedProjectDirectory } from '../projects/project-store';
+import { resolveAllowedProjectDirectory, type ProjectPlace } from '../projects/project-store';
 import { onRuntimeSteerQueued } from '../live-runtime-registry';
 import { boundedProcessWait, formatWaitClock } from '../process/bounded-wait';
 import { openToolWait } from '../chat/main-chat-execution-owner';
@@ -66,7 +66,8 @@ async function report(home: ComputerHome, job: Job, workspacePath: string): Prom
   const lines = [`Job ${job.id} on ${job.deviceName}: ${ending(job)}`, `Computer: ${describe(job.ranOn)}`];
   if (job.project) {
     lines.push(`Project: ${job.project.label}, files fingerprint ${(job.ranDigest || job.inputDigest).slice(0, 16)}${job.ranDigest && job.ranDigest !== job.inputDigest ? ' (NOT the same as the project here: some files were changed there and were used as they are)' : ''}${job.copy ? `. ${copied(job.copy)}` : ''}`, ...(job.copy ? waiting(job.copy) : []));
-  } else lines.push(job.fileCount ? `Input: ${plural(job.fileCount, 'saved file')} (${megabytes(job.totalBytes)})${job.source ? ` from ${job.source}` : ''}, files fingerprint ${job.inputDigest.slice(0, 16)}` : 'Input: no files');
+  } else if (job.place) lines.push(`Folder there: ${job.place}`);
+  else lines.push(job.fileCount ? `Input: ${plural(job.fileCount, 'saved file')} (${megabytes(job.totalBytes)})${job.source ? ` from ${job.source}` : ''}, files fingerprint ${job.inputDigest.slice(0, 16)}` : 'Input: no files');
   const left = job.omitted.filter((item) => item.reason !== 'deleted' && !(job.project && item.reason === 'not copied'));
   if (left.length) lines.push(`Not sent: ${some(left.map((item) => `${item.path} (${item.reason})`), 12)}`);
   const receipt = job.receipt;
@@ -168,7 +169,19 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   const strings = (value: unknown): string[] | undefined => (Array.isArray(value) && value.length ? value.map(String) : undefined);
   const label = (dir: string): string => path.relative(ctx.workspacePath, dir).replace(/\\/g, '/') || path.basename(dir);
   const inWorkspace = (value: unknown): string => (value ? resolveAllowedProjectDirectory(path.resolve(ctx.workspacePath, String(value))) || '' : '');
+  /** The folder of a project that lives on that computer, from its name or id. A folder here with that name is the one that is meant. */
+  const livesThere = (computer: string): ProjectPlace | null => {
+    const word = String(args.project ?? '').trim().toLowerCase();
+    const { projectsLivingOn } = require('./place') as typeof import('./place');
+    const found = projectsLivingOn([computer]).filter((item) => [item.id, item.name].some((name) => name.toLowerCase() === word));
+    const root = found.length ? inWorkspace(args.project) : '';
+    if (!found.length || (root && fs.existsSync(root))) return null;
+    if (found.length > 1) throw new ComputerError('which_project', `Several projects there have that name. Use one of these ids: ${found.map((item) => item.id).join(', ')}.`);
+    return found[0]?.place || null;
+  };
   const project = (): ProjectRef => {
+    const place = args.computer ? livesThere(home.find(args.computer).id) : null;
+    if (place) throw new ComputerError('lives_there', `That project lives on ${home.find(args.computer).name}, in ${place.folder}, so there is no copy of it to keep in step. Only "run" and "bring" take its name.`);
     const root = inWorkspace(args.project);
     if (!root) throw new ComputerError('no_project', 'Name the project folder in "project", for example games/my-game.');
     if (path.resolve(root) === path.resolve(ctx.workspacePath)) throw new ComputerError('no_project', 'Name a project folder inside the workspace, not the whole workspace.');
@@ -216,6 +229,12 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   }
   if (action === 'bring') {
     const target = home.find(args.computer);
+    const place = livesThere(target.id);
+    if (place) {
+      if (args.into_project === true) throw new ComputerError('bad_request', `That project lives on ${target.name}, so there is no project folder here to put files into. Leave out into_project to get them in a results folder.`);
+      const result = await home.bringFromPlace({ caller, computer: target.id, folder: place.folder, paths: strings(args.paths) || strings(args.bring_back) || [], signal });
+      return brought(result, label(result.dir)).join('\n');
+    }
     const ref = project();
     const result = await home.bringFiles({ caller, computer: target.id, project: ref, paths: strings(args.paths) || strings(args.bring_back) || [], intoProject: args.into_project === true, signal });
     const dir = label(result.dir);
@@ -291,10 +310,12 @@ export async function executeComputerOps(ctx: CapabilityExecutionContext): Promi
   const target = home.find(args.computer);
   if (args.project && args.folder) throw new ComputerError('bad_request', 'Use project for a folder that is kept there, or folder for a one-time copy. Not both.');
   const folder = inWorkspace(args.folder);
+  const place = livesThere(target.id);
+  if (place && strings(args.bring_back)) throw new ComputerError('bad_request', `That project lives on ${target.name}. Nothing was run. Leave out bring_back, and use "bring" with its files afterwards.`);
   const job = await home.submit({
     chatId: ctx.sessionId, caller, computer: target.id, command: args.command, purpose: args.purpose, maxMinutes: args.max_minutes === undefined ? undefined : Number(args.max_minutes),
-    folder: folder || undefined, sourceLabel: folder ? label(folder) : '', paths: strings(args.paths), executable: strings(args.executable),
-    project: args.project ? project() : undefined, onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, bring: strings(args.bring_back),
+    folder: folder || undefined, place: place?.folder, sourceLabel: place ? place.folder : folder ? label(folder) : '', paths: strings(args.paths), executable: strings(args.executable),
+    project: args.project && !place ? project() : undefined, onConflict: args.on_conflict as OnConflict, allowDeletes: args.allow_deletes === true, bring: strings(args.bring_back),
     light: args.light === true, interactive: args.interactive === true, waitMs: (Number(args.wait_for_turn_minutes) || 0) * 60_000, signal,
   });
   // Stopping the chat turn stops the job it is waiting for.

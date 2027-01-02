@@ -587,6 +587,30 @@ async function chats(): Promise<void> {
   assert.deepEqual([...(await chatsByComputer(id)).only!].sort(), ['chat_game', session.id, 'telegram_5'].sort(), 'the phone lists other chats for this computer');
   assert.match((await tool('chat_other', 'computer_ops', { action: 'list' })).result, /your chats may work there[\s\S]*Project "My game" lives there/);
 
+  // ---- naming a project that lives there, from a chat that works here ----
+  const ops = (args: { action: string; [key: string]: unknown }): Promise<any> => { const call = tool('chat_other', 'computer_ops', { computer: 'Studio', ...args }); return args.action === 'run' ? call : onThisOne(call); };
+  for (const name of ['My game', made.id]) {
+    const ran = await ops({ action: 'run', project: name, command: 'node -p "process.cwd()"' });
+    assert.equal(ran.error, false, ran.result);
+    assert.ok(ran.result.split('Output from')[1]?.includes(there), ran.result);
+  }
+  const got = await ops({ action: 'bring', project: 'my game', paths: ['notes\\plan.md', './notes/plan.md', 'no/such.md', 'what?.md', 'notes'] });
+  assert.equal(got.error, false, got.result);
+  const [, landed] = /^Brought back 1 file \([^)]*\) to (\S+): notes\/plan\.md$/m.exec(got.result)!;
+  assert.deepEqual(fs.readFileSync(path.join(workspace, landed, 'notes/plan.md')), fs.readFileSync(path.join(there, 'notes/plan.md')));
+  assert.match(got.result, /Not brought back: no\/such\.md \([^)]*There is no [^)]*\), what\?\.md \(uses characters that are not portable\), notes \([^)]*Only one file/);
+  const jobs = home.recentJobs().length;
+  for (const args of [{ action: 'run', command: 'node -p 1', bring_back: ['a'] }, { action: 'bring', paths: ['notes/plan.md'], into_project: true }, { action: 'copy' }]) {
+    const no = await ops({ project: 'My game', ...args });
+    assert.deepEqual([no.error, /lives on Studio/.test(no.result)], [true, true], no.result);
+  }
+  assert.equal(home.recentJobs().length, jobs, 'a refused call started a command');
+  // A folder here with that name is the one that is meant, and a name nobody has is still an error.
+  fs.mkdirSync(path.join(workspace, 'My game'));
+  assert.doesNotMatch((await ops({ action: 'bring', project: 'My game', paths: ['notes/plan.md'] })).result, /notes\/plan\.md$/m);
+  fs.rmSync(path.join(workspace, 'My game'), { recursive: true });
+  assert.match((await ops({ action: 'run', project: 'No such game', command: 'node -p 1' })).result, /no_folder/);
+
   // ---- a chat there without a project ----
   const lone = await call('desktop', '/api/sessions', { id: 'prom_lone', computer: 'Studio' });
   assert.deepEqual([lone.status, lone.session.id, lone.session.computer, lone.session.computerName], [200, 'prom_lone', id, 'Studio']);

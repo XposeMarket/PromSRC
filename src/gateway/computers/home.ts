@@ -1328,6 +1328,8 @@ export class ComputerHome {
     });
   }
 
+  private newResults(): string { return path.join(this.options.resultsDir, `from-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${crypto.randomBytes(2).toString('hex')}`); }
+
   /** Into a new results folder, or into the project itself where nothing newer is ever replaced. */
   async bringFiles(input: { caller: Caller; computer: string; project: ProjectRef; paths: string[]; intoProject?: boolean; signal?: AbortSignal }): Promise<BringResult & { dir: string }> {
     if (!input.paths.length) throw new ComputerError('no_paths', 'Say which files or folders to bring back in "paths".');
@@ -1335,7 +1337,7 @@ export class ComputerHome {
       ...input, op: input.intoProject ? 'bring_home' : 'bring', what: `Bring files from ${input.project.label} ${input.intoProject ? 'into the project here' : 'to a results folder here'}, from`, detail: input.paths.join('\n'),
       facts: [input.intoProject ? 'Files: It replaces files in the project on this computer, unless they changed here since. Replaced ones are kept in a backup folder.' : 'Files: They go to a new folder under computer-jobs. Nothing here is replaced.'],
     }, async (connection, project, check) => {
-      const dir = path.join(this.options.resultsDir, `from-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${crypto.randomBytes(2).toString('hex')}`);
+      const dir = this.newResults();
       await fs.promises.mkdir(dir, { recursive: true });
       const result = await bringBack(connection.requests.forComputer(), { id: project.id }, input.paths, {
         dir, check, progress: () => this.options.progress?.(input.caller.chatId), project: input.intoProject ? {
@@ -1373,6 +1375,33 @@ export class ComputerHome {
       // What was read goes nowhere once the yes is over.
       check();
       return answer;
+    });
+  }
+
+  /** Single files of a project that lives there, into a new results folder here. */
+  async bringFromPlace(input: { caller: Caller; computer: string; folder: string; paths: string[]; signal?: AbortSignal }): Promise<BringResult & { dir: string }> {
+    if (!input.paths.length) throw new ComputerError('no_paths', 'Say which files to bring back in "paths".');
+    return this.withPlace({ ...input, what: `Bring files here:\n${input.paths.join('\n')}` }, async ({ wire, check }) => {
+      const dir = this.newResults();
+      const result: BringResult & { dir: string } = { saved: [], same: 0, conflicts: [], left: [], bytes: 0, backup: '', dir };
+      for (const name of new Set(input.paths.map((item) => item.replace(/\\/g, '/').replace(/^(\.\/)+/, '')))) {
+        const problem = pathProblem(name);
+        if (problem) { result.left.push({ path: name, reason: problem }); continue; }
+        try {
+          const { data } = await wire.op('place.file', { do: 'get', args: { path: name }, folder: input.folder, chat: input.caller.chatId }, { check });
+          check();
+          const bytes = Buffer.from(String(data), 'base64');
+          await fs.promises.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+          await fs.promises.writeFile(path.join(dir, name), bytes, { flag: 'wx' });
+          result.saved.push(name);
+          result.bytes += bytes.length;
+        } catch (error) {
+          // One that cannot come leaves the others alone.
+          if (!(error instanceof ComputerError) || !['not_found', 'too_large', 'secret', 'outside'].includes(error.code)) throw error;
+          result.left.push({ path: name, reason: error.message });
+        }
+      }
+      return result;
     });
   }
 
