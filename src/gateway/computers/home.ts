@@ -1045,11 +1045,10 @@ export class ComputerHome {
     if (!connection) throw new ComputerError('offline', `${device.name} is offline. Nothing was run, and it was not run on this computer instead.`);
     const running = this.running(device.id);
     const several = device.descriptor.features?.includes('jobs/2');
-    const shown = (job: Job): string => `${job.id.slice(0, 8)}${job.purpose ? ` (${job.purpose.slice(0, 80)})` : ''}`;
-    // A light job is refused here too, so the count is the reason, not one of the jobs.
-    if (several && running.length >= LIMITS.jobs) throw new ComputerError('busy', `${device.name} already runs ${running.length} jobs, and ${LIMITS.jobs} is the most at once, light ones included: ${running.map(shown).join(', ')}. Wait for one to end, or cancel one of yours.`);
+    // A light job is refused here too, so the count is the reason, not one of the jobs. Only ids: nobody has approved this caller yet.
+    if (several && running.length >= LIMITS.jobs) throw new ComputerError('busy', `${device.name} already runs ${running.length} jobs, and ${LIMITS.jobs} is the most at once, light ones included: ${running.map((job) => job.id.slice(0, 8)).join(', ')}. Wait for one to end, or cancel one of yours.`);
     const inTheWay = !several ? running[0] : light ? null : running.find((job) => !job.light);
-    if (inTheWay) throw new ComputerError('busy', `${device.name} is already running job ${shown(inTheWay)}.`);
+    if (inTheWay) throw new ComputerError('busy', `${device.name} is already running job ${inTheWay.id.slice(0, 8)}${inTheWay.purpose ? ` (${inTheWay.purpose.slice(0, 80)})` : ''}.`);
     return connection;
   }
 
