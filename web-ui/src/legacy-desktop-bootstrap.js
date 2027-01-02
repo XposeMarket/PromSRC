@@ -1619,7 +1619,7 @@ function renderPriorityProviderLogo(session) {
 }
 
 function renderImportedSourceMeta(session, normalTimestamp) {
-  const branch = renderSidebarBranchIndicator(session, 'default');
+  const branch = computerMark(session) + renderSidebarBranchIndicator(session, 'default');
   return `<span class="chat-session-top-meta">${branch}<span class="chat-session-top-time" title="Last activity">${timeAgo(normalTimestamp ?? (getSessionLastMessageAt(session) || session?.createdAt))}</span></span>`;
 }
 
@@ -1950,7 +1950,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const title = String(s.title || 'New chat').trim() || 'New chat';
   const preview = _prioritySessionPreview(s);
   const model = _prioritySessionModel(s);
-  const branch = renderSidebarBranchIndicator(s, 'priority');
+  const branch = computerMark(s) + renderSidebarBranchIndicator(s, 'priority');
   const isWorking = !s.needsYou && _isSessionWorking(s);
   const attention = options.attention || null;
   const priorityStatus = (s.needsYou || s.snoozed) ? _attentionBadgeHtml(s) : isWorking
@@ -1971,7 +1971,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
       <div class="priority-chat-topline">
         <div class="priority-chat-title-wrap">
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
-          <span class="priority-chat-title">${escHtml(title)}</span>${chatComputerTag(s)}
+          <span class="priority-chat-title">${escHtml(title)}</span>
         </div>
         <span class="priority-chat-time" title="${attention ? 'When it came back to you' : 'Last activity'}">${timeLabel}</span>
         <div class="priority-chat-actions" aria-label="Chat actions">
@@ -2053,7 +2053,7 @@ function renderChatSessionCard(s, options = {}) {
         <div class="job-item-title-wrap">
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s) || (options.projectNested && (s.chatModelRoute?.effective?.providerId || s.chatModelRoute?.providerId || s.lastModel?.providerId) ? renderPriorityProviderLogo(s) : '')}
-          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>${chatComputerTag(s)}
+          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
           ${attentionInline}
         </div>
       </div>
@@ -2064,7 +2064,8 @@ function renderChatSessionCard(s, options = {}) {
 }
 window.renderChatSessionCard = renderChatSessionCard;
 /** The other computer a chat works on. A project shows its own. */
-function chatComputerTag(s) { return s.computerName && !s.projectId ? ` <small class="project-computer-tag">${escHtml(s.computerName)}</small>` : ''; }
+import { computerMark, refreshIcons } from './features/computers/identity.js';
+document.addEventListener('computer-icons', ({ detail }) => { if (!detail.scope && detail.multipleChanged) renderSessionsList(); });
 
 function isTopLevelWebChatSession(s) {
   if (!s || typeof s !== 'object') return false;
@@ -2363,6 +2364,7 @@ function setSidebarHtmlIfChanged(node, html) {
 }
 
 function renderSessionsList() {
+  void refreshIcons('', path => api(path));
   const el = document.getElementById('jobs-list');
   if (!el) return;
   const priorityPanel = document.getElementById('sidebar-priority-panel');

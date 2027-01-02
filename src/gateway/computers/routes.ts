@@ -67,11 +67,26 @@ let turningOn = new AbortController();
 
 const setEnabled = async (enabled: boolean): Promise<void> => { const config = getConfig(); const now = config.getConfig() as any; config.updateConfig({ ...now, computers: { ...now.computers, enabled } } as any); };
 
+const icons = () => getConfig().getConfig().computers?.icons || {};
+router.get('/api/computers/icons', route(async () => ({ icons: icons(), computers: (await chatsByComputer('')).computers })));
+router.post('/api/computers/icons', route(async (req) => {
+  const { id, icon } = req.body || {};
+  if (typeof id !== 'string' || !['computer', 'laptop', 'tower', 'server', 'gamepad', 'house'].includes(icon)
+    || (id !== 'home' && !(await chatsByComputer('')).computers.some(item => item.id === id))) {
+    throw new ComputerError('invalid_icon', 'Choose a computer and an icon.');
+  }
+  const config = getConfig();
+  const current = config.getConfig();
+  const next = { ...icons(), [id]: icon };
+  config.updateConfig({ computers: { ...current.computers, icons: next } });
+  return { icons: icons() };
+}));
+
 router.get('/api/computers', route(async (req) => {
   const enabled = computersEnabled();
   let endpoint = '';
   try { endpoint = homeEndpoint(); } catch { /* shown as "no address yet" */ }
-  const base = { enabled, endpoint, owner: ownerSurface(req).surface, self: await selfState(), problem, pairings: pairings() };
+  const base = { enabled, icons: icons(), endpoint, owner: ownerSurface(req).surface, self: await selfState(), problem, pairings: pairings() };
   if (!enabled) return { ...base, computers: [], workflows: [], jobs: [], invites: [] };
   const home = await getComputerHome();
   const ports = home.openPorts();

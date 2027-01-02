@@ -29,3 +29,8 @@ dialog.pm-branch-detail {
 .pm-branch-detail::backdrop { background: #0007; }
 .pm-branch-detail code { display: block; margin: 10px 0 16px; color: var(--pm-gold, var(--brand)); font: inherit; font-size: 14px; }
 .pm-branch-detail button { width: 100%; min-height: 44px; color: inherit; background: #8882; border: none; border-radius: 12px; font: inherit; font-weight: 600; }
+
+.pm-drawer .pm-session-row-meta:has(.computer-mark) { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; }
+.pm-drawer .computer-mark + .pm-branch-mark { margin-inline-start: 0; }
+.pm-drawer .computer-mark + .pm-branch-mark::before { inset-inline-start: -2px; }
+.pm-drawer .computer-mark::before { inset: -12px -2px -12px -8px; }

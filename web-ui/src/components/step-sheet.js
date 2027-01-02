@@ -7,6 +7,11 @@ export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ 
 
 const ICONS = {
   computer: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  tower: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M9 6h6M9 10h6M12 18h.1"/>',
+  server: '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.1M6 17.5h.1"/>',
+  house: '<path d="M3 10l9-8 9 8v11h-6v-7H9v7H3z"/>',
+  gamepad: '<path d="M8 6h8q4 0 5 6l1 5q0 5-6-1H8q-6 6-6 1l1-5q1-6 5-6zM6 11h4M8 9v4M15 12h.1M18 10h.1"/>',
+
   laptop: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

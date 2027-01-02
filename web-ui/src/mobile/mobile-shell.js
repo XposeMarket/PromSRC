@@ -35,6 +35,10 @@ import {
   targetNamespacedId,
 } from './mobile-gateway-catalog.js';
 
+import { computerMark, computerGlyph, refreshIcons } from '../features/computers/identity.js';
+export function refreshComputerIcons() {
+  for (const entry of loadGatewayCatalog()) void refreshIcons(entry.gatewayId, path => gatewayFetchJson(entry, path));
+}
 ensureMobileShellStyles();
 initMobileStatusBarTheme();
 
@@ -648,6 +652,7 @@ export async function refreshMobileDrawerSessions({ force = false } = {}) {
     const gatewayAware = isMobileGatewayCatalogEnabled() && loadGatewayCatalog().length > 0;
     if (!force && freshEnough && !gatewayAware) return;
     _resetDrawerPageState();
+    refreshComputerIcons();
     await _renderDrawerSessions(_drawerCallbacks);
   } catch (err) {
     console.warn('[mobile drawer] refresh failed', err);
@@ -1670,7 +1675,7 @@ function _renderDrawerGatewayFilterPanel() {
   panel.hidden = false;
   panel.innerHTML = `<div class="pm-drawer-gateway-pills" role="group" aria-label="Gateway view filter">${pill('all', 'All', filter.mode === 'all')}${entries.map((entry) => {
     const tone = _drawerGatewayStatusTone(entry.status);
-    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(gatewayDisplayName(entry))}</span>`;
+    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${computerGlyph(entry.worksFor || entry.gatewayId, entry.uses?.[0]?.computer)}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(gatewayDisplayName(entry))}</span>`;
     return pill(entry.gatewayId, label, filter.mode === 'selected' && selected.has(entry.gatewayId), ` title="${escapeHtml(`${gatewayDisplayName(entry)} · ${gatewayStatusLabel(entry.status)}`)}"`);
   }).join('')}</div>`;
   panel.querySelectorAll('[data-drawer-gateway-filter]').forEach((button) => {
@@ -2674,8 +2679,6 @@ function _renderDrawerProjects() {
   const gateways = _projectScope === _currentProjectScope() ? [...(page.projectRuns?.keys() || [])] : [];
   _drawerProjects = gateways.flatMap(id => projectView(_projectSnapshots.get(id) || [], page, id, _drawerPinnedSessions, _onlyUsedComputers(id)));
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
-  const labels = new Map(gateways.map(id => [id, gatewayDisplayName(getGateway(id))]));
-  for (const project of projects) project.gatewayLabel = gateways.length > 1 || project.place ? labels.get(project.gatewayId) : '';
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
   const harness = harnessProjectsHtml({
@@ -2776,17 +2779,18 @@ function _mobileSessionModelLogo(session) {
   return brand ? `<img class="pm-session-model-logo pm-session-model-logo--${brand.key}" src="${brand.asset}" alt="${brand.label} model" width="14" height="14" decoding="async">` : '';
 }
 
-function _drawerRowMeta(status, time) {
-  return status || time ? `<span class="pm-session-row-meta">${status || ''}${time}</span>` : '';
+function _drawerComputer(item) {
+  const entry = getGateway(item.gatewayId || parseTargetNamespacedId(item.id)?.gatewayId) || loadGatewayCatalog().find(isCurrentGateway);
+  return computerMark(item, entry?.gatewayId || '', entry ? gatewayDisplayName(entry) : 'Home', loadGatewayViews().length > 1);
+}
+function _drawerRowMeta(status, time, mark = '') {
+  return status || time || mark ? `<span class="pm-session-row-meta">${status || ''}${mark}${time}</span>` : '';
 }
 
 function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
-  // The computer it lives on, or the Prometheus it comes from when several are shown.
-  const owner = project.gatewayLabel;
-  const from = project.place?.name ? `${owner || 'This gateway'} → ${project.place.name}` : project.gatewayLabel;
-  const computer = from ? ` · ${escapeHtml(from)}` : '';
+  const computer = _drawerComputer(project);
   const isOpen = _drawerExpandedProjectIds.has(id);
   const isPinned = _isProjectPinned(project);
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
@@ -2799,7 +2803,7 @@ function _projectButtonHtml(project) {
   }
   return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}" data-gateway="${escapeHtml(project.gatewayId || '')}">
     <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}${computer}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(working?.stateLabel, time, computer)}</span>
     </div>
     ${_projectSessionRows(project)}
   </div>`;
@@ -2821,7 +2825,7 @@ function _sessionButtonHtml(session, options = {}) {
   const time = timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : '';
   return `
     <button class="pm-session-row${state.stateClass}${activeClass}${importedClass}${options.projectChild ? ' pm-project-chat-row' : ''}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(session?.computerName ? `${title} · ${session.computerName}` : title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, time, _drawerComputer(session))}</span>
       ${roomRoster ? `<span class="pm-session-subline"><span class="pm-session-gateway">${escapeHtml(roomRoster)}</span></span>` : ''}
     </button>
   `;
@@ -2841,11 +2845,11 @@ function _searchResultButtonHtml(session, query) {
   const isActive = _isActiveDrawerSession(session?.id);
   const activeClass = isActive ? ' is-active-session' : '';
   const ariaCurrent = isActive ? ' aria-current="page"' : '';
-  const projectLabel = escapeHtml(session?.projectName || session?.computerName || '');
+  const projectLabel = escapeHtml(session?.projectName || '');
   // Origin channel is intentionally not shown in search results either.
   return `
     <button class="pm-session-row pm-search-result-row${state.stateClass}${activeClass}${importedClass}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${state.stateLabel}</span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, '', _drawerComputer(session))}</span>
       ${projectLabel ? `<span class="pm-search-meta">${projectLabel}</span>` : ''}
       <span class="pm-session-preview"><strong>${escapeHtml(label)}:</strong> ${snippet}</span>
       ${timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : ''}

@@ -26,6 +26,7 @@ export function projectView(snapshot, page, gatewayId, pinned, limited = false) 
     const current = live.get(id);
     if (limited && !current) continue;
     const child = { ...row, ...current, id: targetNamespacedId(gatewayId, id) || id, targetSessionId: id, gatewayId };
+    if (groups.get(owner).place) child.place = groups.get(owner).place;
     if (runs instanceof Set) {
       child.activeRunKnown = true;
       child.activeRun = runs.has(id) || current?.activeRun === true && page.sessions.includes(current);

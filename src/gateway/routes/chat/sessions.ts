@@ -231,7 +231,7 @@ export function attachProjectMembershipToSessionList<T extends any>(input: T): T
     const project = projectBySessionId.get(String(session.id || '').trim());
     if (project) return { ...session, projectId: project.id, projectName: project.name, executionDeviceId: project.computer || '', computerName: project.computer ? computerName(project.computer) : '' };
     // A project says itself where it lives.
-    return session.computer ? { ...session, computerName: computerName(session.computer.id) } : session;
+    return session.computer ? { ...session, executionDeviceId: session.computer.id, computerName: computerName(session.computer.id) } : session;
   };
   if (Array.isArray(input)) return input.map(attach) as T;
   if (input && typeof input === 'object' && Array.isArray((input as any).sessions)) {
@@ -288,6 +288,16 @@ export function registerSessionsRoutes(router: Router, deps: {
   storageAwareStatus: (error: unknown) => number;
 }): void {
   const { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus } = deps;
+router.get('/api/computers/activity', (_req, res) => {
+  const ids = new Set(listLiveRuntimes().filter(runtime => isLiveRunningRuntime(runtime)
+    && (runtime.kind === 'main_chat' || runtime.kind === 'main_chat_goal')).map(runtime => runtime.sessionId));
+  const active = ids.size ? listSessionSummaries().filter(session => ids.has(session.id)) : [];
+  const chats = attachProjectMembershipToSessionList(active).map((session: any) => ({
+    title: session.title || 'New chat', computer: session.executionDeviceId || '',
+  }));
+  res.set('Cache-Control', 'no-store').json({ chats });
+});
+
 router.get('/api/sessions', async (req, res) => {
   try {
     const profileSessions = (label: string, startedAt: number, detail = '') => {

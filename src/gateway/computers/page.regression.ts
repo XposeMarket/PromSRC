@@ -63,6 +63,13 @@ async function until<T>(what: string, check: () => T | Promise<T>, ms = 60_000):
   };
   const page = (): Promise<any> => call('desktop', '/api/computers');
   const pending = (): any => getApprovalQueue().listPending().find((record) => record.approvalKind === 'remote_computer');
+  const icons = '/api/computers/icons';
+  assert.equal((await call('paired_device', icons, { id: 'home', icon: 'laptop' })).icons.home, 'laptop');
+  assert.equal((await page()).icons.home, 'laptop', 'desktop reads the paired phone choice');
+  assert.equal((await call('desktop', icons, { id: 'home', icon: '<svg>' })).status, 409);
+  assert.equal((await call('desktop', icons, { id: 'missing', icon: 'house' })).status, 409);
+  assert.equal((await call('desktop', icons, { id: 'home', icon: 'computer' })).icons.home, 'computer');
+  assert.equal((await call('paired_device', icons)).icons.home, 'computer');
 
   // ---- turning it on needs an address and the owner; turning it off needs neither ----
   assert.deepEqual([(await page()).enabled, (await page()).computers], [false, []]);
