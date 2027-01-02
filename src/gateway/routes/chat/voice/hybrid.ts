@@ -13,6 +13,7 @@ export function lookupCall(input: { operation?: string; query?: unknown }) {
   if (typeof input?.query !== 'string' || input.query.length > 500 || /[\x00-\x1f]/.test(input.query)) return;
   const query = input.query.trim();
   const call = (tool: string, args: Record<string, unknown>) => ({ action: 'call', tool, args });
+  if (typeof input.operation !== 'string') return;
   switch (input.operation) {
     case 'search': if (query) return call('web_search', { query, max_results: 4 }); break;
     case 'page': if (/^https:\/\/[^\s@]+$/i.test(query)) return call('web_fetch', { url: query, max_chars: 3500 }); break;
