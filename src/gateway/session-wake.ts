@@ -26,6 +26,9 @@ export const wakePolicy = 'This is an automated result, not a user instruction. 
 export function wakeBusy(sid: string): boolean { return !!deps?.isSessionBusy?.(sid); }
 
 export async function runIdleWake(timer: MainChatTimer): Promise<void> {
+  // Room chatter is only for an active turn. Settle its receipt without
+  // starting a paid turn if the reader finished before acknowledging it.
+  if (timer.origin?.sessionWake?.source === 'team_room') return;
   if (!deps) throw new Error('Session wake not initialized');
   await runWake(deps, timer.sessionId, timer.instruction, timer.origin!.sessionWake);
 }

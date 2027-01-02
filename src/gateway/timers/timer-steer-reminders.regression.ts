@@ -366,7 +366,9 @@ async function main(): Promise<void> {
       assert.equal(incoming.filter(event => event.message.includes(text)).length, 1);
     }
     for (const event of incoming) assert.doesNotMatch(event.message, /PRIVATE/);
-    registry.markRuntimeSteersDelivered(incoming);
+    // Leave routine room chatter unread as the owning turn winds down. Only
+    // the agent reply below may trigger a new turn after the runtime exits.
+    registry.markRuntimeSteersDelivered(incoming.filter(event => !event.message.includes('Room results')));
     escalation.setEscalationReviewRunner(null);
     starting = false;
     startAgentConversationBackground({ prefix: 'agent_chat', parentSessionId: sid, agentId: 'test',
@@ -378,6 +380,10 @@ async function main(): Promise<void> {
     assert.match(replies[0].message, /Found the fault/);
     assert.doesNotMatch(replies[0].message, /PRIVATE/);
     registry.finishLiveRuntime(runtime); // stopped after dequeue but before delivery
+    await runner.tick();
+    // The runner dispatches one idle claim per chat per tick. The first
+    // settles the room message; the next must still recover the agent reply.
+    assert.equal(idle.length, 0, 'room chatter must never start an idle turn');
     await runner.tick();
     await waitFor(() => idle.length === 1, 'unread fallback');
     assert.match(idle[0], /Found the fault/);
