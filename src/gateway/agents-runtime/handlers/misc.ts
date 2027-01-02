@@ -1556,7 +1556,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             // countdown, so this must not also raise the floating progress pill.
             message: `Command still running · ${formatWaitClock(elapsedMs)} of ${formatWaitClock(waitMs)}`,
             runId,
-            processRunning: !finished(),
+            processRunning: supervisor.get(runId)?.state === 'running',
           }),
         });
         if (observation.kind === 'cancelled') return {

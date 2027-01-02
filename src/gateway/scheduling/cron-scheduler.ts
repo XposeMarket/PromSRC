@@ -17,7 +17,7 @@ import { Cron } from 'croner';
 import { normalizeSchedulePrecheck, executeSchedulePrecheck, isFilesPrecheck, clearRunGateState, type SchedulePrecheck } from './schedule-precheck';
 import { AgentScheduleQueue, liveAgentBlocker, type WaitingRun } from './agent-schedule-queue';
 import { SchedulerAdmission, planDueSlots, validateScheduledExecution, type ScheduledSlot } from './scheduler-admission';
-import { MAX_PROCESS_WAIT_MS } from '../process/bounded-wait';
+import { isLiveProcessWait, MAX_PROCESS_WAIT_MS } from '../process/bounded-wait';
 import { projectExists } from '../projects/project-store';
 import { quarantineCorruptStateFile } from '../state-file-quarantine';
 import { addMessage, clearHistory, consolidateLegacyAutomatedSessions, flushSession, getHistory, getSession, setActivatedToolCategories, setWorkspace } from '../session';
@@ -40,6 +40,7 @@ import {
   setTaskStepRunning,
   updateTaskRuntimeProgress,
   appendJournal,
+  recordTaskLiveWait,
   writeToEvidenceBus,
   mutatePlan,
 } from '../tasks/task-store';
@@ -515,6 +516,11 @@ function mirrorChatEventToTask(
       return;
     }
     flushScheduledTaskReasoning(taskId, broadcast, opts);
+
+    if (isLiveProcessWait(event, data)) {
+      if (recordTaskLiveWait(taskId)) broadcast({ type: 'task_panel_update', taskId });
+      return;
+    }
 
     if ((event === 'thinking' || event === 'agent_thought') && String(data?.visibility || '').toLowerCase() !== 'private') {
       const text = String(data?.thinking || data?.text || data?.message || '').trim();

@@ -472,6 +472,8 @@ let taskIndexFileStamp = '';
 const unwrittenTaskIds = new Set<string>();
 /** File identity of each task a previous gateway still runs, as last read into the cache. */
 const previousGatewayTaskStamps = new Map<string, string>();
+/** Windows sharing errors that pass when retried. */
+const TRANSIENT_FILE_ERRORS = ['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN'];
 
 function readFileStamp(target: string): string {
   try {
@@ -742,7 +744,7 @@ function normalizeTaskSummary(input: any): TaskSummary | null {
 }
 
 function loadIndex(): TaskIndex {
-  if (!taskIndexCache) cacheIndex(readIndexFile() || defaultTaskIndex());
+  if (!taskIndexCache) cacheIndex(readIndexFile() || indexFromTaskFiles());
   return taskIndexCache!;
 }
 
@@ -753,8 +755,7 @@ function loadIndex(): TaskIndex {
 function loadIndexForWrite(): TaskIndex {
   if (taskIndexCache) {
     const stamp = readFileStamp(indexFilePath());
-    const newer = stamp && stamp !== taskIndexFileStamp ? readIndexFile() : null;
-    if (newer) cacheIndex(newer);
+    if (stamp && stamp !== taskIndexFileStamp) cacheIndex(readIndexFile() || indexFromTaskFiles());
   }
   return loadIndex();
 }
@@ -763,6 +764,7 @@ function cacheIndex(index: TaskIndex): void {
   for (const id of unwrittenTaskIds) {
     const summary = buildTaskSummaryFromFile(id);
     if (summary) putSummary(index, summary);
+    else if (isTaskDeleted(id)) dropSummary(index, id);
   }
   previousGatewayTaskStamps.clear();
   taskIndexCache = index;
@@ -773,14 +775,26 @@ function putSummary(index: TaskIndex, summary: TaskSummary): void {
   index.summaries[summary.id] = summary;
 }
 
-/** Null when the file is missing or unreadable. */
+function dropSummary(index: TaskIndex, id: string): void {
+  index.ids = index.ids.filter((known) => known !== id);
+  delete index.summaries[id];
+}
+
+/** Null when the file is missing or unreadable: the task files then rebuild it. */
 function readIndexFile(): TaskIndex | null {
   const p = indexFilePath();
   try {
     // Stamp before reading: a write in between only makes the stamp stale.
     const stamp = readFileStamp(p);
     if (!stamp) return null;
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as unknown;
+    let text = '';
+    for (let attempt = 1; !text; attempt++) {
+      try { text = fs.readFileSync(p, 'utf-8') || 'null'; } catch (err: any) {
+        if (attempt >= 5 || !TRANSIENT_FILE_ERRORS.includes(String(err?.code || ''))) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * attempt);
+      }
+    }
+    const parsed = JSON.parse(text) as unknown;
     taskIndexFileStamp = stamp;
 
     // Backward compatibility: older builds persisted the index as string[].
@@ -847,7 +861,7 @@ function writeIndexFile(index: TaskIndex): void {
       } catch {
         // best effort cleanup only
       }
-      if (!['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN'].includes(String(err?.code || ''))) {
+      if (!TRANSIENT_FILE_ERRORS.includes(String(err?.code || ''))) {
         throw err;
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
@@ -873,7 +887,7 @@ function writeFileAtomic(target: string, payload: string): void {
     } catch (err: any) {
       lastError = err;
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ }
-      if (!['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN'].includes(String(err?.code || ''))) throw err;
+      if (!TRANSIENT_FILE_ERRORS.includes(String(err?.code || ''))) throw err;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
     }
   }
@@ -892,8 +906,8 @@ function addToIndex(id: string): void {
 function removeFromIndex(id: string): void {
   id = assertSafeStorageId(id, 'task id');
   const idx = loadIndexForWrite();
-  idx.ids = idx.ids.filter(i => i !== id);
-  delete idx.summaries[id];
+  dropSummary(idx, id);
+  unwrittenTaskIds.add(id);
   saveIndex(idx);
 }
 
@@ -1068,7 +1082,7 @@ function maybeRepairStaleRunningTaskSummary(summary: TaskSummary): TaskSummary {
   return buildTaskSummary(task);
 }
 
-function rebuildTaskIndex(): TaskIndex {
+function indexFromTaskFiles(): TaskIndex {
   const idx = defaultTaskIndex();
   const files = fs.readdirSync(getTasksDir())
     .filter((f) => f.endsWith('.json') && f !== '_index.json' && !f.endsWith('.bus.json'));
@@ -1081,6 +1095,11 @@ function rebuildTaskIndex(): TaskIndex {
     idx.summaries[summary.id] = summary;
   }
   idx.ids = Array.from(new Set(idx.ids));
+  return idx;
+}
+
+function rebuildTaskIndex(): TaskIndex {
+  const idx = indexFromTaskFiles();
   saveIndex(idx);
   return idx;
 }
@@ -1774,8 +1793,8 @@ export function listTasks(filter?: { status?: TaskStatus[] }): TaskRecord[] {
 export function deleteTask(id: string): boolean {
   const taskId = assertSafeStorageId(id, 'task id');
   const p = taskFilePath(taskId);
-  const idx = loadIndex();
-  const inIndex = idx.ids.includes(taskId);
+  // Unwritten: an earlier delete whose index write failed is finished here.
+  const inIndex = loadIndexForWrite().ids.includes(taskId) || unwrittenTaskIds.has(taskId);
   let removedAny = false;
 
   if (fs.existsSync(p)) {

@@ -81,6 +81,45 @@ async function handoff(): Promise<void> {
     tasks.invalidateTaskIndexCaches();
     assert.equal(row(mine).lastProgressAt, progress, 'own unwritten progress is kept');
 
+    const reload = async () => { await previous('invalidateTaskIndexCaches'); tasks.invalidateTaskIndexCaches(); };
+    const fail = (name: 'readFileSync' | 'renameSync', arg: 0 | 1, run: () => void) => {
+      const real = (fs as any)[name];
+      (fs as any)[name] = (...args: any[]) => {
+        if (path.resolve(String(args[arg])) === path.resolve(indexPath)) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return real(...args);
+      };
+      try { run(); } finally { (fs as any)[name] = real; }
+    };
+    const create = async (title: string) => (await previous('createTask', { title, prompt: title, sessionId: `s-${title}`, channel: 'web', plan: [] })).id;
+
+    // An index that cannot be read is rebuilt from the task files, never replaced by a stale copy.
+    const newer = await create('newer');
+    let here = '';
+    fail('readFileSync', 0, () => { here = start('here'); });
+    await reload();
+    assert.ok(row(newer) && row(here), 'an unreadable newer index loses nothing');
+    for (const damage of [() => fs.unlinkSync(indexPath), () => fs.writeFileSync(indexPath, '{"ids":')]) {
+      const all = tasks.listTaskSummaries().length;
+      tasks.appendJournal(here, { type: 'tool_call', content: 'unwritten' });
+      damage();
+      tasks.invalidateTaskIndexCaches();
+      assert.equal(tasks.listTaskSummaries().length, all, 'a missing or damaged index is rebuilt in full');
+      start('after damage');
+      await reload();
+      assert.equal(tasks.listTaskSummaries().length, all + 1);
+    }
+
+    // Deleting works for a task this gateway has not listed yet, and survives a failed index write.
+    const unseen = await create('unseen');
+    assert.equal(tasks.deleteTask(unseen), true);
+    await reload();
+    assert.equal(row(unseen), undefined);
+    fail('renameSync', 1, () => assert.throws(() => tasks.deleteTask(newer), /busy/));
+    await create('between');
+    assert.equal(tasks.deleteTask(newer), true, 'the retry finishes the delete');
+    await reload();
+    assert.equal(row(newer), undefined, 'a delete whose index write failed is not undone');
+
     // A task deleted here does not come back from the other gateway's copy.
     tasks.deleteTask(mine);
     await previous('updateTaskStatus', carried, 'complete');
@@ -96,37 +135,71 @@ async function handoff(): Promise<void> {
   }
 }
 
-/** A 30-minute wait on a live command, through the real runner. */
+/** A 30-minute wait on a live command, through each path that runs a task. */
 async function liveWait(): Promise<void> {
   const tasks: typeof import('./task-store') = require('./task-store');
   const { BackgroundTaskRunner }: typeof import('./background-task-runner') = require('./background-task-runner');
   const { isLikelyStalled } = await import('../../../web-ui/src/features/tasks/task-card-view-model.js' as any);
+  const { CronScheduler }: typeof import('../scheduling/cron-scheduler') = require('../scheduling/cron-scheduler');
+  const mirror: typeof import('./task-run-mirror') = require('./task-run-mirror');
+  type Send = (event: string, data: any) => void;
   const realNow = Date.now;
   let ahead = 0;
   Date.now = () => realNow() + ahead;
-  try {
-    for (const alive of [true, false]) {
-      const { id } = tasks.createTask({ title: `wait ${alive}`, prompt: 'render', sessionId: 's-wait', channel: 'web', plan: [{ index: 0, description: 'Render', status: 'pending' }] });
-      const stalled = () => isLikelyStalled(tasks.listTaskSummaries().find((t) => t.id === id)!, Date.now());
+  const wait = (id: string, alive: boolean, send: Send): boolean[] => {
+    const stalled = () => isLikelyStalled(tasks.listTaskSummaries().find((t) => t.id === id)!, Date.now());
+    send('tool_call', { action: 'workspace_run', toolCallId: 'w', args: { action: 'wait', timeout_ms: 1_800_000 } });
+    for (let waited = 0; waited < 31 * MINUTE; waited += 15_000) {
+      ahead += 15_000;
+      send('tool_progress', { action: 'process_wait', toolCallId: 'w', phase: 'waiting', processRunning: alive });
+    }
+    const during = stalled();
+    ahead += 31 * MINUTE;
+    return [during, stalled()];
+  };
+  const create = () => tasks.createTask({ title: 'wait', prompt: 'render', sessionId: 's-wait', channel: 'web', plan: [{ index: 0, description: 'Render', status: 'pending' }] }).id;
+  const paths: Record<string, (alive: boolean) => Promise<boolean[] | undefined>> = {
+    background: async (alive) => {
+      const id = create();
       let seen: boolean[] | undefined;
-      await new BackgroundTaskRunner(id, (async (_prompt: string, _session: string, sendSSE: (event: string, data: any) => void) => {
-        sendSSE('tool_call', { action: 'workspace_run', toolCallId: 'w', args: { action: 'wait', timeout_ms: 1_800_000 } });
-        seen = [];
-        for (let waited = 0; waited < 31 * MINUTE; waited += 15_000) {
-          ahead += 15_000;
-          sendSSE('tool_progress', { action: 'process_wait', toolCallId: 'w', phase: 'waiting', processRunning: alive });
-        }
-        seen.push(stalled());
-        ahead += 31 * MINUTE;
-        seen.push(stalled());
+      await new BackgroundTaskRunner(id, (async (_prompt: string, _session: string, send: Send) => {
+        seen = wait(id, alive, send);
         BackgroundTaskRunner.requestPause(id);
         return { type: 'text', text: 'paused' };
       }) as any, () => {}, null).start();
-      assert.deepEqual(seen, alive ? [false, true] : [true, true], alive
-        ? 'waiting on a live command is not stuck, and silence after it is'
-        : 'waiting on a command that is not known to run is still flagged');
+      return seen;
+    },
+    scheduled: async (alive) => {
+      let id = '';
+      let seen: boolean[] | undefined;
+      const scheduler = new CronScheduler({
+        storePath: path.join(root, `jobs-${alive}.json`),
+        broadcast: (data: any) => { if (data.type === 'cron_task_spawned') id = data.taskId; },
+        handleChat: async (_prompt: string, _session: string, send: Send) => { seen = wait(id, alive, send); return { type: 'final', text: 'OK' } as any; },
+      } as any);
+      const job = scheduler.createJob({ name: 'render', prompt: 'Render', type: 'recurring', schedule: '0 9 * * *' } as any);
+      await scheduler.runJobNow(job.id);
+      scheduler.stop();
+      return seen;
+    },
+    dispatched: async (alive) => {
+      const id = create();
+      tasks.updateTaskStatus(id, 'running');
+      require('../live-runtime-registry').registerLiveRuntime({ kind: 'subagent', label: 'wait', taskId: id });
+      mirror.bindTaskRunToSession(id, { taskId: id });
+      return wait(id, alive, (event, data) => mirror.mirrorSessionChatEvent(id, event, data));
+    },
+  };
+  const failures: string[] = [];
+  try {
+    for (const [name, run] of Object.entries(paths)) for (const alive of [true, false]) {
+      // Not stuck while the command is known to run; stuck once silent, or when it is not.
+      const expected = alive ? [false, true] : [true, true];
+      const seen = await run(alive);
+      if (JSON.stringify(seen) !== JSON.stringify(expected)) failures.push(`${name} alive=${alive}: ${JSON.stringify(seen)}`);
     }
   } finally { Date.now = realNow; }
+  assert.deepEqual(failures, [], 'a card is stuck only without a live command');
 }
 
 async function main(): Promise<void> {

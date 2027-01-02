@@ -340,13 +340,15 @@ export class PlannedChatRunStore {
     const now = Date.now();
     if (!this.known.has(runtimeId) || now - (this.lastActivityWrite.get(runtimeId) || 0) < LIVE_WAIT_PROGRESS_MS) return false;
     this.lastActivityWrite.set(runtimeId, now);
+    let saved = false;
     await this.enqueue(runtimeId, async () => {
       const row = await this.readAsync(runtimeId);
       if (!row || row.status !== 'running' || row.ownerPid !== this.ownerPid) return;
       row.updatedAt = Date.now();
       await this.writeAsync(row);
+      saved = true;
     });
-    return true;
+    return saved;
   }
   /** `takeover`: the caller has claimed this run from a gateway that is gone. */
   finish(runtimeId: string, status: Exclude<PlannedRunStatus, 'running'>, attentionMessage?: string, takeover = false): Promise<void> {

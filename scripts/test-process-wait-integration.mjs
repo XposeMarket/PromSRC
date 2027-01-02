@@ -15,8 +15,17 @@ const supervisor = new ProcessSupervisor(new ProcessRunStore(path.join(fixture, 
 const source = fs.readFileSync('src/gateway/agents-runtime/handlers/misc.ts', 'utf8');
 const body = source.slice(source.indexOf("      case 'process_wait': {") + "      case 'process_wait': {".length, source.indexOf("      case 'process_kill': {")).trim().replace(/}\s*$/, '');
 const compiled = ts.transpile(`async function invoke(args: any, deps: any) { const name='process_wait', sessionId='wait-fixture', wakeOnExit=false, onRuntimeSteerQueued=()=>()=>{}, cancelProcessExitWakes=()=>{}; ${body} }`, { target: ts.ScriptTarget.ES2022 });
-const invoke = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', 'agentProcessAccessError', 'formatCommandOutput', compiled + ';return invoke;')(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, agentProcessAccessError, formatCommandOutput);
+const handler = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', 'agentProcessAccessError', 'formatCommandOutput', compiled + ';return invoke;');
+const invoke = handler(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, agentProcessAccessError, formatCommandOutput);
 assert.equal(formatWaitClock(75_000), '1:15'); assert.equal(formatWaitClock(180_000), '3:00');
+// Only a running command counts as one: not one that is starting, finishing or gone.
+for (const state of ['starting', 'running', 'exiting', undefined]) {
+  let asked = 0; const sent = [];
+  const fake = { get: () => (state || asked++ < 2 ? { state: state || 'running' } : undefined) };
+  const once = async (options) => { asked = 9; options.onProgress(0); return { kind: 'cancelled' }; };
+  await handler(() => fake, once, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, () => '', formatCommandOutput)({ runId: 'r' }, { sendSSE: (_event, data) => sent.push(data.processRunning) });
+  assert.deepEqual(sent, [state === 'running'], String(state));
+}
 const runs = [];
 try {
   fs.writeFileSync(path.join(fixture, 'long.cjs'), 'setTimeout(()=>{console.log("final-output");process.exit(0)},32000)');

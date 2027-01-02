@@ -2,10 +2,12 @@ import {
   appendJournal,
   loadTask,
   mutatePlan,
+  recordTaskLiveWait,
   saveTask,
   updateTaskRuntimeProgress,
   type TaskPlanStep,
 } from './task-store';
+import { isLiveProcessWait } from '../process/bounded-wait';
 
 export interface TaskRunBinding {
   taskId: string;
@@ -115,8 +117,13 @@ export function mirrorChatEventToTask(
   // thinking delta). Bail out before the synchronous task-file read for events
   // this mirror ignores; a profiled 13.8s gateway stall came from loadTask()
   // running once per token on a large task record.
-  if (!taskId || !MIRRORED_TASK_EVENTS.has(event)) return;
+  const waiting = isLiveProcessWait(event, data);
+  if (!taskId || (!waiting && !MIRRORED_TASK_EVENTS.has(event))) return;
   try {
+    if (waiting) {
+      if (recordTaskLiveWait(taskId)) broadcast?.({ type: 'task_panel_update', taskId, teamId: opts?.teamId, agentId: opts?.agentId });
+      return;
+    }
     if (!loadTask(taskId)) return;
     if (event === 'tool_call') {
       const action = String(data?.action || 'unknown');
