@@ -186,7 +186,7 @@ function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byI
       <span class="project-chat-top-time" title="Last activity">${timeAgo(projectTimestamp)}</span>
       <button class="project-chat-new-btn" type="button" data-project-row-action="new-session" data-project-id="${id}" title="New chat in project" aria-label="New chat in project">+</button>
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
-      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap">${dot}${spinner}<div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
+      <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title">${dot}${spinner}<span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span>${computerTag(project)}</div></div></div>
     </div>
     <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : children || '<div class="project-empty-session">No chats yet.</div>'}</div>
   </div>`;
