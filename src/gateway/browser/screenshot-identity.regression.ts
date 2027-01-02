@@ -138,7 +138,15 @@ async function run(root: string) {
   // A page that changes its own address while the agent waits is still the same tab.
   const old = await fresh(sid);
   url = 'https://example.invalid/done';
-  capture = async () => image('B-moved');
+  // The picture itself has to name its tab: the live tab can have changed back since, also to one with the same address.
+  for (const from of [{ tabId: 'A' }, {}]) {
+    capture = async () => ({ ...image('A-same-url'), ...from });
+    await assert.rejects(fresh(sid), /changed/);
+    assert.match(await browser.browserVisionClick(sid, 50, 60), /^ERROR: .*stale/);
+  }
+  const shell = fs.readFileSync(path.join(process.cwd(), 'electron', 'main.js'), 'utf8').replace(/\r/g, '').split('async function screenshotNativeBrowserSurface')[1].split('\n}\n')[0];
+  assert.equal(shell.match(/tabId: meta\.tabId/g)?.length, shell.match(/cueDoc:sameDoc\(\)/g)?.length, 'a picture from the desktop app does not name its tab');
+  capture = async () => ({ ...image('B-moved'), tabId: 'B' });
   const moved = await fresh(sid);
   assert.equal(moved?.base64, image('B-moved').base64, 'the first screenshot after the page moved failed');
   assert.equal(state.getLastBrowserScreenshot(sid, old!.captureId), null, 'a frame of the old page is still usable');
@@ -148,12 +156,13 @@ async function run(root: string) {
   // Another tab, or a page that moved on since the picture, is not followed.
   tab = 'A';
   url = 'https://example.invalid/other-tab';
+  capture = async () => ({ ...image('A'), tabId: 'A' });
   await assert.rejects(fresh(sid), /changed/);
   assert.deepEqual([state.inHouseSessions.get(sid)!.activeTabId, state.inHouseSessions.get(sid)!.url], ['B', 'https://example.invalid/done']);
   tab = 'B';
-  capture = async () => { const taken = image('B-before'); url = 'https://example.invalid/later'; return taken; };
+  capture = async () => { const taken = { ...image('B-before'), tabId: 'B' }; url = 'https://example.invalid/later'; return taken; };
   await assert.rejects(fresh(sid), /changed/);
-  capture = async () => image('B');
+  capture = async () => ({ ...image('B'), tabId: 'B' });
   await fresh(sid);
   await callInHouseBrowser('navigate', { sessionId: sid, action: 'reload' });
   assert.equal(state.getLastBrowserScreenshot(sid), null, 'same-URL reload invalidates the document');

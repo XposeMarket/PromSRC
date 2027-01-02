@@ -667,7 +667,8 @@ export async function browserVisionScreenshotInHouse(sessionId: string): Promise
     || (shot.profile && shot.profile !== origin.profileId)) throw stale;
   if (shot.url && shot.url !== origin.url) {
     // The page changed its own address since the last action, and nothing reports that here.
-    // Only the same tab is followed, and only to the page in the picture. This drops frames of the old page.
+    // Only the tab the picture was taken from is followed, and only to the page in the picture. This drops frames of the old page.
+    if (shot.tabId !== origin.activeTabId) throw stale;
     const live: any = await callInHouseBrowser('state', { sessionId: resolved }).catch(() => null);
     if (!isCurrentBrowserScreenshot(resolved, captureId) || live?.sessionId !== resolved || live.attached !== true
       || live.activeTabId !== origin.activeTabId || live.url !== shot.url || (live.profile && live.profile !== origin.profileId)) throw stale;

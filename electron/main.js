@@ -4825,7 +4825,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
           base64: shot.data, cueDoc:sameDoc(),
           width: Math.round(vp.width * 3), height: Math.round(vp.height * 3),
           viewportWidth: vp.width, viewportHeight: vp.height,
-          mimeType: 'image/jpeg', url: meta.url, title: meta.title,
+          mimeType: 'image/jpeg', tabId: meta.tabId, url: meta.url, title: meta.title,
           profile: nativeProfileFromPartition(partition),
         };
       }
@@ -4843,7 +4843,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
       const meta = nativeViewMeta(view);
       if (size.width > 0 && vp?.width) {
         return { base64: shot.data, cueDoc:sameDoc(), width: size.width, height: size.height, viewportWidth: vp.width, viewportHeight: vp.height,
-          mimeType: 'image/png', url: meta.url, title: meta.title, profile: nativeProfileFromPartition(partition) };
+          mimeType: 'image/png', tabId: meta.tabId, url: meta.url, title: meta.title, profile: nativeProfileFromPartition(partition) };
       }
     } catch {}
   }
@@ -4866,7 +4866,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
     viewportWidth: Number(viewport?.width || size.width) || size.width,
     viewportHeight: Number(viewport?.height || size.height) || size.height,
     mimeType: 'image/png',
-    url: meta.url,
+    tabId: meta.tabId, url: meta.url,
     title: meta.title,
     profile: nativeProfileFromPartition(partition),
   };
