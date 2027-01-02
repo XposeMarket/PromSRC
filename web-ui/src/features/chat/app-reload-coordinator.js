@@ -84,7 +84,7 @@ export function isComposerBusy() {
 }
 
 function defaultNotify() {
-  const text = 'Prometheus updated. It will refresh once you finish this message; your draft is saved.';
+  const text = 'Prometheus updated. It will refresh once you finish this message.';
   try {
     const doc = globalThis.document;
     const mobile = !!doc?.getElementById?.('pm-composer') || !!doc?.body?.classList?.contains?.('pm-mobile-active');

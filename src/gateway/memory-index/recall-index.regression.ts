@@ -137,6 +137,29 @@ try {
   fs.rmSync(ws2, { recursive: true, force: true });
 }
 
+// A turn in a project's own folder leaves nothing there and nothing open: Windows does not move a folder with an open file in it.
+{
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-recall-project-'));
+  const moved = `${project}-moved`;
+  const open = () => fs.existsSync(path.join(project, 'audit', '_index', 'recall', 'recall.sqlite-wal'));
+  try {
+    assert.equal(buildAutoRecallContext(project, 'the tailscale funnel').skipped, 'index_building');
+    assert.deepEqual(fs.readdirSync(project), [], 'automatic recall made files in a project folder');
+    fs.mkdirSync(path.join(project, 'memory'));
+    fs.writeFileSync(path.join(project, 'memory', '2026-12-31-intraday-notes.md'), '\n### [TASK] 2026-12-31T10:00:00.000Z\n_Source: Mobile; session: other_\nTailscale funnel timeouts cause the white screen.\n');
+    drainRecallIndex(project);
+    assert.match(buildAutoRecallContext(project, 'tailscale funnel timeouts').text, /white screen/);
+    assert.equal(open(), true, 'an index that was open stays open');
+    closeRecallIndex(project);
+    assert.match(buildAutoRecallContext(project, 'tailscale funnel timeouts').text, /white screen/);
+    assert.equal(open(), false, 'automatic recall left the index of a project open');
+    fs.renameSync(project, moved);
+  } finally {
+    closeRecallIndex(project);
+    for (const dir of [project, moved]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Real vector scan and SQLite filters with a synthetic local query vector.
 async function checkSemanticRanking(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-recall-rank-'));

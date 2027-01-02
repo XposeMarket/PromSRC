@@ -6,7 +6,7 @@ import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { createHash } from 'crypto';
 import { getConfig } from './../../../config/config';
 import { listWorkspaceHistory, restoreWorkspaceCheckpoint, restoreWorkspaceSnapshot } from './../../../workspace-history';
-import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
+import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, decodeTextFile, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { getProcessSupervisor } from './../../process/supervisor';
 import { expandSearchPathsForShell } from './../../process/search-path-expansion';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
@@ -709,9 +709,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const entries = renderDirectoryEntries(absPath);
           return { name, args, result: `${normalizedRel ? `src/${normalizedRel}` : 'src'}/:\n${entries.join('\n') || '(empty)'}`, error: false };
         }
-        const content = fs.readFileSync(absPath, 'utf-8');
         const relDisplay = 'src/' + absPath.slice(srcRoot.length + 1).replace(/\\/g, '/');
-        const allLines = splitLinesEolSafe(content);
+        const allLines = splitLinesEolSafe(decodeTextFile(relDisplay, fs.readFileSync(absPath)));
         return { name, args, result: renderNumberedRead(relDisplay, allLines, args), error: false };
       }
 
@@ -807,8 +806,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const displayPath = resolved.normalizedRel || '.';
           return { name, args, result: `${displayPath}/:\n${entries.join('\n') || '(empty)'}`, error: false };
         }
-        const content = fs.readFileSync(resolved.absPath, 'utf-8');
-        const allLines = splitLinesEolSafe(content);
+        const allLines = splitLinesEolSafe(decodeTextFile(resolved.normalizedRel, fs.readFileSync(resolved.absPath)));
 	        return { name, args, result: renderNumberedRead(resolved.normalizedRel || path.basename(resolved.absPath), allLines, args), error: false };
 	      }
 
@@ -900,9 +898,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           const rwu_entries = renderDirectoryEntries(rwu_absPath);
           return { name, args, result: `web-ui/${rwu_rel}/:\n${rwu_entries.join('\n') || '(empty)'}`, error: false };
         }
-        const rwu_content = fs.readFileSync(rwu_absPath, 'utf-8');
         const rwu_display = 'web-ui/' + rwu_absPath.slice(rwu_webUiRoot.length + 1).replace(/\\/g, '/');
-        const rwu_allLines = splitLinesEolSafe(rwu_content);
+        const rwu_allLines = splitLinesEolSafe(decodeTextFile(rwu_display, fs.readFileSync(rwu_absPath)));
         return { name, args, result: renderNumberedRead(rwu_display, rwu_allLines, args), error: false };
       }
 

@@ -21,7 +21,9 @@ const root = process.env.BG_FOLLOWUP_ROOT || fs.mkdtempSync(path.join(os.tmpdir(
 for (const key of ['PROMETHEUS_APP_DATA_DIR', 'PROMETHEUS_DATA_DIR', 'PROMETHEUS_WORKSPACE_DIR', 'APPDATA', 'USERPROFILE', 'HOME']) process.env[key] = root;
 process.env.PROMETHEUS_CONFIG_PATH = path.join(root, 'config.json');
 const idsFile = path.join(root, 'followup-ids.json');
-const PARENT = 'followup-parent';
+const PARENT = 'mobile_followup_parent';
+const { callerFor } = require('../computers/caller') as typeof import('../computers/caller');
+const computerCallers: string[] = [];
 const FACT = 'FACT_K7Q_UNIQUE_TOOL_READ';
 
 const config = require('../../config/config').getConfig();
@@ -41,6 +43,7 @@ runner.setBackgroundAgentDeps({
   broadcastWS(frame: any) { frames.push(frame); },
   async handleChat(prompt: string, sid: string, send: any, ...args: any[]) {
     calls++;
+    computerCallers.push(callerFor(sid).kind);
     const history = sessions.getSession(sid).history.slice();
     captured.push({ prompt, sid, callerContext: String(args[2] || ''), toolFilter: args[5], history });
     sessions.addMessage(sid, { role: 'user', content: prompt, timestamp: Date.now() });
@@ -131,6 +134,8 @@ async function main() {
   release(); hold = null;
   await settle(second.id);
   assert.equal(calls, 2, 'one execution per accepted request');
+  assert.deepEqual(computerCallers, ['helper', 'helper'], 'both live rounds share the app chat computer approval');
+  assert.equal(callerFor(convSid).kind, 'other', 'the same session outside the worker has no chat approval');
   const call2 = captured[1];
   // The user-role assignment is the new question, labelled after bounded prior evidence (no restart wrapper).
   assert.match(call2.prompt, /\[NEW ASSIGNMENT:[^\]]*\]\nWHY_OBJECT\?$/, 'the new message is the labelled final assignment');

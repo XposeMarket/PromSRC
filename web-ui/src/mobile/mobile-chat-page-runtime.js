@@ -329,6 +329,9 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   let targetProjectId = '';
   let targetProjectLabel = '';
   let targetComputerName = '';
+  let locationState = requestedSession === MOBILE_CHAT_SESSION_ID ? 'ready' : 'checking';
+  let locationGeneration = 0;
+  let locationDeviceId = '', locationRevision, verifiedLocalOwner = '';
   let targetWorkspaceLabel = gatewayTarget?.workspaceName || '';
   let nativeTargetPicker = null;
   let nativeProjectPicker = null;
@@ -607,7 +610,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         <input id="pm-photo-input" class="pm-native-file-input" type="file" multiple accept="image/*" />
         <div class="pm-composer-input-wrap" id="pm-composer-input-wrap">
           <div class="pm-composer-rich-preview" id="pm-composer-rich-preview" aria-hidden="true" hidden></div>
-          <textarea class="pm-composer-input" id="pm-composer-input" rows="1" placeholder="${escapeHtml(requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${gatewayTarget?.name || 'this computer'}`)}" aria-label="Message" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter"></textarea>
+          <textarea class="pm-composer-input" id="pm-composer-input" rows="1" placeholder="Send Prometheus a message" aria-label="Message" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter"></textarea>
         </div>
         <button type="button" class="pm-model-badge pm-composer-model-badge" aria-live="polite" aria-label="Current model — tap for reasoning, hold to switch model">
           <img class="pm-composer-model-logo" alt="" hidden>
@@ -720,7 +723,17 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   const goalStrip = page.querySelector('#pm-mobile-goal-strip');
   let messageComposerEdit = null;
   const input    = page.querySelector('#pm-composer-input');
-  const draftKeyFor = (session = requestedSession) => composerDraftKey('mobile', session, gatewayTarget?.gatewayId || '');
+  const draftKeyFor = (session = requestedSession) => {
+    const scope = session === MOBILE_CHAT_SESSION_ID && (targetProjectId || targetView?.includes('#'))
+      ? JSON.stringify([session, targetAt, targetProjectId]) : session;
+    return composerDraftKey('mobile', scope, pendingGatewayId);
+  };
+  const switchDraft = (change) => {
+    if (input) saveComposerDraft(draftKeyFor(), input.value);
+    change();
+    if (input) input.value = readComposerDraft(draftKeyFor());
+    input?.dispatchEvent(new Event('input', { bubbles: true }));
+  };
   let mobileManualCompactInstance = null;
   let durableQueue = null;
   if (input) input.value = readComposerDraft(draftKeyFor());
@@ -887,9 +900,8 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   }
 
   function syncComposerProjectPlaceholder() {
-    // Project chats (including pinned ones opened from the Pinned section)
-    // point the composer at the project instead of the gateway.
-    const next = targetProjectLabel
+    // Use the existing shadow prompt, never a separate location row.
+    const next = locationState !== 'ready' ? 'Send Prometheus a message' : targetProjectLabel
       ? `Work on ${targetProjectLabel}`
       : (requestedSession === MOBILE_CHAT_SESSION_ID ? 'Send Prometheus a message' : `Work on ${targetComputerName || gatewayTarget?.name || 'this computer'}`);
     try { window.__pmMobileComposerPlaceholder = next; } catch {}
@@ -942,12 +954,16 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
   };
   /** Another computer for the new chat. Projects belong to one computer. */
   const chooseView = (view) => {
-    pendingGatewayId = pickView(view);
-    setAgentChoice('prometheus');
-    setActiveGatewayId(pendingGatewayId);
-    setMobileActiveGatewayTarget(pendingGatewayId);
-    targetProjectId = '';
-    targetProjectLabel = '';
+    switchDraft(() => {
+      pendingGatewayId = pickView(view);
+      targetProjectId = '';
+      targetProjectLabel = '';
+      targetComputerName = '';
+      locationState = 'ready';
+      setAgentChoice('prometheus');
+      setActiveGatewayId(pendingGatewayId);
+      setMobileActiveGatewayTarget(pendingGatewayId);
+    });
     nativeProjectPickerOptions = projectPickerOptions();
     syncHarnessComputer();
     void loadNativeProjectPickerOptions();
@@ -976,7 +992,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     })),
     onChange: (value) => {
       const view = String(value || '').trim();
-      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !view || view === targetView) {
+      if (requestedSession !== MOBILE_CHAT_SESSION_ID || !view || (view === targetView && locationState === 'ready')) {
         nativeTargetPicker?.refresh();
         return;
       }
@@ -1010,7 +1026,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         return;
       }
       const option = nativeProjectPickerOptions.find((entry) => entry.value === selected);
-      targetProjectId = selected;
+      switchDraft(() => { targetProjectId = selected; });
       targetProjectLabel = selected ? String(option?.label || '').trim() : '';
       rememberChatContext();
       renderChatProjectChip();
@@ -1044,7 +1060,10 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     // Its computer was removed, or its chats are kept somewhere else now.
     if (targetView && requestedSession === MOBILE_CHAT_SESSION_ID) {
       const known = loadGatewayViews().some((view) => view.gatewayId === targetView), { gatewayId, computer } = chatTargetOf(targetView);
-      if (!known || targetAt !== `${gatewayId}#${computer}`) chooseView(known ? targetView : newChatView());
+      if (!known || targetAt !== `${gatewayId}#${computer}`) {
+        locationState = 'unavailable';
+        syncComposerProjectPlaceholder();
+      }
     }
     renderChatTargetChip();
     nativeTargetPicker?.refresh();
@@ -1825,6 +1844,33 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
     _saveMobileThreadCache(requestedSession, threads[requestedSession] || []);
   };
   const hasMemoryRows = !!__pmChat.threads[requestedSession]?.length;
+  function applyLocation(session) {
+    targetProjectId = String(session?.projectId || session?.project?.id || '').trim();
+    targetProjectLabel = String(session?.projectName || session?.project?.name || '').trim();
+    targetComputerName = String(session?.computerName || '');
+    locationDeviceId = session?.executionDeviceId || '';
+    locationRevision = session?.placementRevision;
+    const owner = currentChatGateway();
+    // An older, directly paired PWA starts with an origin-derived ID, not a gateway ID.
+    const localAlias = owner?.legacy && isCurrentGateway(owner) && !routedTarget;
+    if (localAlias && session?.ownerGatewayId && !verifiedLocalOwner) verifiedLocalOwner = session.ownerGatewayId;
+    locationState = session && owner && (!session.ownerGatewayId || session.ownerGatewayId === (localAlias ? verifiedLocalOwner : owner.gatewayId)) ? 'ready' : 'unavailable';
+    renderChatProjectChip();
+  }
+  async function refreshLocation() {
+    const sid = requestedSession, owner = currentChatGateway()?.gatewayId;
+    const generation = ++locationGeneration;
+    const current = () => generation === locationGeneration && isMobileRecoveryOwner() && sid === requestedSession && owner === currentChatGateway()?.gatewayId;
+    try {
+      await gatewayExecutionRefresh;
+      if (!current()) return;
+      const data = await pinMobileGatewayFetch(owner)(`/api/sessions/${encodeURIComponent(sid)}?location=1`);
+      if (current()) applyLocation(data?.session);
+    } catch {
+      if (current()) { locationState = 'unavailable'; syncComposerProjectPlaceholder(); }
+    }
+  }
+  if (requestedSession !== MOBILE_CHAT_SESSION_ID && hasMemoryRows && !mobileHistoryNeverLoaded()) void refreshLocation();
   if (requestedSession !== MOBILE_CHAT_SESSION_ID && (!hasMemoryRows || mobileHistoryNeverLoaded())) {
     initialSessionLoadPending = true;
     const cachedThread = !hasMemoryRows && _loadMobileThreadCache(requestedSession);
@@ -1848,9 +1894,7 @@ export async function renderChatPage(page, { navigate, sessionId = null, voiceRo
         if (!isMobileRecoveryOwner()) return;
         clearChatLoadRetryTimer();
         hideReconnectingStatus();
-        targetProjectId = String(session?.projectId || session?.project?.id || '').trim();
-        targetProjectLabel = String(session?.projectName || session?.project?.name || '').trim();
-        targetComputerName = String(session?.computerName || '');
+        applyLocation(session);
         targetWorkspaceLabel = String(session?.workspaceName || session?.workspace?.name || gatewayTarget?.workspaceName || '').trim();
         if (requestedSession !== MOBILE_CHAT_SESSION_ID) {
           const sessionGateway = currentChatGateway();
@@ -6769,7 +6813,12 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   async function sendMessage(text, options = {}) {
     const busySessionId = String(requestedSession || MOBILE_CHAT_SESSION_ID);
     const sendGatewayId = currentChatGateway()?.gatewayId;
+    if (locationState !== 'ready') { pmToast(busySessionId === MOBILE_CHAT_SESSION_ID ? 'Select an available computer before sending.' : 'Reconnect to verify the destination before sending.', 'info'); return false; }
+    const placement = JSON.stringify([targetAt, targetProjectId, targetComputerName]);
+    const localAlias = currentChatGateway()?.legacy && isCurrentGateway(currentChatGateway()) && !routedTarget;
+    const expectedLocation = { ownerGatewayId: localAlias ? verifiedLocalOwner || undefined : sendGatewayId, projectId: targetProjectId, executionDeviceId: locationDeviceId || chatTargetOf(targetView).computer || '', placementRevision: locationRevision };
     const stillInChat = () => page.isConnected && busySessionId === requestedSession
+      && locationState === 'ready' && placement === JSON.stringify([targetAt, targetProjectId, targetComputerName])
       && currentChatGateway()?.gatewayId === sendGatewayId && window.__pmMobileActiveGatewayId === sendGatewayId;
     const { reply } = options;
     if (reply) {
@@ -6951,6 +7000,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     if (isUnsavedDraftSession && targetProjectId) {
       try {
         const projectSession = await createMobileProjectChatSession(targetProjectId, { title: 'New Chat' });
+        if (!stillInChat()) return false;
         actualSessionId = String(projectSession?.sessionId || projectSession?.session?.id || '').trim();
         if (!actualSessionId) throw new Error('Project did not return a chat session.');
         projectSessionCreated = true;
@@ -6962,7 +7012,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     } else if (isUnsavedDraftSession && window.__pmMobileNewChatComputer) {
       // Before anything is shown as sent: it works there, or it does not start.
       try {
-        targetComputerName = (await createMobileChatSession(actualSessionId))?.session?.computerName || '';
+        await createMobileChatSession(actualSessionId);
+        if (!stillInChat()) return false;
         projectSessionCreated = true;
       } catch (error) {
         pmToast(`Could not start a chat there: ${String(error?.body?.error || error?.message || error)}`, 'error');
@@ -7245,6 +7296,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       message: messageForApi,
       reasoning: goalChoice,
       sessionId: actualSessionId,
+      expectedLocation,
       attachments: visionAttachments,
       attachmentPreviews: files.map(_sanitizeMobileAttachmentPreviewForServer),
       clientRequestId,
@@ -7394,6 +7446,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
 
   let lastForegroundRecoveryAt = 0;
   const runRecoveryOnReturn = ({ bypassCooldown = false } = {}) => {
+    if (!document.hidden && requestedSession !== MOBILE_CHAT_SESSION_ID && isMobileRecoveryOwner()) void refreshLocation();
     void refreshMobileQuestionRecovery();
     const now = Date.now();
     if (!bypassCooldown && now - lastForegroundRecoveryAt < 5000) return;

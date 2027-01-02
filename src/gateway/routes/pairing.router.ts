@@ -200,6 +200,7 @@ function _safeCatalogSession(session: any): Record<string, unknown> {
     ...(String(session?.projectId || '').trim() ? {
       projectId: String(session.projectId).trim().slice(0, 120),
       projectName: String(session?.projectName || '').replace(/\s+/g, ' ').trim().slice(0, 240) || undefined,
+      ...(session.executionDeviceId ? { computerName: computerName(session.executionDeviceId), executionDeviceId: session.executionDeviceId } : {}),
     } : session?.computer?.id ? { computerName: computerName(String(session.computer.id)) } : {}),
     // Preserve only the compact, non-secret provenance needed by the mobile
     // sidebar to render a packaged source mark. Transcript content and source
@@ -971,7 +972,7 @@ router.get('/api/mobile/gateway/catalog', async (req, res) => {
     }) as any;
     // The compact index has no project fields. Join once per page before
     // sanitizing, so the first paint doesn't depend on a second request.
-    let membership = new Map<string, { id: string; name: string }>();
+    let membership = new Map<string, { id: string; name: string; computer?: string }>();
     try { membership = listSessionProjectMembership(); }
     catch (error) { console.warn('[mobile catalog] Project lookup failed', error); }
     const agents = getAgents()
@@ -989,7 +990,7 @@ router.get('/api/mobile/gateway/catalog', async (req, res) => {
       sessions: (sessionPage.sessions || []).map((row: any) => {
         const session = withPendingChatModel(row);
         const project = membership.get(String(session?.id || ''));
-        return _safeCatalogSession(project ? { ...session, projectId: project.id, projectName: project.name } : session);
+        return _safeCatalogSession(project ? { ...session, projectId: project.id, projectName: project.name, executionDeviceId: project.computer } : session);
       }).filter((session: any) => session.id),
       total: Number(sessionPage.total || 0) || 0,
       limit,

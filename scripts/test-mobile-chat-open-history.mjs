@@ -94,7 +94,7 @@ vm.runInContext(functions.join('\n'), ctx);
 {
   const page = fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8');
   assert.match(page, /const mobileHistoryNeverLoaded = \(\) => \{\s*const pagination = __pmChat\.historyPagination\?\.\[requestedSession\];\s*return !pagination \|\| pagination\.unloaded === true;/);
-  assert.match(page, /const hasMemoryRows = !!__pmChat\.threads\[requestedSession\]\?\.length;\n\s*if \(requestedSession !== MOBILE_CHAT_SESSION_ID && \(!hasMemoryRows \|\| mobileHistoryNeverLoaded\(\)\)\) \{/,
+  assert.match(page, /const hasMemoryRows = !!__pmChat\.threads\[requestedSession\]\?\.length;[\s\S]*?if \(requestedSession !== MOBILE_CHAT_SESSION_ID && hasMemoryRows && !mobileHistoryNeverLoaded\(\)\) void refreshLocation\(\);\s*if \(requestedSession !== MOBILE_CHAT_SESSION_ID && \(!hasMemoryRows \|\| mobileHistoryNeverLoaded\(\)\)\) \{/,
     'rows already in memory no longer skip the first gateway page');
   assert.doesNotMatch(page, /if \(!__pmChat\.threads\[requestedSession\]\?\.length && requestedSession !== MOBILE_CHAT_SESSION_ID\) \{\n\s*initialSessionLoadPending = true;/);
   assert.match(page, /__pmChat\.historyPagination\[requestedSession\] = \{ unloaded: true, historyTruncated: true \};/,

@@ -30,7 +30,7 @@ assert.match(runner, /if \(abortSignal\.aborted\) \{[\s\S]*?throw new Error\(`Ti
 const fire = runner.slice(runner.indexOf('private async fireTimer'), runner.indexOf('const firedUserMessage'));
 assert.match(fire, /const claimed = claimMainChatTimerForRun\(timer\.id, firedAt, 'run'\);\s*if \(!claimed\) return;\s*await this\.runTimerTurn\(claimed, firedAt\);/, 'fireTimer runs only the successful claim, never its old scan result');
 assert.ok(
-  fire.indexOf('claimMainChatTimerForRun(') < fire.indexOf('this.runningTimerId = timer.id'),
+  fire.indexOf('claimMainChatTimerForRun(') < fire.indexOf('this.runningSessions.add(timer.sessionId)'),
   'the claim must come before this process records the timer as its running one',
 );
 assert.doesNotMatch(runner, /updateMainChatTimer\(timer\.id, \{ status: 'running'/, 'marking a timer running must go through the owner-stamping claim');

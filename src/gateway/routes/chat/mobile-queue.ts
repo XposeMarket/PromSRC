@@ -1,3 +1,4 @@
+import { transferFor } from '../../computers/ownership-fence';
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../../chat/manual-compact-state';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
@@ -33,6 +34,7 @@ function store(): Queue {
 // The phone shows this text verbatim, so a refusal names the real cause instead of
 // looking like the gateway lacks the queue route.
 function ineligibleReason(sid: string): string {
+  if (transferFor('chat', sid)) return 'This chat is read-only. Check the transfer destination.';
   if (!sessionExists(sid)) return 'This chat is unavailable.';
   const summary = getSessionSummaryById(sid);
   // A just-created mobile chat isn't indexed until its first message is written.
