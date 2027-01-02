@@ -2791,14 +2791,16 @@ function _projectButtonHtml(project) {
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
   const activity = Number(project?.updatedAt || project?.createdAt || 0);
   const time = activity > 0 ? `<time class="pm-session-time">${escapeHtml(timeAgo(activity))}</time>` : '';
-  let working;
+  let spinner = '', unread = '';
   for (const child of project.sessions || []) {
     const state = _sessionStateMeta(child);
-    if (state.activeRun) { working = state; break; }
+    if (state.activeRun) spinner = state.stateLabel;
+    if (state.unread) unread = state.stateLabel;
+    if (spinner && unread) break;
   }
   return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}" data-gateway="${escapeHtml(project.gatewayId || '')}">
-    <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}${computer}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
+    <div class="pm-session-row pm-project-row${unread ? ' is-unread' : ''}" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
+      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}${computer}</span></span>${_drawerRowMeta(unread + spinner, time)}</span>
     </div>
     ${_projectSessionRows(project)}
   </div>`;
