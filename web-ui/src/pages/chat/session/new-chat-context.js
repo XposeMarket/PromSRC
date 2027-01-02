@@ -2,6 +2,7 @@
 import { api } from '../../../api.js';
 import { getAgentChoice, onExternalAgentsChange, setAgentChoice } from '../../../chat/external-agent-ui.js';
 import { escHtml, showToast } from '../../../utils.js';
+import { openNewProject } from '../../../chat/project-sheets.js';
 import { loadNewChatGlance, glanceTarget } from '../../../chat/new-chat-glance.js';
 import { encodeInlineJsString } from '../shared.js';
 import { getDesktopSessionLoadState, syncActiveChat } from './session-switch.js';
@@ -203,7 +204,8 @@ function renderDesktopNewChatContextProjects(projects = []) {
   popover.querySelector('[data-desktop-new-project]')?.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
-    renderDesktopNewProjectForm();
+    closeDesktopNewChatContextPopover();
+    openNewProject({ computer: desktopNewChatContext.computerId, onCreated: startInNewProject });
   });
   popover.querySelectorAll('[data-desktop-project-id]').forEach((button) => {
     button.addEventListener('click', (event) => {
@@ -298,73 +300,14 @@ async function loadDesktopNewChatProjects({ preload = false } = {}) {
   return loadPromise;
 }
 
-function renderDesktopNewProjectForm() {
-  const popover = document.getElementById('chat-new-context-popover');
-  if (!popover) return;
-  popover.dataset.mode = 'new-project';
-  popover.innerHTML = `
-    <div class="chat-new-context-popover-title">New project</div>
-    <form class="chat-new-project-form">
-      <label class="chat-new-project-label" for="chat-new-project-name">Project name</label>
-      <input id="chat-new-project-name" class="chat-new-project-input" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Mobile app" />
-      ${window.__pmProjectFolder?.html('chat', desktopNewChatContext.computerId ? { computer: desktopNewChatContext.computerId, folder: '', name: desktopNewChatContext.computerName } : '') || ''}
-      <div class="chat-new-project-error" role="alert" hidden></div>
-      <div class="chat-new-project-actions">
-        <button type="button" class="chat-new-project-button chat-new-project-cancel">Cancel</button>
-        <button type="submit" class="chat-new-project-button chat-new-project-confirm">Create</button>
-      </div>
-    </form>`;
-  const form = popover.querySelector('.chat-new-project-form');
-  const input = popover.querySelector('.chat-new-project-input');
-  const error = popover.querySelector('.chat-new-project-error');
-  const submitButton = popover.querySelector('.chat-new-project-confirm');
-  window.__pmProjectFolder?.wire(popover);
-  const setError = (message = '') => {
-    if (!error) return;
-    error.textContent = message;
-    error.hidden = !message;
-  };
-  popover.querySelector('.chat-new-project-cancel')?.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    closeDesktopNewChatContextPopover();
-  });
-  form?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const name = String(input?.value || '').trim();
-    if (!name) {
-      setError('Enter a project name.');
-      input?.focus();
-      return;
-    }
-    if (submitButton) submitButton.disabled = true;
-    setError('');
-    try {
-      const created = await api('/api/projects', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, workspacePath: window.__pmProjectFolder?.read(popover) }),
-      });
-      const project = created?.project || created;
-      const projectId = String(project?.id || '').trim();
-      if (!projectId) throw new Error('Prometheus did not return the new project.');
-      chooseDesktopNewChatProject({ id: projectId, name: String(project?.name || name).trim() || name, place: project?.place });
-      desktopNewChatContextProjectsCache = [
-        ...desktopNewChatContextProjectsCache.filter((item) => item.id !== projectId),
-        { id: projectId, name: desktopNewChatContext.projectName, ...(project?.place ? { place: project.place } : {}) },
-      ];
-      desktopNewChatContextProjectsCacheReady = true;
-      closeDesktopNewChatContextPopover();
-      renderDesktopNewChatContextDock();
-      await window.loadProjects?.();
-      window.showToast?.('Project ready', `${desktopNewChatContext.projectName} will start with your first message.`, 'success', 2200);
-    } catch (errorValue) {
-      if (submitButton) submitButton.disabled = false;
-      setError(String(errorValue?.message || errorValue || 'Could not create project.'));
-    }
-  });
-  setTimeout(() => input?.focus({ preventScroll: true }), 0);
+/** The next chat starts in the project that was just made. */
+function startInNewProject(project) {
+  const { id, name, place } = project;
+  chooseDesktopNewChatProject({ id, name, place });
+  desktopNewChatContextProjectsCache = [...desktopNewChatContextProjectsCache.filter((item) => item.id !== id), { id, name, ...(place ? { place } : {}) }];
+  desktopNewChatContextProjectsCacheReady = true;
+  renderDesktopNewChatContextDock();
+  void window.loadProjects?.();
 }
 
 function toggleDesktopNewChatContextPopover(event, mode = 'projects') {
@@ -374,7 +317,6 @@ function toggleDesktopNewChatContextPopover(event, mode = 'projects') {
   const popover = document.getElementById('chat-new-context-popover');
   const trigger = document.getElementById(DOCK_TRIGGERS[mode]);
   if (!popover || !trigger) return;
-  // The project form belongs to the project button.
   const shown = popover.hidden ? '' : popover.dataset.mode === 'computers' ? 'computers' : 'projects';
   if (shown) closeDesktopNewChatContextPopover();
   if (shown === mode) return;

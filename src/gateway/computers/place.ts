@@ -245,6 +245,19 @@ export async function checkedPlace(computer: string, folder: string, sessionId?:
   return { computer: device.id, folder: String(look.folder) };
 }
 
+/** A new empty folder over there, named after the project it is for. */
+export async function newPlace(computer: string, name: string): Promise<ProjectPlace> {
+  if (!computersEnabled()) throw new ComputerError('disabled', 'Using other computers is turned off.');
+  const home = await getComputerHome();
+  const device = home.find(computer);
+  const called = name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-').slice(0, 60).replace(/^[. ]+|[. ]+$/g, '') || 'project';
+  const folder = await home.makePlace(device.id, `~/prometheus-projects/${called}`);
+  // Its folder was renamed or removed there, but the project still means this one.
+  const there = projectsLivingOn([device.id]).find((project) => project.place!.folder.toLowerCase() === folder.toLowerCase());
+  if (there) throw new ComputerError('exists', `The project ${there.name} already has the folder ${folder}. Use another name.`);
+  return { computer: device.id, folder };
+}
+
 export async function refusedTurn(sessionId: string, asked?: string): Promise<{ code: string; error: string } | null> {
   const agent = getSessionExternalAgent(sessionId)?.agentId || asked;
   if (agent && agent !== 'prometheus' && placeOf(sessionId)) return { code: 'agent_not_there', error: 'Other agents, such as Codex, work only on the main computer. Start a chat with Prometheus for work on this one, or take this chat out of the project.' };

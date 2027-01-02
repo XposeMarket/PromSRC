@@ -403,13 +403,19 @@ function renderMain() {
   const rows = [
     skRow({ label: 'Model', control: `<div class="sk-main-pick">${modelControl}</div>` }),
     skRow({ label: 'Reasoning', desc: 'Higher thinks longer before answering', control: choices.length > 1 ? skSegmented({ name: 'main-reasoning', options: choices, value: reasoning, label: 'Reasoning' }) : '<span class="sk-muted">Set by the model</span>' }),
-    p === 'openai_codex' && /^gpt-\d+(?:\.\d+)?-astra(?:-|$)/i.test(m)
-      ? skRow({ label: 'Low verbosity', desc: 'Shorter Astra responses across chats. Reasoning effort stays the same.', control: skSwitch({ checked: $('settings-astra-low-verbosity')?.checked !== false, label: 'Low verbosity', attrs: 'data-astra-concise' }) })
-      : '',
     skRow({ label: 'Fast mode', desc: fast ? 'Quicker replies. Uses your allowance faster.' : 'Not offered for this model', control: skSwitch({ checked: fast && main.speed === 'fast', disabled: !fast, label: 'Fast mode', attrs: 'data-main-fast' }) }),
     renderMemoryRows(),
   ];
   return skSection({ id: 'model-section-defaults', title: 'Main chat', hint: 'Defaults for new chats' }) + skCard(rows.join(''), { cls: 'sk-main' });
+}
+
+function renderAstraPreference() {
+  if (!connectedProviders().includes('openai_codex')) return '';
+  return skCard(skRow({
+    label: 'Low verbosity',
+    desc: 'Shorter Astra replies through ChatGPT only. Reasoning effort stays the same.',
+    control: skSwitch({ checked: $('settings-astra-low-verbosity')?.checked !== false, label: 'Low verbosity', attrs: 'data-astra-concise' }),
+  }));
 }
 
 function presetButton() {
@@ -462,7 +468,7 @@ export function render() {
   // an install with saved model choices keeps showing them (as unavailable).
   const showRows = setUpProviders().length > 0 || hasSavedModels();
   root.innerHTML = '<p class="sk-lede">Choose what Prometheus runs on. Anything you don\'t set here uses your main chat model.</p>'
-    + sectionLinks(showRows) + (showRows ? renderMain() : '') + renderAccounts() + (showRows ? renderJobs() : '');
+    + sectionLinks(showRows) + (showRows ? renderMain() : '') + renderAstraPreference() + renderAccounts() + (showRows ? renderJobs() : '');
   const segmented = root.querySelector('[data-seg="main-reasoning"]');
   if (segmented) {
     const wrap = document.createElement('div');

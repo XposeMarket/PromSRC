@@ -4,15 +4,13 @@
  * Handles:
  *  - Sidebar: Projects tab, project cards, session dropdowns, edit mode
  *  - Right panel: compact project card (name, folder, Instructions, Notes) above Sources
- *  - New Project modal flow + onboarding message
  *  - Project/session deletion with workspace cleanup via API
  *
  * Depends on: api() from api.js, showToast/showConfirm from utils.js,
  *   toggleCanvas() from ChatPage.js, loadChatSessions() from ChatPage.js
  *
  * API surface (all on window.*):
- *   setSidebarTab('projects'), newProject(), confirmNewProject(),
- *   closeNewProjectModal(), toggleProjectsEditMode(),
+ *   setSidebarTab('projects'), newProject(), toggleProjectsEditMode(),
  *   filterProjects(q), setRightPanelTab(tab),
  *   saveProjectInstructions(), editProjectFolder(), openProjectContextInCanvas()
  */
@@ -20,6 +18,7 @@
 import { api } from '../api.js';
 import { showToast, showConfirm, timeAgo } from '../utils.js';
 import { renderProjectRailCard } from '../components/project-rail-card.js';
+import { canMoveProjects, openMoveProject, openNewProject } from '../chat/project-sheets.js';
 
 // ─── State ──────────────────────────────────────────────────────────────────
 window.openOwnershipTransfer = async (kind, id, title) => {
@@ -33,8 +32,6 @@ const _expandedProjectIds = new Set();
 let _projectsEditMode = false;
 let _currentRpTab = 'project'; // 'canvas' | 'project' | 'context'
 let _currentProjectSessionId = null; // session currently open in chat
-let _pendingProjectName = '';
-let _pendingProjectWorkspacePath = '';
 
 function projectPinned(project) {
   return Number(project?.pinnedAt || 0) > 0;
@@ -260,14 +257,6 @@ window.renderPriorityProjectGroups = function() {
 /** The computer a project lives on, when that is not this one. */
 function computerTag(project) {
   return project.place ? ` <small class="project-computer-tag">Chats here · Work on ${escHtmlLocal(project.place.name || 'Another computer')}</small>` : '';
-}
-
-async function createProjectApi(name, workspacePath = '') {
-  return await api('/api/projects', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, ...(workspacePath ? { workspacePath } : {}) }),
-  });
 }
 
 // Chats are kept by default; deleteSessions=true also deletes every chat in the project.
@@ -541,192 +530,12 @@ window.filterProjectSidebar = function(q) {
   renderProjectSidebarTree(q);
 };
 
-// ─── New Project modal ───────────────────────────────────────────────────────
-
-window.newProject = function() {
-  const modal = document.getElementById('new-project-modal');
-  if (modal) {
-    // The markup starts with inline display:none. Keep the modal functional
-    // even if the Projects stylesheet was cached or failed to load.
-    modal.classList.add('open');
-    modal.style.display = 'flex';
-  }
-  setTimeout(() => document.getElementById('new-project-name')?.focus(), 100);
-};
-
-window.closeNewProjectModal = function() {
-  const modal = document.getElementById('new-project-modal');
-  if (modal) {
-    modal.classList.remove('open');
-    modal.style.display = 'none';
-  }
-  const input = document.getElementById('new-project-name');
-  if (input) input.value = '';
-  _pendingProjectName = '';
-};
-
-window.confirmNewProject = async function() {
-  const input = document.getElementById('new-project-name');
-  const name = input?.value?.trim();
-  if (!name) { input?.focus(); return; }
-
-  _pendingProjectName = name;
-  const modal = document.getElementById('new-project-modal');
-  if (modal) { modal.classList.remove('open'); modal.style.display = 'none'; }
-  document.getElementById('project-directory-modal')?.classList.add('open');
-};
-
-window.closeProjectDirectoryModal = function() {
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  _pendingProjectWorkspacePath = '';
-  if (_pendingProjectName) {
-    const input = document.getElementById('new-project-name');
-    if (input) input.value = _pendingProjectName;
-    window.newProject();
-  }
-};
-
-function normalisePathForComparison(value) {
-  return String(value || '').trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-function pathIsInside(selectedPath, rootPath) {
-  const selected = normalisePathForComparison(selectedPath);
-  const root = normalisePathForComparison(rootPath);
-  return !!selected && !!root && (selected === root || selected.startsWith(`${root}/`));
-}
-
-async function createProjectFromPendingSetup(workspacePath = '') {
-  const name = _pendingProjectName;
-  if (!name) return;
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  document.getElementById('project-directory-permission-modal')?.classList.remove('open');
-  try {
-    const project = await createProjectApi(name, workspacePath);
-    _pendingProjectName = '';
-    _pendingProjectWorkspacePath = '';
-    const input = document.getElementById('new-project-name');
-    if (input) input.value = '';
-    showToast(`Project "${name}" created!`);
-    await loadProjects();
+window.newProject = () => openNewProject({
+  onCreated: async (project) => {
     _expandedProjectIds.add(project.id);
-    renderProjectsList();
-    await newProjectSession(project.id);
-  } catch (e) {
-    showToast('Failed to create project. Make sure the selected directory is allowed.', 'error');
-    console.error('createProject error:', e);
-  }
-}
-
-window.skipProjectDirectory = function() {
-  void createProjectFromPendingSetup('');
-};
-
-function getSelectedLocalPath(result) {
-  if (Array.isArray(result)) return String(result[0] || '').trim();
-  if (typeof result === 'string') return result.trim();
-  if (result && typeof result === 'object') {
-    if (Array.isArray(result.paths)) return String(result.paths[0] || '').trim();
-    return String(result.path || result.filePath || '').trim();
-  }
-  return '';
-}
-
-function updateProjectDirectoryPermissionSelection(selected) {
-  const value = String(selected || '').trim();
-  const pathEl = document.getElementById('project-directory-permission-path');
-  const allowButton = document.getElementById('project-directory-permission-allow');
-  if (pathEl) pathEl.value = value;
-  if (allowButton) allowButton.disabled = !value;
-}
-
-async function continueProjectDirectorySetup(value) {
-  const selected = String(value || '').trim();
-  if (!selected) {
-    showToast('Paste or choose a file or folder path first.', 'error');
-    return;
-  }
-  const configured = await api('/api/settings/paths');
-  const roots = [configured?.workspace_path, ...(Array.isArray(configured?.allowed_paths) ? configured.allowed_paths : [])];
-  if (roots.some((root) => pathIsInside(selected, root))) {
-    await createProjectFromPendingSetup(selected);
-    return;
-  }
-  _pendingProjectWorkspacePath = selected;
-  const pasteInput = document.getElementById('project-directory-path-input');
-  if (pasteInput) pasteInput.value = selected;
-  document.getElementById('project-directory-modal')?.classList.remove('open');
-  updateProjectDirectoryPermissionSelection(selected);
-  document.getElementById('project-directory-permission-modal')?.classList.add('open');
-}
-
-window.usePastedProjectDirectory = function() {
-  const value = document.getElementById('project-directory-path-input')?.value || '';
-  void continueProjectDirectorySetup(value).catch((error) => {
-    showToast(error?.message || 'Could not use that project path.', 'error');
-    console.error('pasted project path failed:', error);
-  });
-};
-
-window.updatePastedProjectDirectory = function(value) {
-  _pendingProjectWorkspacePath = String(value || '').trim();
-  updateProjectDirectoryPermissionSelection(_pendingProjectWorkspacePath);
-};
-
-async function selectProjectLocalPath() {
-  const bridge = window.prometheusFiles;
-  const select = bridge?.selectProjectPath
-    || bridge?.selectProjectFolder
-    || bridge?.selectCanvasFolder;
-  if (typeof select !== 'function') {
-    throw new Error('The native File Explorer picker is available only in the Prometheus Desktop app.');
-  }
-  return await select.call(bridge);
-}
-
-window.chooseProjectDirectory = async function() {
-  try {
-    const result = await selectProjectLocalPath();
-    const selected = getSelectedLocalPath(result);
-    if (!selected) return;
-    await continueProjectDirectorySetup(selected);
-  } catch (error) {
-    showToast(error?.message || 'Could not open File Explorer to select a project path.', 'error');
-    console.error('project directory selection failed:', error);
-  }
-};
-
-window.closeProjectDirectoryPermissionModal = function() {
-  document.getElementById('project-directory-permission-modal')?.classList.remove('open');
-  document.getElementById('project-directory-modal')?.classList.add('open');
-  _pendingProjectWorkspacePath = '';
-  updateProjectDirectoryPermissionSelection('');
-};
-
-window.allowProjectDirectory = async function() {
-  const selected = String(document.getElementById('project-directory-permission-path')?.value || _pendingProjectWorkspacePath || '').trim();
-  if (!selected) {
-    showToast('Choose a file or folder before allowing access.', 'error');
-    return;
-  }
-  try {
-    const configured = await api('/api/settings/paths');
-    const allowed = Array.isArray(configured?.allowed_paths) ? configured.allowed_paths : [];
-    await api('/api/settings/paths', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workspace_path: configured?.workspace_path || '',
-        allowed_paths: [...allowed, selected],
-        blocked_paths: Array.isArray(configured?.blocked_paths) ? configured.blocked_paths : [],
-      }),
-    });
-    await createProjectFromPendingSetup(selected);
-  } catch (error) {
-    showToast('Could not add the directory to allowed paths.', 'error');
-    console.error('project directory permission failed:', error);
-  }
-};
+    await window.newProjectSession(project.id);
+  },
+});
 
 // ─── Session management ──────────────────────────────────────────────────────
 
@@ -953,7 +762,7 @@ function renderRailCard({ focusFolder = false } = {}) {
   const caret = textarea && document.activeElement === textarea ? [textarea.selectionStart, textarea.selectionEnd] : null;
   const folderDraft = _railCard.folderOpen && host.querySelector('[data-project-folder]') ? window.__pmProjectFolder?.draft(host) : undefined;
   host.innerHTML = project
-    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.savingId === project.id })
+    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, canMove: _railCard.canMove, draft, saving: _railCard.savingId === project.id })
     : '';
   if (caret) { const next = host.querySelector('[data-project-card-instructions]'); next?.focus(); next?.setSelectionRange(...caret); }
   if (project && _railCard.folderOpen) mountFolderEditor(project, folderDraft, focusFolder);
@@ -1116,6 +925,7 @@ async function handleRailCardAction(action) {
   switch (action) {
     case 'menu':
       _railCard.menuOpen = !_railCard.menuOpen;
+      if (_railCard.menuOpen) _railCard.canMove = await canMoveProjects();
       renderRailCard();
       if (_railCard.menuOpen) railCardHost()?.querySelector('.prc-menu button')?.focus();
       return;
@@ -1146,6 +956,10 @@ async function handleRailCardAction(action) {
       return;
     case 'change-folder':
       window.editProjectFolder();
+      return;
+    case 'move':
+      renderRailCard();
+      openMoveProject(project);
       return;
     case 'unlink-folder':
       renderRailCard();

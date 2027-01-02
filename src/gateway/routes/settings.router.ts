@@ -1567,14 +1567,11 @@ router.patch('/api/agents/:id/model', (req, res) => {
 
 // ─── System Stats API ───────────────────────────────────────────────────────────
 
-import * as osModule from 'os';
 import { readSystemCpuPercent } from '../core/system-cpu';
+import { readSystemMemory } from '../core/system-memory';
 
 router.get('/api/system-stats', async (_req, res) => {
-  const totalMem = osModule.totalmem();
-  const freeMem = osModule.freemem();
-  const usedMem = totalMem - freeMem;
-  const memPercent = (usedMem / totalMem) * 100;
+  const memory = await readSystemMemory();
   const cpuPercent = readSystemCpuPercent();
   const rss = process.memoryUsage().rss;
 
@@ -1629,9 +1626,7 @@ router.get('/api/system-stats', async (_req, res) => {
   res.json({
     system: {
       cpu_percent: cpuPercent,
-      memory_percent: memPercent,
-      memory_used_gb: usedMem / (1024 ** 3),
-      memory_total_gb: totalMem / (1024 ** 3),
+      ...memory,
     },
     gpu: gpuStats,
     ollama_process: { running: ollamaRunning, process_count: ollamaCount, total_memory_mb: ollamaMemMb },

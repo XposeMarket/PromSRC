@@ -40,6 +40,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "system-memory.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace winrt;
@@ -1576,8 +1577,11 @@ int wmain(int argc, wchar_t* argv[]) {
       if (method == "ping") {
         write_result(id, "{\"ok\":true,\"platform\":\"win32\",\"captureBackend\":\"Windows.Graphics.Capture\",\"screenCaptureBackend\":\"GDI BitBlt\",\"inputBackend\":\"SendInput\",\"protocolVersion\":7,\"backgroundInput\":\"uia+post_message+chromium\","
                          "\"captureKinds\":[\"window\",\"primary\",\"all\",\"monitor\",\"region\"],"
-                         "\"methods\":[\"ping\",\"capture\",\"list_windows\",\"window_info\",\"foreground_window\",\"focus_window\",\"click\",\"move_pointer\",\"click_current\",\"scroll\",\"scroll_current\",\"drag\",\"type_text\",\"press_key\",\"desktop_context\",\"get_clipboard_text\",\"set_clipboard_text\",\"bg_click\",\"bg_type\",\"bg_key\",\"bg_scroll\",\"user_input_state\",\"show_cursor_overlay\"],"
+                         "\"methods\":[\"ping\",\"system_memory\",\"capture\",\"list_windows\",\"window_info\",\"foreground_window\",\"focus_window\",\"click\",\"move_pointer\",\"click_current\",\"scroll\",\"scroll_current\",\"drag\",\"type_text\",\"press_key\",\"desktop_context\",\"get_clipboard_text\",\"set_clipboard_text\",\"bg_click\",\"bg_type\",\"bg_key\",\"bg_scroll\",\"user_input_state\",\"show_cursor_overlay\"],"
                          "\"monitorOrder\":\"EnumDisplayMonitors\"}");
+      } else if (method == "system_memory") {
+        write_result(id, system_memory::sample(static_cast<DWORD>(number_field(line, "rootPid")),
+                                               static_cast<DWORD>(number_field(line, "gatewayPid"))));
       } else if (method == "list_windows") {
         write_result(id, list_windows_json());
       } else if (method == "window_info") {

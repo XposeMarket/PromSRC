@@ -57,7 +57,7 @@ assert.match(mobilePageFacade, /if \(questionOnly\)[\s\S]*?thread\.splice\(index
   'answering a question must remove its empty compatibility bubble');
 assert.match(mobilePageRuntime, /function refreshMobileQuestionRecovery\([\s\S]*?loadMobileQuestions\('all', requestedSession\)/,
   'question recovery must run independently of main-chat run status');
-assert.match(mobilePageRuntime, /const runRecoveryOnReturn = \(\{ bypassCooldown = false \} = \{\}\) => \{\s*void refreshMobileQuestionRecovery\(\);\s*const now = Date\.now\(\);/,
+assert.match(mobilePageRuntime, /const runRecoveryOnReturn = \(\{ bypassCooldown = false \} = \{\}\) => \{\s*if \(!document\.hidden && requestedSession !== MOBILE_CHAT_SESSION_ID && isMobileRecoveryOwner\(\)\) void refreshLocation\(\);\s*void refreshMobileQuestionRecovery\(\);\s*const now = Date\.now\(\);/,
   'foreground reconnect must recheck durable question state before run-recovery cooldown');
 // #826: the WS-reopen handler also reconciles stale drawer runs first; the
 // contract is still that it reaches runRecoveryOnReturn with bypassCooldown.

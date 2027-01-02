@@ -14,7 +14,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     _armMobileVoiceRoomHandoffAckGuard,
     _attachVoiceAgentProcessEntriesToMobileTurn,
     _cleanMobileWakePhrase,
-    _cleanVoiceSpeechText,
+    _cleanVoiceTranscriptText,
     _clearMobileCodexVoiceRoomWarmPool,
     _closeMobileCodexVoiceRoomConnection,
     _consumeMobileVoiceRoomHandoffEcho,
@@ -3139,7 +3139,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     // speech-only sanitization would destroy headings, lists, and Unicode.
     const value = role === 'ai'
       ? String(text || turn.content || turn.body?.text || '').trim()
-      : _cleanVoiceSpeechText(text || turn.content || turn.body?.text || '');
+      : _cleanVoiceTranscriptText(text || turn.content || turn.body?.text || '');
     if (!value) {
       const thread = __pmChat.threads?.[sid];
       if (Array.isArray(thread)) {
@@ -3196,7 +3196,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
   function _holdMobileRealtimeUserTurnOpen(sessionId, text) {
     const sid = String(sessionId || '').trim();
-    const value = _cleanVoiceSpeechText(text || '');
+    const value = _cleanVoiceTranscriptText(text || '');
     if (!sid || !value) return null;
     const turn = _ensureMobileRealtimeAgentChatTurn(sid, 'user');
     if (!turn) return null;
@@ -3669,7 +3669,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       _sendMobileCodexV3HandoffOutput(handoffId, 'Suppressed in quiet mode. Stay silent.');
       return;
     }
-    const transcript = _cleanVoiceSpeechText(String(
+    const transcript = _cleanVoiceTranscriptText(String(
       event?.active_transcript || event?.input_transcript || _mobileCodexBridgeEventText(event) || '',
     ));
     if (!transcript) {

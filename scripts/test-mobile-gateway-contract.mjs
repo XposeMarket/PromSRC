@@ -139,16 +139,12 @@ async function assertContractFiles() {
   assert.match(pages, /REMOTE_EXECUTION_NOT_ENABLED|read-only/);
   assert.match(pairingPage, /Confirm this gateway/);
   assert.match(pairingPage, /wrong gateway identity/i);
-  assert.match(gatewaysPage, /View filter/);
+  assert.match(gatewaysPage, /mountMobileComputers/);
   assert.doesNotMatch(gatewaysPage, /Aggregated read-only view/);
   assert.doesNotMatch(pages, /pm-mobile-gateway-pills/);
   assert.match(pages, /pm-chat-settings-connections/);
-  assert.match(pages, /installMobileContextPopoverGuard/);
-  assert.match(pages, /document\.addEventListener\('touchstart', onPointerDown, \{ capture: true, passive: false \}\)/);
-  assert.match(pages, /document\.addEventListener\('click', onClick, true\)/);
-  assert.match(pages, /pm-mobile-context-popover-open/);
   assert.match(pages, /requestedSession === MOBILE_CHAT_SESSION_ID \? `/, 'gateway selector must be limited to the new-chat draft');
-  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| view === targetView/, 'an existing chat must not change its computer');
+  assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !view \|\| \(view === targetView && locationState === 'ready'\)/, 'an existing chat must not change its computer');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');
   assert.match(pages, /probeGateway\(selectedGateway, \{ retryTransient: true \}\)/, 'chat sends must retry a transient liveness failure before admission');
   assert.match(pages, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'opening a stale remote chat must refresh execution metadata before loading history');
@@ -202,7 +198,7 @@ async function assertContractFiles() {
   assert.match(css, /:root\[data-theme\] body\.pm-mobile-active \.pm-drawer-brand\s*\{[^}]*?min-height: 46px;[^}]*?margin: 0 94px 8px 0;/, 'shared drawer brand spacing must stay compact in light and dark themes');
   assert.match(css, /body\.pm-mobile-active \.pm-drawer-gateway-pill\.is-active[\s\S]*?color: #111 !important;/, 'active gateway pill text must stay readable on its white background');
   // The desktop pairing page tells phone users where to scan from.
-  assert.match(index, /id="settings-panel-pairing"[\s\S]{0,400}Gateway Connections page[\s\S]{0,200}<h2>Pair a phone<\/h2>/);
+  assert.match(index, /id="settings-panel-pairing"[\s\S]{0,400}Computers page[\s\S]{0,200}<h2>Pair a phone<\/h2>/);
   assert.match(index, /vendor\/jsqr\/jsQR\.js/);
   assert.doesNotMatch(index, /class="status-pill gateway-status-pill"/);
   assert.doesNotMatch(index, /id="gateway-status-pill"/);

@@ -1,0 +1,36 @@
+name: Windows System panel
+
+on:
+  pull_request:
+    paths:
+      - 'native/desktop-helper-windows/system-memory.h'
+      - 'src/gateway/core/system-memory*.ts'
+      - 'scripts/ci/windows-system-memory.cjs'
+      - '.github/workflows/windows-system-memory.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-system-memory:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the native x64 desktop helper
+        run: npm run build:desktop-helper:win
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Compile gateway and desktop UI
+        run: |
+          npm run build:backend
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build:web-ui:local
+      - name: Exercise memory and fallback fixtures
+        run: node --import tsx src/gateway/core/system-memory.regression.ts
+      - name: Check native pressure, working sets and Windows Edge layout
+        run: node scripts/ci/windows-system-memory.cjs

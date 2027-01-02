@@ -78,7 +78,7 @@ try {
       gatewayDisplayName: view => view.name, loadGatewayViews: () => [{ gatewayId: 'g1', name: 'One' }, { gatewayId: 'g2', name: 'Two' }],
       setActiveGatewayId: id => calls.push(['active', id]), setMobileActiveGatewayTarget: id => calls.push(['target', id]),
       rememberChatContext: () => calls.push(['remember']), renderChatTargetChip: () => {}, renderChatProjectChip: () => {},
-      openNewProjectPopover: () => calls.push(['new-project']),
+      openNewProject: () => calls.push(['new-project']),
     };
     new Function(...Object.keys(deps), `let nativeTargetPicker, nativeProjectPicker, pendingGatewayId, targetProjectId='', targetProjectLabel=''; let targetView='g1', targetComputerName='', locationState='ready', nativeProjectPickerOptions=[{value:'',label:'Chat'},{value:'p2',label:'Project two'},{value:'__pm_new_project__',label:'New project'}]; ${chatBindings}`)(...Object.values(deps));
   }, { helper, chatBindings });
