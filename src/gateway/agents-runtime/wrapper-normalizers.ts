@@ -702,6 +702,7 @@ export function normalizeBrowserWrapperTool(name: string, rawArgs: any): { name:
   }
 
   if (name === 'browser_act') {
+    if (action === 'sequence') return { name: 'browser_action_sequence', args };
     if (args.fast === true && args.observe == null) args.observe = 'none';
     if (action === 'click') return { name: 'browser_click', args };
     if (action === 'fill') return { name: 'browser_fill', args };
