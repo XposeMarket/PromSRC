@@ -294,30 +294,14 @@ export function rememberComputers(gatewayId, list) {
   _emitCatalogChanged({ type: 'computers_changed', gatewayId });
 }
 
-const _plainName = (value) => String(value || '').trim().toLowerCase().replace(/\.local$/, '');
-/** The paired gateway that runs on this very computer: by what the computer calls itself. Older programs only send the name it was given. */
-function _pairedWith(computer, home, entries) {
-  const fits = (item, entry) => (item.host ? _plainName(item.host) === _plainName(entry.hostname || entry.name) : [entry.hostname, entry.name, gatewayDisplayName(entry)].map(_plainName).includes(_plainName(item.name)));
-  const found = entries.filter((entry) => entry.gatewayId !== home.gatewayId && fits(computer, entry));
-  // Two that fit the same one cannot be told apart, so neither is taken for it.
-  return found.length === 1 && _computersOf(home.gatewayId).filter((item) => fits(item, found[0])).length === 1 ? found : [];
-}
-
-/**
- * What someone chooses from, in the drawer and for a new chat: every paired computer,
- * and those that work for one of them. One that is both is shown once.
- */
+/** Gateway identity never follows a hostname, nickname or executor heartbeat. */
 export function loadGatewayViews(entries = loadGatewayCatalog()) {
   const views = entries.map((entry) => ({ ...entry, uses: [] }));
   for (const home of entries) {
     for (const computer of _computersOf(home.gatewayId)) {
-      const same = _pairedWith(computer, home, entries).map((entry) => views.find((view) => view.gatewayId === entry.gatewayId));
       const use = { gatewayId: home.gatewayId, computer: computer.id };
       const status = computer.online && home.status === MOBILE_GATEWAY_STATUS.ONLINE ? MOBILE_GATEWAY_STATUS.ONLINE : MOBILE_GATEWAY_STATUS.OFFLINE;
-      if (same.length === 1) {
-        same[0].uses.push(use);
-        if (status === MOBILE_GATEWAY_STATUS.ONLINE) same[0].status = status;
-      } else views.push({ gatewayId: `${home.gatewayId}#${computer.id}`, name: computer.name, status, worksFor: home.gatewayId, uses: [use] });
+      views.push({ gatewayId: `${home.gatewayId}#${computer.id}`, name: `${computer.name} via ${gatewayDisplayName(home)}`, executionName: computer.name, status, worksFor: home.gatewayId, uses: [use] });
     }
   }
   return views;
@@ -334,7 +318,7 @@ export function newChatView() {
   const here = loadGatewayCatalog().find(isCurrentGateway)?.gatewayId;
   const { mode, gatewayIds } = getGatewayFilter();
   const only = mode === 'selected' && gatewayIds.length === 1 ? gatewayIds[0] : '';
-  return only && chatTargetOf(only).gatewayId === here ? only : here;
+  return only || here;
 }
 
 export function getGatewayFilter() {

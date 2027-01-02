@@ -9,7 +9,7 @@ import crypto from 'crypto';
 import { ComputerError, sign, verify, type KeyPair } from './protocol';
 
 export type Caller = {
-  kind: 'chat' | 'schedule' | 'agent' | 'other';
+  kind: 'chat' | 'helper' | 'schedule' | 'agent' | 'other';
   id: string;
   label: string;
   /** A chat in the Prometheus app itself, not one that came in over a messenger. One yes covers all of those. */

@@ -16,7 +16,7 @@ import { readJson, writeJson } from './json-file';
 import { LiveOutput } from './output';
 import {
   AWAY_MS, BlobReceiver, CONNECT_PATH, ComputerError, FEATURES, TextParts, HANDSHAKE_MS, LEASE_MS, LIMITS, MAX_FRAME_BYTES, PROTOCOL, RENEW_MS,
-  blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
+  blobFrames, blockTag, checkCode, deniedCommand, deviceIdFor, generateKeys, isNonce, jobDigest, lineFree, nonce, normalizeEndpoint, packText, sha256, sign, unpackText, verify,
   type Descriptor, type JobGrant, type JobSpec, type KeyPair, type OpGrant, type Receipt, type ReceiptState, type Transcript,
 } from './protocol';
 import { PlaceFiles, chatsFolder, folderToBe, foldersIn, makeFolder, openFolder } from './place-files';
@@ -115,6 +115,8 @@ export class Executor {
   });
   /** One result at a time on the wire. */
   private sending: Promise<void> = Promise.resolve();
+  /** And one long answer at a time. Short ones go in between its parts. */
+  private answering: Promise<void> = Promise.resolve();
   private readonly timers = new Set<NodeJS.Timeout>();
   private retry = 0;
   /** This Home knows where a piece of output belongs, so it can be sent again. */
@@ -593,7 +595,18 @@ export class Executor {
     const bodies = await packText(text).catch(() => { ok = false; text = JSON.stringify({ code: 'too_many_files', message: 'The list of files is too long to send.' }); return [`t${text}`]; });
     if (this.connectionId !== connectionId) return;
     const last = bodies.pop()!;
-    for (const body of bodies) this.send({ t: 'op_part', seq: grant?.seq, body, more: true });
+    if (bodies.length) {
+      const parts = this.answering.then(async () => {
+        for (const body of bodies) {
+          await lineFree(ws!);
+          if (this.connectionId !== connectionId) return;
+          this.send({ t: 'op_part', seq: grant?.seq, body, more: true });
+        }
+      });
+      this.answering = parts;
+      await parts;
+      if (this.connectionId !== connectionId) return;
+    }
     this.send({ t: 'op_result', seq: grant?.seq, ok, body: last, sig: sign(this.identity!.keys.privateKey, 'op-result', { connectionId, seq: grant?.seq, ok, result: sha256(text) }) });
   }
 

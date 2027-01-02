@@ -207,6 +207,8 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
   }
   return input;
 }
+import { sessionLocation } from '../../computers/chat-location';
+import { transferFor } from '../../computers/ownership-fence';
 
 export function attachProjectMembershipToSessionList<T extends any>(input: T): T {
   // The session index is already compact, but project membership used to call
@@ -217,7 +219,7 @@ export function attachProjectMembershipToSessionList<T extends any>(input: T): T
   // changes the read-side work from O(sessions * projects) to O(sessions + projects).
   // Reading every project file on each refresh was still ~40 ms, so the map now
   // comes from a per-file cache that re-reads only files whose stamp changed.
-  let projectBySessionId = new Map<string, { id: string; name: string }>();
+  let projectBySessionId = new Map<string, { id: string; name: string; computer?: string }>();
   try {
     projectBySessionId = listSessionProjectMembership();
   } catch {
@@ -227,7 +229,7 @@ export function attachProjectMembershipToSessionList<T extends any>(input: T): T
   const attach = (session: any) => {
     if (!session || typeof session !== 'object') return session;
     const project = projectBySessionId.get(String(session.id || '').trim());
-    if (project) return { ...session, projectId: project.id, projectName: project.name };
+    if (project) return { ...session, projectId: project.id, projectName: project.name, executionDeviceId: project.computer || '', computerName: project.computer ? computerName(project.computer) : '' };
     // A project says itself where it lives.
     return session.computer ? { ...session, computerName: computerName(session.computer.id) } : session;
   };
@@ -878,12 +880,19 @@ router.get('/api/sessions/:id/history-page', requireSafeSessionParam, (req, res)
 router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
   try {
     const sessionId = String(req.params.id);
+    const transfer = transferFor('chat', sessionId);
+    if (transfer) { res.status(409).json({ code: 'target_changed', destination: transfer.destination, error: 'This chat is read-only. Check its transfer destination.' }); return; }
+    if (req.query.location === '1' && !getLoadedSession(sessionId) && !sessionExists(sessionId)) { res.status(404).json({ error: 'Chat not found' }); return; }
     const session = getSession(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Not found' });
       return;
     }
 
+    if (req.query.location === '1') {
+      res.set('Cache-Control', 'no-store').json({ success: true, session: sessionLocation(session) });
+      return;
+    }
     const full = req.query.full === '1' || req.query.full === 'true';
     const fullProcess = full || req.query.fullProcess === '1' || req.query.fullProcess === 'true';
     const mobileOptimized = req.query.mobile === '1'
@@ -970,9 +979,7 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
         // project chip and the project card in Sources (it had no other way to know).
         ...(() => {
           try {
-            const project = findProjectBySessionId(session.id);
-            if (project) return { projectId: project.id, projectName: project.name };
-            return session.computer ? { computerName: computerName(session.computer.id) } : {};
+            return sessionLocation(session);
           } catch { return {}; }
         })(),
       }

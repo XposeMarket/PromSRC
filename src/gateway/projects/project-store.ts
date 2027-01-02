@@ -29,6 +29,7 @@ import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
 import { getConfig } from '../../config/config.js';
+import { assertWritable } from '../computers/ownership-fence';
 import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
 import { hydrateProjectSessions } from './project-session-hydration.js';
 import { mustNotBeMoving } from '../computers/move-lock';
@@ -478,6 +479,11 @@ export function getProjectContextContent(projectId: string): string | null {
 // No watcher and no persisted index: any write that changes a project's sessions goes through saveProject.
 let sessionOwnerIndex: Map<string, string> | null = null;
 
+/** A verified transfer installs the project atomically outside saveProject. */
+export function invalidateProjectMembershipIndex(): void {
+  sessionOwnerIndex = null;
+}
+
 function ensureSessionOwnerIndex(): Map<string, string> {
   if (sessionOwnerIndex) return sessionOwnerIndex;
   const index = new Map<string, string>();
@@ -503,6 +509,7 @@ function indexProjectSessions(projectId: string, sessionIds: string[]): void {
 }
 
 function saveProject(project: Project): void {
+  assertWritable('project', project.id);
   project.id = assertSafeStorageId(project.id, 'project id');
   ensureProjectDirs(project.id);
   // Written to a temp file and renamed, so a crash mid-write never leaves a half-written project file.
@@ -517,7 +524,7 @@ function saveProject(project: Project): void {
 // cost ~40 ms with a dozen projects (most of a 20-chat page). Each project file is re-read
 // only when its size, mtime or file id changes, so writes from this store, another process
 // or a hand edit are all picked up on the next call. Read-only: no migration side effects.
-type ProjectMembershipFile = { stamp: string; id: string; name: string; updatedAt: number; sessionIds: string[] };
+type ProjectMembershipFile = { stamp: string; computer?: string; id: string; name: string; updatedAt: number; sessionIds: string[] };
 let projectMembershipFiles: { dir: string; files: Map<string, ProjectMembershipFile> } | null = null;
 
 export function listSessionProjectMembership(): Map<string, { id: string; name: string }> {
@@ -546,6 +553,7 @@ export function listSessionProjectMembership(): Map<string, { id: string; name: 
       if (!project) { cache.delete(id); continue; }
       cached = {
         stamp,
+        computer: project.place?.computer,
         id: project.id,
         name: String(project.name || ''),
         updatedAt: Number(project.updatedAt) || 0,
@@ -561,7 +569,7 @@ export function listSessionProjectMembership(): Map<string, { id: string; name: 
   const membership = new Map<string, { id: string; name: string }>();
   for (const project of projects) {
     for (const sessionId of project.sessionIds) {
-      if (!membership.has(sessionId)) membership.set(sessionId, { id: project.id, name: project.name });
+      if (!membership.has(sessionId)) membership.set(sessionId, { id: project.id, name: project.name, ...(project.computer ? { computer: project.computer } : {}) });
     }
   }
   return membership;
@@ -849,6 +857,7 @@ export interface DeleteProjectOptions {
 }
 
 export function deleteProject(id: string, options: DeleteProjectOptions = {}): boolean {
+  assertWritable('project', id);
   const project = loadProjectFromDisk(id);
   if (!project) return false;
 

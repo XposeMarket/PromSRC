@@ -78,12 +78,22 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_act',
-        description: 'Unified browser interaction wrapper. click_and_download requires a numeric ref from the latest snapshot, not a selector. Prefer click by ref over vision_click on crowded or framed pages. Final-action approval ids pass through unchanged.',
+        description: 'Use sequence with actions for 2–12 known harmless steps on one freshly observed page. Example: [{"action":"fill","ref":2,"text":"Paris"},{"action":"click","ref":3}]. Stops on errors or page changes; returns one final snapshot. Use single calls for approvals and uncertain targets. click_and_download requires a numeric ref from the latest snapshot, not a selector. Prefer click by ref over vision_click on crowded or framed pages. Final-action approval ids pass through unchanged.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['click', 'fill', 'type', 'key', 'press_key', 'upload_file', 'scroll', 'drag', 'click_and_download', 'vision_click', 'vision_type'] },
+            action: { type: 'string', enum: ['click', 'fill', 'type', 'key', 'press_key', 'upload_file', 'scroll', 'drag', 'click_and_download', 'vision_click', 'vision_type', 'sequence'] },
+            actions: {
+              type: 'array', minItems: 2, maxItems: 12,
+              description: 'Mixed sequence only. click(ref), fill(ref,text), type(text into focus), key(Tab/Escape/arrows/Home/End), scroll(direction), drag(from_ref,to_ref; in-app only). For key-only sequences use action:key with sequence.',
+              items: { type: 'object', required: ['action'], additionalProperties: false, properties: {
+                action: { type: 'string', enum: ['click', 'fill', 'type', 'key', 'scroll', 'drag'] },
+                ref: { type: 'integer', minimum: 1 }, text: { type: 'string' }, key: { type: 'string' },
+                direction: { type: 'string', enum: ['up', 'down'] },
+                from_ref: { type: 'integer', minimum: 1 }, to_ref: { type: 'integer', minimum: 1 },
+              } },
+            },
             ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref from the latest snapshot (e.g. 12). Strings and fractions are refused.' },
             element: { type: 'string' },
             element_name: { type: 'string' },

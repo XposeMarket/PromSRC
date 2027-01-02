@@ -252,7 +252,7 @@ export class BlobReceiver {
 /** File data for one copy carries this instead of the bare hash, so it can never be taken for another copy's data. */
 export const blockTag = (transfer: string, hash: string): string => sha256(`${transfer}:${hash}`);
 
-const PART_CHARS = 4 * 1024 * 1024;
+const PART_CHARS = 1024 * 1024;
 /** Bytes of text, the same on both sides. Room for 30,000 files with the longest names there can be. */
 const MOST_BYTES = 128 * 1024 * 1024;
 const gzip = promisify(zlib.gzip);
@@ -285,7 +285,16 @@ export class TextParts {
     this.held.delete(message.seq);
     return parts.join('');
   }
+  drop(seq: number): void { this.held.delete(seq); }
   clear(): void { this.held.clear(); }
+}
+/**
+ * Waits while more than 1 MB is still on its way out. Without this, a large file
+ * goes out in one burst and the signs of life behind it arrive too late on a slow
+ * line, so the other side takes the connection for dead.
+ */
+export async function lineFree(ws: { bufferedAmount: number; readyState: number; OPEN: number }): Promise<void> {
+  while (ws.bufferedAmount > 1024 * 1024 && ws.readyState === ws.OPEN) await new Promise((resolve) => setTimeout(resolve, 10));
 }
 export async function unpackText(body: string): Promise<string> {
   if (body[0] === 't') return body.slice(1);

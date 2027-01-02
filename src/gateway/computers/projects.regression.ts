@@ -14,6 +14,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { asScheduledRun, currentScheduledRun, scheduleDigest, scheduledRunGotInstructions } from '../scheduling/scheduled-run';
+import { registerBackgroundSpawnWorkerSession, withWorkerOrigin } from '../chat/tool-dispatch-policy';
 import { agentDigest, callerFor, subject, type Workforce } from './caller';
 import { Executor } from './executor';
 import { ComputerHome, type ApprovalCard, type HomeOptions, type Job } from './home';
@@ -753,6 +754,39 @@ const tests: Array<[string, () => Promise<void> | void]> = [
     const job = await bench.run(`${node} -e "setTimeout(()=>{},5000)"`);
     assert.deepEqual([job.receipt?.state, job.notRun], ['interrupted', undefined]);
     await bench.stop();
+  }],
+
+  ['temporary helpers share app computer approval, not owner powers', async () => {
+    const bench = await new Bench().start();
+    await bench.add();
+    const sid = 'background_bg_1';
+    const release = registerBackgroundSpawnWorkerSession(sid);
+    const resolve = async (parent: string, from = nobody) => {
+      let caller!: Caller;
+      await withWorkerOrigin(sid, parent, async () => { caller = callerFor(sid, from); });
+      return caller;
+    };
+    const run = (caller: Caller) => bench.run('echo checked', { caller, chatId: caller.chatId });
+    try {
+      const helper = await resolve('mobile_parent');
+      assert.deepEqual([helper.kind, helper.chatId], ['helper', sid]);
+      for (const parent of ['telegram_1', 'subagent_chat_scout', 'cron_job_1', '']) assert.equal((await resolve(parent)).kind, 'other');
+      assert.equal((await resolve('prom_child', { ...nobody, channel: () => 'discord' })).kind, 'other');
+      assert.equal((await resolve('mobile_parent', { ...nobody, task: () => ({ status: 'running', taskKind: 'scheduled' }) })).kind, 'other');
+      bench.cards = [];
+      assert.equal((await run(helper)).receipt?.state, 'succeeded');
+      assert.deepEqual(bench.cards.map(card => card.type), ['chats']);
+      assert.match(bench.cards[0].facts.join(' '), /temporary helpers/);
+      bench.answer = () => false;
+      assert.equal((await run(callerFor('mobile_parent', nobody))).receipt?.state, 'succeeded');
+      assert.equal((await run(helper)).receipt?.state, 'succeeded');
+      assert.equal(bench.cards.length, 1);
+      assert.match((await run(callerFor(helper.id, nobody))).notRun!, /not approved/);
+      await bench.home.setDevice('PC', { chats: false }, { owner: true });
+      assert.match((await run(helper)).notRun!, /not approved/);
+      assert.equal(bench.cards.at(-1)?.type, 'chats');
+    } finally { release(); await bench.stop(); }
+    assert.equal((await resolve('mobile_parent')).kind, 'other');
   }],
 
   ['approved workflows cover exactly what the owner saw', async () => {

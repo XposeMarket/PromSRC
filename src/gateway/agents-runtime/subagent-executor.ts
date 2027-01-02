@@ -1,3 +1,4 @@
+import { runBrowserSequence } from '../browser/action-sequence';
 import { handleDefaultTool } from './handlers/default-tools';
 import { getOperationLedger, isExternalSideEffect } from '../operation-ledger';
 import { createWorkspaceHelpers } from './workspace-helpers';
@@ -187,6 +188,7 @@ export interface ExecuteToolDeps {
   /** Cooperative interruption for long-running desktop waits, macros, capture,
    * and background-worker commands. */
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
+  browserSequenceGuard?: () => Promise<boolean>;
   /** Set only for one call dispatched by a desktop_window sequence. */
   desktopSequence?: DesktopSequenceStep;
   /** Numeric/category-only runtime timing hook owned by the enclosing turn. */
@@ -579,6 +581,12 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   const browserWrapper = normalizeBrowserWrapperTool(name, args);
   if (browserWrapper) {
     if (browserWrapper.error) return { name, args, result: browserWrapper.error, error: true };
+    if (browserWrapper.name === 'browser_action_sequence') {
+      const outcome = await runBrowserSequence(sessionId, browserWrapper.args, (tool, input, guard) =>
+        executeTool(tool, input, workspacePath, { ...deps, browserSequenceGuard: guard }, sessionId),
+      () => !!(deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted));
+      return { name, args, ...outcome };
+    }
     name = browserWrapper.name;
     args = browserWrapper.args;
   }
