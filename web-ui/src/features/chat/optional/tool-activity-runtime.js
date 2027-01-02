@@ -144,7 +144,7 @@ function normalizeLegacyToolActivityEntry(entry) {
   const action = String(extra.action || extra.toolName || entry.action || entry.toolName || '').trim();
   return {
     ...entry,
-    type: isCall ? 'tool' : isResult ? (entry.error === true || extra.error === true ? 'error' : 'result') : 'progress',
+    type: isCall ? 'tool' : isResult ? (rawType === 'error' || entry.error === true || extra.error === true ? 'error' : 'result') : 'progress',
     extra: {
       ...extra,
       ...(action ? { action, toolName: extra.toolName || action } : {}),
